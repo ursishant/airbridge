@@ -1,6 +1,7 @@
 const express = require('express');
 const os = require('os');
 const { execFile, spawn } = require('child_process');
+const { rateLimit } = require('express-rate-limit');
 const {
   isHostRequest,
   isHostAddress,
@@ -20,6 +21,13 @@ const {
 } = require('../middleware/auth');
 const { getLocalCertInfo, getTlsStatus } = require('../security');
 const { getLocalHostname } = require('../lib/mdnsResponder');
+const {
+  discoverAirBridgeHosts,
+  isPrivateLanIpv4,
+  normalizeDnsName,
+  parseLanProbeTarget,
+  probeLanAirBridgeHost,
+} = require('../lib/mdnsDiscovery');
 
 function normalizeTlsStatus(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -293,6 +301,7 @@ function createInfoRouter(options) {
     getHttpsPort,
     getCertInfo,
     getTlsStatus: getTlsStatusOpt,
+    getMdnsInfo,
     getSanitizedHostname,
     isWindows,
     isMac,
@@ -312,16 +321,167 @@ function createInfoRouter(options) {
     spawnImpl = spawn,
     execPath = process.execPath,
     relaunchArgs = process.argv.slice(2),
+    discoverHostsImpl = discoverAirBridgeHosts,
+    probeLanHostImpl = probeLanAirBridgeHost,
+    nearbyScanTimeoutMs = 1500,
+    nearbyProbeTimeoutMs = 1500,
+    nearbyScanCooldownMs = 3000,
+    nearbyScanRateLimitMax = 20,
+    nearbyProbeRateLimitMax = 30,
   } = options;
 
   let updateCheckInFlight = null;
   let lastUpdateCheckAt = 0;
   let updateRestartScheduled = false;
+  let nearbyScanInFlight = null;
+  let lastNearbyScanAt = 0;
+  let lastNearbyScanResult = null;
+
+  const nearbyScanLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: nearbyScanRateLimitMax,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { trustProxy: false },
+    message: {
+      ok: false,
+      code: 'NEARBY_SCAN_RATE_LIMITED',
+      error:
+        'Too many network scan requests. Please wait a moment and try again.',
+    },
+  });
+
+  const nearbyProbeLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: nearbyProbeRateLimitMax,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { trustProxy: false },
+    message: {
+      ok: false,
+      code: 'NEARBY_PROBE_RATE_LIMITED',
+      error:
+        'Too many host connection checks. Please wait a moment and try again.',
+    },
+  });
 
   const requireOfficeAuth = createRequireOfficeAuth(() =>
     stateStore.getState(),
   );
   const buildServerInfo = createServerInfoBuilder(options);
+
+  function getActiveServerPorts(req) {
+    const configuredHttpPort =
+      typeof getHttpPort === 'function' ? getHttpPort() : PORT;
+    const httpsPort =
+      typeof getHttpsPort === 'function' ? getHttpsPort() : null;
+    const isEncrypted = Boolean(req?.socket && req.socket.encrypted);
+    const localPort =
+      req?.socket && req.socket.localPort ? req.socket.localPort : null;
+    const activeHttpPort = normalizePort(
+      !isEncrypted && localPort ? localPort : configuredHttpPort,
+      5050,
+    );
+    const activeHttpsPort = normalizePort(
+      isEncrypted && localPort ? localPort : httpsPort,
+      null,
+    );
+    return { activeHttpPort, activeHttpsPort };
+  }
+
+  function isLocalSelfHost(host, req) {
+    if (!host || typeof host !== 'object') return false;
+    const net = getNetworkIps();
+    const localIps = new Set();
+    if (typeof net?.primaryIp === 'string' && net.primaryIp) {
+      localIps.add(net.primaryIp.toLowerCase());
+    }
+    if (Array.isArray(net?.allIps)) {
+      for (const entry of net.allIps) {
+        if (typeof entry?.address === 'string' && entry.address) {
+          localIps.add(entry.address.toLowerCase());
+        }
+      }
+    }
+    const mdnsInfo = typeof getMdnsInfo === 'function' ? getMdnsInfo() : null;
+    const localHostname = normalizeDnsName(
+      mdnsInfo &&
+        typeof mdnsInfo.localHostname === 'string' &&
+        mdnsInfo.localHostname
+        ? mdnsInfo.localHostname
+        : getLocalHostname(),
+    ).toLowerCase();
+
+    const { activeHttpPort, activeHttpsPort } = getActiveServerPorts(req);
+    const hostIp = typeof host.ip === 'string' ? host.ip.toLowerCase() : null;
+    const hostName =
+      typeof host.hostname === 'string'
+        ? normalizeDnsName(host.hostname).toLowerCase()
+        : null;
+
+    const matchesAddress = Boolean(
+      (hostIp && localIps.has(hostIp)) ||
+      (hostName && localHostname && hostName === localHostname),
+    );
+    if (!matchesAddress) return false;
+
+    const hostHttpPort = normalizePort(host.httpPort, 5050);
+    const hostHttpsPort = normalizePort(host.httpsPort, null);
+    return Boolean(
+      hostHttpPort === activeHttpPort ||
+      (activeHttpsPort && hostHttpsPort === activeHttpsPort),
+    );
+  }
+
+  function formatNearbyHost(host) {
+    const ip = typeof host.ip === 'string' && host.ip ? host.ip : null;
+    const hostname =
+      typeof host.hostname === 'string' && host.hostname
+        ? normalizeDnsName(host.hostname)
+        : null;
+    const httpPort = normalizePort(host.httpPort, 5050);
+    const httpsPort = normalizePort(host.httpsPort, null);
+    const hostForUrl = ip || hostname;
+    const url =
+      typeof host.baseUrl === 'string' && host.baseUrl
+        ? host.baseUrl
+        : hostForUrl
+          ? `http://${hostForUrl}:${httpPort}`
+          : null;
+    const mdnsUrl = hostname ? `http://${hostname}:${httpPort}` : null;
+    const httpsUrl =
+      typeof host.httpsUrl === 'string' && host.httpsUrl
+        ? host.httpsUrl
+        : httpsPort && hostForUrl
+          ? `https://${hostForUrl}:${httpsPort}`
+          : null;
+    const fallbackName = hostname || ip || 'AirBridge';
+    const roomName =
+      typeof host.roomName === 'string' && host.roomName.trim()
+        ? host.roomName.trim()
+        : typeof host.displayName === 'string' && host.displayName.trim()
+          ? host.displayName.trim()
+          : fallbackName;
+    const displayName =
+      typeof host.displayName === 'string' && host.displayName.trim()
+        ? host.displayName.trim()
+        : roomName;
+
+    return {
+      displayName,
+      roomName,
+      hostname,
+      ip,
+      httpPort,
+      httpsPort,
+      url,
+      mdnsUrl,
+      httpsUrl,
+      platform: typeof host.platform === 'string' ? host.platform : null,
+      os: typeof host.os === 'string' ? host.os : null,
+      reachable: Boolean(host.reachable),
+    };
+  }
 
   function getOsDisplay() {
     return getOsDisplayForPlatform({ isWindows, isLinux });
@@ -692,6 +852,217 @@ function createInfoRouter(options) {
       restarting: true,
     });
   });
+
+  router.post(
+    '/nearby-hosts/scan',
+    requireOfficeAuth,
+    nearbyScanLimiter,
+    async (req, res) => {
+      if (nearbyScanInFlight) {
+        try {
+          const result = await nearbyScanInFlight;
+          return res.json(result);
+        } catch {
+          return res
+            .status(500)
+            .json({ ok: false, error: 'Failed to scan for nearby hosts' });
+        }
+      }
+
+      const currentTime = Number(now()) || Date.now();
+      const cooldownMs = Math.max(0, Number(nearbyScanCooldownMs) || 0);
+      if (
+        cooldownMs > 0 &&
+        lastNearbyScanResult &&
+        lastNearbyScanAt > 0 &&
+        currentTime - lastNearbyScanAt < cooldownMs
+      ) {
+        const cooldownRemainingMs = Math.max(
+          0,
+          cooldownMs - (currentTime - lastNearbyScanAt),
+        );
+        return res.json({
+          ...lastNearbyScanResult,
+          cached: true,
+          cooldownRemainingMs,
+        });
+      }
+
+      const startedAt = Number(now()) || Date.now();
+      const activeScan = Promise.resolve()
+        .then(() =>
+          discoverHostsImpl({
+            timeoutMs: nearbyScanTimeoutMs,
+            probe: true,
+            probeImpl: probeLanHostImpl,
+            probeTimeoutMs: nearbyProbeTimeoutMs,
+          }),
+        )
+        .then((raw) => {
+          const rawHosts = Array.isArray(raw?.hosts) ? raw.hosts : [];
+          const filteredHosts = rawHosts
+            .filter((host) => !isLocalSelfHost(host, req))
+            .map(formatNearbyHost)
+            .filter((host) => Boolean(host.url));
+
+          const finishedAt = Number(now()) || Date.now();
+          const payload = {
+            ok: true,
+            hosts: filteredHosts,
+            scannedAt: finishedAt,
+            durationMs: Math.max(0, finishedAt - startedAt),
+            cached: false,
+            cooldownRemainingMs: 0,
+            warning:
+              filteredHosts.length === 0 && typeof raw?.warning === 'string'
+                ? raw.warning
+                : null,
+            errorCode:
+              filteredHosts.length === 0 && typeof raw?.errorCode === 'string'
+                ? raw.errorCode
+                : null,
+          };
+          lastNearbyScanAt = finishedAt;
+          lastNearbyScanResult = payload;
+          return payload;
+        })
+        .finally(() => {
+          if (nearbyScanInFlight === activeScan) {
+            nearbyScanInFlight = null;
+          }
+        });
+
+      nearbyScanInFlight = activeScan;
+
+      try {
+        const result = await activeScan;
+        return res.json(result);
+      } catch {
+        return res
+          .status(500)
+          .json({ ok: false, error: 'Failed to scan for nearby hosts' });
+      }
+    },
+  );
+
+  router.post(
+    '/nearby-hosts/probe',
+    requireOfficeAuth,
+    nearbyProbeLimiter,
+    async (req, res) => {
+      const parsed = parseLanProbeTarget(req.body);
+      if (!parsed.ok) {
+        return res.status(400).json({
+          ok: false,
+          code: parsed.code,
+          error: parsed.error,
+        });
+      }
+
+      try {
+        const probe = await probeLanHostImpl(
+          parsed.baseUrl,
+          nearbyProbeTimeoutMs,
+        );
+        if (probe && probe.status === 'ready' && probe.info) {
+          const info = probe.info;
+          const verifiedIp = parsed.isPrivateIp
+            ? parsed.host
+            : isPrivateLanIpv4(info.primaryIp)
+              ? info.primaryIp
+              : null;
+          const verifiedHostname =
+            typeof info.localHostname === 'string' && info.localHostname
+              ? normalizeDnsName(info.localHostname)
+              : parsed.isLocalHostname
+                ? parsed.host
+                : null;
+          const httpPort = normalizePort(
+            info.port,
+            parsed.protocol === 'http:' ? parsed.port : 5050,
+          );
+          const httpsPort = normalizePort(
+            info.httpsPort,
+            parsed.protocol === 'https:' ? parsed.port : null,
+          );
+          const host = formatNearbyHost({
+            displayName: info.hostname || parsed.host,
+            roomName:
+              info.roomSettings?.roomName || info.hostname || parsed.host,
+            hostname: verifiedHostname,
+            ip: verifiedIp,
+            httpPort,
+            httpsPort,
+            baseUrl: parsed.baseUrl,
+            httpsUrl:
+              typeof info.httpsUrl === 'string' && info.httpsUrl
+                ? info.httpsUrl
+                : null,
+            platform: info.platform,
+            os: info.os,
+            reachable: true,
+          });
+          return res.json({ ok: true, host });
+        }
+
+        const status = probe?.status || 'unreachable';
+        if (status === 'blocked') {
+          return res.status(400).json({
+            ok: false,
+            status,
+            code: 'INVALID_LAN_ADDRESS',
+            error:
+              'Target hostname resolved outside the private LAN and was blocked.',
+          });
+        }
+        if (status === 'timeout') {
+          return res.status(504).json({
+            ok: false,
+            status,
+            code: 'PROBE_TIMEOUT',
+            error: `Timed out connecting to ${parsed.host}:${parsed.port}.`,
+          });
+        }
+        if (status === 'occupied') {
+          return res.status(422).json({
+            ok: false,
+            status,
+            code: 'NOT_AIRBRIDGE',
+            error: `${parsed.host}:${parsed.port} responded, but it is not running AirBridge.`,
+          });
+        }
+        if (status === 'dns_error') {
+          return res.status(502).json({
+            ok: false,
+            status,
+            code: 'DNS_ERROR',
+            error: `Could not resolve ${parsed.host} on the local network.`,
+          });
+        }
+        if (status === 'tls_error') {
+          return res.status(502).json({
+            ok: false,
+            status,
+            code: 'TLS_ERROR',
+            error: `TLS certificate check failed for ${parsed.host}:${parsed.port}. Try the HTTP port instead.`,
+          });
+        }
+        return res.status(502).json({
+          ok: false,
+          status,
+          code: 'HOST_UNREACHABLE',
+          error: `Could not reach AirBridge at ${parsed.host}:${parsed.port}.`,
+        });
+      } catch {
+        return res.status(502).json({
+          ok: false,
+          status: 'unreachable',
+          code: 'HOST_UNREACHABLE',
+          error: `Could not reach AirBridge at ${parsed.host}:${parsed.port}.`,
+        });
+      }
+    },
+  );
 
   return router;
 }

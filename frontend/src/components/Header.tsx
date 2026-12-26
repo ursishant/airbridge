@@ -63,6 +63,7 @@ import {
   LazyDevicePairingQR,
   LazyHeaderCustomizeTab,
   LazyHeaderQuickQr,
+  LazyHostSwitcherPopover,
   LazyNetworkTroubleshooterModal,
   LazyOfficeSecuritySettingsModal,
   LazyOnTheGoModal,
@@ -75,6 +76,7 @@ import { useSuspenseLoadingState } from '../utils/suspenseProgress';
 const HeaderQuickQr = LazyHeaderQuickQr.Component;
 const HeaderCustomizeTab = LazyHeaderCustomizeTab.Component;
 const PeerRenamePopover = LazyPeerRenamePopover.Component;
+const HostSwitcherPopover = LazyHostSwitcherPopover.Component;
 export type { AccentPreset, TabType, UiPreferences } from '../utils/uiPreferences';
 import {
   copyToClipboard,
@@ -132,6 +134,8 @@ interface HeaderProps {
   onRingPhone: () => void;
   onPingMac: () => void;
   onShowToast?: (msg: string, type?: ToastInfo['type'], options?: ShowToastOptions) => void;
+  isHostSwitcherOpen?: boolean;
+  onHostSwitcherOpenChange?: (open: boolean) => void;
 }
 
 const ISLAND_TAB_IDS = ['overview', 'room', 'customize'] as const;
@@ -177,8 +181,16 @@ export const Header: React.FC<HeaderProps> = ({
   onRingPhone,
   onPingMac,
   onShowToast,
+  isHostSwitcherOpen: controlledHostSwitcherOpen,
+  onHostSwitcherOpenChange,
 }) => {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [uncontrolledHostOpen, setUncontrolledHostOpen] = useState(false);
+  const isHostSwitcherOpen = controlledHostSwitcherOpen ?? uncontrolledHostOpen;
+  const setHostSwitcherOpen = (next: boolean) => {
+    if (controlledHostSwitcherOpen === undefined) setUncontrolledHostOpen(next);
+    onHostSwitcherOpenChange?.(next);
+  };
   const [islandTab, setIslandTab] = useState<IslandTabId>('overview');
   const [isEditingName, setIsEditingName] = useState(false);
   const [renamingPeerId, setRenamingPeerId] = useState<string | null>(null);
@@ -195,6 +207,7 @@ export const Header: React.FC<HeaderProps> = ({
   const leftToggleRef = useRef<HTMLButtonElement | null>(null);
   const rightToggleRef = useRef<HTMLButtonElement | null>(null);
   const lastToggleTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const hostSwitcherTriggerRef = useRef<HTMLButtonElement | null>(null);
   const editNameButtonRef = useRef<HTMLButtonElement | null>(null);
   const { scheduleFocus } = useFocusTransition();
   const islandPanelId = `${idPrefix}-island-panel`;
@@ -455,6 +468,7 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Floating Dynamic Island (Theme-Adaptive: Light in Light Mode, Obsidian in Dark Mode) */}
       <header className="fixed top-3 inset-x-0 z-40 flex justify-center pointer-events-none px-3 sm:px-4">
+        <div className="relative flex flex-col items-center max-w-[calc(100vw-24px)]">
         <m.div
           initial={false}
           onBlur={(e) => {
@@ -479,8 +493,8 @@ export const Header: React.FC<HeaderProps> = ({
           transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.8 }}
           className={`relative pointer-events-auto overflow-hidden select-none border ${islandText} ${
             isExpanded
-              ? 'w-full max-w-[680px]'
-              : 'w-auto md:w-[680px] max-w-[calc(100vw-24px)]'
+              ? 'w-full max-w-[740px]'
+              : 'w-auto md:w-[740px] max-w-[calc(100vw-24px)]'
           }`}
           style={{
             background: isDark ? 'rgba(22, 22, 27, 0.97)' : 'rgba(255, 255, 255, 0.97)',
@@ -489,50 +503,79 @@ export const Header: React.FC<HeaderProps> = ({
           }}
         >
           {/* ─── Compact Dynamic Island Capsule Row ─── */}
-          <div className="flex items-center justify-between gap-2 px-2 py-1.5 sm:px-2.5">
-            {/* Left: Brand / Room Identity + Live Occupancy Pill */}
-            <button
-              ref={leftToggleRef}
-              {...getIslandTriggerProps()}
-              onClick={() => {
-                lastToggleTriggerRef.current = leftToggleRef.current;
-                toggleIsland();
-              }}
-              className={`apple-press flex items-center gap-2 pe-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
-              title={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
-            >
-              <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${islandLogoBadge}`}>
-                <AirBridgeEmblem className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
-              </span>
-              <span className="font-display font-bold text-xs tracking-tight truncate max-w-[88px] sm:max-w-[130px]">
-                {brandTitle}
-              </span>
-              <span className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono shrink-0 ${islandSoftBg}`}>
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    !isConnected
-                      ? effectiveConnectionState === 'reconnecting' || effectiveConnectionState === 'restarting'
-                        ? 'bg-amber-400 animate-pulse'
-                        : 'bg-rose-500'
-                      : maxLimit > 0 && totalOnline >= maxLimit
-                      ? 'bg-amber-400'
-                      : 'bg-emerald-500'
-                  }`}
-                />
-                <span
-                  className="font-semibold"
-                  style={{
-                    color: isConnected
-                      ? 'var(--status-success-text)'
-                      : effectiveConnectionState === 'reconnecting' || effectiveConnectionState === 'restarting'
-                      ? 'var(--status-warning-text)'
-                      : 'var(--status-danger-text)',
-                  }}
-                >
-                  {statusText}
+          <div className="flex items-center justify-between gap-1.5 sm:gap-2 px-2 py-1.5 sm:px-2.5">
+            {/* Left: Brand / Room Identity + Live Occupancy Pill + Hosts Switcher Pill */}
+            <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 shrink-0">
+              <button
+                ref={leftToggleRef}
+                {...getIslandTriggerProps()}
+                onClick={() => {
+                  lastToggleTriggerRef.current = leftToggleRef.current;
+                  if (isHostSwitcherOpen) setHostSwitcherOpen(false);
+                  toggleIsland();
+                }}
+                className={`apple-press flex items-center gap-2 pe-1.5 py-0.5 rounded-full transition-colors shrink-0 min-w-0 ${islandHoverBg}`}
+                title={isExpanded ? t('header.collapseIsland') : t('header.expandIsland')}
+              >
+                <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center shrink-0 ${islandLogoBadge}`}>
+                  <AirBridgeEmblem className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
                 </span>
-              </span>
-            </button>
+                <span className="font-display font-bold text-xs tracking-tight truncate max-w-[80px] sm:max-w-[120px]">
+                  {brandTitle}
+                </span>
+                <span className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono shrink-0 ${islandSoftBg}`}>
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      !isConnected
+                        ? effectiveConnectionState === 'reconnecting' || effectiveConnectionState === 'restarting'
+                          ? 'bg-amber-400 animate-pulse'
+                          : 'bg-rose-500'
+                        : maxLimit > 0 && totalOnline >= maxLimit
+                        ? 'bg-amber-400'
+                        : 'bg-emerald-500'
+                    }`}
+                  />
+                  <span
+                    className="font-semibold"
+                    style={{
+                      color: isConnected
+                        ? 'var(--status-success-text)'
+                        : effectiveConnectionState === 'reconnecting' || effectiveConnectionState === 'restarting'
+                        ? 'var(--status-warning-text)'
+                        : 'var(--status-danger-text)',
+                    }}
+                  >
+                    {statusText}
+                  </span>
+                </span>
+              </button>
+
+              {/* Switch LAN Host Trigger Pill */}
+              <button
+                ref={hostSwitcherTriggerRef}
+                type="button"
+                aria-haspopup="dialog"
+                data-testid="host-switcher-trigger"
+                onClick={() => {
+                  const next = !isHostSwitcherOpen;
+                  if (next && isExpanded) {
+                    setIsExpanded(false);
+                    setIsEditingName(false);
+                  }
+                  setHostSwitcherOpen(next);
+                }}
+                {...createPrefetchHandlers(LazyHostSwitcherPopover.preload)}
+                className={`apple-press inline-flex items-center gap-1 min-h-[28px] h-7 px-2 sm:px-2.5 rounded-full text-[11px] font-medium ab-badge-success hover:opacity-90 transition-opacity shrink-0 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                title={t('hostSwitcher.triggerTitle')}
+                aria-label={t('hostSwitcher.triggerAria')}
+              >
+                <span>{t('hostSwitcher.hosts')}</span>
+                <ChevronDown
+                  className={`w-3 h-3 shrink-0 transition-transform duration-150 ${isHostSwitcherOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
 
             {/* Center: Desktop Navigation Pills */}
             {onTabChange && (
@@ -638,6 +681,7 @@ export const Header: React.FC<HeaderProps> = ({
                 {...getIslandTriggerProps()}
                 onClick={() => {
                   lastToggleTriggerRef.current = rightToggleRef.current;
+                  if (isHostSwitcherOpen) setHostSwitcherOpen(false);
                   toggleIsland();
                 }}
                 className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${islandSoftBg} ${islandHoverBg} ${islandMuted}`}
@@ -1568,6 +1612,20 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           )}
         </m.div>
+
+        {isHostSwitcherOpen && (
+          <React.Suspense fallback={<ModalLoadingShell title={t('hostSwitcher.title')} />}>
+            <HostSwitcherPopover
+              serverInfo={serverInfo}
+              theme={theme}
+              onClose={() => {
+                setHostSwitcherOpen(false);
+                hostSwitcherTriggerRef.current?.focus({ preventScroll: true });
+              }}
+            />
+          </React.Suspense>
+        )}
+        </div>
       </header>
     </>
   );

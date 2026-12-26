@@ -100,6 +100,12 @@ export const LazyPeerRenamePopover = createLazyComponent(() =>
   }))
 );
 
+export const LazyHostSwitcherPopover = createLazyComponent(() =>
+  import('../components/HostSwitcherPopover.tsx').then((m) => ({
+    default: m.HostSwitcherPopover,
+  }))
+);
+
 export const LazyDragDropPortal = createLazyComponent(() =>
   import('../components/DragDropPortal.tsx').then((m) => ({
     default: m.DragDropPortal,

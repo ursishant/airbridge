@@ -448,6 +448,7 @@ const RoomDashboardContent: React.FC = () => {
 
   const [pairingStageDismissed, setPairingStageDismissed] = useState(false);
   const [isQrOpen, setIsQrOpen] = useState(false);
+  const [isHostSwitcherOpen, setIsHostSwitcherOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
   const [isOnTheGoOpen, setIsOnTheGoOpen] = useState(false);
   const [onTheGoTab, setOnTheGoTab] = useState<OnTheGoTab | undefined>(undefined);
@@ -1623,6 +1624,8 @@ const RoomDashboardContent: React.FC = () => {
         onRingPhone={() => ringDevice('mobile')}
         onPingMac={pingHost}
         onShowToast={showToast}
+        isHostSwitcherOpen={isHostSwitcherOpen}
+        onHostSwitcherOpenChange={setIsHostSwitcherOpen}
       />
 
       {/* Centered Single-Focus Content */}
@@ -2397,6 +2400,10 @@ const RoomDashboardContent: React.FC = () => {
             onOpenDiagnostics={() => {
               setIsQrOpen(false);
               setIsDiagnosticsOpen(true);
+            }}
+            onOpenHostSwitcher={() => {
+              setIsQrOpen(false);
+              setIsHostSwitcherOpen(true);
             }}
           />
         </Suspense>

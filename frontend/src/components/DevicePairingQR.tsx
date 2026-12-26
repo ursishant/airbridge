@@ -9,6 +9,7 @@ import {
   Download,
   RefreshCw,
   Activity,
+  Monitor,
 } from 'lucide-react';
 import type { ConnectedDevice, ServerInfo } from '../hooks/useWebSocket';
 import { 
@@ -44,6 +45,7 @@ interface DevicePairingQRProps {
   officeSecurityEnabled?: boolean;
   officePin?: string;
   onOpenDiagnostics?: () => void;
+  onOpenHostSwitcher?: () => void;
 }
 
 export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
@@ -55,6 +57,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   officeSecurityEnabled = false,
   officePin = '',
   onOpenDiagnostics,
+  onOpenHostSwitcher,
 }) => {
   const { t } = useTranslation();
   const titleId = useId();
@@ -428,17 +431,30 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               </ScrollableRegion>
             </div>
 
-            {/* Compact Recovery Link */}
-            {onOpenDiagnostics && (
-              <div className="mt-3 text-center">
-                <button
-                  type="button"
-                  onClick={onOpenDiagnostics}
-                  className="apple-press ab-target-min inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white underline underline-offset-4 transition-colors"
-                >
-                  <Activity className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{t('pairing.troubleModalLink')}</span>
-                </button>
+            {/* Compact Recovery & Host Switcher Links */}
+            {(onOpenDiagnostics || onOpenHostSwitcher) && (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center">
+                {onOpenHostSwitcher && (
+                  <button
+                    type="button"
+                    onClick={onOpenHostSwitcher}
+                    data-testid="pairing-modal-switch-host"
+                    className="apple-press ab-target-min inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white underline underline-offset-4 transition-colors"
+                  >
+                    <Monitor className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('hostSwitcher.switchLanHostLink')}</span>
+                  </button>
+                )}
+                {onOpenDiagnostics && (
+                  <button
+                    type="button"
+                    onClick={onOpenDiagnostics}
+                    className="apple-press ab-target-min inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-ab-textSecondary hover:text-[#0F172A] dark:hover:text-white underline underline-offset-4 transition-colors"
+                  >
+                    <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('pairing.troubleModalLink')}</span>
+                  </button>
+                )}
               </div>
             )}
 
