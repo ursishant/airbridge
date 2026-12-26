@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isAbortError } from '../utils/abortError';
 import {
   buildHttpsSwitchUrl,
   decryptBufferAesGcm,
@@ -79,15 +80,6 @@ export interface ExecuteEncryptedFileDecryptOptions extends DecryptAndSaveOption
 const WEB_CRYPTO_REQUIRED_ERROR = 'Private decryption requires a secure HTTPS connection.';
 const DEFAULT_EMPTY_PASSPHRASE_ERROR = 'Enter the passphrase to unlock this file.';
 const DEFAULT_FALLBACK_DECRYPT_ERROR = 'Decryption failed';
-
-function isAbortError(err: unknown): boolean {
-  return Boolean(
-    err &&
-      typeof err === 'object' &&
-      'name' in err &&
-      (err as { name?: string }).name === 'AbortError'
-  );
-}
 
 function getNowMs(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();

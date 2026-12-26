@@ -26,7 +26,6 @@ const {
   encryptAbenc2FileRange,
   encryptBufferAesGcm,
   createAbenc2StreamEncryptor,
-  decryptBufferAesGcm,
   decryptFileAesGcm,
 } = require('../lib/e2ee');
 const { watchFiles } = require('../lib/watch');
@@ -58,6 +57,23 @@ function assertBuffersEqual(actual, expected) {
     : Buffer.from(expected);
   assert.equal(actualBuf.length, expectedBuf.length);
   assert.ok(actualBuf.equals(expectedBuf));
+}
+
+async function decryptBufferViaFile(cipherBytes, passphrase, fallbackName) {
+  const tmpDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'abenc2-dec-'));
+  const encPath = path.join(tmpDir, 'payload.abenc');
+  const decPath = path.join(tmpDir, 'out.bin');
+  fs.writeFileSync(encPath, cipherBytes);
+  const result = await decryptFileAesGcm({
+    inputPath: encPath,
+    tempOutputPath: decPath,
+    passphrase,
+    fallbackName,
+  });
+  return {
+    ...result,
+    bytes: fs.readFileSync(decPath),
+  };
 }
 
 function createCaptureStream() {
@@ -169,16 +185,6 @@ describe('ABENC2 CLI encryption primitives & browser interoperability', () => {
       assert.equal(detectAbencFormat(encrypted.bytes), 'ABENC2');
       assert.ok(encrypted.bytes.subarray(0, 6).equals(ABENC2_MAGIC));
 
-      // Decrypt with CLI buffer helper
-      const cliDecrypted = await decryptBufferAesGcm(
-        encrypted.bytes,
-        sample.passphrase,
-        encrypted.encryptedName,
-      );
-      assert.equal(cliDecrypted.name, sample.name);
-      assert.equal(cliDecrypted.mimeType, sample.mimeType);
-      assertBuffersEqual(cliDecrypted.bytes, sample.bytes);
-
       // Decrypt with CLI streaming file helper
       const tmpDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'abenc2-rt-'));
       const encPath = path.join(tmpDir, encrypted.encryptedName);
@@ -191,6 +197,7 @@ describe('ABENC2 CLI encryption primitives & browser interoperability', () => {
         fallbackName: encrypted.encryptedName,
       });
       assert.equal(fileDecrypted.name, sample.name);
+      assert.equal(fileDecrypted.mimeType, sample.mimeType);
       assert.equal(fileDecrypted.bytesWritten, sample.bytes.length);
       assertBuffersEqual(fs.readFileSync(decPath), sample.bytes);
 
@@ -243,7 +250,7 @@ describe('ABENC2 CLI encryption primitives & browser interoperability', () => {
       const reassembled = Buffer.concat(slicedParts);
       assert.ok(reassembled.equals(fullCipher));
 
-      const decrypted = await decryptBufferAesGcm(
+      const decrypted = await decryptBufferViaFile(
         reassembled,
         passphrase,
         session.encryptedName,
@@ -277,7 +284,7 @@ describe('ABENC2 CLI encryption primitives & browser interoperability', () => {
       out.push(enc.finish());
       const cipher = Buffer.concat(out);
 
-      const dec = await decryptBufferAesGcm(
+      const dec = await decryptBufferViaFile(
         cipher,
         passphrase,
         enc.encryptedName,
@@ -580,7 +587,7 @@ describe('Live server E2E: airbridge send --encrypt & airbridge watch auto-decry
       const smallStored = fs.readFileSync(
         path.join(UPLOADS_DIR, 'small-backup.tar.gz.abenc'),
       );
-      const decSmallStdin = await decryptBufferAesGcm(
+      const decSmallStdin = await decryptBufferViaFile(
         smallStored,
         passphrase,
         'small-backup.tar.gz.abenc',
@@ -591,7 +598,7 @@ describe('Live server E2E: airbridge send --encrypt & airbridge watch auto-decry
       const largeStored = fs.readFileSync(
         path.join(UPLOADS_DIR, 'large-backup.tar.gz.abenc'),
       );
-      const decLargeStdin = await decryptBufferAesGcm(
+      const decLargeStdin = await decryptBufferViaFile(
         largeStored,
         passphrase,
         'large-backup.tar.gz.abenc',

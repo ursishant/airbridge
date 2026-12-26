@@ -259,6 +259,17 @@ async function encryptAbenc2FileRange(fileHandle, session, start, end) {
   return parts.length === 1 ? parts[0] : Buffer.concat(parts);
 }
 
+function toBuffer(input) {
+  if (Buffer.isBuffer(input)) return input;
+  if (ArrayBuffer.isView(input)) {
+    return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  }
+  if (input instanceof ArrayBuffer) {
+    return Buffer.from(input);
+  }
+  throw new Error('Input must be a Buffer, TypedArray, or ArrayBuffer');
+}
+
 /**
  * Encrypts an in-memory buffer using ABENC2 chunked PBKDF2-SHA256 + AES-256-GCM.
  */
@@ -464,158 +475,6 @@ function parseMetadataJson(metaBuf, fallbackName) {
     // Keep sanitized fallback metadata if JSON parse fails (matches frontend/src/utils/e2ee.ts)
   }
   return { name: parsedName, mimeType: parsedMime };
-}
-
-function toBuffer(input) {
-  if (Buffer.isBuffer(input)) return input;
-  if (ArrayBuffer.isView(input)) {
-    return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
-  }
-  if (input instanceof ArrayBuffer) {
-    return Buffer.from(input);
-  }
-  throw new Error(
-    'Encrypted input must be a Buffer, TypedArray, or ArrayBuffer',
-  );
-}
-
-/**
- * Decrypts an ABENC1 or ABENC2 AES-256-GCM buffer and returns original filename, MIME type, and bytes.
- * Compatible with frontend/src/utils/e2ee.ts decryptBufferAesGcm().
- */
-async function decryptBufferAesGcm(
-  encryptedInput,
-  passphrase,
-  fallbackName = 'decrypted-file',
-) {
-  if (typeof passphrase !== 'string' || !passphrase) {
-    throw new Error('Passphrase is required to decrypt');
-  }
-
-  const raw = toBuffer(encryptedInput);
-  if (raw.length < ABENC_MAGIC.length) {
-    throw new Error('Invalid or truncated encrypted payload');
-  }
-
-  const format = detectAbencFormat(raw);
-  if (!format) {
-    throw new Error('Unsupported encrypted file format');
-  }
-
-  if (format === 'ABENC2') {
-    if (raw.length < ABENC2_HEADER_BYTES + 4) {
-      throw new Error('Invalid or truncated encrypted payload');
-    }
-    const header = raw.subarray(0, ABENC2_HEADER_BYTES);
-    const salt = header.subarray(
-      ABENC2_MAGIC.length,
-      ABENC2_MAGIC.length + SALT_BYTES,
-    );
-    const baseNonce = header.subarray(
-      ABENC2_MAGIC.length + SALT_BYTES,
-      ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES,
-    );
-    const chunkSize = validateAbenc2ChunkSize(
-      header.readUInt32BE(ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES),
-    );
-    const metaCipherLen = raw.readUInt32BE(ABENC2_HEADER_BYTES);
-    if (
-      metaCipherLen < GCM_TAG_BYTES ||
-      metaCipherLen > MAX_METADATA_BYTES + GCM_TAG_BYTES
-    ) {
-      throw new Error('Corrupted encrypted metadata length');
-    }
-    const prefixBytesLength = ABENC2_HEADER_BYTES + 4 + metaCipherLen;
-    if (raw.length < prefixBytesLength + GCM_TAG_BYTES) {
-      throw new Error('Invalid or truncated encrypted payload');
-    }
-
-    const key = await deriveAesGcmKey(passphrase, salt);
-    const metaPlain = decryptAbenc2Frame(
-      key,
-      baseNonce,
-      header,
-      0,
-      false,
-      raw.subarray(ABENC2_HEADER_BYTES + 4, prefixBytesLength),
-    );
-    const { name, mimeType } = parseMetadataJson(metaPlain, fallbackName);
-
-    const encryptedFrameSize = chunkSize + GCM_TAG_BYTES;
-    const plainChunks = [];
-    let offset = prefixBytesLength;
-    let chunkIndex = 1;
-    while (offset < raw.length) {
-      const frameEnd = Math.min(raw.length, offset + encryptedFrameSize);
-      const isFinal = frameEnd === raw.length;
-      const plainFrame = decryptAbenc2Frame(
-        key,
-        baseNonce,
-        header,
-        chunkIndex,
-        isFinal,
-        raw.subarray(offset, frameEnd),
-      );
-      if (plainFrame.length > 0) {
-        plainChunks.push(plainFrame);
-      }
-      offset = frameEnd;
-      chunkIndex += 1;
-    }
-
-    return {
-      name,
-      mimeType,
-      bytes:
-        plainChunks.length === 1 ? plainChunks[0] : Buffer.concat(plainChunks),
-    };
-  }
-
-  if (raw.length < HEADER_BYTES + GCM_TAG_BYTES) {
-    throw new Error('Invalid or truncated encrypted payload');
-  }
-
-  const header = raw.subarray(0, HEADER_BYTES);
-  const salt = raw.subarray(
-    ABENC_MAGIC.length,
-    ABENC_MAGIC.length + SALT_BYTES,
-  );
-  const iv = raw.subarray(ABENC_MAGIC.length + SALT_BYTES, HEADER_BYTES);
-  const ciphertext = raw.subarray(HEADER_BYTES, raw.length - GCM_TAG_BYTES);
-  const authTag = raw.subarray(raw.length - GCM_TAG_BYTES);
-
-  let plainBytes;
-  try {
-    const key = await deriveAesGcmKey(passphrase, salt);
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAAD(header);
-    decipher.setAuthTag(authTag);
-    const first = decipher.update(ciphertext);
-    const final = decipher.final();
-    plainBytes = final.length > 0 ? Buffer.concat([first, final]) : first;
-  } catch {
-    throw new Error('Incorrect passphrase or tampered encrypted file');
-  }
-
-  if (plainBytes.length < 4) {
-    throw new Error('Corrupted encrypted metadata');
-  }
-
-  const metaLen = plainBytes.readUInt32BE(0);
-  if (metaLen > plainBytes.length - 4 || metaLen > MAX_METADATA_BYTES) {
-    throw new Error('Corrupted encrypted metadata length');
-  }
-
-  const { name, mimeType } = parseMetadataJson(
-    plainBytes.subarray(4, 4 + metaLen),
-    fallbackName,
-  );
-
-  return {
-    name,
-    mimeType,
-    bytes: plainBytes.subarray(4 + metaLen),
-  };
 }
 
 async function writeAll(handle, chunk) {
@@ -1129,7 +988,6 @@ module.exports = {
   encryptAbenc2FileRange,
   encryptBufferAesGcm,
   createAbenc2StreamEncryptor,
-  decryptBufferAesGcm,
   decryptFileAesGcm,
   promptHiddenInput,
   resolvePassphrase,
