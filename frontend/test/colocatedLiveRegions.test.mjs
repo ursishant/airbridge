@@ -3241,6 +3241,17 @@ async function testDecryptionProgressBar(browser, baseUrl) {
       });
     });
 
+    await page.route('**/api/share/tok-enc/encrypted-header**', async (route) => {
+      await route.fulfill({
+        status: 415,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: 'Header preflight is only supported for ABENC2 encrypted files',
+          code: 'unsupported_media_type',
+        }),
+      });
+    });
+
     await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-enc`, {
       waitUntil: 'domcontentloaded',
     });

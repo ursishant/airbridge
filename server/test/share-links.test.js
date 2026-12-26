@@ -7045,4 +7045,388 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       shareLinksModule.clearShareLinks();
     }
   });
+
+  function buildSyntheticAbenc2Buffer(metaCipherLen = 64, dataBytesLen = 256) {
+    const headerLen = 38;
+    const totalLen = headerLen + 4 + metaCipherLen + dataBytesLen;
+    const buf = Buffer.alloc(totalLen);
+    buf.write('ABENC2', 0, 'ascii');
+    buf.fill(0x11, 6, 22); // 16-byte salt
+    buf.fill(0x22, 22, 34); // 12-byte baseNonce
+    buf.writeUInt32BE(4096, 34); // chunkSize
+    buf.writeUInt32BE(metaCipherLen, 38); // metaCipherLen
+    buf.fill(0xaa, 42, 42 + metaCipherLen); // encrypted metadata frame
+    buf.fill(0x55, 42 + metaCipherLen); // encrypted data chunks (must never be returned)
+    return buf;
+  }
+
+  it('GET /:token/encrypted-header returns bounded ABENC2 prefix without consuming single-use quota or emitting SSE exhausted', async () => {
+    await withServer(async (url) => {
+      const abenc2Buf = buildSyntheticAbenc2Buffer(96, 512);
+      const expectedPrefixLen = 38 + 4 + 96;
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'secret.pdf.abenc'), abenc2Buf);
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'secret.pdf.abenc',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      // Open SSE subscription to ensure no exhausted event is sent during header preflight
+      const sseController = new AbortController();
+      const sseEvents = [];
+      const sseRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/events`,
+        {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+          signal: sseController.signal,
+        },
+      );
+      assert.equal(sseRes.status, 200);
+      const sseReader = sseRes.body.getReader();
+      const sseReadPromise = (async () => {
+        const decoder = new TextDecoder();
+        let buffer = '';
+        try {
+          while (true) {
+            const { done, value } = await sseReader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+            for (const line of lines) {
+              if (line.startsWith('data:')) {
+                try {
+                  sseEvents.push(JSON.parse(line.slice(5).trim()));
+                } catch {}
+              }
+            }
+          }
+        } catch {}
+      })();
+
+      try {
+        // Call encrypted-header three times (simulating wrong passphrase attempts / reloads)
+        for (let i = 0; i < 3; i++) {
+          const headerRes = await fetch(
+            `${url}/api/share/${encodeURIComponent(created.token)}/encrypted-header`,
+            { headers: { 'x-airbridge-simulated-peer': 'true' } },
+          );
+          assert.equal(headerRes.status, 200);
+          assert.equal(
+            headerRes.headers.get('content-type'),
+            'application/octet-stream',
+          );
+          assert.equal(
+            headerRes.headers.get('x-content-type-options'),
+            'nosniff',
+          );
+          assert.ok(
+            String(headerRes.headers.get('cache-control') || '').includes(
+              'no-store',
+            ),
+          );
+          const prefix = Buffer.from(await headerRes.arrayBuffer());
+          assert.equal(prefix.length, expectedPrefixLen);
+          assert.deepEqual(prefix, abenc2Buf.subarray(0, expectedPrefixLen));
+        }
+
+        const linkRecord = getShareLinkById(created.id);
+        assert.equal(linkRecord.downloadCount, 0);
+        assert.equal(
+          sseEvents.some((ev) => ev.status === 'exhausted'),
+          false,
+          'Header preflight must never emit SSE exhausted',
+        );
+
+        // Actual download succeeds and consumes the single-use slot
+        const downloadRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/download`,
+          { headers: { 'x-airbridge-simulated-peer': 'true' } },
+        );
+        assert.equal(downloadRes.status, 200);
+        const downloaded = Buffer.from(await downloadRes.arrayBuffer());
+        assert.deepEqual(downloaded, abenc2Buf);
+        assert.equal(getShareLinkById(created.id).downloadCount, 1);
+
+        // Subsequent header requests now see 410 exhausted
+        const afterExhaustedRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/encrypted-header`,
+          { headers: { 'x-airbridge-simulated-peer': 'true' } },
+        );
+        assert.equal(afterExhaustedRes.status, 410);
+      } finally {
+        sseController.abort();
+        await sseReadPromise.catch(() => {});
+      }
+    });
+  });
+
+  it('GET /:token/encrypted-header enforces PIN (401) and host approval (403) matching /download', async () => {
+    await withServer(async (url) => {
+      const abenc2Buf = buildSyntheticAbenc2Buffer(64, 128);
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'guarded.bin.abenc'), abenc2Buf);
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'guarded.bin.abenc',
+          expiresIn: '1h',
+          requirePin: true,
+          autoAccept: false,
+          singleUse: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      // Without PIN access token -> 401
+      const noPinRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/encrypted-header`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(noPinRes.status, 401);
+
+      // Verify PIN to get access token
+      const verifyRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/verify`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+          },
+          body: JSON.stringify({ pin: created.pin }),
+        },
+      );
+      assert.equal(verifyRes.status, 200);
+      const { accessToken } = await verifyRes.json();
+
+      // With PIN access token but without host approval -> 403
+      const noApprovalRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/encrypted-header?access=${encodeURIComponent(accessToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(noApprovalRes.status, 403);
+
+      // Request and approve access
+      const reqAccessRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/request-access`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-access': accessToken,
+          },
+          body: JSON.stringify({ action: 'download' }),
+        },
+      );
+      assert.equal(reqAccessRes.status, 202);
+      const { requestId } = await reqAccessRes.json();
+
+      const decideRes = await fetch(
+        `${url}/api/share-links/${encodeURIComponent(created.id)}/requests/${encodeURIComponent(requestId)}/decision`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ decision: 'approve' }),
+        },
+      );
+      assert.equal(decideRes.status, 200);
+
+      const statusRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/request-status/${encodeURIComponent(requestId)}`,
+        {
+          headers: {
+            'x-airbridge-simulated-peer': 'true',
+            'x-airbridge-share-access': accessToken,
+          },
+        },
+      );
+      assert.equal(statusRes.status, 200);
+      const { approvalToken } = await statusRes.json();
+      assert.ok(approvalToken);
+
+      // With both PIN access token and approval token -> 200 and downloadCount remains 0
+      const okHeaderRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/encrypted-header?access=${encodeURIComponent(accessToken)}&approval=${encodeURIComponent(approvalToken)}`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(okHeaderRes.status, 200);
+      const prefix = Buffer.from(await okHeaderRes.arrayBuffer());
+      assert.equal(prefix.length, 38 + 4 + 64);
+      assert.equal(getShareLinkById(created.id).downloadCount, 0);
+    });
+  });
+
+  it('GET /:token/encrypted-header rejects non-.abenc, ABENC1, directories, corrupt headers, and supports bundles with ?item', async () => {
+    await withServer(async (url) => {
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'plain.txt'), 'hello world');
+      const abenc1Buf = Buffer.concat([
+        Buffer.from('ABENC1', 'ascii'),
+        Buffer.alloc(64, 0x33),
+      ]);
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'legacy.txt.abenc'), abenc1Buf);
+      const abenc2Buf = buildSyntheticAbenc2Buffer(48, 128);
+      fs.writeFileSync(path.join(UPLOADS_DIR, 'modern.txt.abenc'), abenc2Buf);
+      fs.mkdirSync(path.join(UPLOADS_DIR, 'folder-item'), { recursive: true });
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'folder-item', 'inside.txt'),
+        'x',
+      );
+
+      // Oversized metaCipherLen (> 64 KiB + 16)
+      const oversizedBuf = Buffer.alloc(64);
+      oversizedBuf.write('ABENC2', 0, 'ascii');
+      oversizedBuf.writeUInt32BE(64 * 1024 + 17, 38);
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'oversized.bin.abenc'),
+        oversizedBuf,
+      );
+
+      // Truncated metadata frame
+      const truncatedMetaBuf = Buffer.alloc(50);
+      truncatedMetaBuf.write('ABENC2', 0, 'ascii');
+      truncatedMetaBuf.writeUInt32BE(128, 38);
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'truncated.bin.abenc'),
+        truncatedMetaBuf,
+      );
+
+      const createBundleRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          paths: [
+            'plain.txt',
+            'legacy.txt.abenc',
+            'modern.txt.abenc',
+            'folder-item',
+            'oversized.bin.abenc',
+            'truncated.bin.abenc',
+          ],
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: true,
+        }),
+      });
+      assert.equal(createBundleRes.status, 201);
+      const bundle = await createBundleRes.json();
+
+      // Missing ?item on bundle -> 400
+      const noItemRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/encrypted-header`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(noItemRes.status, 400);
+
+      // Plain file -> 415
+      const plainRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/encrypted-header?item=0`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(plainRes.status, 415);
+
+      // Legacy ABENC1 -> 415
+      const abenc1Res = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/encrypted-header?item=1`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(abenc1Res.status, 415);
+
+      // Valid ABENC2 item -> 200 with exact prefix bytes
+      const abenc2Res = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/encrypted-header?item=2`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(abenc2Res.status, 200);
+      const prefix = Buffer.from(await abenc2Res.arrayBuffer());
+      assert.deepEqual(prefix, abenc2Buf.subarray(0, 38 + 4 + 48));
+
+      // Directory -> 400
+      const dirRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/encrypted-header?item=3`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(dirRes.status, 400);
+
+      // Oversized metaCipherLen -> 400
+      const oversizedRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/encrypted-header?item=4`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(oversizedRes.status, 400);
+
+      // Truncated metadata frame -> 400
+      const truncRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(bundle.token)}/encrypted-header?item=5`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(truncRes.status, 400);
+
+      // None of these consumed download quota
+      assert.equal(getShareLinkById(bundle.id).downloadCount, 0);
+    });
+  });
+
+  it('GET /:token/encrypted-header applies per-IP rate limiting', async () => {
+    await withServer(async (url) => {
+      const abenc2Buf = buildSyntheticAbenc2Buffer(48, 64);
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, 'ratelimit.bin.abenc'),
+        abenc2Buf,
+      );
+
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          path: 'ratelimit.bin.abenc',
+          expiresIn: '1h',
+          requirePin: false,
+          singleUse: false,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      for (let i = 0; i < 30; i++) {
+        const res = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/encrypted-header`,
+          { headers: { 'x-airbridge-simulated-peer': 'true' } },
+        );
+        assert.equal(res.status, 200);
+      }
+
+      const limitedRes = await fetch(
+        `${url}/api/share/${encodeURIComponent(created.token)}/encrypted-header`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      assert.equal(limitedRes.status, 429);
+    });
+  });
 });
