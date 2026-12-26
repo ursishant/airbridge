@@ -1,8 +1,9 @@
 import React from 'react';
+import { CheckCircle2, Download, Loader2 } from 'lucide-react';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { PassphraseInput } from './PassphraseInput';
 import { ProgressBar } from './ProgressBar';
-import type { DecryptStage } from '../hooks/useEncryptedFileDecrypt';
+import type { DecryptStage, StagedDecryptedFile } from '../hooks/useEncryptedFileDecrypt';
 import type { DownloadProgress } from '../utils/e2ee';
 import { formatByteCount } from '../utils/formatDuration';
 import { useTranslation } from '../i18n';
@@ -19,6 +20,10 @@ export interface EncryptedDecryptPanelProps {
   decryptProgress: DownloadProgress | null;
   errorMessage: string | null;
   errorLang?: string;
+  stagedFile?: StagedDecryptedFile | null;
+  isSavingStaged?: boolean;
+  onSaveStagedFile?: () => void;
+  onDiscardStagedFile?: () => void;
   onSubmit: (e: React.SubmitEvent<HTMLFormElement>) => void;
   testIdPrefix: string;
   inputSize?: 'md' | 'lg';
@@ -45,6 +50,10 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
   decryptProgress,
   errorMessage,
   errorLang,
+  stagedFile,
+  isSavingStaged = false,
+  onSaveStagedFile,
+  onDiscardStagedFile,
   onSubmit,
   testIdPrefix,
   inputSize = 'md',
@@ -82,6 +91,84 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
           </p>
         </div>
         {fallbackActions}
+      </div>
+    );
+  }
+
+  if (stagedFile) {
+    return (
+      <div className={formClassName} data-testid={`${testIdPrefix}-staged-panel`}>
+        <div
+          className="rounded-xl p-3.5 text-xs space-y-1.5"
+          style={{
+            background: surfaceBackground,
+            border: '1px solid var(--border)',
+          }}
+        >
+          <div className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--status-success-text)' }}>
+            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{t('vaultDecrypt.readyToSave')}</span>
+          </div>
+          <p className="font-mono truncate" style={{ color: 'var(--text-primary)' }}>
+            {stagedFile.name}
+          </p>
+          <p className="font-mono tabular-nums text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+            {formatByteCount(stagedFile.totalBytes)}
+          </p>
+        </div>
+
+        <LiveStatusRegion
+          politeness="polite"
+          visuallyHidden
+          active
+          data-testid={`${testIdPrefix}-staged-status`}
+        >
+          {isSavingStaged ? t('vaultDecrypt.savingDecryptedFile') : t('vaultDecrypt.readyToSave')}
+        </LiveStatusRegion>
+
+        <LiveStatusRegion
+          politeness="assertive"
+          active={Boolean(errorMessage)}
+          lang={errorLang}
+          data-testid={`${testIdPrefix}-error`}
+          className="text-xs font-medium"
+          style={{ color: 'var(--status-danger-text)' }}
+        >
+          {errorMessage}
+        </LiveStatusRegion>
+
+        <div className="flex items-center justify-end gap-2">
+          {onDiscardStagedFile && (
+            <button
+              type="button"
+              onClick={onDiscardStagedFile}
+              disabled={isSavingStaged}
+              className="ab-btn ab-btn-ghost h-10 px-3.5 text-xs shrink-0"
+              data-testid={`${testIdPrefix}-discard-staged`}
+            >
+              {t('common.cancel')}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onSaveStagedFile}
+            disabled={isSavingStaged || !onSaveStagedFile}
+            className="ab-btn ab-btn-success h-10 px-4 text-xs flex-1"
+            data-testid={`${testIdPrefix}-save-staged`}
+          >
+            {isSavingStaged ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {isSavingStaged
+                ? t('vaultDecrypt.savingDecryptedFile')
+                : t('vaultDecrypt.saveDecryptedFile')}
+            </span>
+          </button>
+        </div>
+        {formFooter}
       </div>
     );
   }

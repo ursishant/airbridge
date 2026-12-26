@@ -9,13 +9,27 @@ import {
   parseAndAuthenticateAbenc2Prefix,
   readResponseWithProgress,
   readStreamWithProgress,
-  stripEncryptedExtension,
   type DecryptedPayload,
   type DownloadProgress,
 } from '../utils/e2ee';
 
 export type DecryptStage = 'idle' | 'downloading' | 'streaming_decrypt' | 'decrypting';
-export type DecryptDeliveryMode = 'direct_disk' | 'service_worker' | 'blob';
+export type DecryptDeliveryMode = 'direct_disk' | 'opfs_staged' | 'service_worker' | 'blob';
+
+/**
+ * Matches DESKTOP_DISK_MIN_SIZE (64 MiB) in utils/download.ts without pulling
+ * download.ts into the static import graph of encrypted decrypt views.
+ */
+export const OPFS_DECRYPT_STAGE_MIN_SIZE = 64 * 1024 * 1024;
+
+export interface StagedDecryptedFile {
+  opfsFileName: string;
+  name: string;
+  mimeType: string;
+  totalBytes: number;
+  durationMs: number;
+  cacheKey: string;
+}
 
 export interface DecryptCacheEntry {
   key: string;
@@ -28,6 +42,7 @@ export interface DecryptAndSaveSuccess {
   durationMs: number;
   totalBytes: number;
   deliveryMode: DecryptDeliveryMode;
+  stagedFile?: StagedDecryptedFile;
 }
 
 export const DECRYPT_FETCH_ABORT = Symbol('DECRYPT_FETCH_ABORT');
@@ -44,8 +59,7 @@ export interface DecryptAndSaveOptions {
   fallbackTotalBytes?: number;
   passphrase?: string;
   clearPassphraseOnSuccess?: boolean;
-  fileHandle?: FileSystemFileHandle | null;
-  acquireSaveHandleInGesture?: boolean;
+  opfsStageMinSize?: number;
   fetchHeaderPrefix?: (signal?: AbortSignal) => Promise<DecryptHeaderPrefixResult>;
   fetchCiphertext: (signal?: AbortSignal) => Promise<DecryptFetchResult>;
   revokeAfterMs?: number;
@@ -67,6 +81,7 @@ export type DecryptAndSaveResult =
       durationMs: number;
       totalBytes: number;
       deliveryMode: DecryptDeliveryMode;
+      stagedFile?: StagedDecryptedFile;
     }
   | { status: 'aborted' }
   | { status: 'error'; error: string };
@@ -76,6 +91,7 @@ export interface ExecuteEncryptedFileDecryptCallbacks {
   setCache: (entry: DecryptCacheEntry | null) => void;
   getHeaderPrefixCache?: () => DecryptCacheEntry | null;
   setHeaderPrefixCache?: (entry: DecryptCacheEntry | null) => void;
+  setStagedFile?: (file: StagedDecryptedFile | null) => void;
   setIsDecrypting: (value: boolean) => void;
   setDecryptStage: (stage: DecryptStage) => void;
   setDecryptProgress: (progress: DownloadProgress | null) => void;
@@ -155,14 +171,6 @@ async function peekStreamMagicPrefix(
   return { prefix, eof };
 }
 
-function hasInactiveUserActivation(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const activation = (
-    navigator as Navigator & { userActivation?: { isActive?: boolean } }
-  ).userActivation;
-  return activation?.isActive === false;
-}
-
 function getShowSaveFilePicker():
   | ((options?: { suggestedName?: string }) => Promise<FileSystemFileHandle>)
   | null {
@@ -180,9 +188,8 @@ function getShowSaveFilePicker():
 }
 
 /**
- * Invokes `window.showSaveFilePicker` synchronously within an active user gesture
- * (before any async network fetch or PBKDF2 key derivation) so transient user
- * activation does not expire on desktop Chromium.
+ * Invokes `window.showSaveFilePicker` in a fresh user click gesture (such as
+ * clicking "Save decrypted file" after verified OPFS staging completes).
  */
 export async function acquireSaveFileHandle(
   suggestedName: string
@@ -202,6 +209,117 @@ export async function acquireSaveFileHandle(
   }
 }
 
+export interface SaveStagedDecryptedFileOptions {
+  signal?: AbortSignal;
+  revokeAfterMs?: number;
+}
+
+/**
+ * Saves a verified OPFS-staged plaintext file in a fresh user gesture.
+ * Opens `showSaveFilePicker`, streams the OPFS file into `createWritable()`,
+ * closes the stream, and deletes the temporary OPFS entry.
+ * If the user cancels the picker, the staged OPFS entry is preserved so they
+ * can retry saving or explicitly cancel.
+ */
+export async function saveStagedDecryptedFile(
+  stagedFile: StagedDecryptedFile,
+  options: SaveStagedDecryptedFileOptions = {}
+): Promise<DecryptAndSaveResult> {
+  const { signal, revokeAfterMs } = options;
+  try {
+    throwIfAborted(signal);
+    const pickerResult = await acquireSaveFileHandle(stagedFile.name);
+    if (pickerResult.status === 'aborted') {
+      return { status: 'aborted' };
+    }
+    throwIfAborted(signal);
+
+    const { deleteOpfsStagingFile, getOpfsStagingFile, writeBlobToFileHandle } = await import(
+      '../utils/opfsStaging'
+    );
+    const blob = await getOpfsStagingFile(stagedFile.opfsFileName);
+    throwIfAborted(signal);
+
+    if (pickerResult.status === 'acquired') {
+      const writtenBytes = await writeBlobToFileHandle(blob, pickerResult.handle, signal);
+      await deleteOpfsStagingFile(stagedFile.opfsFileName).catch(() => {});
+      return {
+        status: 'success',
+        decrypted: {
+          name: stagedFile.name,
+          mimeType: stagedFile.mimeType,
+          bytes: new Uint8Array(0),
+        },
+        blobUrl: '',
+        durationMs: stagedFile.durationMs,
+        totalBytes: writtenBytes,
+        deliveryMode: 'direct_disk',
+      };
+    }
+
+    // Fallback when showSaveFilePicker is unavailable or disallowed
+    try {
+      const { streamReadableViaServiceWorker } = await import('../utils/download');
+      const swResult = await streamReadableViaServiceWorker(
+        blob.stream() as ReadableStream<Uint8Array>,
+        stagedFile.name,
+        stagedFile.mimeType,
+        stagedFile.totalBytes,
+        signal
+      );
+      if (swResult.ok) {
+        await deleteOpfsStagingFile(stagedFile.opfsFileName).catch(() => {});
+        return {
+          status: 'success',
+          decrypted: {
+            name: stagedFile.name,
+            mimeType: stagedFile.mimeType,
+            bytes: new Uint8Array(0),
+          },
+          blobUrl: '',
+          durationMs: stagedFile.durationMs,
+          totalBytes: swResult.bytesWritten,
+          deliveryMode: 'service_worker',
+        };
+      }
+    } catch (swErr) {
+      if (signal?.aborted || isAbortError(swErr)) {
+        return { status: 'aborted' };
+      }
+      // Fall through to Blob anchor download
+    }
+
+    throwIfAborted(signal);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const blobUrl = triggerBlobAnchorDownload(
+      bytes,
+      stagedFile.name,
+      stagedFile.mimeType,
+      revokeAfterMs
+    );
+    await deleteOpfsStagingFile(stagedFile.opfsFileName).catch(() => {});
+    return {
+      status: 'success',
+      decrypted: {
+        name: stagedFile.name,
+        mimeType: stagedFile.mimeType,
+        bytes,
+      },
+      blobUrl,
+      durationMs: stagedFile.durationMs,
+      totalBytes: bytes.byteLength,
+      deliveryMode: 'blob',
+    };
+  } catch (err) {
+    if (signal?.aborted || isAbortError(err)) {
+      return { status: 'aborted' };
+    }
+    const message =
+      err instanceof Error && err.message ? err.message : 'Failed to save decrypted file';
+    return { status: 'error', error: message };
+  }
+}
+
 export async function executeEncryptedFileDecrypt(
   options: ExecuteEncryptedFileDecryptOptions,
   callbacks: ExecuteEncryptedFileDecryptCallbacks
@@ -213,8 +331,7 @@ export async function executeEncryptedFileDecrypt(
     passphrase,
     signal,
     clearPassphraseOnSuccess = true,
-    fileHandle: preAcquiredFileHandle,
-    acquireSaveHandleInGesture,
+    opfsStageMinSize = OPFS_DECRYPT_STAGE_MIN_SIZE,
     fetchHeaderPrefix,
     fetchCiphertext,
     revokeAfterMs,
@@ -232,15 +349,6 @@ export async function executeEncryptedFileDecrypt(
     return { status: 'error', error: emptyPassphraseError };
   }
 
-  let effectivePreAcquiredHandle = preAcquiredFileHandle;
-  if (acquireSaveHandleInGesture && effectivePreAcquiredHandle === undefined) {
-    const pickerResult = await acquireSaveFileHandle(stripEncryptedExtension(fallbackName));
-    if (pickerResult.status === 'aborted') {
-      return { status: 'aborted' };
-    }
-    effectivePreAcquiredHandle = pickerResult.handle;
-  }
-
   callbacks.setIsDecrypting(true);
   callbacks.setDecryptError('');
 
@@ -250,7 +358,8 @@ export async function executeEncryptedFileDecrypt(
       decrypted: DecryptedPayload,
       blobUrl: string,
       totalBytes: number,
-      deliveryMode: DecryptDeliveryMode
+      deliveryMode: DecryptDeliveryMode,
+      stagedFile?: StagedDecryptedFile
     ): DecryptAndSaveResult => {
       const result: DecryptAndSaveSuccess = {
         decrypted,
@@ -258,6 +367,7 @@ export async function executeEncryptedFileDecrypt(
         durationMs: Math.max(1, Math.round(getNowMs() - startedAt)),
         totalBytes,
         deliveryMode,
+        ...(stagedFile ? { stagedFile } : {}),
       };
       if (clearPassphraseOnSuccess) {
         callbacks.clearPassphrase();
@@ -348,84 +458,96 @@ export async function executeEncryptedFileDecrypt(
               throw createAbortError();
             }
 
-            let resolvedFileHandle: FileSystemFileHandle | null = effectivePreAcquiredHandle ?? null;
-            if (effectivePreAcquiredHandle === undefined) {
-              const saveFilePicker = hasInactiveUserActivation() ? null : getShowSaveFilePicker();
-              if (saveFilePicker) {
-                try {
-                  resolvedFileHandle = await saveFilePicker({ suggestedName: opened.name });
-                } catch (pickerErr) {
-                  if (isAbortError(pickerErr)) {
+            const estimatedPlaintextSize =
+              typeof opened.expectedPlaintextSize === 'number' &&
+              Number.isFinite(opened.expectedPlaintextSize) &&
+              opened.expectedPlaintextSize > 0
+                ? opened.expectedPlaintextSize
+                : resolvedTotal;
+
+            if (estimatedPlaintextSize >= opfsStageMinSize) {
+              let opfsWriter: import('../utils/opfsStaging').OpfsStagingWriter | null = null;
+              try {
+                const { canStageDownloadInOpfs, openOpfsStagingWriter } = await import(
+                  '../utils/opfsStaging'
+                );
+                if (await canStageDownloadInOpfs(estimatedPlaintextSize)) {
+                  if (signal?.aborted) {
                     await opened.cancel().catch(() => {});
-                    return { status: 'aborted' };
+                    throw createAbortError();
                   }
-                  console.warn(
-                    'Save file picker unavailable, falling back to streaming delivery:',
-                    pickerErr
-                  );
-                  resolvedFileHandle = null;
+                  opfsWriter = await openOpfsStagingWriter({ keepExistingData: false });
                 }
+              } catch (opfsInitErr) {
+                if (signal?.aborted || isAbortError(opfsInitErr)) {
+                  await opened.cancel().catch(() => {});
+                  throw createAbortError();
+                }
+                console.warn(
+                  'OPFS staging unavailable, falling back to Service Worker streaming:',
+                  opfsInitErr
+                );
+                opfsWriter = null;
               }
-            }
 
-            if (signal?.aborted) {
-              await opened.cancel().catch(() => {});
-              throw createAbortError();
-            }
+              if (opfsWriter) {
+                if (signal?.aborted) {
+                  await opened.cancel().catch(() => {});
+                  await opfsWriter.deleteFile().catch(() => {});
+                  throw createAbortError();
+                }
 
-            if (resolvedFileHandle) {
-              let writable: FileSystemWritableFileStream;
-              try {
-                writable = await resolvedFileHandle.createWritable();
-              } catch (writableErr) {
-                await opened.cancel().catch(() => {});
-                throw writableErr;
-              }
-              if (signal?.aborted) {
-                await opened.cancel().catch(() => {});
+                const plainReader = opened.plaintextStream.getReader();
+                const onAbortOpfs = () => {
+                  void plainReader.cancel().catch(() => {});
+                  void opened.cancel().catch(() => {});
+                };
+                signal?.addEventListener('abort', onAbortOpfs, { once: true });
+                let writtenBytes = 0;
                 try {
-                  await writable.abort?.();
-                } catch {}
-                throw createAbortError();
-              }
-
-              const plainReader = opened.plaintextStream.getReader();
-              const onAbortDirectDisk = () => {
-                void plainReader.cancel().catch(() => {});
-                void opened.cancel().catch(() => {});
-              };
-              signal?.addEventListener('abort', onAbortDirectDisk, { once: true });
-              let writtenBytes = 0;
-              try {
-                while (true) {
-                  throwIfAborted(signal);
-                  const { done, value } = await plainReader.read();
-                  throwIfAborted(signal);
-                  if (done) break;
-                  if (value && value.byteLength > 0) {
-                    await writable.write(value);
-                    writtenBytes += value.byteLength;
+                  while (true) {
+                    throwIfAborted(signal);
+                    const { done, value } = await plainReader.read();
+                    throwIfAborted(signal);
+                    if (done) break;
+                    if (value && value.byteLength > 0) {
+                      const chunkBuffer =
+                        value.byteOffset === 0 && value.byteLength === value.buffer.byteLength
+                          ? value.buffer
+                          : value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength);
+                      await opfsWriter.write(writtenBytes, chunkBuffer);
+                      writtenBytes += value.byteLength;
+                    }
                   }
+                  throwIfAborted(signal);
+                  await opfsWriter.close();
+                } catch (streamErr) {
+                  await plainReader.cancel().catch(() => {});
+                  await opened.cancel().catch(() => {});
+                  await opfsWriter.deleteFile().catch(() => {});
+                  throw streamErr;
+                } finally {
+                  signal?.removeEventListener('abort', onAbortOpfs);
                 }
-                throwIfAborted(signal);
-                await writable.close();
-              } catch (streamErr) {
-                await plainReader.cancel().catch(() => {});
-                await opened.cancel().catch(() => {});
-                try {
-                  await writable.abort?.();
-                } catch {}
-                throw streamErr;
-              } finally {
-                signal?.removeEventListener('abort', onAbortDirectDisk);
-              }
 
-              return finishSuccess(
-                { name: opened.name, mimeType: opened.mimeType, bytes: new Uint8Array(0) },
-                '',
-                writtenBytes,
-                'direct_disk'
-              );
+                const stagedFile: StagedDecryptedFile = {
+                  opfsFileName: opfsWriter.fileName,
+                  name: opened.name,
+                  mimeType: opened.mimeType,
+                  totalBytes: writtenBytes,
+                  durationMs: Math.max(1, Math.round(getNowMs() - startedAt)),
+                  cacheKey,
+                };
+                callbacks.setStagedFile?.(stagedFile);
+
+                return finishSuccess(
+                  { name: opened.name, mimeType: opened.mimeType, bytes: new Uint8Array(0) },
+                  '',
+                  writtenBytes,
+                  'opfs_staged',
+                  stagedFile
+                );
+              }
             }
 
             let swResult: { ok: boolean; bytesWritten: number };
@@ -554,24 +676,6 @@ export async function executeEncryptedFileDecrypt(
     const decrypted = await decryptBufferAesGcm(cipherBytes, passphrase, fallbackName);
     throwIfAborted(signal);
 
-    if (effectivePreAcquiredHandle) {
-      const writable = await effectivePreAcquiredHandle.createWritable();
-      try {
-        throwIfAborted(signal);
-        if (decrypted.bytes.byteLength > 0) {
-          await writable.write(decrypted.bytes);
-        }
-        throwIfAborted(signal);
-        await writable.close();
-      } catch (writeErr) {
-        try {
-          await writable.abort?.();
-        } catch {}
-        throw writeErr;
-      }
-
-      return finishSuccess(decrypted, '', decrypted.bytes.byteLength, 'direct_disk');
-    }
     const blobUrl = triggerBlobAnchorDownload(
       decrypted.bytes,
       decrypted.name,
@@ -607,13 +711,24 @@ export interface UseEncryptedFileDecryptResult {
   decryptProgress: DownloadProgress | null;
   decryptError: string;
   setDecryptError: (value: string) => void;
+  stagedFile: StagedDecryptedFile | null;
+  isSavingStaged: boolean;
   webCryptoReady: boolean;
   httpsSwitchUrl: string | null;
   hasCachedCiphertext: (cacheKey: string) => boolean;
   clearCache: () => void;
   cancelDecrypt: () => void;
+  discardStagedFile: () => Promise<void>;
+  saveStagedFile: (options?: SaveStagedDecryptedFileOptions) => Promise<DecryptAndSaveResult>;
   reset: () => void;
   decryptAndSave: (options: DecryptAndSaveOptions) => Promise<DecryptAndSaveResult>;
+}
+
+function cleanupStagedOpfsFile(fileName?: string | null): Promise<boolean> {
+  if (!fileName) return Promise.resolve(false);
+  return import('../utils/opfsStaging')
+    .then((mod) => mod.deleteOpfsStagingFile(fileName))
+    .catch(() => false);
 }
 
 export function useEncryptedFileDecrypt({
@@ -625,11 +740,15 @@ export function useEncryptedFileDecrypt({
   const [decryptStage, setDecryptStage] = useState<DecryptStage>('idle');
   const [decryptProgress, setDecryptProgress] = useState<DownloadProgress | null>(null);
   const [decryptError, setDecryptError] = useState('');
+  const [stagedFile, setStagedFileState] = useState<StagedDecryptedFile | null>(null);
+  const [isSavingStaged, setIsSavingStaged] = useState(false);
   const [prevResetKey, setPrevResetKey] = useState(resetKey);
 
   const cacheRef = useRef<DecryptCacheEntry | null>(null);
   const headerPrefixCacheRef = useRef<DecryptCacheEntry | null>(null);
   const passphraseRef = useRef('');
+  const stagedFileRef = useRef<StagedDecryptedFile | null>(null);
+  const isSavingStagedRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const runIdRef = useRef(0);
 
@@ -640,6 +759,8 @@ export function useEncryptedFileDecrypt({
     setDecryptStage('idle');
     setDecryptProgress(null);
     setDecryptError('');
+    setStagedFileState(null);
+    setIsSavingStaged(false);
   }
 
   useEffect(() => {
@@ -648,6 +769,12 @@ export function useEncryptedFileDecrypt({
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    const previousStaged = stagedFileRef.current;
+    stagedFileRef.current = null;
+    isSavingStagedRef.current = false;
+    if (previousStaged) {
+      void cleanupStagedOpfsFile(previousStaged.opfsFileName);
+    }
     cacheRef.current = null;
     headerPrefixCacheRef.current = null;
     passphraseRef.current = '';
@@ -655,6 +782,11 @@ export function useEncryptedFileDecrypt({
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
         abortControllerRef.current = null;
+      }
+      const activeStaged = stagedFileRef.current;
+      stagedFileRef.current = null;
+      if (activeStaged) {
+        void cleanupStagedOpfsFile(activeStaged.opfsFileName);
       }
     };
   }, [resetKey]);
@@ -680,11 +812,64 @@ export function useEncryptedFileDecrypt({
     }
   }, []);
 
+  const discardStagedFile = useCallback(async () => {
+    const active = stagedFileRef.current;
+    stagedFileRef.current = null;
+    isSavingStagedRef.current = false;
+    setStagedFileState(null);
+    setIsSavingStaged(false);
+    setDecryptError('');
+    if (active) {
+      await cleanupStagedOpfsFile(active.opfsFileName);
+    }
+  }, []);
+
+  const saveStagedFile = useCallback(
+    async (options: SaveStagedDecryptedFileOptions = {}): Promise<DecryptAndSaveResult> => {
+      const active = stagedFileRef.current;
+      if (!active || isSavingStagedRef.current) {
+        return { status: 'aborted' };
+      }
+      isSavingStagedRef.current = true;
+      setIsSavingStaged(true);
+      setDecryptError('');
+      const runId = runIdRef.current;
+      const isCurrentRun = () => runIdRef.current === runId;
+
+      try {
+        const result = await saveStagedDecryptedFile(active, options);
+        if (result.status === 'success') {
+          if (stagedFileRef.current?.opfsFileName === active.opfsFileName) {
+            stagedFileRef.current = null;
+            if (isCurrentRun()) {
+              setStagedFileState(null);
+            }
+          }
+        } else if (result.status === 'error' && isCurrentRun()) {
+          setDecryptError(result.error);
+        }
+        return result;
+      } finally {
+        isSavingStagedRef.current = false;
+        if (isCurrentRun()) {
+          setIsSavingStaged(false);
+        }
+      }
+    },
+    []
+  );
+
   const reset = useCallback(() => {
     runIdRef.current += 1;
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
+    }
+    const activeStaged = stagedFileRef.current;
+    stagedFileRef.current = null;
+    isSavingStagedRef.current = false;
+    if (activeStaged) {
+      void cleanupStagedOpfsFile(activeStaged.opfsFileName);
     }
     cacheRef.current = null;
     headerPrefixCacheRef.current = null;
@@ -694,11 +879,19 @@ export function useEncryptedFileDecrypt({
     setDecryptStage('idle');
     setDecryptProgress(null);
     setDecryptError('');
+    setStagedFileState(null);
+    setIsSavingStaged(false);
   }, []);
 
   const decryptAndSave = useCallback((options: DecryptAndSaveOptions) => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
+    }
+    const previousStaged = stagedFileRef.current;
+    if (previousStaged) {
+      stagedFileRef.current = null;
+      setStagedFileState(null);
+      void cleanupStagedOpfsFile(previousStaged.opfsFileName);
     }
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -722,6 +915,14 @@ export function useEncryptedFileDecrypt({
         getHeaderPrefixCache: () => headerPrefixCacheRef.current,
         setHeaderPrefixCache: (entry) => {
           headerPrefixCacheRef.current = entry;
+        },
+        setStagedFile: (entry) => {
+          if (isCurrentRun()) {
+            stagedFileRef.current = entry;
+            setStagedFileState(entry);
+          } else if (entry) {
+            void cleanupStagedOpfsFile(entry.opfsFileName);
+          }
         },
         setIsDecrypting: (value) => {
           if (isCurrentRun()) setIsDecrypting(value);
@@ -760,11 +961,15 @@ export function useEncryptedFileDecrypt({
     decryptProgress,
     decryptError,
     setDecryptError,
+    stagedFile,
+    isSavingStaged,
     webCryptoReady,
     httpsSwitchUrl,
     hasCachedCiphertext,
     clearCache,
     cancelDecrypt,
+    discardStagedFile,
+    saveStagedFile,
     reset,
     decryptAndSave,
   };

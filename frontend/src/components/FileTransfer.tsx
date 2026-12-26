@@ -923,8 +923,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     decryptStage,
     decryptProgress,
     decryptError,
+    stagedFile,
+    isSavingStaged,
     webCryptoReady,
     httpsSwitchUrl,
+    saveStagedFile,
     reset: resetDecrypt,
     decryptAndSave,
   } = useEncryptedFileDecrypt({
@@ -1298,7 +1301,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       cacheKey: target.path,
       fallbackName: target.name,
       fallbackTotalBytes: target.size,
-      acquireSaveHandleInGesture: true,
       emptyPassphraseError: 'Enter the passphrase used to encrypt this file.',
       fetchCiphertext: async (signal) => {
         const dlToken = await ensureDownloadToken().catch(() => '');
@@ -1313,6 +1315,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         return res;
       },
       onSuccess: ({ decrypted, blobUrl, durationMs, totalBytes, deliveryMode }) => {
+        if (deliveryMode === 'opfs_staged') {
+          return;
+        }
         recordCompletedDownload({
           filename: decrypted.name,
           totalBytes: totalBytes ?? decrypted.bytes.byteLength,
@@ -1335,6 +1340,34 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         setDecryptTarget(null);
       },
     });
+  };
+
+  const handleSaveStagedFile = async () => {
+    if (!decryptTarget) return;
+    const target = decryptTarget;
+    const result = await saveStagedFile();
+    if (result.status !== 'success') return;
+
+    recordCompletedDownload({
+      filename: result.decrypted.name,
+      totalBytes: result.totalBytes ?? result.decrypted.bytes.byteLength,
+      durationMs: result.durationMs,
+      mode: result.deliveryMode === 'direct_disk' ? 'disk' : 'parallel',
+      blobUrl: result.blobUrl || undefined,
+      mimeType: result.decrypted.mimeType,
+      saveHint: result.deliveryMode === 'direct_disk'
+        ? 'Saved to chosen location'
+        : (isMobile ? mobileSaveHint : 'Browser Downloads folder'),
+      isEncryptedSource: true,
+      encryptedSource: {
+        path: target.path,
+        name: target.name,
+        size: target.size,
+      },
+    });
+    showDeferredToast(`Unlocked & saved ${result.decrypted.name}`);
+    resetDecrypt();
+    setDecryptTarget(null);
   };
 
   const vaultFileIndex = useMemo(() => {
@@ -2251,6 +2284,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             decryptStage={decryptStage}
             decryptProgress={decryptProgress}
             decryptError={decryptError}
+            stagedFile={stagedFile}
+            isSavingStaged={isSavingStaged}
+            onSaveStagedFile={() => void handleSaveStagedFile()}
+            onDiscardStagedFile={closeDecryptModal}
             onSubmit={handleDecryptAndSave}
             onClose={closeDecryptModal}
           />

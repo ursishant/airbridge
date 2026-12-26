@@ -260,7 +260,7 @@ const MOBILE_PARALLEL_RANGES = 4; // Balanced parallelism for mobile Wi-Fi radio
 const MOBILE_PARALLEL_MIN_SIZE = 2 * 1024 * 1024;     // 2MB threshold for mobile range fallback/turbo
 const MOBILE_MAX_BLOB_SIZE = 128 * 1024 * 1024;       // 128MB cap prevents mobile WebKit/Chrome OOM
 const DESKTOP_PARALLEL_MIN_SIZE = 4 * 1024 * 1024;    // 4MB threshold for desktop LAN acceleration
-const DESKTOP_DISK_MIN_SIZE = 64 * 1024 * 1024;       // 64MB threshold for direct disk write when available
+export const DESKTOP_DISK_MIN_SIZE = 64 * 1024 * 1024;       // 64MB threshold for direct disk write when available
 const DIRECT_FOLDER_PARALLEL_MIN_SIZE = 32 * 1024 * 1024; // Use single GET when folder workers already saturate sockets
 const DESKTOP_MAX_BLOB_SIZE = 1280 * 1024 * 1024;     // 1.25 GiB Blob cap so 1GB HTTP transfers run 6x parallel
 

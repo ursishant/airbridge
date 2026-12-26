@@ -195,6 +195,15 @@ async function getStagingDirectory(create: boolean): Promise<OpfsDirectoryHandle
   }
 }
 
+export async function getOpfsStagingFile(fileName: string): Promise<Blob> {
+  const dir = await getStagingDirectory(false);
+  if (!dir) {
+    throw new Error('OPFS staging directory is unavailable');
+  }
+  const fileHandle = await dir.getFileHandle(fileName, { create: false });
+  return await fileHandle.getFile();
+}
+
 export async function deleteOpfsStagingFile(fileName?: string | null): Promise<boolean> {
   if (!fileName) return false;
   try {
@@ -498,7 +507,56 @@ export async function openOpfsStagingWriter(options: {
   }
 }
 
-const OPFS_EXPORT_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MiB bounded slices when streaming staged OPFS file to SW
+const OPFS_EXPORT_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MiB bounded slices when streaming staged OPFS file
+
+/**
+ * Pipes a completed OPFS-backed Blob/File into a user-chosen FileSystemFileHandle
+ * in bounded chunks, aborting the writable on error or cancellation so no partial
+ * file is committed to the user's disk.
+ */
+export async function writeBlobToFileHandle(
+  blob: Blob,
+  targetHandle: FileSystemFileHandle,
+  signal?: AbortSignal
+): Promise<number> {
+  if (signal?.aborted) {
+    throw createAbortError('Aborted');
+  }
+  const writable = await targetHandle.createWritable();
+  let writtenBytes = 0;
+  try {
+    const totalSize = blob.size;
+    let offset = 0;
+    while (offset < totalSize) {
+      if (signal?.aborted) {
+        throw createAbortError('Aborted');
+      }
+      const end = Math.min(totalSize, offset + OPFS_EXPORT_CHUNK_SIZE);
+      const chunkBuf = await blob.slice(offset, end).arrayBuffer();
+      if (signal?.aborted) {
+        throw createAbortError('Aborted');
+      }
+      const chunk = new Uint8Array(chunkBuf);
+      if (chunk.byteLength > 0) {
+        await writable.write(chunk);
+        writtenBytes += chunk.byteLength;
+      }
+      offset = end;
+    }
+    if (signal?.aborted) {
+      throw createAbortError('Aborted');
+    }
+    await writable.close();
+    return writtenBytes;
+  } catch (err) {
+    try {
+      await writable.abort?.();
+    } catch {
+      // Ignore abort errors on cleanup
+    }
+    throw err;
+  }
+}
 
 /**
  * Streams a finished OPFS-backed File/Blob once through the local Service Worker

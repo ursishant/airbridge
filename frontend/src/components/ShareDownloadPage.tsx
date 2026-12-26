@@ -84,7 +84,6 @@ import {
   stripEncryptedExtension,
 } from '../utils/e2ee';
 import {
-  acquireSaveFileHandle,
   DECRYPT_FETCH_ABORT,
   DECRYPT_HEADER_UNSUPPORTED,
   useEncryptedFileDecrypt,
@@ -207,10 +206,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     decryptProgress,
     decryptError,
     setDecryptError,
+    stagedFile,
+    isSavingStaged,
     webCryptoReady,
     httpsSwitchUrl,
     hasCachedCiphertext,
     cancelDecrypt,
+    discardStagedFile,
+    saveStagedFile,
     decryptAndSave,
   } = useEncryptedFileDecrypt({
     httpsPort: meta?.httpsPort,
@@ -890,8 +893,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     async (
       activePassphrase: string,
       approvalToken?: string,
-      itemIndex: number | null = null,
-      fileHandle?: FileSystemFileHandle | null
+      itemIndex: number | null = null
     ) => {
       if (!meta) return;
       const itemMeta =
@@ -911,7 +913,6 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           fallbackTotalBytes,
           passphrase: activePassphrase,
           clearPassphraseOnSuccess: itemIndex === null,
-          fileHandle,
           emptyPassphraseError: t('shareDownload.enterPassphraseError'),
           fallbackDecryptError: t('shareDownload.incorrectPassphraseError'),
           revokeAfterMs: 60_000,
@@ -1016,7 +1017,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
             return res;
           },
-          onSuccess: ({ decrypted }) => {
+          onSuccess: ({ decrypted, deliveryMode }) => {
+            if (deliveryMode === 'opfs_staged') {
+              return;
+            }
             setUnlockedFilename(decrypted.name);
             setDownloadStarted(decrypted.name);
             if (itemIndex !== null) {
@@ -1033,6 +1037,20 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       }
     },
     [buildDownloadUrl, buildEncryptedHeaderUrl, decryptAndSave, locale, meta, setPassphrase, t, token]
+  );
+
+  const handleSaveStagedFile = useCallback(
+    async (itemIndex: number | null = null) => {
+      const result = await saveStagedFile({ revokeAfterMs: 60_000 });
+      if (result.status !== 'success') return;
+      setUnlockedFilename(result.decrypted.name);
+      setDownloadStarted(result.decrypted.name);
+      if (itemIndex !== null) {
+        setUnlockedBundleItems((prev) => ({ ...prev, [itemIndex]: result.decrypted.name }));
+        setExpandedEncryptItemIndex((prev) => (prev === itemIndex ? null : prev));
+      }
+    },
+    [saveStagedFile]
   );
 
   const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
@@ -1055,11 +1073,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       });
       return;
     }
-    const pickerResult = await acquireSaveFileHandle(stripEncryptedExtension(meta.name));
-    if (pickerResult.status === 'aborted') {
-      return;
-    }
-    await decryptAndSaveWithUrl(passphrase, undefined, null, pickerResult.handle);
+    await decryptAndSaveWithUrl(passphrase, undefined, null);
   };
 
   const handleConfirmApprovedDecrypt = async () => {
@@ -1070,19 +1084,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       setDecryptError(t('shareDownload.enterPassphraseError'));
       return;
     }
-    const approvedItem =
-      approvedDecrypt.itemIndex !== null
-        ? (meta.items.find((entry) => entry.index === approvedDecrypt.itemIndex) ?? null)
-        : null;
-    const suggestedName = stripEncryptedExtension(approvedItem ? approvedItem.name : meta.name);
-    const pickerResult = await acquireSaveFileHandle(suggestedName);
-    if (pickerResult.status === 'aborted') {
-      return;
-    }
     const { approvalToken, itemIndex } = approvedDecrypt;
     setApprovedDecrypt(null);
     pendingDecryptPassphraseRef.current = '';
-    await decryptAndSaveWithUrl(activePass, approvalToken, itemIndex, pickerResult.handle);
+    await decryptAndSaveWithUrl(activePass, approvalToken, itemIndex);
   };
 
   const handleDecryptBundleItem = async (
@@ -1110,11 +1115,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       });
       return;
     }
-    const pickerResult = await acquireSaveFileHandle(stripEncryptedExtension(item.name));
-    if (pickerResult.status === 'aborted') {
-      return;
-    }
-    await decryptAndSaveWithUrl(passphrase, undefined, item.index, pickerResult.handle);
+    await decryptAndSaveWithUrl(passphrase, undefined, item.index);
   };
 
   const executeGuestUpload = useCallback(
@@ -2532,6 +2533,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   decryptProgress={decryptProgress}
                   errorMessage={decryptError || approvalFeedback || null}
                   errorLang={getFallbackLang(locale, !decryptError && approvalFeedbackIsFallback)}
+                  stagedFile={
+                    stagedFile && stagedFile.cacheKey === buildShareDecryptCacheKey(token, null)
+                      ? stagedFile
+                      : null
+                  }
+                  isSavingStaged={isSavingStaged}
+                  onSaveStagedFile={() => void handleSaveStagedFile(null)}
+                  onDiscardStagedFile={() => void discardStagedFile()}
                   onSubmit={(e) => void handleDecryptAndSave(e)}
                   testIdPrefix="share-decrypt"
                   inputSize="lg"
@@ -3035,7 +3044,59 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                               </div>
                             </div>
 
-                            {isExpanded && (
+                                  {stagedFile &&
+                                  stagedFile.cacheKey ===
+                                    buildShareDecryptCacheKey(token, item.index) ? (
+                                    <div
+                                      className="mt-2.5 flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs"
+                                      style={{
+                                        background: 'var(--surface-alt)',
+                                        border: '1px solid var(--border)',
+                                      }}
+                                      data-testid={`share-bundle-staged-${item.index}`}
+                                    >
+                                      <div className="min-w-0 flex items-center gap-1.5">
+                                        <CheckCircle2
+                                          className="w-3.5 h-3.5 shrink-0"
+                                          style={{ color: 'var(--success)' }}
+                                          aria-hidden="true"
+                                        />
+                                        <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
+                                          {stagedFile.name}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        <button
+                                          type="button"
+                                          disabled={isSavingStaged}
+                                          onClick={() => void discardStagedFile()}
+                                          className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+                                          data-testid={`share-bundle-discard-staged-${item.index}`}
+                                        >
+                                          {t('common.cancel')}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isSavingStaged}
+                                          onClick={() => void handleSaveStagedFile(item.index)}
+                                          className="ab-btn ab-btn-success h-8 px-3 text-xs"
+                                          data-testid={`share-bundle-save-staged-${item.index}`}
+                                        >
+                                          {isSavingStaged ? (
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                                          ) : (
+                                            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                                          )}
+                                          <span>
+                                            {isSavingStaged
+                                              ? t('vaultDecrypt.savingDecryptedFile')
+                                              : t('vaultDecrypt.saveDecryptedFile')}
+                                          </span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    isExpanded && (
                               <form
                                 onSubmit={(e) => void handleDecryptBundleItem(e, item)}
                                 className="mt-2.5 flex flex-col gap-2"
@@ -3165,7 +3226,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                   {decryptError}
                                 </LiveStatusRegion>
                               </form>
-                            )}
+                                    )
+                                  )}
                           </div>
                         );
                       })}

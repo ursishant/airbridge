@@ -2,7 +2,7 @@ import React from 'react';
 import { Lock, Loader2, Shield, X } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { EncryptedDecryptPanel } from './EncryptedDecryptPanel';
-import type { DecryptStage } from '../hooks/useEncryptedFileDecrypt';
+import type { DecryptStage, StagedDecryptedFile } from '../hooks/useEncryptedFileDecrypt';
 import type { DownloadProgress } from '../utils/e2ee';
 import type { TransferEncryptedSource } from '../utils/transferManager';
 import { useTranslation } from '../i18n';
@@ -17,6 +17,10 @@ export interface VaultDecryptModalProps {
   decryptStage: DecryptStage;
   decryptProgress: DownloadProgress | null;
   decryptError: string | null;
+  stagedFile?: StagedDecryptedFile | null;
+  isSavingStaged?: boolean;
+  onSaveStagedFile?: () => void;
+  onDiscardStagedFile?: () => void;
   onSubmit: (e: React.SubmitEvent<HTMLFormElement>) => void;
   onClose: () => void;
 }
@@ -31,6 +35,10 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
   decryptStage,
   decryptProgress,
   decryptError,
+  stagedFile,
+  isSavingStaged,
+  onSaveStagedFile,
+  onDiscardStagedFile,
   onSubmit,
   onClose,
 }) => {
@@ -74,6 +82,10 @@ export const VaultDecryptModal: React.FC<VaultDecryptModalProps> = ({
           decryptStage={decryptStage}
           decryptProgress={decryptProgress}
           errorMessage={decryptError}
+          stagedFile={stagedFile}
+          isSavingStaged={isSavingStaged}
+          onSaveStagedFile={onSaveStagedFile}
+          onDiscardStagedFile={onDiscardStagedFile ?? onClose}
           onSubmit={onSubmit}
           testIdPrefix="vault-decrypt"
           inputSize="md"
