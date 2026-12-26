@@ -375,11 +375,22 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
     const focusedRightToggle = await rightToggle.evaluate((el) => document.activeElement === el);
     assert.equal(focusedRightToggle, true, 'Escape must restore focus to the activating right toggle button');
 
-    // 8. Escape respects e.defaultPrevented
+    // 8. Escape respects e.defaultPrevented inside the expanded Dynamic Island
     await rightToggle.click();
     assert.equal(await rightToggle.getAttribute('aria-expanded'), 'true');
-    const guardInput = page.getByLabel('Prevent-default Escape input');
-    await guardInput.focus();
+    const overviewTab = page.getByRole('tab', { name: 'Overview' });
+    await overviewTab.focus();
+    await page.evaluate(() => {
+      window.__childEscapeCount = 0;
+      const active = document.activeElement;
+      const handler = (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          window.__childEscapeCount += 1;
+        }
+      };
+      active?.addEventListener('keydown', handler, { once: true });
+    });
     await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => window.__childEscapeCount), 1, 'Child Escape handler must run');
     assert.equal(
@@ -388,7 +399,102 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
       'Dynamic Island must remain open when Escape event is defaultPrevented'
     );
 
-    console.log('  [PASS] Dynamic Island language picker native radios and Escape focus restoration');
+    // 9. Clicking non-interactive whitespace inside the expanded Dynamic Island must NOT collapse it
+    const islandPanel = page.locator(`#${leftControlsId}`);
+    const panelBox = await islandPanel.boundingBox();
+    assert.ok(panelBox, 'Expanded island panel must have a bounding box');
+    await page.mouse.click(panelBox.x + panelBox.width - 8, panelBox.y + panelBox.height - 8);
+    assert.equal(
+      await rightToggle.getAttribute('aria-expanded'),
+      'true',
+      'Clicking non-interactive whitespace inside Dynamic Island must not collapse it'
+    );
+
+    // 10. Saving or canceling device-name edit restores focus to the Edit Device Name button
+    await overviewTab.click();
+    const editNameBtn = page.getByRole('button', { name: 'Edit device name' });
+    await editNameBtn.click();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Edit device name',
+      null,
+      { timeout: 3000 }
+    );
+    await editNameBtn.click();
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Edit device name',
+      null,
+      { timeout: 3000 }
+    );
+
+    // 11. Both Clear Search buttons in HeaderCustomizeTab restore focus to the search input
+    await page.getByRole('tab', { name: 'Customize' }).click();
+    const searchInput = page.getByRole('textbox', { name: 'Find a setting...' });
+    await searchInput.fill('theme');
+    await page.locator(`#${leftControlsId} button[aria-label="Clear search"]`).click();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Find a setting...',
+      null,
+      { timeout: 3000 }
+    );
+    await searchInput.fill('zzzz-no-match-xyz');
+    await page.getByRole('button', { name: 'Clear search', exact: true }).last().click();
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Find a setting...',
+      null,
+      { timeout: 3000 }
+    );
+
+    // 12. RTL arrow-key navigation in useTabList (Arabic dir="rtl")
+    const arRadio = languageFieldset.locator('input[type="radio"][value="ar"]');
+    await arRadio.click({ force: true });
+    await page.waitForFunction(() => document.documentElement.dir === 'rtl', { timeout: 3000 });
+    const islandTabList = page.locator(`#${leftControlsId} [role="tablist"]`).first();
+    const islandTabs = islandTabList.locator('[role="tab"]');
+    await islandTabs.nth(0).click();
+    await islandTabs.nth(0).focus();
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(
+      await islandTabs.nth(1).getAttribute('aria-selected'),
+      'true',
+      'In RTL, ArrowLeft must advance from tab 0 to tab 1'
+    );
+    await page.keyboard.press('ArrowRight');
+    assert.equal(
+      await islandTabs.nth(0).getAttribute('aria-selected'),
+      'true',
+      'In RTL, ArrowRight must move back from tab 1 to tab 0'
+    );
+    await page.keyboard.press('ArrowRight');
+    assert.equal(
+      await islandTabs.nth(2).getAttribute('aria-selected'),
+      'true',
+      'In RTL, ArrowRight from tab 0 must wrap to last tab'
+    );
+    await maybeScreenshot(page, 'dynamic-island-rtl-tablist.png');
+
+    // Switch back to English before focusout collapse check
+    await islandTabs.nth(2).click();
+    await page.locator('input[type="radio"][value="en"]').click({ force: true });
+    await page.waitForFunction(() => document.documentElement.dir === 'ltr', { timeout: 3000 });
+
+    // 13. Moving focus outside the expanded Dynamic Island (e.g. Tabbing into <main>) collapses it immediately
+    const guardInput = page.getByLabel('Prevent-default Escape input');
+    await guardInput.focus();
+    await page.waitForFunction(
+      () => document.querySelector('header button[aria-expanded]')?.getAttribute('aria-expanded') === 'false',
+      null,
+      { timeout: 3000 }
+    );
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+      'Prevent-default Escape input',
+      'Focus must remain on the newly focused background control after Dynamic Island auto-collapses'
+    );
+    await maybeScreenshot(page, 'dynamic-island-focusout-collapsed.png');
+
+    console.log('  [PASS] Dynamic Island language picker, focusout collapse, focus restoration, and RTL tablist');
   } finally {
     await context.close();
   }

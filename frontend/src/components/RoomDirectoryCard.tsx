@@ -204,6 +204,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const directorySectionRef = useRef<HTMLElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const menuTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const undoRemovalButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const { scheduleFocus, scheduleListRemovalFocus } = useFocusTransition();
 
   useStatusAnnouncement(aliasError, 'assertive');
@@ -971,7 +972,12 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             {pendingRemovals.length >= 2 && onUndoAllRemovals && (
               <button
                 type="button"
-                onClick={() => onUndoAllRemovals()}
+                onClick={() => {
+                  onUndoAllRemovals();
+                  scheduleFocus(() => directorySectionRef.current, {
+                    allowProgrammaticTabIndex: true,
+                  });
+                }}
                 className={`apple-press text-xs font-semibold hover:underline underline-offset-2 min-h-[28px] px-2 rounded-md ${INTERACTIVE_FOCUS_RING_CLASS}`}
                 style={{ color: 'var(--accent)' }}
               >
@@ -1006,8 +1012,26 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                   </div>
                   {onUndoRemoveEntry && (
                     <button
+                      ref={(el) => {
+                        if (el) {
+                          undoRemovalButtonRefs.current[pendingEntry.deviceId] = el;
+                        } else {
+                          delete undoRemovalButtonRefs.current[pendingEntry.deviceId];
+                        }
+                      }}
                       type="button"
-                      onClick={() => onUndoRemoveEntry(pendingEntry.deviceId)}
+                      onClick={() => {
+                        const orderedPendingIds = pendingRemovals.map((item) => item.deviceId);
+                        onUndoRemoveEntry(pendingEntry.deviceId);
+                        scheduleListRemovalFocus({
+                          orderedKeys: orderedPendingIds,
+                          removedKey: pendingEntry.deviceId,
+                          getElement: (key) => undoRemovalButtonRefs.current[key],
+                          fallback: () =>
+                            getRowFocusTarget(pendingEntry.deviceId) ?? directorySectionRef.current,
+                          allowProgrammaticTabIndex: true,
+                        });
+                      }}
                       aria-label={t('roomDirectory.undoRemovalAria', { name: pendingName })}
                       className={`apple-press shrink-0 rounded-full px-3 py-1 min-h-[28px] text-xs font-semibold border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
                       style={{
