@@ -1710,7 +1710,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                     <button
                                       type="button"
                                       onClick={openPreview}
-                                      className={`block w-full text-start overflow-hidden bg-black/5 dark:bg-black/20 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                      className="block w-full text-start overflow-hidden bg-black/5 dark:bg-black/20 ab-focus-inset"
                                       aria-label={`${t('common.preview')}: ${att.name}`}
                                     >
                                       <img

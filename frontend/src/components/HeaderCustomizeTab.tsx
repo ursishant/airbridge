@@ -215,7 +215,7 @@ function SwitchRow({
       role="switch"
       aria-checked={checked}
       onClick={onToggle}
-      className={`apple-press w-full flex items-center justify-between gap-2.5 py-2 px-3 border-b last:border-b-0 text-start transition-colors ${
+      className={`apple-press ab-focus-inset w-full flex items-center justify-between gap-2.5 py-2 px-3 border-b last:border-b-0 text-start transition-colors ${
         isDark ? 'hover:bg-white/[0.035]' : 'hover:bg-black/[0.025]'
       } ${borderClass}`}
     >
@@ -1032,7 +1032,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t('header.searchSettings')}
           aria-label={t('header.searchSettings')}
-          className={`w-full h-8 ps-8 pe-8 rounded-xl border text-[12px] outline-none transition-colors focus-visible:border-[var(--focus-ring)] ${
+          className={`w-full h-8 ps-8 pe-8 rounded-xl border text-[12px] transition-colors focus-visible:border-[var(--focus-ring)] ${
             isDark
               ? 'bg-white/[0.04] border-white/[0.08] text-white placeholder-zinc-500'
               : 'bg-black/[0.025] border-black/[0.08] text-[#111827] placeholder-gray-500'
