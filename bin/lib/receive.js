@@ -3335,10 +3335,15 @@ async function downloadTargets(options) {
 
 module.exports = {
   DEFAULT_CONCURRENCY,
+  normalizeConcurrency,
+  getDefaultDecryptConcurrency,
+  resolveDecryptConcurrency,
+  resolveMaxPendingDecryptions,
   getResumeSidecarPath,
   getSha256CheckpointPath,
   parseShareLinkUrl,
   shouldDecryptTarget,
+  makeTempPath,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
   encodeRemotePath,
@@ -3346,11 +3351,11 @@ module.exports = {
   listRemoteFiles,
   statRemoteTargets,
   downloadUrlToFile,
+  decryptDownloadedFile,
   downloadAndMaybeDecryptFile,
   downloadArchiveToDir,
   downloadFolderViaManifest,
   decryptExtractedFilesIfNeeded,
-  resolveDecryptConcurrency,
   downloadShareLink,
   downloadTargets,
 };

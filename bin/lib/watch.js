@@ -9,14 +9,22 @@ const {
   formatWsErrorMessage,
   closeSocketSafely,
 } = require('./wsPeers');
-const { mapWithConcurrency } = require('../../server/lib/concurrency');
 const {
   DEFAULT_CONCURRENCY,
+  normalizeConcurrency,
+  getDefaultDecryptConcurrency,
+  resolveDecryptConcurrency,
+  resolveMaxPendingDecryptions,
+  shouldDecryptTarget,
+  makeTempPath,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
   encodeRemotePath,
-  downloadAndMaybeDecryptFile,
+  ensureDirCached,
+  downloadUrlToFile,
+  decryptDownloadedFile,
 } = require('./receive');
+const { unlinkQuietly } = require('./transferHelpers');
 const { resolvePassphrase } = require('./e2ee');
 
 const DEFAULT_INITIAL_RECONNECT_DELAY_MS = 500;
@@ -85,6 +93,18 @@ function isAbortError(err) {
   );
 }
 
+function resolveWatchDecryptConcurrency(value = null) {
+  const num = Number(value);
+  if (Number.isFinite(num) && num >= 1) {
+    return resolveDecryptConcurrency(num);
+  }
+  const uvPool = Number.parseInt(process.env.UV_THREADPOOL_SIZE || '', 10);
+  const threadpoolSize =
+    Number.isFinite(uvPool) && uvPool > 0 ? Math.min(uvPool, 1024) : 4;
+  const libuvSafeCap = threadpoolSize > 1 ? threadpoolSize - 1 : 1;
+  return Math.max(1, Math.min(getDefaultDecryptConcurrency(), libuvSafeCap));
+}
+
 function watchFiles(options) {
   const {
     baseUrl,
@@ -92,6 +112,9 @@ function watchFiles(options) {
     overwrite = false,
     rename = false,
     concurrency = DEFAULT_CONCURRENCY,
+    decryptConcurrency = null,
+    maxPendingDecryptions = null,
+    decryptFileImpl = decryptDownloadedFile,
     pin = null,
     name = 'AirBridge CLI',
     decrypt = false,
@@ -154,7 +177,13 @@ function watchFiles(options) {
   const resolvedOutDir = path.resolve(outDir);
   const createdDirs = new Set();
   const inFlightDirs = new Map();
-  const inFlightBatches = new Set();
+  const downloadConcurrency = normalizeConcurrency(concurrency);
+  const decryptConcurrencyLimit =
+    resolveWatchDecryptConcurrency(decryptConcurrency);
+  const maxPendingDecrypt = resolveMaxPendingDecryptions(
+    maxPendingDecryptions,
+    decryptConcurrencyLimit,
+  );
 
   let cachedPassphrasePromise = null;
   const getPassphrase = () => {
@@ -187,6 +216,18 @@ function watchFiles(options) {
     let hasConnectedOnce = false;
     let downloadsCompleted = 0;
 
+    // Persistent two-stage bounded pipeline state
+    const downloadQueue = [];
+    let queuedPlainCount = 0;
+    const queuedByPath = new Map();
+    const activePaths = new Set();
+    const pendingFollowUpByPath = new Map();
+    const decryptQueue = [];
+    const activeTasks = new Set();
+    let activeDownloads = 0;
+    let activeDecrypts = 0;
+    let reservedDecryptSlots = 0;
+
     const detachActiveSocket = (forceClose = false) => {
       for (const unsub of activeUnsubscribers.splice(0)) {
         try {
@@ -217,6 +258,22 @@ function watchFiles(options) {
       }
     };
 
+    const clearPendingQueuesAndCleanup = () => {
+      downloadQueue.length = 0;
+      queuedPlainCount = 0;
+      queuedByPath.clear();
+      pendingFollowUpByPath.clear();
+
+      const cleanupPromises = [];
+      const unstartedDecrypts = decryptQueue.splice(0);
+      for (const item of unstartedDecrypts) {
+        reservedDecryptSlots = Math.max(0, reservedDecryptSlots - 1);
+        activePaths.delete(item.remotePath);
+        cleanupPromises.push(unlinkQuietly(item.tempEncPath));
+      }
+      return cleanupPromises;
+    };
+
     const finishResolve = () => {
       if (settled) return;
       settled = true;
@@ -224,7 +281,8 @@ function watchFiles(options) {
       removeAbortListener();
       clearReconnectTimer();
       detachActiveSocket(false);
-      Promise.allSettled(inFlightBatches).then(() => {
+      const cleanupPromises = clearPendingQueuesAndCleanup();
+      Promise.allSettled([...activeTasks, ...cleanupPromises]).then(() => {
         resolve({
           stopped: true,
           outDir: resolvedOutDir,
@@ -240,6 +298,7 @@ function watchFiles(options) {
       removeAbortListener();
       clearReconnectTimer();
       detachActiveSocket(true);
+      clearPendingQueuesAndCleanup();
       reject(err instanceof Error ? err : new Error(String(err)));
     };
 
@@ -254,6 +313,267 @@ function watchFiles(options) {
       }
       signal.addEventListener('abort', onAbort, { once: true });
     }
+
+    const enqueueJob = (job) => {
+      if (stopping || settled || (signal && signal.aborted)) return;
+
+      if (activePaths.has(job.remotePath)) {
+        pendingFollowUpByPath.set(job.remotePath, job);
+        return;
+      }
+
+      const existingQueued = queuedByPath.get(job.remotePath);
+      if (existingQueued) {
+        existingQueued.sender = job.sender;
+        existingQueued.senderDeviceId = job.senderDeviceId;
+        return;
+      }
+
+      queuedByPath.set(job.remotePath, job);
+      downloadQueue.push(job);
+      if (!job.needsDecrypt) {
+        queuedPlainCount += 1;
+      }
+    };
+
+    const releaseActivePath = (remotePath) => {
+      activePaths.delete(remotePath);
+      const followUp = pendingFollowUpByPath.get(remotePath);
+      if (!followUp) return;
+      pendingFollowUpByPath.delete(remotePath);
+      if (stopping || settled || (signal && signal.aborted)) return;
+      enqueueJob(followUp);
+    };
+
+    const dequeueNextDownloadJob = () => {
+      if (downloadQueue.length === 0) return null;
+      if (reservedDecryptSlots < maxPendingDecrypt) {
+        const job = downloadQueue.shift();
+        queuedByPath.delete(job.remotePath);
+        if (!job.needsDecrypt) {
+          queuedPlainCount -= 1;
+        }
+        return job;
+      }
+      if (queuedPlainCount === 0) {
+        return null;
+      }
+      const idx = downloadQueue.findIndex((item) => !item.needsDecrypt);
+      if (idx === -1) {
+        return null;
+      }
+      const [job] = downloadQueue.splice(idx, 1);
+      queuedByPath.delete(job.remotePath);
+      queuedPlainCount -= 1;
+      return job;
+    };
+
+    const trackTask = (promise) => {
+      activeTasks.add(promise);
+      promise.finally(() => {
+        activeTasks.delete(promise);
+      });
+    };
+
+    const runDecryptJob = async (item) => {
+      try {
+        if (stopping || settled || (signal && signal.aborted)) {
+          await unlinkQuietly(item.tempEncPath);
+          return;
+        }
+        const resolvedPassphrase = await getPassphrase();
+        if (stopping || settled || (signal && signal.aborted)) {
+          await unlinkQuietly(item.tempEncPath);
+          return;
+        }
+        const decrypted = await decryptFileImpl({
+          encryptedPath: item.tempEncPath,
+          removeEncryptedSource: true,
+          targetDir: item.targetDir,
+          outDir: resolvedOutDir,
+          fallbackName: path.basename(item.destPath),
+          overwrite,
+          rename,
+          passphrase: resolvedPassphrase,
+          createdDirs,
+          inFlightDirs,
+          signal,
+        });
+        downloadsCompleted += 1;
+        if (typeof onFileReceived === 'function') {
+          onFileReceived({
+            remotePath: item.remotePath,
+            localPath: decrypted.localPath,
+            size: decrypted.size,
+            renamed: Boolean(decrypted.renamed),
+            decrypted: true,
+            sender: item.sender,
+            senderDeviceId: item.senderDeviceId,
+          });
+        }
+      } catch (err) {
+        await unlinkQuietly(item.tempEncPath);
+        if ((stopping || (signal && signal.aborted)) && isAbortError(err)) {
+          return;
+        }
+        if (typeof onFileError === 'function') {
+          onFileError({
+            remotePath: item.remotePath,
+            error: err instanceof Error ? err : new Error(String(err)),
+            sender: item.sender,
+            senderDeviceId: item.senderDeviceId,
+          });
+        }
+      } finally {
+        activeDecrypts -= 1;
+        reservedDecryptSlots = Math.max(0, reservedDecryptSlots - 1);
+        releaseActivePath(item.remotePath);
+        pumpDecrypts();
+        pumpDownloads();
+      }
+    };
+
+    const pumpDecrypts = () => {
+      if (stopping || settled || (signal && signal.aborted)) return;
+      while (
+        activeDecrypts < decryptConcurrencyLimit &&
+        decryptQueue.length > 0
+      ) {
+        const item = decryptQueue.shift();
+        activeDecrypts += 1;
+        trackTask(runDecryptJob(item));
+      }
+    };
+
+    const runPlainDownloadJob = async (job) => {
+      try {
+        if (stopping || settled || (signal && signal.aborted)) {
+          return;
+        }
+        const fileUrl = `${baseUrl}/api/files/${encodeRemotePath(job.remotePath)}`;
+        const res = await downloadUrlToFile({
+          url: fileUrl,
+          destPath: job.destPath,
+          overwrite,
+          rename,
+          resume: false,
+          pin,
+          createdDirs,
+          inFlightDirs,
+          fetchImpl,
+          signal,
+        });
+        downloadsCompleted += 1;
+        if (typeof onFileReceived === 'function') {
+          onFileReceived({
+            remotePath: job.remotePath,
+            localPath: res.path,
+            size: res.bytesWritten,
+            renamed: res.path !== job.destPath,
+            sender: job.sender,
+            senderDeviceId: job.senderDeviceId,
+          });
+        }
+      } catch (err) {
+        if ((stopping || (signal && signal.aborted)) && isAbortError(err)) {
+          return;
+        }
+        if (typeof onFileError === 'function') {
+          onFileError({
+            remotePath: job.remotePath,
+            error: err instanceof Error ? err : new Error(String(err)),
+            sender: job.sender,
+            senderDeviceId: job.senderDeviceId,
+          });
+        }
+      } finally {
+        activeDownloads -= 1;
+        releaseActivePath(job.remotePath);
+        pumpDownloads();
+      }
+    };
+
+    const runEncryptedDownloadJob = async (job) => {
+      let tempEncPath = null;
+      let handedOffToDecrypt = false;
+      try {
+        if (stopping || settled || (signal && signal.aborted)) {
+          return;
+        }
+        const targetDir = path.dirname(job.destPath);
+        await ensureDirCached(targetDir, createdDirs, inFlightDirs);
+        if (stopping || settled || (signal && signal.aborted)) {
+          return;
+        }
+        tempEncPath = makeTempPath(targetDir, 'enc');
+        const fileUrl = `${baseUrl}/api/files/${encodeRemotePath(job.remotePath)}`;
+        await downloadUrlToFile({
+          url: fileUrl,
+          destPath: tempEncPath,
+          overwrite: true,
+          resume: false,
+          pin,
+          createdDirs,
+          inFlightDirs,
+          fetchImpl,
+          signal,
+        });
+        if (stopping || settled || (signal && signal.aborted)) {
+          await unlinkQuietly(tempEncPath);
+          tempEncPath = null;
+          return;
+        }
+        decryptQueue.push({
+          remotePath: job.remotePath,
+          destPath: job.destPath,
+          targetDir,
+          tempEncPath,
+          sender: job.sender,
+          senderDeviceId: job.senderDeviceId,
+        });
+        handedOffToDecrypt = true;
+      } catch (err) {
+        if (tempEncPath) {
+          await unlinkQuietly(tempEncPath);
+        }
+        if ((stopping || (signal && signal.aborted)) && isAbortError(err)) {
+          return;
+        }
+        if (typeof onFileError === 'function') {
+          onFileError({
+            remotePath: job.remotePath,
+            error: err instanceof Error ? err : new Error(String(err)),
+            sender: job.sender,
+            senderDeviceId: job.senderDeviceId,
+          });
+        }
+      } finally {
+        activeDownloads -= 1;
+        if (!handedOffToDecrypt) {
+          reservedDecryptSlots = Math.max(0, reservedDecryptSlots - 1);
+          releaseActivePath(job.remotePath);
+        } else {
+          pumpDecrypts();
+        }
+        pumpDownloads();
+      }
+    };
+
+    const pumpDownloads = () => {
+      if (stopping || settled || (signal && signal.aborted)) return;
+      while (activeDownloads < downloadConcurrency) {
+        const job = dequeueNextDownloadJob();
+        if (!job) break;
+        activeDownloads += 1;
+        activePaths.add(job.remotePath);
+        if (job.needsDecrypt) {
+          reservedDecryptSlots += 1;
+          trackTask(runEncryptedDownloadJob(job));
+        } else {
+          trackTask(runPlainDownloadJob(job));
+        }
+      }
+    };
 
     const handleFilesUploaded = (msg) => {
       if (stopping || settled) return;
@@ -271,68 +591,41 @@ function watchFiles(options) {
           ? msg.senderDeviceId.trim()
           : null;
 
-      const batchPromise = mapWithConcurrency(
-        rawPaths,
-        concurrency,
-        async (rawPath) => {
-          if (stopping || settled || (signal && signal.aborted)) {
-            return;
-          }
-          try {
-            const safeRel = normalizeSafeRelativePath(rawPath);
-            const { destPath } = resolveSafeOutputPath(resolvedOutDir, safeRel);
-            const fileUrl = `${baseUrl}/api/files/${encodeRemotePath(safeRel)}`;
-            const res = await downloadAndMaybeDecryptFile({
-              url: fileUrl,
-              destPath,
-              remotePath: safeRel,
-              outDir: resolvedOutDir,
-              overwrite,
-              rename,
-              resume: false,
-              pin,
-              decrypt,
-              keepEncrypted,
-              getPassphrase,
-              createdDirs,
-              inFlightDirs,
-              fetchImpl,
-              signal,
+      for (const rawPath of rawPaths) {
+        if (stopping || settled || (signal && signal.aborted)) {
+          break;
+        }
+        let safeRel;
+        let destPath;
+        try {
+          safeRel = normalizeSafeRelativePath(rawPath);
+          ({ destPath } = resolveSafeOutputPath(resolvedOutDir, safeRel));
+        } catch (err) {
+          if (typeof onFileError === 'function') {
+            onFileError({
+              remotePath: rawPath,
+              error: err instanceof Error ? err : new Error(String(err)),
+              sender,
+              senderDeviceId,
             });
-            downloadsCompleted += 1;
-            if (typeof onFileReceived === 'function') {
-              onFileReceived({
-                remotePath: safeRel,
-                localPath: res.localPath,
-                size: res.size,
-                renamed: res.decrypted
-                  ? Boolean(res.renamed)
-                  : res.localPath !== destPath,
-                ...(res.decrypted ? { decrypted: true } : {}),
-                sender,
-                senderDeviceId,
-              });
-            }
-          } catch (err) {
-            if ((stopping || (signal && signal.aborted)) && isAbortError(err)) {
-              return;
-            }
-            if (typeof onFileError === 'function') {
-              onFileError({
-                remotePath: rawPath,
-                error: err instanceof Error ? err : new Error(String(err)),
-                sender,
-                senderDeviceId,
-              });
-            }
           }
-        },
-      );
+          continue;
+        }
 
-      inFlightBatches.add(batchPromise);
-      batchPromise.finally(() => {
-        inFlightBatches.delete(batchPromise);
-      });
+        const needsDecrypt = shouldDecryptTarget(safeRel, {
+          decrypt,
+          keepEncrypted,
+        });
+        enqueueJob({
+          remotePath: safeRel,
+          destPath,
+          sender,
+          senderDeviceId,
+          needsDecrypt,
+        });
+      }
+
+      pumpDownloads();
     };
 
     const scheduleReconnect = (reason) => {
@@ -507,5 +800,6 @@ module.exports = {
   DEFAULT_MAX_RECONNECT_DELAY_MS,
   computeReconnectDelayMs,
   extractUploadedFilePaths,
+  resolveWatchDecryptConcurrency,
   watchFiles,
 };
