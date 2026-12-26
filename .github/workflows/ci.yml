@@ -243,3 +243,85 @@ jobs:
         env:
           AUDIT_SCRIPT: test:${{ matrix.audit }}
         run: npm run "$AUDIT_SCRIPT"
+
+  docker:
+    name: Docker Build & Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate Docker Compose configuration
+        run: docker compose config --quiet
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build Docker image (linux/amd64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: airbridge:ci
+          cache-from: type=gha,scope=ci-amd64
+          cache-to: type=gha,mode=max,scope=ci-amd64
+          provenance: false
+
+      - name: Smoke-test container startup and runtime permissions
+        run: |
+          set -euo pipefail
+          CONTAINER_NAME="airbridge-ci-smoke"
+
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              echo "Container smoke test failed; printing container logs:"
+              docker logs "$CONTAINER_NAME" || true
+            fi
+            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run -d \
+            --name "$CONTAINER_NAME" \
+            -p 127.0.0.1:5050:5050 \
+            airbridge:ci >/dev/null
+
+          ready=0
+          for _ in $(seq 1 30); do
+            http_status="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:5050/api/info 2>/dev/null || true)"
+            if [ "$http_status" = "200" ]; then
+              ready=1
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || echo false)" != "true" ]; then
+              echo "Container exited before /api/info became ready."
+              exit 1
+            fi
+            sleep 1
+          done
+
+          if [ "$ready" -ne 1 ]; then
+            echo "Timed out waiting for http://127.0.0.1:5050/api/info to return HTTP 200."
+            exit 1
+          fi
+
+          uid="$(docker exec "$CONTAINER_NAME" id -u)"
+          user="$(docker exec "$CONTAINER_NAME" id -un)"
+          if [ "$uid" != "1000" ] || [ "$user" != "node" ]; then
+            echo "Expected container user node (UID 1000), got ${user} (UID ${uid})."
+            exit 1
+          fi
+
+          docker exec "$CONTAINER_NAME" sh -ec '
+            for dir in /data/config /data/uploads /data/ssl; do
+              touch "$dir/.ci-write-check"
+              rm -f "$dir/.ci-write-check"
+            done
+          '

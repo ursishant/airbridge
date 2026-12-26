@@ -120,6 +120,39 @@ shellcheck .githooks/pre-commit AirBridge.app/Contents/MacOS/AirBridge install-s
 
 - Runs in the `workflow-lint` CI job to verify syntax (`bash -n` for Bash scripts, `sh -n` for `.githooks/pre-commit`) and static analysis (`shellcheck`) across all tracked shell scripts.
 
+### Docker
+
+If modifying `Dockerfile`, `docker-compose.yml`, server imports, or frontend build outputs:
+
+```bash
+docker compose config --quiet
+docker build --platform linux/amd64 -t airbridge:ci .
+CONTAINER_NAME="airbridge-ci-smoke"
+cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    docker logs "$CONTAINER_NAME" || true
+  fi
+  docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+docker run -d --name "$CONTAINER_NAME" -p 127.0.0.1:5050:5050 airbridge:ci >/dev/null
+ready=0
+for _ in $(seq 1 30); do
+  if [ "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:5050/api/info 2>/dev/null || true)" = "200" ]; then
+    ready=1
+    break
+  fi
+  sleep 1
+done
+[ "$ready" -eq 1 ]
+[ "$(docker exec "$CONTAINER_NAME" id -u)" = "1000" ]
+[ "$(docker exec "$CONTAINER_NAME" id -un)" = "node" ]
+docker exec "$CONTAINER_NAME" sh -ec 'for dir in /data/config /data/uploads /data/ssl; do touch "$dir/.ci-write-check" && rm -f "$dir/.ci-write-check"; done'
+```
+
+- Matches the `docker` CI job in `.github/workflows/ci.yml`: validates `docker-compose.yml`, builds `./Dockerfile` for `linux/amd64`, starts the container as non-root `node` (UID 1000), verifies HTTP 200 from `http://127.0.0.1:5050/api/info`, confirms write access to `/data/config`, `/data/uploads`, and `/data/ssl`, prints container logs on failure, and removes the test container on exit.
+
 ### Release Checks
 
 Before tagging a `v*` release (`.github/workflows/release.yml`):

@@ -10,7 +10,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Install production-only server dependencies
-FROM node:20-slim AS server-deps
+FROM node:20-alpine AS server-deps
 
 WORKDIR /build/server
 
