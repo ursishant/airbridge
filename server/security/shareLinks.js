@@ -20,6 +20,268 @@ const EXPIRY_PRESETS_MS = Object.freeze({
 });
 
 const DEFAULT_EXPIRY_KEY = '1h';
+const DEFAULT_CODE_EXPIRY_KEY = '15m';
+const SHARE_CODE_RE = /^\d{3}-[a-z]{2,16}-[a-z]{2,16}$/;
+const SHARE_CODE_ADJECTIVES = Object.freeze([
+  'amber',
+  'arctic',
+  'autumn',
+  'azure',
+  'bamboo',
+  'breezy',
+  'bright',
+  'brisk',
+  'bronze',
+  'calm',
+  'candid',
+  'cedar',
+  'chalk',
+  'cinder',
+  'citrus',
+  'clear',
+  'clever',
+  'clover',
+  'cobalt',
+  'copper',
+  'coral',
+  'cosmic',
+  'cozy',
+  'crisp',
+  'crystal',
+  'dapper',
+  'dawn',
+  'dewy',
+  'dusk',
+  'eager',
+  'emerald',
+  'fable',
+  'fern',
+  'flint',
+  'floral',
+  'frost',
+  'gentle',
+  'gilded',
+  'glacier',
+  'golden',
+  'grand',
+  'granite',
+  'green',
+  'harbor',
+  'hazel',
+  'honey',
+  'indigo',
+  'ivory',
+  'jade',
+  'jasper',
+  'jolly',
+  'keen',
+  'kind',
+  'lagoon',
+  'lively',
+  'lunar',
+  'maple',
+  'marble',
+  'meadow',
+  'mellow',
+  'mint',
+  'misty',
+  'modern',
+  'mossy',
+  'nebula',
+  'nickel',
+  'nimble',
+  'noble',
+  'nordic',
+  'ochre',
+  'olive',
+  'onyx',
+  'opal',
+  'orchid',
+  'pacific',
+  'pastel',
+  'pebble',
+  'pepper',
+  'placid',
+  'plush',
+  'polar',
+  'prism',
+  'quartz',
+  'quiet',
+  'radiant',
+  'rapid',
+  'redwood',
+  'regal',
+  'river',
+  'rosy',
+  'ruby',
+  'russet',
+  'rustic',
+  'saffron',
+  'sage',
+  'sandy',
+  'scarlet',
+  'serene',
+  'sienna',
+  'silky',
+  'silver',
+  'slate',
+  'smooth',
+  'snowy',
+  'solar',
+  'sonic',
+  'spring',
+  'spruce',
+  'starry',
+  'steady',
+  'stellar',
+  'stormy',
+  'summer',
+  'sunny',
+  'swift',
+  'teal',
+  'timber',
+  'topaz',
+  'tranquil',
+  'velvet',
+  'verdant',
+  'vibrant',
+  'violet',
+  'vivid',
+  'warm',
+  'willow',
+  'winter',
+  'zephyr',
+]);
+const SHARE_CODE_NOUNS = Object.freeze([
+  'acorn',
+  'alder',
+  'alpaca',
+  'anchor',
+  'anvil',
+  'aspen',
+  'atlas',
+  'badger',
+  'beacon',
+  'beaver',
+  'birch',
+  'bison',
+  'bloom',
+  'boulder',
+  'bridge',
+  'brook',
+  'canyon',
+  'canvas',
+  'caribou',
+  'castle',
+  'cavern',
+  'chalet',
+  'chime',
+  'citadel',
+  'cliff',
+  'cloud',
+  'comet',
+  'compass',
+  'condor',
+  'cove',
+  'crane',
+  'creek',
+  'crest',
+  'crown',
+  'cypress',
+  'delta',
+  'dolphin',
+  'drift',
+  'dune',
+  'eagle',
+  'echo',
+  'elm',
+  'ember',
+  'falcon',
+  'ferry',
+  'field',
+  'finch',
+  'fjord',
+  'flame',
+  'flute',
+  'forest',
+  'forge',
+  'fox',
+  'garden',
+  'gazelle',
+  'gecko',
+  'geyser',
+  'glade',
+  'grove',
+  'gull',
+  'haven',
+  'hawk',
+  'hearth',
+  'heron',
+  'hill',
+  'horizon',
+  'ibis',
+  'island',
+  'jay',
+  'kestrel',
+  'kite',
+  'koala',
+  'lake',
+  'lantern',
+  'larch',
+  'lark',
+  'laurel',
+  'leaf',
+  'lemur',
+  'lighthouse',
+  'linden',
+  'lotus',
+  'lynx',
+  'magnet',
+  'mango',
+  'marmot',
+  'mesa',
+  'meteor',
+  'mill',
+  'mirror',
+  'moose',
+  'mountain',
+  'newt',
+  'oak',
+  'oasis',
+  'orbit',
+  'osprey',
+  'otter',
+  'owl',
+  'panda',
+  'panther',
+  'park',
+  'peak',
+  'pelican',
+  'penguin',
+  'petal',
+  'phoenix',
+  'pine',
+  'planet',
+  'plaza',
+  'pond',
+  'poplar',
+  'prism',
+  'puffin',
+  'puma',
+  'quail',
+  'quarry',
+  'quill',
+  'rabbit',
+  'raven',
+  'reef',
+  'ridge',
+  'robin',
+  'rocket',
+  'salmon',
+  'sequoia',
+  'sparrow',
+  'summit',
+]);
 const MIN_EXPIRY_MS = 60 * 1000;
 const MAX_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_DOWNLOAD_LIMIT = 1000;
@@ -497,6 +759,50 @@ function generateSharePin() {
   return String(crypto.randomInt(1000, 10000));
 }
 
+function normalizeShareCode(rawCode) {
+  if (typeof rawCode !== 'string') return '';
+  return rawCode
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-');
+}
+
+function isValidShareCodeFormat(rawCode) {
+  const normalized = normalizeShareCode(rawCode);
+  return SHARE_CODE_RE.test(normalized);
+}
+
+function computeShareCodeHash(normalizedCode) {
+  return crypto
+    .createHmac('sha256', SHARE_LINK_SECRET)
+    .update(`share_code:${normalizedCode}`)
+    .digest();
+}
+
+function generateSpeakableShareCode() {
+  const num = crypto.randomInt(100, 1000);
+  const adj =
+    SHARE_CODE_ADJECTIVES[crypto.randomInt(0, SHARE_CODE_ADJECTIVES.length)];
+  const noun = SHARE_CODE_NOUNS[crypto.randomInt(0, SHARE_CODE_NOUNS.length)];
+  return `${num}-${adj}-${noun}`;
+}
+
+function allocateUniqueShareCode(now = Date.now()) {
+  const activeCodes = new Set();
+  for (const rec of shareLinksById.values()) {
+    if (rec && rec.code && isLinkActiveForQuota(rec, now)) {
+      activeCodes.add(rec.code);
+    }
+  }
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const candidate = generateSpeakableShareCode();
+    if (!activeCodes.has(candidate)) {
+      return candidate;
+    }
+  }
+  return generateSpeakableShareCode();
+}
+
 function signLinkId(id) {
   return crypto
     .createHmac('sha256', SHARE_LINK_SECRET)
@@ -633,12 +939,13 @@ function createShareLink({
   name,
   size = 0,
   fileCount = null,
-  expiresIn = DEFAULT_EXPIRY_KEY,
+  expiresIn = undefined,
   requirePin = false,
   pin = null,
   singleUse = false,
   maxDownloads = undefined,
   autoAccept = true,
+  issueCode = false,
   createdBy = null,
 }) {
   const normalizedMode = mode === 'receive' ? 'receive' : 'send';
@@ -744,7 +1051,15 @@ function createShareLink({
     }
   }
 
-  const { key: expiresInKey, ms: ttlMs } = resolveExpiryDuration(expiresIn);
+  const shouldIssueCode = Boolean(issueCode);
+  const effectiveExpiresIn =
+    expiresIn === undefined || expiresIn === null || expiresIn === ''
+      ? shouldIssueCode
+        ? DEFAULT_CODE_EXPIRY_KEY
+        : DEFAULT_EXPIRY_KEY
+      : expiresIn;
+  const { key: expiresInKey, ms: ttlMs } =
+    resolveExpiryDuration(effectiveExpiresIn);
 
   const normalizedLimit = normalizeMaxDownloads(maxDownloads, singleUse);
   if (!normalizedLimit.ok) {
@@ -769,6 +1084,8 @@ function createShareLink({
   const id = crypto.randomBytes(6).toString('base64url');
   const sig = signLinkId(id);
   const token = `${id}.${sig}`;
+  const code = shouldIssueCode ? allocateUniqueShareCode(now) : null;
+  const codeHash = code ? computeShareCodeHash(code) : null;
 
   const isBundle = normalizedMode === 'send' && normalizedItems.length > 1;
   const primaryItem = normalizedItems[0] || null;
@@ -802,6 +1119,8 @@ function createShareLink({
   const record = {
     id,
     token,
+    code,
+    codeHash,
     mode: normalizedMode,
     relPath: primaryItem ? primaryItem.relPath : '',
     items: normalizedItems,
@@ -1097,6 +1416,83 @@ function resolveShareToken(
   }
 
   return { ok: true, link };
+}
+
+/**
+ * Resolves a speakable share code phrase to its share link using timing-safe HMAC comparison
+ * and applies the same expiry/revocation/exhaustion checks as resolveShareToken.
+ */
+function resolveShareCode(rawCode) {
+  const normalized = normalizeShareCode(rawCode);
+  if (!SHARE_CODE_RE.test(normalized)) {
+    return {
+      ok: false,
+      status: 'invalid_format',
+      httpStatus: 400,
+      error: 'Invalid share code format',
+    };
+  }
+
+  const candidateHash = computeShareCodeHash(normalized);
+  let matchedLink = null;
+  for (const rec of shareLinksById.values()) {
+    if (!rec || !Buffer.isBuffer(rec.codeHash)) continue;
+    if (
+      rec.codeHash.length === candidateHash.length &&
+      crypto.timingSafeEqual(rec.codeHash, candidateHash)
+    ) {
+      matchedLink = rec;
+    }
+  }
+
+  if (!matchedLink) {
+    return {
+      ok: false,
+      status: 'not_found',
+      httpStatus: 404,
+      error: 'Share code not found',
+    };
+  }
+
+  if (matchedLink.revoked) {
+    const isUnavailable = matchedLink.revokedReason === 'target_removed';
+    return {
+      ok: false,
+      status: isUnavailable ? 'unavailable' : 'revoked',
+      httpStatus: 410,
+      error: isUnavailable
+        ? 'The shared item is no longer available'
+        : 'This share link has been revoked',
+    };
+  }
+
+  if (Date.now() > matchedLink.expiresAt) {
+    return {
+      ok: false,
+      status: 'expired',
+      httpStatus: 410,
+      error: 'This share code has expired',
+    };
+  }
+
+  if (isLinkExhausted(matchedLink)) {
+    return {
+      ok: false,
+      status: 'exhausted',
+      mode: matchedLink.mode || 'send',
+      httpStatus: 410,
+      error:
+        matchedLink.mode === 'receive'
+          ? matchedLink.maxDownloads === 1
+            ? 'This single-use receive link has already been used'
+            : 'This receive link has reached its upload limit'
+          : matchedLink.maxDownloads === 1
+            ? 'This single-use share link has already been downloaded'
+            : 'This share link has reached its download limit',
+    };
+  }
+
+  return { ok: true, link: matchedLink };
 }
 
 function verifyShareLinkPin(link, candidatePin) {
@@ -1911,6 +2307,7 @@ function serializeShareLinkForOwner(link) {
   return {
     id: link.id,
     token: link.token,
+    code: link.code || null,
     sharePath: `/s/${link.token}`,
     mode: link.mode || 'send',
     path: link.relPath,
@@ -1963,10 +2360,15 @@ module.exports = {
   MAX_ACTIVE_LINKS_PER_CLIENT,
   MAX_SSE_PER_IP,
   normalizeCanonicalRelPath,
+  SHARE_CODE_RE,
+  normalizeShareCode,
+  isValidShareCodeFormat,
+  generateSpeakableShareCode,
   createShareLink,
   updateShareLink,
   getShareLinkById,
   resolveShareToken,
+  resolveShareCode,
   verifyShareLinkPin,
   issueSharePinAccessToken,
   verifySharePinAccessToken,

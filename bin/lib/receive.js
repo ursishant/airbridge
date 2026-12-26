@@ -35,6 +35,7 @@ const DEFAULT_APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
 const RESUME_DECRYPT_ERROR_MESSAGE =
   'Cannot combine --resume with decryption (resumable decryption of encrypted payloads is not currently supported). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.';
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const SHARE_CODE_RE = /^\d{3}-[a-z]{2,16}-[a-z]{2,16}$/;
 const RESUME_SIDECAR_SUFFIX = '.airbridge-resume.json';
 const CHECKPOINT_VERSION = 1;
 const CHECKPOINT_SUFFIX = '.airbridge-sha256.json';
@@ -414,6 +415,246 @@ function parseShareLinkUrl(rawTarget) {
     token,
     url: trimmed,
   };
+}
+
+function parseShareCode(rawTarget) {
+  if (typeof rawTarget !== 'string') return null;
+  const normalized = rawTarget
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-');
+  if (!SHARE_CODE_RE.test(normalized)) {
+    return null;
+  }
+  return normalized;
+}
+
+function normalizeCandidateOrigin(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveShareCodeOnHost(
+  baseUrl,
+  code,
+  { fetchImpl = fetch, signal = null } = {},
+) {
+  const origin = normalizeCandidateOrigin(baseUrl);
+  if (!origin) {
+    return {
+      status: 'error',
+      httpStatus: 0,
+      error: `Invalid host URL: ${baseUrl}`,
+    };
+  }
+
+  let response;
+  try {
+    response = await fetchImpl(`${origin}/api/share-links/resolve-code`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ code }),
+      ...(signal ? { signal } : {}),
+    });
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw err;
+    }
+    return {
+      status: 'error',
+      httpStatus: 0,
+      error: (err && err.message) || 'Network request failed',
+    };
+  }
+
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (response.ok && payload && typeof payload.token === 'string') {
+    const sharePath =
+      typeof payload.sharePath === 'string' && payload.sharePath
+        ? payload.sharePath
+        : `/s/${payload.token}`;
+    const shareUrl = `${origin}${sharePath.startsWith('/') ? sharePath : `/${sharePath}`}`;
+    return {
+      status: 'found',
+      httpStatus: response.status,
+      baseUrl: origin,
+      token: payload.token,
+      sharePath,
+      shareUrl,
+      metadata: payload,
+    };
+  }
+
+  const errorMessage =
+    (payload && typeof payload.error === 'string' && payload.error) ||
+    `HTTP ${response.status}`;
+
+  if (response.status === 404) {
+    return {
+      status: 'not_found',
+      httpStatus: 404,
+      error: errorMessage,
+    };
+  }
+  if (response.status === 410) {
+    return {
+      status: 'gone',
+      httpStatus: 410,
+      codeStatus: payload && payload.status ? payload.status : 'expired',
+      error: errorMessage,
+    };
+  }
+  if (response.status === 429) {
+    return {
+      status: 'rate_limited',
+      httpStatus: 429,
+      error: errorMessage,
+    };
+  }
+
+  return {
+    status: 'error',
+    httpStatus: response.status,
+    error: errorMessage,
+  };
+}
+
+async function resolveShareCodeAcrossHosts({
+  code,
+  explicitBaseUrl = null,
+  fallbackBaseUrl = null,
+  discoverHostsImpl = null,
+  discoverTimeoutMs = 2000,
+  fetchImpl = fetch,
+  signal = null,
+} = {}) {
+  const normalizedCode = parseShareCode(code);
+  if (!normalizedCode) {
+    throw new Error(`Invalid share code format: ${code}`);
+  }
+
+  if (explicitBaseUrl) {
+    const outcome = await resolveShareCodeOnHost(
+      explicitBaseUrl,
+      normalizedCode,
+      { fetchImpl, signal },
+    );
+    if (outcome.status === 'found') {
+      return outcome;
+    }
+    if (outcome.status === 'gone' || outcome.status === 'rate_limited') {
+      throw new Error(outcome.error);
+    }
+    throw new Error(
+      `Could not resolve share code "${normalizedCode}" on ${explicitBaseUrl}: ${outcome.error}`,
+    );
+  }
+
+  const discoverFn =
+    typeof discoverHostsImpl === 'function'
+      ? discoverHostsImpl
+      : require('./mdnsDiscovery').discoverAirBridgeHosts;
+
+  let discoveredHosts = [];
+  try {
+    const discovery = await discoverFn({
+      timeoutMs: discoverTimeoutMs,
+      probe: true,
+    });
+    if (discovery && Array.isArray(discovery.hosts)) {
+      discoveredHosts = discovery.hosts;
+    }
+  } catch {
+    discoveredHosts = [];
+  }
+
+  const candidateOrigins = [];
+  const seenOrigins = new Set();
+  const pushCandidate = (url) => {
+    const origin = normalizeCandidateOrigin(url);
+    if (origin && !seenOrigins.has(origin)) {
+      seenOrigins.add(origin);
+      candidateOrigins.push(origin);
+    }
+  };
+
+  for (const host of discoveredHosts) {
+    if (!host || typeof host !== 'object') continue;
+    if (host.reachable === false) continue;
+    pushCandidate(host.baseUrl);
+  }
+  for (const host of discoveredHosts) {
+    if (!host || typeof host !== 'object') continue;
+    pushCandidate(host.baseUrl);
+  }
+
+  let goneOutcome = null;
+  let rateLimitedOutcome = null;
+
+  if (candidateOrigins.length > 0) {
+    const outcomes = await Promise.all(
+      candidateOrigins.map((origin) =>
+        resolveShareCodeOnHost(origin, normalizedCode, { fetchImpl, signal }),
+      ),
+    );
+    for (const outcome of outcomes) {
+      if (outcome.status === 'found') {
+        return outcome;
+      }
+      if (outcome.status === 'gone' && !goneOutcome) {
+        goneOutcome = outcome;
+      }
+      if (outcome.status === 'rate_limited' && !rateLimitedOutcome) {
+        rateLimitedOutcome = outcome;
+      }
+    }
+  }
+
+  const fallbackOrigin = normalizeCandidateOrigin(fallbackBaseUrl);
+  if (fallbackOrigin && !seenOrigins.has(fallbackOrigin)) {
+    const fallbackOutcome = await resolveShareCodeOnHost(
+      fallbackOrigin,
+      normalizedCode,
+      { fetchImpl, signal },
+    );
+    if (fallbackOutcome.status === 'found') {
+      return fallbackOutcome;
+    }
+    if (fallbackOutcome.status === 'gone' && !goneOutcome) {
+      goneOutcome = fallbackOutcome;
+    }
+    if (fallbackOutcome.status === 'rate_limited' && !rateLimitedOutcome) {
+      rateLimitedOutcome = fallbackOutcome;
+    }
+  }
+
+  if (goneOutcome) {
+    throw new Error(goneOutcome.error);
+  }
+  if (rateLimitedOutcome) {
+    throw new Error(rateLimitedOutcome.error);
+  }
+
+  throw new Error(
+    `Could not find share code "${normalizedCode}" on any discovered LAN AirBridge host. Check the code or pass --host <ip> if mDNS discovery is blocked.`,
+  );
 }
 
 function shouldDecryptTarget(
@@ -3338,6 +3579,9 @@ module.exports = {
   getResumeSidecarPath,
   getSha256CheckpointPath,
   parseShareLinkUrl,
+  parseShareCode,
+  resolveShareCodeOnHost,
+  resolveShareCodeAcrossHosts,
   shouldDecryptTarget,
   normalizeSafeRelativePath,
   resolveSafeOutputPath,

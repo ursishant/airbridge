@@ -131,6 +131,8 @@ async function createShareLinkForUpload(options = {}) {
     qrExpire = '1h',
     qrMaxDownloads = null,
     qrSingleUse = false,
+    issueCode = false,
+    renderQr = true,
     fetchImpl = fetch,
     qrModule,
     requireFn,
@@ -145,7 +147,7 @@ async function createShareLinkForUpload(options = {}) {
   const body = {
     mode: 'send',
     paths,
-    expiresIn: qrExpire || '1h',
+    expiresIn: qrExpire || (issueCode ? '15m' : '1h'),
     requirePin: Boolean(qrPin),
   };
   if (qrPin) {
@@ -156,6 +158,9 @@ async function createShareLinkForUpload(options = {}) {
   }
   if (qrSingleUse) {
     body.singleUse = true;
+  }
+  if (issueCode) {
+    body.issueCode = true;
   }
 
   const response = await fetchImpl(`${baseUrl}/api/share-links`, {
@@ -185,14 +190,22 @@ async function createShareLinkForUpload(options = {}) {
   const lanOrigin = await resolveLanOrigin({ baseUrl, pin, fetchImpl });
   const shareUrl = `${lanOrigin}${sharePath.startsWith('/') ? sharePath : `/${sharePath}`}`;
 
-  const qrRenderOpts = {};
-  if (Object.prototype.hasOwnProperty.call(options, 'qrModule')) {
-    qrRenderOpts.qrModule = qrModule;
+  let qrText = null;
+  if (renderQr) {
+    const qrRenderOpts = {};
+    if (Object.prototype.hasOwnProperty.call(options, 'qrModule')) {
+      qrRenderOpts.qrModule = qrModule;
+    }
+    if (requireFn) qrRenderOpts.requireFn = requireFn;
+    if (qrModulePath) qrRenderOpts.qrModulePath = qrModulePath;
+    qrText = renderQrString(shareUrl, qrRenderOpts);
   }
-  if (requireFn) qrRenderOpts.requireFn = requireFn;
-  if (qrModulePath) qrRenderOpts.qrModulePath = qrModulePath;
 
-  const qrText = renderQrString(shareUrl, qrRenderOpts);
+  const code =
+    payload && typeof payload.code === 'string' && payload.code.trim()
+      ? payload.code.trim()
+      : null;
+  const receiveCommand = code ? `airbridge get ${code}` : null;
 
   const resolvedMaxDownloads =
     typeof payload.maxDownloads === 'number'
@@ -212,9 +225,11 @@ async function createShareLinkForUpload(options = {}) {
   return {
     id: payload.id || null,
     token: payload.token || null,
+    code,
+    receiveCommand,
     sharePath,
     shareUrl,
-    expiresIn: payload.expiresIn || qrExpire || '1h',
+    expiresIn: payload.expiresIn || qrExpire || (issueCode ? '15m' : '1h'),
     expiresAt: payload.expiresAt || null,
     requirePin: Boolean(payload.requirePin),
     pin: payload.pin || null,
@@ -224,6 +239,37 @@ async function createShareLinkForUpload(options = {}) {
   };
 }
 
+function formatShareLinkSummary(shareLink, { clipboardResult = null } = {}) {
+  if (!shareLink) return '';
+  const lines = [];
+  if (shareLink.code) {
+    lines.push(`Share code: ${shareLink.code}`);
+  }
+  if (shareLink.receiveCommand) {
+    lines.push(`Receive:    ${shareLink.receiveCommand}`);
+  }
+  lines.push(`Share link: ${shareLink.shareUrl}`);
+  if (shareLink.expiresIn) {
+    lines.push(`Expires in: ${shareLink.expiresIn}`);
+  }
+  if (shareLink.singleUse || shareLink.maxDownloads === 1) {
+    lines.push('Downloads:  1 (single-use)');
+  } else if (typeof shareLink.maxDownloads === 'number') {
+    lines.push(`Downloads:  max ${shareLink.maxDownloads}`);
+  }
+  if (shareLink.requirePin && shareLink.pin) {
+    lines.push(`Share PIN:  ${shareLink.pin}`);
+  }
+  if (clipboardResult && clipboardResult.copied && shareLink.receiveCommand) {
+    lines.push(`Copied "${shareLink.receiveCommand}" to clipboard.`);
+  }
+  let output = `\n${lines.join('\n')}\n`;
+  if (shareLink.qrText) {
+    output += `\n${shareLink.qrText}\n`;
+  }
+  return output;
+}
+
 module.exports = {
   DEFAULT_SERVER_QR_PATH,
   resolveQrCodeTerminal,
@@ -231,4 +277,5 @@ module.exports = {
   resolveLanOrigin,
   deriveShareTargets,
   createShareLinkForUpload,
+  formatShareLinkSummary,
 };

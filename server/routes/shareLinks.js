@@ -28,9 +28,12 @@ const {
 } = require('../middleware/auth');
 const {
   normalizeCanonicalRelPath,
+  normalizeShareCode,
+  isValidShareCodeFormat,
   createShareLink,
   getShareLinkById,
   resolveShareToken,
+  resolveShareCode,
   verifyShareLinkPin,
   issueSharePinAccessToken,
   verifySharePinAccessToken,
@@ -598,6 +601,7 @@ function createShareLinksManagementRouter({
           singleUse: Boolean(body.singleUse),
           maxDownloads: body.maxDownloads,
           autoAccept: effectiveAutoAccept,
+          issueCode: Boolean(body.issueCode),
           createdBy: {
             isHost,
             deviceId: getClientDeviceId(req),
@@ -808,6 +812,7 @@ function createShareLinksManagementRouter({
         singleUse: Boolean(body.singleUse),
         maxDownloads: body.maxDownloads,
         autoAccept,
+        issueCode: Boolean(body.issueCode),
         createdBy: {
           isHost,
           deviceId: getClientDeviceId(req),
@@ -2963,8 +2968,95 @@ function createShareLinksPublicRouter({
   return router;
 }
 
+function createShareLinkCodeResolveRouter() {
+  const router = express.Router();
+  const resolveShareCodeStore = new rateLimit.MemoryStore();
+  createShareLinkRateLimitStores.add(resolveShareCodeStore);
+
+  const resolveShareCodeLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 15,
+    store: resolveShareCodeStore,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { trustProxy: false },
+    handler: (req, res) => {
+      recordSecurityEvent('share_link_rate_limited', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: 'Share code resolution rate limit exceeded',
+      });
+      return res.status(429).json({
+        error:
+          'Too many share code lookup attempts. Please wait a minute and try again.',
+        code: 'SHARE_CODE_RATE_LIMITED',
+        errorCode: 'SHARE_CODE_RATE_LIMITED',
+      });
+    },
+  });
+
+  router.post('/resolve-code', resolveShareCodeLimiter, (req, res) => {
+    res.setHeader(
+      'Cache-Control',
+      'no-store, no-cache, must-revalidate, private',
+    );
+    const rawCode =
+      req.body && typeof req.body.code === 'string' ? req.body.code : '';
+    const normalized = normalizeShareCode(rawCode);
+    if (!isValidShareCodeFormat(normalized)) {
+      return res.status(400).json({
+        error: 'Invalid share code format (expected e.g. 482-amber-fox)',
+        code: 'SHARE_CODE_INVALID_FORMAT',
+        errorCode: 'SHARE_CODE_INVALID_FORMAT',
+      });
+    }
+
+    const result = resolveShareCode(normalized);
+    if (!result.ok) {
+      const errorCodeMap = {
+        not_found: 'SHARE_NOT_FOUND',
+        revoked: 'SHARE_REVOKED',
+        unavailable: 'SHARE_UNAVAILABLE',
+        expired: 'SHARE_EXPIRED',
+        exhausted: 'SHARE_DOWNLOAD_EXHAUSTED_LIMIT',
+      };
+      return res.status(result.httpStatus).json({
+        error: result.error,
+        status: result.status,
+        errorCode: errorCodeMap[result.status] || 'SHARE_NOT_FOUND',
+      });
+    }
+
+    const { link } = result;
+    const maxDownloads =
+      typeof link.maxDownloads === 'number'
+        ? link.maxDownloads
+        : link.singleUse
+          ? 1
+          : null;
+
+    return res.json({
+      token: link.token,
+      sharePath: `/s/${link.token}`,
+      mode: link.mode || 'send',
+      name: link.name,
+      isDirectory: Boolean(link.isDirectory),
+      isBundle: Boolean(link.isBundle),
+      size: link.size,
+      fileCount: link.fileCount,
+      expiresAt: link.expiresAt,
+      expiresIn: link.expiresIn,
+      requirePin: Boolean(link.requirePin),
+      maxDownloads,
+      singleUse: Boolean(link.singleUse),
+    });
+  });
+
+  return router;
+}
+
 module.exports = {
   createShareLinksManagementRouter,
   createShareLinksPublicRouter,
+  createShareLinkCodeResolveRouter,
   resetShareLinkRateLimiters,
 };

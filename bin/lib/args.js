@@ -308,7 +308,22 @@ const CLI_SPEC = Object.freeze({
       flags: Object.freeze(['--qr']),
       valueType: 'boolean',
       repeatable: false,
-      description: 'Create a share link and print a LAN QR code after sending',
+      description:
+        'Create a share link with a speakable code and print a LAN QR code after sending',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--code']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Create a short-lived share link with a speakable code phrase (default: 15m) and copy "airbridge get <code>"',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--no-copy']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Do not copy the receive command to the OS clipboard when using --code or --qr',
     }),
     Object.freeze({
       flags: Object.freeze(['--qr-pin']),
@@ -700,6 +715,7 @@ const VALUE_OPTION_HANDLERS = new Map([
     {
       apply(value, { parsed, flagName }) {
         parsed.qrExpire = parseQrExpire(value, flagName);
+        parsed.qrExpireExplicit = true;
         parsed.qr = true;
       },
     },
@@ -904,7 +920,7 @@ function getHelpText() {
     '  airbridge [send] [options] <file-or-folder...>',
     '  airbridge send [options] -',
     '  airbridge ls [options]',
-    '  airbridge get|pull [options] <remote-path|share-url...>',
+    '  airbridge get|pull [options] <remote-path|share-url|share-code...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
     '  airbridge watch|receive [--out <dir>] [options]',
     '  airbridge peers|devices [options]',
@@ -949,7 +965,9 @@ function getHelpText() {
     '  --name <filename>           Filename for piped stdin uploads only (use with "send" or "-")',
     '  --exclude <pattern>         Exclude files/folders matching glob pattern (repeatable)',
     '  --exclude-file <path>       Read exclude glob patterns from file (repeatable)',
-    '  --qr                        Create a share link and print a LAN QR code after sending',
+    '  --qr                        Create a share link with a speakable code and print a LAN QR code after sending',
+    '  --code                      Create a short-lived share link with a speakable code (default: 15m) and copy receive command',
+    '  --no-copy                   Do not copy the receive command to the OS clipboard when using --code or --qr',
     '  --qr-pin <4-digit-pin>      Protect the --qr share link with a 4-digit PIN',
     '  --qr-expire <15m|1h|24h|3d|7d>',
     '                              Expiry preset for --qr share link (default: 1h)',
@@ -1072,8 +1090,11 @@ function parseArgs(argv, env = process.env) {
     exclude: [],
     excludeFiles: [],
     qr: false,
+    code: false,
+    copy: true,
     qrPin: null,
     qrExpire: '1h',
+    qrExpireExplicit: false,
     qrMaxDownloads: null,
     qrSingleUse: false,
     recipients: [],
@@ -1214,6 +1235,16 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--qr') {
       parsed.qr = true;
+      continue;
+    }
+
+    if (arg === '--code') {
+      parsed.code = true;
+      continue;
+    }
+
+    if (arg === '--no-copy') {
+      parsed.copy = false;
       continue;
     }
 

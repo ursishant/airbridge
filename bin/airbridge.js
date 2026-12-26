@@ -1268,24 +1268,81 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'get') {
-      const { downloadTargets, parseShareLinkUrl } = require('./lib/receive');
+      const {
+        downloadTargets,
+        parseShareLinkUrl,
+        parseShareCode,
+        resolveShareCodeAcrossHosts,
+      } = require('./lib/receive');
       const { createProgressReporter, formatBytes } = require('./lib/progress');
 
       const parsedShareLinks = parsed.paths.map((t) => parseShareLinkUrl(t));
+      const parsedShareCodes = parsed.paths.map((t, idx) =>
+        parsedShareLinks[idx] ? null : parseShareCode(t),
+      );
       const hasShareLinks = parsedShareLinks.some(Boolean);
-      const hasNonShareTargets = parsedShareLinks.some((item) => !item);
-      if (hasShareLinks && hasNonShareTargets) {
+      const hasShareCodes = parsedShareCodes.some(Boolean);
+      const hasNonShareTargets = parsed.paths.some(
+        (_t, idx) => !parsedShareLinks[idx] && !parsedShareCodes[idx],
+      );
+      if ((hasShareLinks || hasShareCodes) && hasNonShareTargets) {
         throw new Error(
-          'Cannot mix share-link URLs and vault paths in a single "get" command.',
+          'Cannot mix share-link URLs or share codes with vault paths in a single "get" command.',
         );
       }
-      if (hasShareLinks && parsed.all) {
-        throw new Error('Cannot specify both --all and share-link URLs.');
+      if ((hasShareLinks || hasShareCodes) && parsed.all) {
+        throw new Error(
+          'Cannot specify both --all and share-link URLs or share codes.',
+        );
       }
 
+      let effectiveTargets = parsed.paths;
       let target;
       let serverState;
-      if (hasShareLinks) {
+      if (hasShareCodes) {
+        const hasExplicitTarget = Boolean(
+          parsed.cliFlags.host ||
+          parsed.cliFlags.url ||
+          parsed.cliFlags.hostAlias ||
+          parsed.envConfig.host ||
+          parsed.envConfig.url ||
+          parsed.envConfig.hostAlias,
+        );
+        const explicitTarget = hasExplicitTarget
+          ? resolveCommandTarget(parsed, profileOptions)
+          : null;
+
+        const resolvedTargets = [];
+        for (let idx = 0; idx < parsed.paths.length; idx += 1) {
+          if (parsedShareLinks[idx]) {
+            resolvedTargets.push(parsed.paths[idx]);
+          } else {
+            const resolved = await resolveShareCodeAcrossHosts({
+              code: parsedShareCodes[idx],
+              explicitBaseUrl: explicitTarget ? explicitTarget.baseUrl : null,
+              fallbackBaseUrl: explicitTarget ? null : parsed.baseUrl,
+              discoverHostsImpl: io.discoverHostsImpl || undefined,
+              discoverTimeoutMs: parsed.timeout,
+              fetchImpl: effectiveFetchImpl,
+              signal: io.signal || null,
+            });
+            resolvedTargets.push(resolved.shareUrl);
+          }
+        }
+        effectiveTargets = resolvedTargets;
+        const firstResolvedLink = parseShareLinkUrl(effectiveTargets[0]);
+        target = {
+          baseUrl: firstResolvedLink.baseUrl,
+          host: firstResolvedLink.host,
+          port: firstResolvedLink.port,
+          hostAlias: explicitTarget ? explicitTarget.hostAlias : null,
+          hostname: null,
+          pin: parsed.pin,
+          targetSource: 'share-code',
+          disableAutoStart: true,
+        };
+        serverState = { started: false, info: null };
+      } else if (hasShareLinks) {
         target = {
           baseUrl: parsedShareLinks[0].baseUrl,
           host: parsedShareLinks[0].host,
@@ -1314,7 +1371,7 @@ async function runCli(argv, io = {}) {
       const result = await runWithTransferAbortSignal(io.signal, (signal) =>
         downloadTargets({
           baseUrl: target.baseUrl,
-          targets: parsed.paths,
+          targets: effectiveTargets,
           outDir,
           toStdout: parsed.stdout,
           zip: parsed.zip,
@@ -1348,9 +1405,10 @@ async function runCli(argv, io = {}) {
         }),
       );
 
-      const rememberedHost = hasShareLinks
-        ? null
-        : maybeRememberTarget(parsed, target, serverState, profileOptions);
+      const rememberedHost =
+        hasShareLinks || hasShareCodes
+          ? null
+          : maybeRememberTarget(parsed, target, serverState, profileOptions);
 
       if (parsed.stdout) {
         if (rememberedHost) {
@@ -2056,22 +2114,58 @@ async function runCli(argv, io = {}) {
       );
 
       let shareLink = null;
-      if (parsed.qr && uploaded.length > 0) {
-        const { createShareLinkForUpload } = require('./lib/qr');
+      let clipboardResult = null;
+      if ((parsed.qr || parsed.code) && uploaded.length > 0) {
+        const {
+          createShareLinkForUpload,
+          formatShareLinkSummary,
+        } = require('./lib/qr');
+        const effectiveQrExpire = parsed.qrExpireExplicit
+          ? parsed.qrExpire
+          : parsed.code
+            ? '15m'
+            : parsed.qrExpire;
         const qrOptions = {
           baseUrl: target.baseUrl,
           uploadedFiles: uploaded,
           pin: target.pin,
           qrPin: parsed.qrPin,
-          qrExpire: parsed.qrExpire,
+          qrExpire: effectiveQrExpire,
           qrMaxDownloads: parsed.qrMaxDownloads,
           qrSingleUse: parsed.qrSingleUse,
+          issueCode: true,
+          renderQr: Boolean(parsed.qr),
           fetchImpl: effectiveFetchImpl,
         };
         if (Object.prototype.hasOwnProperty.call(io, 'qrModule')) {
           qrOptions.qrModule = io.qrModule;
         }
         shareLink = await createShareLinkForUpload(qrOptions);
+
+        if (
+          shareLink &&
+          shareLink.receiveCommand &&
+          parsed.copy &&
+          !parsed.json
+        ) {
+          const copyFn =
+            typeof io.copyTextToClipboard === 'function'
+              ? io.copyTextToClipboard
+              : require('./lib/clipboard').copyTextToClipboard;
+          clipboardResult = await copyFn(shareLink.receiveCommand, { env });
+          if (
+            clipboardResult &&
+            !clipboardResult.copied &&
+            clipboardResult.reason
+          ) {
+            stderr.write(
+              `Warning: Could not copy receive command to clipboard (${clipboardResult.reason}).\n`,
+            );
+          }
+        }
+        shareLink._formattedSummary = formatShareLinkSummary(shareLink, {
+          clipboardResult,
+        });
       }
 
       const rememberedHost = maybeRememberTarget(
@@ -2094,6 +2188,8 @@ async function runCli(argv, io = {}) {
                     shareLink: {
                       id: shareLink.id,
                       token: shareLink.token,
+                      code: shareLink.code,
+                      receiveCommand: shareLink.receiveCommand,
                       url: shareLink.shareUrl,
                       sharePath: shareLink.sharePath,
                       expiresIn: shareLink.expiresIn,
@@ -2129,22 +2225,8 @@ async function runCli(argv, io = {}) {
             `Skipped ${skippedHidden.length} hidden dot-prefixed item(s).\n`,
           );
         }
-        if (shareLink) {
-          stdout.write(`\nShare link: ${shareLink.shareUrl}\n`);
-          if (shareLink.expiresIn) {
-            stdout.write(`Expires in: ${shareLink.expiresIn}\n`);
-          }
-          if (shareLink.singleUse || shareLink.maxDownloads === 1) {
-            stdout.write('Downloads:  1 (single-use)\n');
-          } else if (typeof shareLink.maxDownloads === 'number') {
-            stdout.write(`Downloads:  max ${shareLink.maxDownloads}\n`);
-          }
-          if (shareLink.requirePin && shareLink.pin) {
-            stdout.write(`Share PIN:  ${shareLink.pin}\n`);
-          }
-          if (shareLink.qrText) {
-            stdout.write(`\n${shareLink.qrText}\n`);
-          }
+        if (shareLink && shareLink._formattedSummary) {
+          stdout.write(shareLink._formattedSummary);
         }
         if (rememberedHost) {
           stdout.write(

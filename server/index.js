@@ -132,6 +132,7 @@ const {
 const {
   createShareLinksManagementRouter,
   createShareLinksPublicRouter,
+  createShareLinkCodeResolveRouter,
 } = require('./routes/shareLinks');
 const { setShareLinksChangeListener } = require('./security/shareLinks');
 const {
@@ -2829,6 +2830,9 @@ app.use(
     broadcastFilesUploaded,
   }),
 );
+
+// Public speakable share-code resolution (outside requireOfficeAuth; strictly scoped to share links)
+app.use('/api/share-links', createShareLinkCodeResolveRouter());
 
 // Authenticated share-via-link management routes
 app.use(
