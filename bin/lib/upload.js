@@ -17,6 +17,7 @@ const {
   ABENC2_DEFAULT_CHUNK_SIZE,
   isEncryptedPayloadFilename,
   appendEncryptedExtension,
+  calculateAbenc2EncryptedSize,
   createAbenc2EncryptionSession,
   encryptAbenc2FileRange,
   encryptBufferAesGcm,
@@ -36,8 +37,30 @@ const DEFAULT_STREAM_HIGH_WATER_MARK = 128;
 const DEFAULT_CHUNK_MAX_RETRIES = 3;
 const DEFAULT_CHUNK_RETRY_BASE_MS = 250;
 const DEFAULT_CHUNK_RETRY_MAX_MS = 5000;
+const MAX_RESUME_GENERATIONS = 8;
 const STDIN_RESUME_UNSUPPORTED_ERROR =
   'Cannot use --resume with piped stdin uploads (stdin has no stable file identity or seekable byte offsets). Save stdin to a regular file first, or omit --resume.';
+
+function resolveTransferByteSize(
+  item,
+  { encrypt = false, abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE } = {},
+) {
+  const plainSize = Math.max(0, Number(item && item.size) || 0);
+  const shouldEncrypt = Boolean(
+    encrypt &&
+    item &&
+    !item.alreadyEncrypted &&
+    !isEncryptedPayloadFilename(item.filename),
+  );
+  if (!shouldEncrypt) {
+    return plainSize;
+  }
+  return calculateAbenc2EncryptedSize({
+    name: item.filename,
+    plainFileSize: plainSize,
+    plaintextChunkSize: abencChunkSize,
+  });
+}
 
 function resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec) {
   if (bandwidthLimiter) return bandwidthLimiter;
@@ -163,6 +186,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
     highWaterMark = DEFAULT_STREAM_HIGH_WATER_MARK,
     state = null,
     onDiscoveryComplete = null,
+    getItemBytes = null,
   } = options || {};
 
   const fsLimit = normalizePositiveInt(fsConcurrency, DEFAULT_FS_CONCURRENCY);
@@ -242,7 +266,10 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
   function pushItem(item) {
     if (stopped || closed) return;
     walkState.discoveredFiles += 1;
-    walkState.discoveredBytes += Number(item.size) || 0;
+    walkState.discoveredBytes +=
+      typeof getItemBytes === 'function'
+        ? Math.max(0, Number(getItemBytes(item)) || 0)
+        : Number(item.size) || 0;
     if (pullWaiters.length > 0) {
       const waiter = pullWaiters.shift();
       waiter.resolve({ value: item, done: false });
@@ -799,12 +826,14 @@ async function uploadFileParallel(options) {
     signal = null,
     onChunkBytes = null,
     onResumedBytes = null,
+    onResumeRestart = null,
     throttleBytesPerSec = 0,
     bandwidthLimiter = null,
     encrypt = false,
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
     resume = false,
+    maxResumeGenerations = MAX_RESUME_GENERATIONS,
     maxChunkRetries = DEFAULT_CHUNK_MAX_RETRIES,
     retryBaseDelayMs = DEFAULT_CHUNK_RETRY_BASE_MS,
     retryMaxDelayMs = DEFAULT_CHUNK_RETRY_MAX_MS,
@@ -920,71 +949,127 @@ async function uploadFileParallel(options) {
       resolvedMtimeMs = st.mtimeMs;
     }
 
+    const receivedSet = new Set();
     if (resume) {
-      fileId = generateTransferFileId({
+      const baseFileId = generateTransferFileId({
         sender: senderName,
         relativePath: item.relativePath || item.filename,
         fileSize: totalSize,
         mtimeMs: resolvedMtimeMs,
         chunkSize,
       });
+      const maxGenerations = Math.max(
+        0,
+        Math.floor(
+          Number.isFinite(Number(maxResumeGenerations))
+            ? Number(maxResumeGenerations)
+            : MAX_RESUME_GENERATIONS,
+        ),
+      );
+      let selectedGeneration = null;
+      let restartedReason = null;
+      let lastSupersededFileId = null;
+
+      for (let gen = 0; gen <= maxGenerations; gen += 1) {
+        const candidateId = gen === 0 ? baseFileId : `${baseFileId}_r${gen}`;
+        const status = await fetchParallelUploadStatus({
+          baseUrl,
+          fileId: candidateId,
+          pin,
+          fetchImpl,
+          signal: workerAbortController.signal,
+        });
+
+        if (!status) {
+          fileId = candidateId;
+          selectedGeneration = gen;
+          break;
+        }
+
+        if (status.completed && status.file) {
+          if (totalSize > 0 && typeof onResumedBytes === 'function') {
+            onResumedBytes(totalSize, item.relativePath);
+          }
+          return {
+            ...status.file,
+            resumed: true,
+          };
+        }
+
+        if (status.aborted) {
+          restartedReason = 'aborted';
+          lastSupersededFileId = candidateId;
+          continue;
+        }
+
+        if (status.exists && !status.completed) {
+          const compatible =
+            status.totalChunks === totalChunks &&
+            status.chunkSize === chunkSize &&
+            (status.fileSize === null || status.fileSize === totalSize);
+          if (compatible) {
+            fileId = candidateId;
+            selectedGeneration = gen;
+            for (const idx of status.receivedChunks) {
+              if (
+                Number.isInteger(idx) &&
+                idx >= 0 &&
+                idx < totalChunks &&
+                !receivedSet.has(idx)
+              ) {
+                receivedSet.add(idx);
+                resumedBytes += Math.max(
+                  0,
+                  Math.min(chunkSize, totalSize - idx * chunkSize),
+                );
+              }
+            }
+            if (receivedSet.size > 0) {
+              anyChunkSent = true;
+              if (resumedBytes > 0 && typeof onResumedBytes === 'function') {
+                onResumedBytes(resumedBytes, item.relativePath);
+              }
+            }
+            break;
+          }
+          // Server has an active transfer with incompatible dimensions; abort it and advance.
+          await abortParallelUpload({
+            baseUrl,
+            fileId: candidateId,
+            pin,
+            fetchImpl,
+          });
+          restartedReason = 'incompatible';
+          lastSupersededFileId = candidateId;
+          continue;
+        }
+
+        fileId = candidateId;
+        selectedGeneration = gen;
+        break;
+      }
+
+      if (!fileId) {
+        throw new Error(
+          `Unable to start resumable upload for "${uploadRelativePath}": all ${maxGenerations + 1} server resume sessions are aborted or incompatible. Retry without --resume or wait for server upload sessions to expire.`,
+        );
+      }
+
+      if (
+        restartedReason &&
+        receivedSet.size === 0 &&
+        typeof onResumeRestart === 'function'
+      ) {
+        onResumeRestart({
+          fileId,
+          previousFileId: lastSupersededFileId,
+          generation: selectedGeneration,
+          reason: restartedReason,
+          relativePath: item.relativePath || item.filename,
+        });
+      }
     } else {
       fileId = `cli_${crypto.randomBytes(12).toString('hex')}`;
-    }
-
-    const receivedSet = new Set();
-    if (resume) {
-      const status = await fetchParallelUploadStatus({
-        baseUrl,
-        fileId,
-        pin,
-        fetchImpl,
-        signal: workerAbortController.signal,
-      });
-
-      if (status && status.completed && status.file) {
-        if (totalSize > 0 && typeof onResumedBytes === 'function') {
-          onResumedBytes(totalSize, item.relativePath);
-        }
-        return {
-          ...status.file,
-          resumed: true,
-        };
-      }
-
-      if (status && status.aborted) {
-        fileId = `${fileId}_${crypto.randomBytes(4).toString('hex')}`;
-      } else if (status && status.exists && !status.completed) {
-        const compatible =
-          status.totalChunks === totalChunks &&
-          status.chunkSize === chunkSize &&
-          (status.fileSize === null || status.fileSize === totalSize);
-        if (compatible) {
-          for (const idx of status.receivedChunks) {
-            if (
-              Number.isInteger(idx) &&
-              idx >= 0 &&
-              idx < totalChunks &&
-              !receivedSet.has(idx)
-            ) {
-              receivedSet.add(idx);
-              resumedBytes += Math.max(
-                0,
-                Math.min(chunkSize, totalSize - idx * chunkSize),
-              );
-            }
-          }
-          if (receivedSet.size > 0) {
-            anyChunkSent = true;
-            if (resumedBytes > 0 && typeof onResumedBytes === 'function') {
-              onResumedBytes(resumedBytes, item.relativePath);
-            }
-          }
-        } else {
-          // Server has an active transfer with incompatible dimensions; start fresh.
-          fileId = `${fileId}_${crypto.randomBytes(4).toString('hex')}`;
-        }
-      }
     }
 
     const remainingIndices = [];
@@ -1446,6 +1531,8 @@ async function uploadItems(options) {
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
     resume = false,
+    onResumeRestart = null,
+    maxResumeGenerations,
     maxChunkRetries,
     retryBaseDelayMs,
     retryMaxDelayMs,
@@ -1458,7 +1545,8 @@ async function uploadItems(options) {
     Number(parallelThresholdBytes) || DEFAULT_PARALLEL_THRESHOLD_BYTES,
   );
   const totalBytes = items.reduce(
-    (sum, item) => sum + (Number(item.size) || 0),
+    (sum, item) =>
+      sum + resolveTransferByteSize(item, { encrypt, abencChunkSize }),
     0,
   );
 
@@ -1513,6 +1601,10 @@ async function uploadItems(options) {
           passphrase,
           abencChunkSize,
           resume,
+          ...(onResumeRestart ? { onResumeRestart } : {}),
+          ...(maxResumeGenerations !== undefined
+            ? { maxResumeGenerations }
+            : {}),
           ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
           ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
           ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
@@ -1850,6 +1942,8 @@ async function uploadPathsStreaming(options) {
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
     resume = false,
+    onResumeRestart = null,
+    maxResumeGenerations,
     maxChunkRetries,
     retryBaseDelayMs,
     retryMaxDelayMs,
@@ -2015,6 +2109,9 @@ async function uploadPathsStreaming(options) {
       fsConcurrency: fsLimit,
       highWaterMark,
       state: walkState,
+      getItemBytes: encrypt
+        ? (item) => resolveTransferByteSize(item, { encrypt, abencChunkSize })
+        : null,
       onDiscoveryComplete: ({ discoveredFiles, discoveredBytes }) => {
         discoveryComplete = true;
         if (
@@ -2070,6 +2167,10 @@ async function uploadPathsStreaming(options) {
             passphrase,
             abencChunkSize,
             resume,
+            ...(onResumeRestart ? { onResumeRestart } : {}),
+            ...(maxResumeGenerations !== undefined
+              ? { maxResumeGenerations }
+              : {}),
             ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
             ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
             ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),

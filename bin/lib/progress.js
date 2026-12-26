@@ -88,16 +88,17 @@ function createProgressReporter(options = {}) {
     const hasKnownTotal =
       Number.isFinite(state.totalBytes) && state.totalBytes > 0;
     if (hasKnownTotal) {
-      const ratio = Math.min(1, completedBytes / state.totalBytes);
+      const displayCompletedBytes = Math.min(completedBytes, state.totalBytes);
+      const ratio = Math.min(1, displayCompletedBytes / state.totalBytes);
       const pct = Math.round(ratio * 100);
       parts.push(renderBar(ratio, 20));
       parts.push(`${String(pct).padStart(3, ' ')}%`);
       parts.push(
-        `${formatBytes(completedBytes)} / ${formatBytes(state.totalBytes)}`,
+        `${formatBytes(displayCompletedBytes)} / ${formatBytes(state.totalBytes)}`,
       );
       parts.push(formatSpeed(speed));
-      if (speed > 0 && completedBytes < state.totalBytes) {
-        const remainingSec = (state.totalBytes - completedBytes) / speed;
+      if (speed > 0 && displayCompletedBytes < state.totalBytes) {
+        const remainingSec = (state.totalBytes - displayCompletedBytes) / speed;
         parts.push(`ETA ${formatDuration(remainingSec)}`);
       }
     } else {

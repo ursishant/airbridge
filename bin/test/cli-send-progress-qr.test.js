@@ -21,6 +21,7 @@ const {
   formatDuration,
   formatSpeed,
 } = require('../lib/progress');
+const { calculateAbenc2EncryptedSize } = require('../lib/e2ee');
 const {
   validateExcludePatterns,
   compileExcludeMatcher,
@@ -1460,5 +1461,146 @@ describe('CLI connection target and transfer abort helpers', () => {
     assert.equal(sendCode, 1);
     assert.match(sendStderr.getText(), /At least one file or folder path/i);
     assert.equal(probeCalls, 0);
+  });
+
+  it('tracks exact ABENC2 encrypted byte totals during uploads (skipping .abenc files) and clamps rendered completedBytes', async () => {
+    // 1. Progress reporter clamps completedBytes > totalBytes
+    const stderr = createCaptureStream({ isTTY: true, columns: 120 });
+    let fakeNow = 1000;
+    const reporter = createProgressReporter({
+      stderr,
+      enabled: true,
+      isTTY: true,
+      throttleMs: 0,
+      now: () => fakeNow,
+    });
+    reporter.start({ phase: 'Uploading', totalBytes: 1000, totalFiles: 1 });
+    fakeNow += 1000;
+    reporter.addBytes(1400, 'file.bin.abenc');
+    reporter.finish();
+
+    const rendered = stderr.getText();
+    assert.match(rendered, /100%/);
+    assert.match(rendered, /1000 B \/ 1000 B/);
+    assert.doesNotMatch(rendered, /1\.4 KB \/ 1000 B/);
+
+    // 2. uploadPathsStreaming and uploadItems use calculateAbenc2EncryptedSize for unencrypted files and skip .abenc overhead
+    const encDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'enc-progress-'));
+    const plainPath = path.join(encDir, 'notes.txt');
+    const plainBytes = crypto.randomBytes(2500);
+    fs.writeFileSync(plainPath, plainBytes);
+
+    const preEncPath = path.join(encDir, 'already.bin.abenc');
+    const preEncBytes = crypto.randomBytes(1200);
+    fs.writeFileSync(preEncPath, preEncBytes);
+
+    const abencChunkSize = 1024;
+    const expectedTotalBytes =
+      calculateAbenc2EncryptedSize({
+        name: 'notes.txt',
+        plainFileSize: plainBytes.length,
+        plaintextChunkSize: abencChunkSize,
+      }) + preEncBytes.length;
+
+    const streamingTotals = [];
+    let streamingAddedBytes = 0;
+    const streamingProgress = {
+      start() {},
+      update(patch) {
+        if (patch && Number.isFinite(patch.totalBytes)) {
+          streamingTotals.push(patch.totalBytes);
+        }
+      },
+      addBytes(delta) {
+        streamingAddedBytes += delta;
+      },
+      incrementFiles() {},
+      finish() {},
+    };
+
+    await uploadPathsStreaming({
+      baseUrl: 'http://127.0.0.1:5050',
+      inputPaths: [plainPath, preEncPath],
+      cwd: encDir,
+      encrypt: true,
+      passphrase: 'progress-test-passphrase',
+      abencChunkSize,
+      progress: streamingProgress,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            files: [
+              {
+                name: 'notes.txt.abenc',
+                size: expectedTotalBytes - preEncBytes.length,
+              },
+              { name: 'already.bin.abenc', size: preEncBytes.length },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    assert.ok(streamingTotals.length > 0);
+    assert.equal(
+      streamingTotals[streamingTotals.length - 1],
+      expectedTotalBytes,
+    );
+    assert.equal(streamingAddedBytes, expectedTotalBytes);
+
+    // 3. uploadItems also initializes progress.totalBytes to exact encrypted byte total
+    let itemsStartTotal = null;
+    let itemsAddedBytes = 0;
+    const itemsProgress = {
+      start(opts) {
+        itemsStartTotal = opts.totalBytes;
+      },
+      update() {},
+      addBytes(delta) {
+        itemsAddedBytes += delta;
+      },
+      incrementFiles() {},
+      finish() {},
+    };
+
+    await uploadItems({
+      baseUrl: 'http://127.0.0.1:5050',
+      items: [
+        {
+          fullPath: plainPath,
+          relativePath: 'notes.txt',
+          filename: 'notes.txt',
+          size: plainBytes.length,
+        },
+        {
+          fullPath: preEncPath,
+          relativePath: 'already.bin.abenc',
+          filename: 'already.bin.abenc',
+          size: preEncBytes.length,
+        },
+      ],
+      encrypt: true,
+      passphrase: 'progress-test-passphrase',
+      abencChunkSize,
+      progress: itemsProgress,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            files: [
+              {
+                name: 'notes.txt.abenc',
+                size: expectedTotalBytes - preEncBytes.length,
+              },
+              { name: 'already.bin.abenc', size: preEncBytes.length },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    assert.equal(itemsStartTotal, expectedTotalBytes);
+    assert.equal(itemsAddedBytes, expectedTotalBytes);
   });
 });

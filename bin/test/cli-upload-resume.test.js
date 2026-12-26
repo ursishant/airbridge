@@ -25,7 +25,11 @@ const {
   uploadPathsStreaming,
   uploadStdin,
 } = require('../lib/upload');
-const { runCli } = require('../airbridge');
+const {
+  runCli,
+  quoteShellArg,
+  buildResumeSendCommand,
+} = require('../airbridge');
 const { server, stateStore } = require('../../server/index');
 
 const STRICT_FILE_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
@@ -422,7 +426,7 @@ describe('Per-chunk retries, tombstones, and mismatch handling', () => {
     assert.equal(fallbackRes.files.length, 1);
   });
 
-  it('starts a fresh suffixed fileId when server reports tombstoned (aborted) or mismatched transfer', async () => {
+  it('starts a deterministic _r1 generation, aborts incompatible sessions, and notifies on restart', async () => {
     const dir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'tombstone-'));
     const filePath = path.join(dir, 'sample.bin');
     fs.writeFileSync(filePath, crypto.randomBytes(128 * 1024));
@@ -435,6 +439,7 @@ describe('Per-chunk retries, tombstones, and mismatch handling', () => {
       mtimeMs: stat.mtimeMs,
       chunkSize: 64 * 1024,
     });
+    const expectedNextId = `${expectedBaseId}_r1`;
 
     for (const scenario of [
       'aborted',
@@ -443,6 +448,8 @@ describe('Per-chunk retries, tombstones, and mismatch handling', () => {
     ]) {
       const seenFileIds = new Set();
       const uploadedIndices = [];
+      const abortedIds = [];
+      const restartEvents = [];
       await uploadFileParallel({
         baseUrl: 'http://127.0.0.1:5050',
         sender: 'tester',
@@ -456,9 +463,38 @@ describe('Per-chunk retries, tombstones, and mismatch handling', () => {
         chunkSizeBytes: 64 * 1024,
         concurrency: 1,
         resume: true,
+        onResumeRestart: (evt) => {
+          restartEvents.push(evt);
+        },
         fetchImpl: async (url, init) => {
           const urlStr = String(url);
+          if (urlStr.endsWith('/api/upload-parallel/abort')) {
+            const body = JSON.parse(init.body);
+            abortedIds.push(body.fileId);
+            return new Response(
+              JSON.stringify({ success: true, aborted: true }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
           if (urlStr.endsWith('/status')) {
+            if (urlStr.includes(`/${expectedNextId}/status`)) {
+              return new Response(
+                JSON.stringify({
+                  exists: false,
+                  completed: false,
+                  aborted: false,
+                  receivedChunks: [],
+                  totalChunks: 0,
+                  chunkSize: 0,
+                  fileSize: null,
+                  paused: false,
+                }),
+                {
+                  status: 200,
+                  headers: { 'Content-Type': 'application/json' },
+                },
+              );
+            }
             if (scenario === 'aborted') {
               return new Response(
                 JSON.stringify({
@@ -535,14 +571,10 @@ describe('Per-chunk retries, tombstones, and mismatch handling', () => {
 
       assert.equal(seenFileIds.size, 1);
       const [usedId] = Array.from(seenFileIds);
-      assert.notEqual(
+      assert.equal(
         usedId,
-        expectedBaseId,
-        `${scenario} must use a fresh fileId`,
-      );
-      assert.ok(
-        usedId.startsWith(`${expectedBaseId}_`),
-        `${scenario} must suffix base fileId`,
+        expectedNextId,
+        `${scenario} must advance deterministically to _r1`,
       );
       assert.match(usedId, STRICT_FILE_ID_RE);
       assert.deepEqual(
@@ -550,7 +582,380 @@ describe('Per-chunk retries, tombstones, and mismatch handling', () => {
         [0, 1],
         `${scenario} must upload all chunks cleanly`,
       );
+      if (scenario === 'aborted') {
+        assert.deepEqual(abortedIds, []);
+      } else {
+        assert.deepEqual(
+          abortedIds,
+          [expectedBaseId],
+          `${scenario} must abort superseded incompatible session`,
+        );
+      }
+      assert.equal(restartEvents.length, 1);
+      assert.equal(restartEvents[0].fileId, expectedNextId);
+      assert.equal(restartEvents[0].previousFileId, expectedBaseId);
+      assert.equal(restartEvents[0].generation, 1);
+      assert.equal(
+        restartEvents[0].reason,
+        scenario === 'aborted' ? 'aborted' : 'incompatible',
+      );
     }
+  });
+
+  it('resumes a paused deterministic _r1 session on retry and errors clearly when all generations are exhausted', async () => {
+    const dir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'det-gen-'));
+    const filePath = path.join(dir, 'retry-gen.bin');
+    fs.writeFileSync(filePath, crypto.randomBytes(192 * 1024)); // 3 chunks of 64 KiB
+    const stat = fs.statSync(filePath);
+
+    const baseId = generateTransferFileId({
+      sender: 'tester',
+      relativePath: 'retry-gen.bin',
+      fileSize: stat.size,
+      mtimeMs: stat.mtimeMs,
+      chunkSize: 64 * 1024,
+    });
+    const gen1Id = `${baseId}_r1`;
+
+    const sessions = new Map([
+      [
+        baseId,
+        {
+          exists: false,
+          completed: false,
+          aborted: true,
+          receivedChunks: [],
+          totalChunks: 0,
+          chunkSize: 0,
+          fileSize: null,
+          paused: false,
+        },
+      ],
+    ]);
+
+    // Run 1: baseId is aborted -> starts gen1Id, uploads chunk 0, then aborts via signal -> pauses gen1Id
+    const ac1 = new AbortController();
+    const pausedIds = [];
+    const run1Restarts = [];
+    const run1SentChunks = [];
+    await assert.rejects(
+      () =>
+        uploadFileParallel({
+          baseUrl: 'http://127.0.0.1:5050',
+          sender: 'tester',
+          item: {
+            fullPath: filePath,
+            relativePath: 'retry-gen.bin',
+            filename: 'retry-gen.bin',
+            size: stat.size,
+            mtimeMs: stat.mtimeMs,
+          },
+          chunkSizeBytes: 64 * 1024,
+          concurrency: 1,
+          resume: true,
+          signal: ac1.signal,
+          onResumeRestart: (evt) => run1Restarts.push(evt),
+          fetchImpl: async (url, init) => {
+            const urlStr = String(url);
+            const statusMatch = /\/api\/upload-parallel\/([^/]+)\/status$/.exec(
+              urlStr,
+            );
+            if (statusMatch) {
+              const id = decodeURIComponent(statusMatch[1]);
+              const existing = sessions.get(id) || {
+                exists: false,
+                completed: false,
+                aborted: false,
+                receivedChunks: [],
+                totalChunks: 0,
+                chunkSize: 0,
+                fileSize: null,
+                paused: false,
+              };
+              return new Response(JSON.stringify(existing), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            const pauseMatch = /\/api\/upload-parallel\/([^/]+)\/pause$/.exec(
+              urlStr,
+            );
+            if (pauseMatch) {
+              const id = decodeURIComponent(pauseMatch[1]);
+              pausedIds.push(id);
+              const existing = sessions.get(id);
+              if (existing) existing.paused = true;
+              return new Response(
+                JSON.stringify({ success: true, paused: true }),
+                {
+                  status: 200,
+                  headers: { 'Content-Type': 'application/json' },
+                },
+              );
+            }
+            const id = String(init.body.get('fileId'));
+            const cIndex = Number(init.body.get('chunkIndex'));
+            run1SentChunks.push({ id, cIndex });
+            const entry = sessions.get(id) || {
+              exists: true,
+              completed: false,
+              aborted: false,
+              receivedChunks: [],
+              totalChunks: 3,
+              chunkSize: 64 * 1024,
+              fileSize: stat.size,
+              paused: false,
+            };
+            if (!entry.receivedChunks.includes(cIndex)) {
+              entry.receivedChunks.push(cIndex);
+            }
+            sessions.set(id, entry);
+            if (cIndex === 0) {
+              ac1.abort();
+            }
+            return new Response(
+              JSON.stringify({ success: true, completed: false }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          },
+        }),
+      (err) => err && err.resumablePaused === true && err.fileId === gen1Id,
+    );
+    assert.deepEqual(pausedIds, [gen1Id]);
+    assert.equal(run1Restarts.length, 1);
+    assert.equal(run1Restarts[0].fileId, gen1Id);
+    assert.deepEqual(run1SentChunks, [{ id: gen1Id, cIndex: 0 }]);
+
+    // Run 2: probes baseId (aborted), probes gen1Id (paused with chunk 0), resumes chunks 1 & 2 on gen1Id
+    const run2Restarts = [];
+    const run2SentChunks = [];
+    const result = await uploadFileParallel({
+      baseUrl: 'http://127.0.0.1:5050',
+      sender: 'tester',
+      item: {
+        fullPath: filePath,
+        relativePath: 'retry-gen.bin',
+        filename: 'retry-gen.bin',
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+      },
+      chunkSizeBytes: 64 * 1024,
+      concurrency: 1,
+      resume: true,
+      onResumeRestart: (evt) => run2Restarts.push(evt),
+      fetchImpl: async (url, init) => {
+        const urlStr = String(url);
+        const statusMatch = /\/api\/upload-parallel\/([^/]+)\/status$/.exec(
+          urlStr,
+        );
+        if (statusMatch) {
+          const id = decodeURIComponent(statusMatch[1]);
+          const existing = sessions.get(id) || {
+            exists: false,
+            completed: false,
+            aborted: false,
+            receivedChunks: [],
+            totalChunks: 0,
+            chunkSize: 0,
+            fileSize: null,
+            paused: false,
+          };
+          return new Response(JSON.stringify(existing), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        const id = String(init.body.get('fileId'));
+        const cIndex = Number(init.body.get('chunkIndex'));
+        run2SentChunks.push({ id, cIndex });
+        const entry = sessions.get(id);
+        entry.receivedChunks.push(cIndex);
+        const done = entry.receivedChunks.length === 3;
+        return new Response(
+          JSON.stringify({
+            success: true,
+            completed: done,
+            ...(done
+              ? {
+                  file: {
+                    name: 'retry-gen.bin',
+                    relativePath: 'retry-gen.bin',
+                    size: stat.size,
+                  },
+                }
+              : {}),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+    assert.equal(result.resumed, true);
+    assert.equal(run2Restarts.length, 0);
+    assert.deepEqual(run2SentChunks, [
+      { id: gen1Id, cIndex: 1 },
+      { id: gen1Id, cIndex: 2 },
+    ]);
+
+    // Exhaustion: if all generations are aborted, reject with a clear error
+    const probedIds = [];
+    await assert.rejects(
+      () =>
+        uploadFileParallel({
+          baseUrl: 'http://127.0.0.1:5050',
+          sender: 'tester',
+          item: {
+            fullPath: filePath,
+            relativePath: 'retry-gen.bin',
+            filename: 'retry-gen.bin',
+            size: stat.size,
+            mtimeMs: stat.mtimeMs,
+          },
+          chunkSizeBytes: 64 * 1024,
+          concurrency: 1,
+          resume: true,
+          maxResumeGenerations: 3,
+          fetchImpl: async (url) => {
+            const match = /\/api\/upload-parallel\/([^/]+)\/status$/.exec(
+              String(url),
+            );
+            if (match) probedIds.push(decodeURIComponent(match[1]));
+            return new Response(
+              JSON.stringify({
+                exists: false,
+                completed: false,
+                aborted: true,
+                receivedChunks: [],
+                totalChunks: 0,
+                chunkSize: 0,
+                fileSize: null,
+                paused: false,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          },
+        }),
+      /all 4 server resume sessions are aborted or incompatible/i,
+    );
+    assert.deepEqual(probedIds, [
+      baseId,
+      `${baseId}_r1`,
+      `${baseId}_r2`,
+      `${baseId}_r3`,
+    ]);
+  });
+
+  it('builds shell-quoted --resume hints preserving explicit flags while omitting env/profile PINs', async () => {
+    assert.equal(quoteShellArg('plain-file.bin'), 'plain-file.bin');
+    assert.equal(
+      quoteShellArg('my folder/file (1).bin'),
+      "'my folder/file (1).bin'",
+    );
+    assert.equal(quoteShellArg("Bob's File$.bin"), "'Bob'\\''s File$.bin'");
+
+    const fullArgv = [
+      'send',
+      '--resume',
+      '--url',
+      'http://192.168.1.20:5050',
+      '--host-alias',
+      'studio',
+      '--host',
+      '192.168.1.20',
+      '--port',
+      '5050',
+      '--pin',
+      '4242',
+      '--sender',
+      "Alice's Laptop",
+      '--to',
+      'dev-1,dev-2',
+      '--throttle',
+      '2m',
+      '--concurrency',
+      '2',
+      '--exclude',
+      '*.tmp',
+      '--exclude-file',
+      'my ignore/.airbridgeignore',
+      'my folder/video (1).mp4',
+    ];
+    const parsedFull = parseArgs(fullArgv, {});
+    const fullHint = buildResumeSendCommand(parsedFull, fullArgv);
+    assert.equal(
+      fullHint,
+      "airbridge send --resume --url http://192.168.1.20:5050 --host-alias studio --host 192.168.1.20 --port 5050 --pin 4242 --sender 'Alice'\\''s Laptop' --to dev-1,dev-2 --throttle 2m --concurrency 2 --exclude '*.tmp' --exclude-file 'my ignore/.airbridgeignore' 'my folder/video (1).mp4'",
+    );
+
+    // PIN from AIRBRIDGE_PIN env must NOT be printed in the resume hint
+    const envArgv = ['send', '--resume', '--sender', 'Work Mac', 'clip 1.bin'];
+    const parsedEnvPin = parseArgs(envArgv, {
+      AIRBRIDGE_PIN: '9999',
+      AIRBRIDGE_HOST: '10.0.0.5',
+    });
+    const envHint = buildResumeSendCommand(parsedEnvPin, envArgv);
+    assert.equal(
+      envHint,
+      "airbridge send --resume --sender 'Work Mac' 'clip 1.bin'",
+    );
+    assert.doesNotMatch(envHint, /--pin/);
+    assert.doesNotMatch(envHint, /9999/);
+    assert.doesNotMatch(envHint, /10\.0\.0\.5/);
+
+    // Verify runCli emits the quoted resume hint with explicit flags on pause and omits AIRBRIDGE_PIN
+    await withServer(async ({ baseUrl }) => {
+      const workDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'hint-e2e-'));
+      const spacedPath = path.join(workDir, 'my archive (1).bin');
+      fs.writeFileSync(spacedPath, crypto.randomBytes(256 * 1024));
+
+      const ac = new AbortController();
+      const stderr = createCaptureStream();
+      const stdout = createCaptureStream();
+      const code = await runCli(
+        [
+          'send',
+          '--resume',
+          '--url',
+          baseUrl,
+          '--sender',
+          'Desk Mac',
+          '--throttle',
+          '512k',
+          '--concurrency',
+          '1',
+          '--no-autostart',
+          spacedPath,
+        ],
+        {
+          cwd: workDir,
+          env: { AIRBRIDGE_PIN: '7777' },
+          stdout,
+          stderr,
+          signal: ac.signal,
+          parallelThresholdBytes: 128 * 1024,
+          chunkSizeBytes: 128 * 1024,
+          maxChunkRetries: 0,
+          fetchImpl: async (url, init) => {
+            const res = await fetch(url, init);
+            if (String(url).endsWith('/api/upload-parallel') && res.ok) {
+              ac.abort();
+            }
+            return res;
+          },
+        },
+      );
+      assert.equal(code, 1);
+      const errText = stderr.getText();
+      assert.match(errText, /--url http:\/\/127\.0\.0\.1:\d+/);
+      assert.match(errText, /--sender 'Desk Mac'/);
+      assert.match(errText, /--throttle 512k/);
+      assert.match(errText, /--concurrency 1/);
+      assert.ok(
+        errText.includes(`'${spacedPath}'`),
+        `Expected quoted file path in stderr, got: ${errText}`,
+      );
+      assert.doesNotMatch(errText, /--pin/);
+      assert.doesNotMatch(errText, /7777/);
+    });
   });
 });
 

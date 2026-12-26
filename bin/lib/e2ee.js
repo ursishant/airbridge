@@ -125,6 +125,31 @@ function encryptAbenc2Frame(
 }
 
 /**
+ * Calculates the exact ABENC2 ciphertext byte length for a file without
+ * deriving keys or reading file contents. Matches createAbenc2EncryptionSession()
+ * and encryptBufferAesGcm() framing byte-for-byte.
+ */
+function calculateAbenc2EncryptedSize(options = {}) {
+  const {
+    name = 'file',
+    mimeType = 'application/octet-stream',
+    plainFileSize = 0,
+    plaintextChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
+  } = options || {};
+
+  const chunkSize = validateAbenc2ChunkSize(plaintextChunkSize);
+  const normalizedPlainSize = Math.max(0, Number(plainFileSize) || 0);
+  const metaBytes = encodeFileMetadata(name, mimeType);
+  if (metaBytes.length > MAX_METADATA_BYTES) {
+    throw new Error('Encrypted metadata exceeds maximum allowed size');
+  }
+  const metaCipherLength = metaBytes.length + GCM_TAG_BYTES;
+  const prefixLength = ABENC2_HEADER_BYTES + 4 + metaCipherLength;
+  const numDataChunks = Math.max(1, Math.ceil(normalizedPlainSize / chunkSize));
+  return prefixLength + normalizedPlainSize + numDataChunks * GCM_TAG_BYTES;
+}
+
+/**
  * Initializes a lightweight ABENC2 encryption session (fresh salt + base nonce,
  * derived 256-bit key, and authenticated metadata Frame 0) without reading file contents.
  * Matches frontend/src/utils/e2ee.ts createAbenc2EncryptionSession() byte-for-byte.
@@ -912,6 +937,9 @@ async function resolvePassphrase(options = {}) {
     stderr = process.stderr,
     signal = null,
     promptLabel = 'Enter decryption passphrase: ',
+    confirm = false,
+    confirmPromptLabel = 'Confirm encryption passphrase: ',
+    mismatchError = 'Encryption passphrases do not match.',
     nonInteractiveError = 'Passphrase required to decrypt .abenc file in non-interactive mode. Provide --passphrase-env, --passphrase-file, or --passphrase (or --keep-encrypted to save raw ciphertext).',
     emptyPassphraseError = 'Passphrase is required to decrypt',
   } = options;
@@ -947,22 +975,31 @@ async function resolvePassphrase(options = {}) {
     return stripped;
   }
 
-  let entered;
-  if (typeof promptPassphrase === 'function') {
-    entered = await promptPassphrase({ prompt: promptLabel, signal });
-  } else {
-    entered = await promptHiddenInput({
-      prompt: promptLabel,
+  const readInteractivePassphrase = async (prompt) => {
+    if (typeof promptPassphrase === 'function') {
+      return promptPassphrase({ prompt, signal });
+    }
+    return promptHiddenInput({
+      prompt,
       stdin,
       stderr,
       signal,
       nonInteractiveError,
     });
-  }
+  };
 
+  const entered = await readInteractivePassphrase(promptLabel);
   if (typeof entered !== 'string' || entered.length === 0) {
     throw new Error(emptyPassphraseError);
   }
+
+  if (confirm) {
+    const confirmed = await readInteractivePassphrase(confirmPromptLabel);
+    if (typeof confirmed !== 'string' || confirmed !== entered) {
+      throw new Error(mismatchError);
+    }
+  }
+
   return entered;
 }
 
@@ -984,6 +1021,7 @@ module.exports = {
   stripEncryptedExtension,
   appendEncryptedExtension,
   encryptAbenc2Frame,
+  calculateAbenc2EncryptedSize,
   createAbenc2EncryptionSession,
   encryptAbenc2FileRange,
   encryptBufferAesGcm,

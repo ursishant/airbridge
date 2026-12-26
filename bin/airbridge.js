@@ -42,6 +42,111 @@ function formatCliUpdateStatus(updateStatus) {
   }
 }
 
+function quoteShellArg(value) {
+  const str = String(value);
+  if (str.length === 0) return "''";
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(str)) {
+    return str;
+  }
+  return `'${str.replace(/'/g, "'\\''")}'`;
+}
+
+function formatThrottleFlagValue(bytesPerSec) {
+  const rate = Math.round(Number(bytesPerSec) || 0);
+  if (rate <= 0) return '0';
+  const gib = 1024 * 1024 * 1024;
+  const mib = 1024 * 1024;
+  const kib = 1024;
+  if (rate % gib === 0) return `${rate / gib}g`;
+  if (rate % mib === 0) return `${rate / mib}m`;
+  if (rate % kib === 0) return `${rate / kib}k`;
+  return String(rate);
+}
+
+function hasExplicitCliFlag(argv, flagName) {
+  if (!Array.isArray(argv)) return false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--') break;
+    if (arg === flagName || arg.startsWith(`${flagName}=`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildResumeSendCommand(parsed, argv = []) {
+  const parts = ['airbridge', 'send', '--resume'];
+  const cliFlags = (parsed && parsed.cliFlags) || {};
+
+  if (cliFlags.url) {
+    parts.push('--url', quoteShellArg(cliFlags.url));
+  }
+  if (cliFlags.hostAlias) {
+    parts.push('--host-alias', quoteShellArg(cliFlags.hostAlias));
+  }
+  if (cliFlags.host) {
+    parts.push('--host', quoteShellArg(cliFlags.host));
+  }
+  if (cliFlags.port !== null && cliFlags.port !== undefined) {
+    parts.push('--port', quoteShellArg(String(cliFlags.port)));
+  }
+  if (cliFlags.pin) {
+    parts.push('--pin', quoteShellArg(cliFlags.pin));
+  }
+  if (parsed && parsed.sender) {
+    parts.push('--sender', quoteShellArg(parsed.sender));
+  }
+  if (
+    parsed &&
+    Array.isArray(parsed.recipients) &&
+    parsed.recipients.length > 0
+  ) {
+    parts.push('--to', quoteShellArg(parsed.recipients.join(',')));
+  }
+  if (
+    parsed &&
+    Number.isFinite(parsed.throttleBytesPerSec) &&
+    parsed.throttleBytesPerSec > 0
+  ) {
+    parts.push(
+      '--throttle',
+      quoteShellArg(formatThrottleFlagValue(parsed.throttleBytesPerSec)),
+    );
+  }
+  if (
+    parsed &&
+    Number.isInteger(parsed.concurrency) &&
+    (hasExplicitCliFlag(argv, '--concurrency') || parsed.concurrency !== 6)
+  ) {
+    parts.push('--concurrency', String(parsed.concurrency));
+  }
+  if (parsed && Array.isArray(parsed.exclude)) {
+    for (const pattern of parsed.exclude) {
+      parts.push('--exclude', quoteShellArg(pattern));
+    }
+  }
+  if (parsed && Array.isArray(parsed.excludeFiles)) {
+    for (const excludeFile of parsed.excludeFiles) {
+      parts.push('--exclude-file', quoteShellArg(excludeFile));
+    }
+  }
+
+  const paths = parsed && Array.isArray(parsed.paths) ? parsed.paths : [];
+  if (paths.length > 0) {
+    if (paths.some((p) => typeof p === 'string' && p.startsWith('-'))) {
+      parts.push('--');
+    }
+    for (const rawPath of paths) {
+      parts.push(quoteShellArg(rawPath));
+    }
+  } else {
+    parts.push('<file>');
+  }
+
+  return parts.join(' ');
+}
+
 function hasSendOnlyFlags(parsed) {
   return Boolean(
     parsed.qr ||
@@ -1879,6 +1984,9 @@ async function runCli(argv, io = {}) {
           stderr,
           signal: io.signal || null,
           promptLabel: 'Enter encryption passphrase: ',
+          confirm: true,
+          confirmPromptLabel: 'Confirm encryption passphrase: ',
+          mismatchError: 'Encryption passphrases do not match.',
           nonInteractiveError:
             'Passphrase required to encrypt with --encrypt in non-interactive mode. Provide --passphrase-env, --passphrase-file, or --passphrase.',
           emptyPassphraseError: 'Passphrase is required to encrypt',
@@ -2014,6 +2122,19 @@ async function runCli(argv, io = {}) {
                   ? { abencChunkSize: io.abencChunkSize }
                   : {}),
                 resume: parsed.resume,
+                onResumeRestart: !parsed.json
+                  ? ({ relativePath, reason }) => {
+                      const reasonText =
+                        reason === 'aborted'
+                          ? 'previous server upload session was aborted'
+                          : 'previous server upload session was incompatible';
+                      const clearPrefix =
+                        stderr && stderr.isTTY ? '\r\x1b[K' : '';
+                      stderr.write(
+                        `${clearPrefix}Note: ${reasonText} for "${relativePath}"; restarting upload from chunk 0.\n`,
+                      );
+                    }
+                  : null,
                 ...(io.maxChunkRetries !== undefined
                   ? { maxChunkRetries: io.maxChunkRetries }
                   : {}),
@@ -2032,12 +2153,7 @@ async function runCli(argv, io = {}) {
         });
       } catch (err) {
         if (err && err.resumablePaused && !parsed.json) {
-          const pathArgs = Array.isArray(parsed.paths)
-            ? parsed.paths.join(' ')
-            : '';
-          const resumeHint = pathArgs
-            ? `airbridge send --resume ${pathArgs}`
-            : 'airbridge send --resume <file>';
+          const resumeHint = buildResumeSendCommand(parsed, argv);
           stderr.write(
             `Partial upload paused on server. Re-run with "${resumeHint}" to continue.\n`,
           );
@@ -2186,4 +2302,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { runCli };
+module.exports = { runCli, quoteShellArg, buildResumeSendCommand };

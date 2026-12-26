@@ -22,11 +22,13 @@ const { parseArgs, getHelpText } = require('../lib/args');
 const {
   ABENC2_MAGIC,
   detectAbencFormat,
+  calculateAbenc2EncryptedSize,
   createAbenc2EncryptionSession,
   encryptAbenc2FileRange,
   encryptBufferAesGcm,
   createAbenc2StreamEncryptor,
   decryptFileAesGcm,
+  resolvePassphrase,
 } = require('../lib/e2ee');
 const { watchFiles } = require('../lib/watch');
 const { runCli } = require('../airbridge');
@@ -832,6 +834,148 @@ describe('Live server E2E: airbridge send --encrypt & airbridge watch auto-decry
         keepAbort.abort();
         await Promise.allSettled([watchPromise, keepPromise]);
       }
+    });
+  });
+
+  it('calculateAbenc2EncryptedSize matches actual ABENC2 ciphertext byte lengths', async () => {
+    const chunkSize = 1024;
+    const cases = [
+      { name: 'empty.txt', mimeType: 'text/plain', size: 0 },
+      { name: 'small.bin', mimeType: 'application/octet-stream', size: 17 },
+      {
+        name: 'exact-chunk.bin',
+        mimeType: 'application/octet-stream',
+        size: chunkSize,
+      },
+      {
+        name: 'multi-chunk-日本語.dat',
+        mimeType: 'application/octet-stream',
+        size: chunkSize * 3 + 173,
+      },
+    ];
+
+    for (const sample of cases) {
+      const predicted = calculateAbenc2EncryptedSize({
+        name: sample.name,
+        mimeType: sample.mimeType,
+        plainFileSize: sample.size,
+        plaintextChunkSize: chunkSize,
+      });
+      const encrypted = await encryptBufferAesGcm(
+        crypto.randomBytes(sample.size),
+        'size-check-passphrase',
+        {
+          name: sample.name,
+          mimeType: sample.mimeType,
+          plaintextChunkSize: chunkSize,
+        },
+      );
+      assert.equal(predicted, encrypted.bytes.length);
+    }
+  });
+
+  it('confirms interactive encryption passphrases on send --encrypt while keeping non-interactive and decryption prompts single-entry', async () => {
+    // Default resolvePassphrase (decryption) prompts only once
+    const decryptPrompts = [];
+    const decryptedPass = await resolvePassphrase({
+      promptPassphrase: async ({ prompt }) => {
+        decryptPrompts.push(prompt);
+        return 'decrypt-pass';
+      },
+    });
+    assert.equal(decryptedPass, 'decrypt-pass');
+    assert.equal(decryptPrompts.length, 1);
+
+    // confirm: true rejects mismatching interactive passphrases
+    const mismatchPrompts = [];
+    await assert.rejects(
+      () =>
+        resolvePassphrase({
+          confirm: true,
+          promptLabel: 'Enter encryption passphrase: ',
+          confirmPromptLabel: 'Confirm encryption passphrase: ',
+          mismatchError: 'Encryption passphrases do not match.',
+          promptPassphrase: async ({ prompt }) => {
+            mismatchPrompts.push(prompt);
+            return mismatchPrompts.length === 1 ? 'secret-one' : 'secret-two';
+          },
+        }),
+      /Encryption passphrases do not match\./,
+    );
+    assert.deepEqual(mismatchPrompts, [
+      'Enter encryption passphrase: ',
+      'Confirm encryption passphrase: ',
+    ]);
+
+    // Non-interactive sources skip confirmation prompts even when confirm: true
+    let unexpectedPromptCalls = 0;
+    const fromEnv = await resolvePassphrase({
+      confirm: true,
+      passphraseEnv: 'AB_TEST_PASS',
+      env: { AB_TEST_PASS: 'env-secret' },
+      promptPassphrase: async () => {
+        unexpectedPromptCalls += 1;
+        return 'should-not-run';
+      },
+    });
+    assert.equal(fromEnv, 'env-secret');
+    assert.equal(unexpectedPromptCalls, 0);
+
+    // airbridge send --encrypt fails before contacting server when interactive passphrases mismatch
+    const srcDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'confirm-pass-'));
+    const secretPath = path.join(srcDir, 'secret.txt');
+    fs.writeFileSync(secretPath, 'top secret payload');
+
+    let probeCalls = 0;
+    const cliMismatchPrompts = [];
+    const stderr1 = createCaptureStream();
+    const code1 = await runCli(
+      ['send', '--encrypt', '--url', 'http://127.0.0.1:5050', secretPath],
+      {
+        cwd: srcDir,
+        stdout: createCaptureStream(),
+        stderr: stderr1,
+        probeImpl: async () => {
+          probeCalls += 1;
+          return { status: 'ready', info: {} };
+        },
+        promptPassphrase: async ({ prompt }) => {
+          cliMismatchPrompts.push(prompt);
+          return cliMismatchPrompts.length === 1 ? 'correct-pass' : 'typo-pass';
+        },
+      },
+    );
+    assert.equal(code1, 1);
+    assert.equal(probeCalls, 0);
+    assert.deepEqual(cliMismatchPrompts, [
+      'Enter encryption passphrase: ',
+      'Confirm encryption passphrase: ',
+    ]);
+    assert.match(stderr1.getText(), /Encryption passphrases do not match\./);
+
+    // Matching interactive passphrases succeed and upload encrypted payload
+    await withLiveHttpServer(async ({ baseUrl }) => {
+      const cliMatchPrompts = [];
+      const stdout2 = createCaptureStream();
+      const stderr2 = createCaptureStream();
+      const code2 = await runCli(
+        ['send', '--encrypt', '--url', baseUrl, '--no-autostart', secretPath],
+        {
+          cwd: srcDir,
+          stdout: stdout2,
+          stderr: stderr2,
+          promptPassphrase: async ({ prompt }) => {
+            cliMatchPrompts.push(prompt);
+            return 'confirmed-passphrase';
+          },
+        },
+      );
+      assert.equal(code2, 0, stderr2.getText());
+      assert.deepEqual(cliMatchPrompts, [
+        'Enter encryption passphrase: ',
+        'Confirm encryption passphrase: ',
+      ]);
+      assert.ok(fs.existsSync(path.join(UPLOADS_DIR, 'secret.txt.abenc')));
     });
   });
 });
