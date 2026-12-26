@@ -1,859 +1,624 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" class="dark" data-surface-style="default" data-radius="default">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AirBridge | Open-Source Local Wi-Fi File Transfer &amp; Clipboard Sync</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>AirBridge | Interactive Local Wi-Fi File Transfer Demo</title>
     <meta
       name="description"
-      content="High-speed offline LAN file transfer, 10GB+ recursive folder beaming, live clipboard sync, peer chat, and optional AES-256-GCM encryption for Windows, macOS, Android, iOS, and Linux. Zero client installs, zero cloud relays."
+      content="Try AirBridge directly in your browser: real drag-and-drop vault, live clipboard sync, broadcast and 1:1 peer chat, Room PIN, host approval, E2EE toggle, and standalone downloads."
     />
-    <meta name="theme-color" content="#111113" />
+    <meta name="theme-color" content="#0B0B0D" />
     <link rel="icon" type="image/png" href="screenshots/app-icon.png" />
-    <link rel="canonical" href="https://ursishant.github.io/airbridge/" />
-    <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://ursishant.github.io/airbridge/" />
-    <meta
-      property="og:title"
-      content="AirBridge | Move anything across every device on your Wi-Fi"
-    />
-    <meta
-      property="og:description"
-      content="Open-source AirDrop alternative with zero client app installs, 10GB+ folder beaming, live clipboard sync, peer chat, and Room PIN protection."
-    />
-    <meta
-      property="og:image"
-      content="https://ursishant.github.io/airbridge/brand/github-repo-card@2x.png"
-    />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta
-      name="twitter:title"
-      content="AirBridge | Open-Source AirDrop Alternative"
-    />
-    <meta
-      name="twitter:description"
-      content="Offline local Wi-Fi file transfer, folder beaming, live clipboard sync, and peer chat across Windows, macOS, Android, iOS, and Linux."
-    />
-    <meta
-      name="twitter:image"
-      content="https://ursishant.github.io/airbridge/brand/github-repo-card@2x.png"
-    />
-    <link rel="stylesheet" href="styles.css" />
+    <script>
+      try {
+        var raw = localStorage.getItem('airbridge_site_prefs_v1');
+        var p = raw ? JSON.parse(raw) : {};
+        var root = document.documentElement;
+        if (p && p.theme === 'light') {
+          root.classList.remove('dark');
+          var mc = document.querySelector('meta[name="theme-color"]');
+          if (mc) mc.setAttribute('content', '#FFFFFF');
+        }
+        if (p && (p.surface === 'default' || p.surface === 'soft' || p.surface === 'crisp')) {
+          root.setAttribute('data-surface-style', p.surface);
+        }
+        if (p && (p.radius === 'sharp' || p.radius === 'default' || p.radius === 'rounded')) {
+          root.setAttribute('data-radius', p.radius);
+        }
+        if (p && ['blue', 'indigo', 'teal', 'emerald', 'violet', 'amber', 'rose', 'slate'].indexOf(p.accent) !== -1) {
+          root.setAttribute('data-accent', p.accent);
+        }
+      } catch (e) {}
+    </script>
+    <link rel="stylesheet" href="styles.css?v=full5" />
   </head>
   <body>
     <a href="#main" class="skip-link">Skip to main content</a>
 
-    <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
-    <div class="ambient-wash" aria-hidden="true"></div>
+    <div class="canvas-glow" aria-hidden="true"></div>
+    <div class="canvas-grid" aria-hidden="true"></div>
+    <div class="scroll-line" id="scroll-line" aria-hidden="true"></div>
 
-    <!-- Dynamic Island Capsule Header (matches featured app) -->
-    <header class="island-header" id="top">
-      <nav class="island-shell" aria-label="Primary navigation">
-        <a href="#top" class="island-brand" aria-label="AirBridge home">
-          <span class="island-logo" aria-hidden="true">
-            <svg viewBox="0 0 1000 1000" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path
-                d="M 160 290 C 160 245, 185 225, 225 225 L 425 272 C 455 278, 470 295, 470 325 L 470 435 C 440 448, 412 460, 385 470 L 385 390 C 385 370, 375 358, 355 352 L 270 330 C 250 325, 245 338, 245 358 L 245 642 C 245 662, 250 675, 270 670 L 355 648 C 375 642, 385 630, 385 610 L 385 530 C 412 520, 440 512, 470 510 L 470 675 C 470 705, 455 722, 425 728 L 225 775 C 185 775, 160 755, 160 710 Z"
-                fill="currentColor"
-              />
-              <path
-                d="M 840 290 C 840 245, 815 225, 775 225 L 575 272 C 545 278, 530 295, 530 325 L 530 435 C 560 448, 588 460, 615 470 L 615 390 C 615 370, 625 358, 645 352 L 730 330 C 750 325, 755 338, 755 358 L 755 642 C 755 662, 750 675, 730 670 L 645 648 C 625 642, 615 630, 615 610 L 615 530 C 588 520, 560 512, 530 510 L 530 675 C 530 705, 545 722, 575 728 L 775 775 C 815 775, 840 755, 840 710 Z"
-                fill="currentColor"
-              />
-            </svg>
-          </span>
-          <span class="island-wordmark">AirBridge</span>
-          <span class="island-online" aria-hidden="true">
-            <span class="status-dot"></span>
-            <span>v1.1.0</span>
-          </span>
-        </a>
-
-        <span class="island-divider" aria-hidden="true"></span>
-
-        <div class="island-links" id="nav-links">
-          <span class="nav-pill-indicator" id="nav-pill" aria-hidden="true"></span>
-          <a href="#quickstart">Quickstart</a>
-          <a href="#features">Features</a>
-          <a href="#architecture">Architecture</a>
-          <a href="#downloads">Downloads</a>
-          <a href="#faq">FAQ</a>
-        </div>
-
-        <span class="island-divider" aria-hidden="true"></span>
-
-        <div class="island-actions">
-          <button
-            type="button"
-            class="island-icon-btn apple-press"
-            id="theme-toggle"
-            aria-label="Switch to light mode"
-            title="Switch to light mode"
-          >
-            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="4" />
-              <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-            </svg>
-            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-            </svg>
-          </button>
-
-          <a
-            href="https://github.com/ursishant/airbridge"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="island-icon-btn apple-press"
-            aria-label="AirBridge on GitHub"
-            title="AirBridge on GitHub"
-          >
-            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
-            </svg>
+    <!-- Top Floating Dynamic Island -->
+    <header class="island-header" id="island-header">
+      <div class="island-shell" id="island-shell">
+        <div class="island-row">
+          <a href="#top" class="island-brand apple-press" aria-label="AirBridge home">
+            <span class="island-emblem" aria-hidden="true">
+              <svg viewBox="120 120 760 760" fill="none"><path d="M 160 290 C 160 245, 185 225, 225 225 L 425 272 C 455 278, 470 295, 470 325 L 470 435 C 440 448, 412 460, 385 470 L 385 390 C 385 370, 375 358, 355 352 L 270 330 C 250 325, 245 338, 245 358 L 245 642 C 245 662, 250 675, 270 670 L 355 648 C 375 642, 385 630, 385 610 L 385 530 C 412 520, 440 512, 470 510 L 470 675 C 470 705, 455 722, 425 728 L 225 775 C 185 775, 160 755, 160 710 Z" fill="currentColor"/><path d="M 840 290 C 840 245, 815 225, 775 225 L 575 272 C 545 278, 530 295, 530 325 L 530 435 C 560 448, 588 460, 615 470 L 615 390 C 615 370, 625 358, 645 352 L 730 330 C 750 325, 755 338, 755 358 L 755 642 C 755 662, 750 675, 730 670 L 645 648 C 625 642, 615 630, 615 610 L 615 530 C 588 520, 560 512, 530 510 L 530 675 C 530 705, 545 722, 575 728 L 775 775 C 815 775, 840 755, 840 710 Z" fill="currentColor"/></svg>
+            </span>
+            <span class="island-wordmark">AirBridge</span>
+            <span class="island-badge"><i class="live-dot" aria-hidden="true"></i>v1.1.0</span>
           </a>
 
-          <a href="#downloads" class="ab-btn ab-btn-primary island-cta">Download</a>
+          <span class="island-divider" aria-hidden="true"></span>
 
-          <button
-            type="button"
-            class="island-icon-btn apple-press mobile-menu-btn"
-            id="mobile-menu-toggle"
-            aria-label="Toggle navigation menu"
-            aria-expanded="false"
-            aria-controls="mobile-drawer"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-              <path d="M4 7h16M4 12h16M4 17h16" />
-            </svg>
-          </button>
+          <nav class="island-nav" id="island-nav" aria-label="Primary navigation">
+            <span class="nav-pill" id="nav-pill" aria-hidden="true"></span>
+            <a href="#demo" class="nav-link is-active">Live Demo</a>
+            <a href="#features" class="nav-link">Playground</a>
+            <a href="#downloads" class="nav-link">Downloads</a>
+            <a href="#quickstart" class="nav-link">Quickstart</a>
+            <a href="#faq" class="nav-link">FAQ</a>
+          </nav>
+
+          <span class="island-divider" aria-hidden="true"></span>
+
+          <div class="island-right">
+            <a
+              href="https://github.com/ursishant/airbridge"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="island-star apple-press"
+              aria-label="Star AirBridge on GitHub"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+              <span>Star</span>
+              <span class="star-count" id="gh-star-count" hidden></span>
+            </a>
+            <a href="#downloads" class="island-cta apple-press">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Get App</span>
+            </a>
+            <button type="button" class="island-expand apple-press" id="island-expand" aria-expanded="false" aria-controls="island-drawer" aria-label="Customize AirBridge theme">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+          </div>
         </div>
-      </nav>
 
-      <div class="mobile-drawer ab-card" id="mobile-drawer" hidden>
-        <a href="#quickstart">Quickstart</a>
-        <a href="#features">Features</a>
-        <a href="#architecture">Architecture</a>
-        <a href="#downloads">Downloads</a>
-        <a href="#faq">FAQ</a>
-        <a href="https://github.com/ursishant/airbridge" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <div class="island-drawer" id="island-drawer" aria-hidden="true">
+          <div class="island-drawer-inner">
+            <div class="drawer-top">
+              <span class="drawer-kicker">Customize Live App &amp; Site</span>
+              <div class="drawer-actions">
+                <button type="button" class="drawer-text-btn apple-press" id="reset-demo-btn">Reset Demo</button>
+                <a href="https://github.com/ursishant/airbridge" target="_blank" rel="noopener noreferrer" class="drawer-icon-btn apple-press" aria-label="GitHub">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+                </a>
+                <button type="button" class="drawer-icon-btn apple-press" id="theme-toggle" aria-label="Switch theme">
+                  <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+                  <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="drawer-box">
+              <div class="cust-row">
+                <span class="cust-lbl">Accent <strong id="accent-name">Sky Blue</strong></span>
+                <div class="swatch-group" role="group" aria-label="Accent colors">
+                  <button type="button" class="swatch is-active" data-accent="blue" aria-label="Sky Blue" style="--sw:#2563EB"></button>
+                  <button type="button" class="swatch" data-accent="indigo" aria-label="Indigo" style="--sw:#4F46E5"></button>
+                  <button type="button" class="swatch" data-accent="teal" aria-label="Teal" style="--sw:#0D9488"></button>
+                  <button type="button" class="swatch" data-accent="emerald" aria-label="Emerald" style="--sw:#059669"></button>
+                  <button type="button" class="swatch" data-accent="violet" aria-label="Violet" style="--sw:#7C3AED"></button>
+                  <button type="button" class="swatch" data-accent="amber" aria-label="Amber" style="--sw:#B45309"></button>
+                  <button type="button" class="swatch" data-accent="rose" aria-label="Rose" style="--sw:#E11D48"></button>
+                  <button type="button" class="swatch" data-accent="slate" aria-label="Graphite" style="--sw:#52525B"></button>
+                </div>
+              </div>
+              <div class="cust-row">
+                <span class="cust-lbl">Surface</span>
+                <div class="seg-group">
+                  <button type="button" class="seg-btn is-active" data-surface="default">Default</button>
+                  <button type="button" class="seg-btn" data-surface="soft">Soft</button>
+                  <button type="button" class="seg-btn" data-surface="crisp">Crisp</button>
+                </div>
+              </div>
+              <div class="cust-row">
+                <span class="cust-lbl">Corners</span>
+                <div class="seg-group">
+                  <button type="button" class="seg-btn" data-radius="sharp">Sharp</button>
+                  <button type="button" class="seg-btn is-active" data-radius="default">Default</button>
+                  <button type="button" class="seg-btn" data-radius="rounded">Rounded</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </header>
 
     <main id="main">
-      <!-- Hero -->
-      <section class="hero container">
+      <!-- HERO + FULL INTERACTIVE AIRBRIDGE DEMO -->
+      <section class="hero container" id="top">
         <div class="hero-copy">
-          <div class="status-pill hero-enter" style="--delay: 0ms">
-            <span class="status-dot is-live" aria-hidden="true"></span>
-            <span>Open Source · Apache-2.0 · 100% Local LAN</span>
-          </div>
-
-          <h1 class="hero-title hero-enter" style="--delay: 80ms">
-            Move anything across<br />
-            <span class="accent-text accent-underline">every device</span> on your <span class="nowrap">Wi-Fi.</span>
+          <h1 class="hero-title enter" style="--d: 60ms">
+            AirDrop for<br />
+            <span class="title-accent">every screen in your room.</span>
           </h1>
-
-          <p class="hero-lead hero-enter" style="--delay: 150ms">
-            High-speed offline file transfer, 10GB+ recursive folder beaming, live text and image
-            clipboard sync, and peer chat for Windows, macOS, Android, iOS, and Linux. Zero client
-            app installs. Zero cloud relays.
+          <p class="hero-sub enter" style="--d: 120ms">
+            Use the full AirBridge workspace right here. Drop real files, paste clipboard snippets,
+            chat 1:1 with peers, toggle Room PIN &amp; E2EE, and preview the Vault before downloading.
           </p>
-
-          <div class="hero-actions hero-enter" style="--delay: 220ms">
-            <a href="#downloads" class="ab-btn ab-btn-primary btn-lg btn-shine" id="hero-download-cta">
-              <svg class="btn-icon-bob" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-              <span id="hero-download-label">Download v1.1.0</span>
+          <div class="hero-actions enter" style="--d: 170ms">
+            <a href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz" class="app-btn btn-solid apple-press" id="hero-dl-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span id="hero-dl-label">Download v1.1.0</span>
             </a>
-            <a href="#quickstart" class="ab-btn ab-btn-ghost btn-lg">
+            <a href="#downloads" class="app-btn btn-glass apple-press">
+              <svg class="tint-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+              <span>All Platforms</span>
+            </a>
+            <a href="#quickstart" class="app-btn btn-glass apple-press">
+              <svg class="tint-emerald" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
               <span>Quickstart</span>
-              <svg class="btn-icon-nudge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="4 17 10 11 4 5" />
-                <line x1="12" y1="19" x2="20" y2="19" />
-              </svg>
             </a>
-            <a
-              href="https://github.com/ursishant/airbridge"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="ab-btn ab-btn-subtle btn-lg"
-            >
-              <span>Star on GitHub</span>
+            <a href="https://github.com/ursishant/airbridge" target="_blank" rel="noopener noreferrer" class="app-btn btn-glass apple-press">
+              <svg class="tint-accent" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+              <span>GitHub</span>
             </a>
-          </div>
-
-          <div class="os-strip hero-enter" style="--delay: 290ms" aria-label="Supported platforms">
-            <span>macOS</span>
-            <span class="dot-sep" aria-hidden="true"></span>
-            <span>Windows</span>
-            <span class="dot-sep" aria-hidden="true"></span>
-            <span>Linux</span>
-            <span class="dot-sep" aria-hidden="true"></span>
-            <span>Android</span>
-            <span class="dot-sep" aria-hidden="true"></span>
-            <span>iOS</span>
           </div>
         </div>
 
-        <!-- Interactive Screenshot Stage + Live Accent Switcher matching app Customize tab -->
-        <div class="showcase hero-enter" style="--delay: 350ms" id="showcase">
-          <div class="showcase-toolbar">
-            <div class="segmented-tabs" id="shot-tablist" role="tablist" aria-label="AirBridge interface views">
-              <span class="tab-slider" id="shot-slider" aria-hidden="true"></span>
-              <button type="button" role="tab" aria-selected="true" data-shot="desktop-dark" class="shot-tab is-active">
-                Desktop Dark
-              </button>
-              <button type="button" role="tab" aria-selected="false" data-shot="desktop-light" class="shot-tab">
-                Desktop Light
-              </button>
-              <button type="button" role="tab" aria-selected="false" data-shot="dynamic-island" class="shot-tab">
-                Dynamic Island
-              </button>
-              <button type="button" role="tab" aria-selected="false" data-shot="security" class="shot-tab">
-                Room PIN
-              </button>
-              <button type="button" role="tab" aria-selected="false" data-shot="chat" class="shot-tab">
-                Peer Chat
-              </button>
-              <button type="button" role="tab" aria-selected="false" data-shot="mobile" class="shot-tab">
-                Mobile
-              </button>
-            </div>
-
-            <div class="accent-bar" role="group" aria-label="Preview AirBridge accent colors">
-              <span class="accent-bar-label">Accent</span>
-              <button type="button" class="accent-swatch is-active" data-accent="blue" aria-label="Sky Blue" aria-pressed="true" title="Sky Blue" style="--swatch: #2563EB"></button>
-              <button type="button" class="accent-swatch" data-accent="indigo" aria-label="Indigo" aria-pressed="false" title="Indigo" style="--swatch: #4F46E5"></button>
-              <button type="button" class="accent-swatch" data-accent="teal" aria-label="Teal" aria-pressed="false" title="Teal" style="--swatch: #0D9488"></button>
-              <button type="button" class="accent-swatch" data-accent="emerald" aria-label="Emerald" aria-pressed="false" title="Emerald" style="--swatch: #059669"></button>
-              <button type="button" class="accent-swatch" data-accent="violet" aria-label="Violet" aria-pressed="false" title="Violet" style="--swatch: #7C3AED"></button>
-              <button type="button" class="accent-swatch" data-accent="amber" aria-label="Amber" aria-pressed="false" title="Amber" style="--swatch: #B45309"></button>
-              <button type="button" class="accent-swatch" data-accent="rose" aria-label="Rose" aria-pressed="false" title="Rose" style="--swatch: #E11D48"></button>
-              <button type="button" class="accent-swatch" data-accent="slate" aria-label="Graphite" aria-pressed="false" title="Graphite" style="--swatch: #52525B"></button>
-            </div>
-          </div>
-
-          <div class="browser-frame ab-card">
-            <div class="browser-chrome" aria-hidden="true">
-              <div class="traffic-lights">
-                <span></span>
-                <span></span>
-                <span></span>
+        <!-- FULL INTERACTIVE AIRBRIDGE SANDBOX -->
+        <div class="stage-wrap enter" id="demo" style="--d: 220ms">
+          <div class="stage-glow" aria-hidden="true"></div>
+          <div class="stage-frame" id="stage-frame">
+            <div class="stage-bar">
+              <div class="stage-lights" aria-hidden="true"><span></span><span></span><span></span></div>
+              <div class="demo-address">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                <span id="demo-bar-url">http://192.168.1.10:5050</span>
               </div>
-              <div class="address-bar">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
-                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                </svg>
-                <span id="frame-url">http://192.168.1.41:5050</span>
-              </div>
-              <div class="chrome-status">
-                <span class="status-dot small is-live"></span>
-                <span>LAN Ready</span>
-              </div>
+              <div class="stage-live"><i class="live-dot pulse" aria-hidden="true"></i><span id="demo-room-label">AirBridge Room</span></div>
             </div>
 
-            <div class="frame-viewport" id="frame-viewport">
-              <img
-                id="showcase-image"
-                src="screenshots/desktop-dark.png"
-                alt="AirBridge Dark Mode UI showing Dynamic Island and local Wi-Fi file dropzone"
-                width="1280"
-                height="800"
-                decoding="async"
-              />
-            </div>
-          </div>
-          <p class="showcase-caption" id="showcase-caption">
-            Theme-adaptive Dynamic Island hub with drag-and-drop vault, live upload metrics, and instant LAN pairing.
-          </p>
-        </div>
+            <div class="demo-canvas">
+              <!-- Ringing alert banner (shown when user clicks Ring All) -->
+              <div class="ring-banner" id="ring-banner" hidden>
+                <span><i class="live-dot pulse" aria-hidden="true"></i>Ringing all nearby devices...</span>
+                <button type="button" class="demo-vact apple-press" id="ring-stop-btn">Stop</button>
+              </div>
 
-        <!-- Specs Strip -->
-        <div class="metrics-grid">
-          <div class="ab-card metric-card spotlight reveal" style="--stagger: 0">
-            <div class="metric-value" data-count="19.1" data-decimals="1" data-suffix=" MB">19.1 MB</div>
-            <div class="metric-label">Smallest standalone archive (macOS ARM64)</div>
-          </div>
-          <div class="ab-card metric-card spotlight reveal" style="--stagger: 1">
-            <div class="metric-value" data-count="10" data-decimals="0" data-suffix=" GB+">10 GB+</div>
-            <div class="metric-label">Resumable chunked transfers and nested folders</div>
-          </div>
-          <div class="ab-card metric-card spotlight reveal" style="--stagger: 2">
-            <div class="metric-value" data-count="0" data-decimals="0" data-suffix="">0</div>
-            <div class="metric-label">Cloud relays, accounts, or phone apps required</div>
-          </div>
-          <div class="ab-card metric-card spotlight reveal" style="--stagger: 3">
-            <div class="metric-value" data-count="8" data-decimals="0" data-suffix="">8</div>
-            <div class="metric-label">Built-in languages including full Arabic RTL</div>
+              <!-- Inner App Dynamic Island -->
+              <div class="demo-island">
+                <div class="demo-brand">
+                  <span class="demo-logo" aria-hidden="true">
+                    <svg viewBox="120 120 760 760" fill="none"><path d="M 160 290 C 160 245, 185 225, 225 225 L 425 272 C 455 278, 470 295, 470 325 L 470 435 C 440 448, 412 460, 385 470 L 385 390 C 385 370, 375 358, 355 352 L 270 330 C 250 325, 245 338, 245 358 L 245 642 C 245 662, 250 675, 270 670 L 355 648 C 375 642, 385 630, 385 610 L 385 530 C 412 520, 440 512, 470 510 L 470 675 C 470 705, 455 722, 425 728 L 225 775 C 185 775, 160 755, 160 710 Z" fill="currentColor"/><path d="M 840 290 C 840 245, 815 225, 775 225 L 575 272 C 545 278, 530 295, 530 325 L 530 435 C 560 448, 588 460, 615 470 L 615 390 C 615 370, 625 358, 645 352 L 730 330 C 750 325, 755 338, 755 358 L 755 642 C 755 662, 750 675, 730 670 L 645 648 C 625 642, 615 630, 615 610 L 615 530 C 588 520, 560 512, 530 510 L 530 675 C 530 705, 545 722, 575 728 L 775 775 C 815 775, 840 755, 840 710 Z" fill="currentColor"/></svg>
+                  </span>
+                  <strong id="demo-brand-name">AirBridge</strong>
+                  <span class="demo-online"><i class="live-dot" aria-hidden="true"></i><span id="demo-peer-count">3</span></span>
+                </div>
+
+                <span class="demo-sep" aria-hidden="true"></span>
+
+                <div class="demo-tabs" id="demo-tablist" role="tablist" aria-label="Full AirBridge demo tabs">
+                  <span class="demo-slider" id="demo-slider" aria-hidden="true"></span>
+                  <button type="button" role="tab" aria-selected="true" data-demo="transfer" class="demo-tab is-active">Transfer</button>
+                  <button type="button" role="tab" aria-selected="false" data-demo="clipboard" class="demo-tab">Clipboard</button>
+                  <button type="button" role="tab" aria-selected="false" data-demo="chat" class="demo-tab">Chat <span class="mini-badge" id="chat-unread-badge">1</span></button>
+                  <button type="button" role="tab" aria-selected="false" data-demo="tools" class="demo-tab">Tools</button>
+                </div>
+
+                <span class="demo-sep" aria-hidden="true"></span>
+
+                <button type="button" class="demo-pair-btn apple-press" id="open-pair-modal">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><path d="M15 15h2v2h-2zM19 15h2v2h-2zM15 19h2v2h-2z"/></svg>
+                  <span>Pair</span>
+                </button>
+              </div>
+
+              <!-- Hidden real file input (100% local in browser) -->
+              <input type="file" id="real-file-input" multiple hidden />
+
+              <!-- TAB 1: TRANSFER -->
+              <div class="demo-panel" data-demo-panel="transfer">
+                <div class="demo-dropzone" id="demo-dropzone">
+                  <div class="demo-dz-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+                  </div>
+                  <h3>Drop real files or folders here</h3>
+                  <p>Pick files from your device (stays 100% in browser memory) or send a sample</p>
+                  <div class="demo-dz-btns">
+                    <button type="button" class="d-btn d-btn-solid apple-press" id="pick-files-btn">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                      <span>Choose Files</span>
+                    </button>
+                    <button type="button" class="d-btn d-btn-outline apple-press" data-sample="Design-Assets" data-size="48.6 MB" data-ext="FOLDER">
+                      <svg class="tint-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+                      <span>Sample Folder</span>
+                    </button>
+                    <button type="button" class="d-btn d-btn-outline apple-press" data-sample="Studio-Cut.mp4" data-size="64.0 MB" data-ext="MP4">
+                      <svg class="tint-emerald" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/></svg>
+                      <span>Sample Video</span>
+                    </button>
+                    <button type="button" class="encrypt-chip apple-press" id="dz-encrypt-chip" aria-pressed="false">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                      <span>Encrypt E2EE</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Live transfer queue -->
+                <div class="demo-xfer-slot" id="demo-xfer-slot" hidden>
+                  <div class="demo-xfer-top">
+                    <span class="demo-ext" id="demo-xfer-ext">PDF</span>
+                    <div class="demo-xfer-info">
+                      <strong id="demo-xfer-name">Product-Deck.pdf</strong>
+                      <span id="demo-xfer-sub">124 MB/s · Local LAN</span>
+                    </div>
+                    <span class="demo-xfer-pct" id="demo-xfer-pct">0%</span>
+                  </div>
+                  <div class="demo-xfer-bar"><div id="demo-xfer-fill"></div></div>
+                  <div class="demo-confetti" id="demo-confetti" aria-hidden="true"></div>
+                </div>
+
+                <!-- Nearby Peers (live editable list!) -->
+                <div class="demo-subhead">
+                  <span>NEARBY (<em id="nearby-count">3</em>)</span>
+                  <span class="demo-hint">Click to ping · Target send ready</span>
+                </div>
+                <div class="demo-peers" id="demo-peers"></div>
+
+                <!-- Shared Vault with Search, Filter & List/Grid view -->
+                <div class="vault-toolbar">
+                  <div class="vault-filters" role="tablist" aria-label="Filter vault items">
+                    <button type="button" class="vf-btn is-active" data-vfilter="all">All</button>
+                    <button type="button" class="vf-btn" data-vfilter="file">Files</button>
+                    <button type="button" class="vf-btn" data-vfilter="folder">Folders</button>
+                    <button type="button" class="vf-btn" data-vfilter="locked">Locked</button>
+                  </div>
+                  <div class="vault-controls">
+                    <input type="search" id="vault-search" class="vault-search" placeholder="Search vault..." aria-label="Search shared vault" />
+                    <button type="button" class="demo-vact apple-press" id="vault-view-toggle" aria-label="Toggle grid view">Grid</button>
+                  </div>
+                </div>
+                <div class="demo-vault" id="demo-vault"></div>
+              </div>
+
+              <!-- TAB 2: CLIPBOARD -->
+              <div class="demo-panel" data-demo-panel="clipboard" hidden>
+                <form class="demo-clip-form" id="demo-clip-form">
+                  <input type="text" id="demo-clip-input" class="demo-input" placeholder="Type text or paste a screenshot (Ctrl/Cmd+V)..." aria-label="Sync clipboard snippet" />
+                  <button type="submit" class="d-btn d-btn-solid apple-press">Sync</button>
+                </form>
+                <div class="vault-toolbar">
+                  <span class="demo-mono" id="clip-count-lbl">3 items synced</span>
+                  <input type="search" id="clip-search" class="vault-search" placeholder="Filter clipboard..." aria-label="Filter clipboard" />
+                </div>
+                <div class="demo-clip-list" id="demo-clip-list"></div>
+              </div>
+
+              <!-- TAB 3: CHAT (Broadcast + 1:1 Direct channels) -->
+              <div class="demo-panel" data-demo-panel="chat" hidden>
+                <div class="demo-chat-layout">
+                  <aside class="chat-channels" id="chat-channels" aria-label="Chat channels"></aside>
+                  <div class="chat-main-pane">
+                    <div class="demo-chat-head">
+                      <div class="demo-chat-peer">
+                        <i class="live-dot pulse" aria-hidden="true"></i>
+                        <strong id="active-channel-title">Room Broadcast</strong>
+                        <span id="active-channel-sub">3 devices online</span>
+                      </div>
+                      <button type="button" class="demo-vact apple-press" id="demo-ring-btn">Ring All</button>
+                    </div>
+                    <div class="demo-chat-body" id="demo-chat-body" aria-live="polite"></div>
+                    <form class="demo-clip-form" id="demo-chat-form">
+                      <button type="button" class="demo-vact apple-press" id="chat-attach-btn" aria-label="Attach sample file">Attach</button>
+                      <input type="text" id="demo-chat-input" class="demo-input" placeholder="Message room..." aria-label="Message" />
+                      <button type="submit" class="d-btn d-btn-solid apple-press">Send</button>
+                    </form>
+                  </div>
+                </div>
+              </div>
+
+              <!-- TAB 4: TOOLS & SECURITY -->
+              <div class="demo-panel" data-demo-panel="tools" hidden>
+                <div class="tools-room-row">
+                  <label class="tools-name-wrap">
+                    <span>ROOM NAME</span>
+                    <input type="text" id="room-name-input" class="demo-input" value="AirBridge Room" />
+                  </label>
+                  <div class="tools-stepper">
+                    <span>LIMIT</span>
+                    <div>
+                      <button type="button" class="demo-vact apple-press" id="limit-dec" aria-label="Decrease limit">-</button>
+                      <strong id="room-limit-val">10</strong>
+                      <button type="button" class="demo-vact apple-press" id="limit-inc" aria-label="Increase limit">+</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Live Pending Join Request card -->
+                <div class="pending-req" id="pending-req">
+                  <div>
+                    <strong>iPad Air wants to join</strong>
+                    <span>Safari · 192.168.1.20 · Host approval required</span>
+                  </div>
+                  <div class="pending-btns">
+                    <button type="button" class="d-btn d-btn-outline apple-press" id="deny-peer-btn">Deny</button>
+                    <button type="button" class="d-btn d-btn-solid apple-press" id="approve-peer-btn">Approve</button>
+                  </div>
+                </div>
+
+                <div class="demo-tools-grid">
+                  <div class="demo-tool-card">
+                    <div><strong>4-Digit Room PIN</strong><span>Require PIN before peers join</span></div>
+                    <button type="button" class="d-switch is-on" data-demo-toggle="pin" aria-pressed="true" aria-label="Toggle Room PIN"><span></span></button>
+                  </div>
+                  <div class="demo-tool-card">
+                    <div><strong>Host Approval</strong><span>Approve incoming devices manually</span></div>
+                    <button type="button" class="d-switch is-on" data-demo-toggle="approval" aria-pressed="true" aria-label="Toggle Host Approval"><span></span></button>
+                  </div>
+                  <div class="demo-tool-card">
+                    <div><strong>AES-256-GCM E2EE</strong><span>Encrypt files before transfer</span></div>
+                    <button type="button" class="d-switch" id="tools-e2ee-switch" data-demo-toggle="e2ee" aria-pressed="false" aria-label="Toggle E2EE"><span></span></button>
+                  </div>
+                  <div class="demo-tool-card">
+                    <div><strong>Quick Accent</strong><span>Synced across entire site</span></div>
+                    <div class="demo-swatches">
+                      <button type="button" class="swatch is-active" data-accent="blue" aria-label="Sky Blue" style="--sw:#2563EB"></button>
+                      <button type="button" class="swatch" data-accent="emerald" aria-label="Emerald" style="--sw:#059669"></button>
+                      <button type="button" class="swatch" data-accent="violet" aria-label="Violet" style="--sw:#7C3AED"></button>
+                      <button type="button" class="swatch" data-accent="rose" aria-label="Rose" style="--sw:#E11D48"></button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="demo-pin-preview">
+                  <span>ACTIVE ROOM PIN</span>
+                  <div class="demo-pin-row" id="demo-pin-row">
+                    <input type="text" inputmode="numeric" maxlength="1" value="4" class="demo-pin-box" aria-label="PIN digit 1" />
+                    <input type="text" inputmode="numeric" maxlength="1" value="8" class="demo-pin-box" aria-label="PIN digit 2" />
+                    <input type="text" inputmode="numeric" maxlength="1" value="2" class="demo-pin-box" aria-label="PIN digit 3" />
+                    <input type="text" inputmode="numeric" maxlength="1" value="9" class="demo-pin-box" aria-label="PIN digit 4" />
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- Terminal Quickstart -->
-      <section class="section container" id="quickstart">
-        <div class="section-head reveal">
-          <p class="eyebrow">QUICKSTART</p>
-          <h2>Up and running in under 30 seconds.</h2>
-          <p class="section-desc">
-            Launch a single standalone binary with zero Node.js setup, run from source, deploy in
-            Docker, or script transfers from the CLI.
-          </p>
-        </div>
-
-        <div class="ab-card terminal-card reveal">
-          <div class="terminal-bar">
-            <div class="terminal-tabs" id="term-tablist" role="tablist" aria-label="Quickstart methods">
-              <span class="term-slider" id="term-slider" aria-hidden="true"></span>
-              <button type="button" role="tab" aria-selected="true" data-term="standalone" class="term-tab is-active">
-                Standalone
-              </button>
-              <button type="button" role="tab" aria-selected="false" data-term="source" class="term-tab">
-                Source
-              </button>
-              <button type="button" role="tab" aria-selected="false" data-term="docker" class="term-tab">
-                Docker
-              </button>
-              <button type="button" role="tab" aria-selected="false" data-term="cli" class="term-tab">
-                CLI
-              </button>
-            </div>
-            <button type="button" class="copy-btn apple-press" id="copy-terminal" aria-label="Copy command">
-              <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-                <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-              </svg>
-              <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-              <span id="copy-terminal-label">Copy</span>
-            </button>
-          </div>
-          <pre class="terminal-body" tabindex="0"><code id="terminal-code"></code><span class="term-cursor" aria-hidden="true"></span></pre>
-          <p class="terminal-note" id="terminal-note"></p>
-        </div>
-      </section>
-
-      <!-- Features Bento Grid -->
+      <!-- INTERACTIVE PLAYGROUND BENTO (every mini-card works!) -->
       <section class="section container" id="features">
-        <div class="section-head reveal">
-          <p class="eyebrow">CAPABILITIES</p>
-          <h2>Built for mixed-OS teams and power users.</h2>
-          <p class="section-desc">
-            Every workflow you miss between macOS, Windows, Linux, Android, and iOS, running locally
-            over your own Wi-Fi or Ethernet.
-          </p>
+        <div class="sec-head reveal">
+          <span class="sec-kicker">INTERACTIVE PLAYGROUND</span>
+          <h2>Click everything. Nothing here is static.</h2>
+          <p>Every widget below responds instantly and syncs with the live AirBridge workspace above.</p>
         </div>
 
         <div class="bento-grid">
-          <article class="ab-card bento-card bento-wide spotlight reveal" style="--stagger: 0">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="3" width="7" height="7" rx="1" />
-                <rect x="14" y="3" width="7" height="7" rx="1" />
-                <rect x="14" y="14" width="7" height="7" rx="1" />
-                <rect x="3" y="14" width="7" height="7" rx="1" />
-              </svg>
+          <article class="bento-card bento-wide reveal" style="--st: 0">
+            <div class="bento-head-row">
+              <div class="bento-text">
+                <h3>Resumable chunked streaming</h3>
+                <p>Pause, resume, or replay a multi-gigabyte transfer stream right here.</p>
+              </div>
+              <div class="mini-actions">
+                <button type="button" class="demo-vact apple-press" id="bento-pause-btn">Pause</button>
+                <button type="button" class="demo-vact apple-press" id="bento-replay-btn">Replay</button>
+              </div>
             </div>
-            <h3>Zero Client App Install</h3>
-            <p>
-              Scan the QR code with any iPhone or Android camera, or open the local LAN IP or
-              <code>.local</code> address in any browser. Phones and laptops join instantly without
-              downloading an app or creating an account.
-            </p>
+            <div class="mini-ui">
+              <div class="mini-file-row">
+                <span class="mini-file-badge">MP4</span>
+                <div class="mini-file-meta">
+                  <strong>keynote-reel.mp4</strong>
+                  <span id="live-xfer-meta">128 MB · 118 MB/s · Local LAN</span>
+                </div>
+                <span class="mini-xfer-state" id="live-xfer-pct">48%</span>
+              </div>
+              <div class="mini-progress-track"><div class="mini-progress-fill" id="live-xfer-bar"></div></div>
+            </div>
           </article>
 
-          <article class="ab-card bento-card spotlight reveal" style="--stagger: 1">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
-              </svg>
+          <article class="bento-card reveal" style="--st: 1">
+            <div class="bento-text">
+              <h3>Instant QR pairing</h3>
+              <p>Rotate the live pairing ticket or copy the local join URL.</p>
             </div>
-            <h3>10GB+ Folder Beaming</h3>
-            <p>
-              Drag nested directories with 1,000+ files intact. Resumable parallel chunking handles
-              multi-gigabyte archives without browser memory crashes, plus on-demand streaming ZIP
-              downloads.
-            </p>
+            <div class="mini-ui mini-qr-box">
+              <div class="qr-frame" id="bento-qr-frame">
+                <svg viewBox="0 0 64 64" fill="currentColor" id="bento-qr-svg"></svg>
+                <span class="qr-scan-line"></span>
+              </div>
+              <div class="mini-actions">
+                <button type="button" class="demo-vact apple-press" id="bento-qr-rotate">Rotate</button>
+                <button type="button" class="demo-vact apple-press" id="bento-qr-copy">Copy URL</button>
+              </div>
+            </div>
           </article>
 
-          <article class="ab-card bento-card spotlight reveal" style="--stagger: 2">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <rect width="8" height="4" x="8" y="2" rx="1" ry="1" />
-                <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
-              </svg>
+          <article class="bento-card reveal" style="--st: 2">
+            <div class="bento-text">
+              <h3>Try unlocking the Room PIN</h3>
+              <p>Type the active PIN from Tools (default 4829) to unlock this vault.</p>
             </div>
-            <h3>Live Text &amp; Image Clipboard</h3>
-            <p>
-              Sync UTF-8 text, links, code snippets, and screenshots (PNG, JPEG, WebP, GIF) over
-              WebSockets with real-time search, preview lightbox, and one-tap copy.
-            </p>
+            <div class="mini-ui mini-pin-box">
+              <div class="pin-check-row">
+                <input type="text" id="bento-pin-input" maxlength="4" inputmode="numeric" class="pin-verify-input" placeholder="4829" aria-label="Enter 4-digit PIN" />
+                <button type="button" class="d-btn d-btn-solid apple-press" id="bento-pin-btn">Unlock</button>
+              </div>
+              <span class="mini-sec-pill" id="bento-pin-status"><i class="live-dot" aria-hidden="true"></i>Locked · Enter PIN</span>
+            </div>
           </article>
 
-          <article class="ab-card bento-card spotlight reveal" style="--stagger: 3">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-              </svg>
+          <article class="bento-card bento-wide reveal" style="--st: 3">
+            <div class="bento-text">
+              <h3>Quick-reply peer chat</h3>
+              <p>Tap any chip to push a live message right into the room above.</p>
             </div>
-            <h3>Broadcast &amp; 1:1 Peer Chat</h3>
-            <p>
-              Switch between Room Broadcast and private 1:1 direct channels with file attachments,
-              unread badges, copyable snippets, and Ring or Ping device controls.
-            </p>
-          </article>
-
-          <article class="ab-card bento-card bento-wide spotlight reveal" style="--stagger: 4">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-              </svg>
+            <div class="mini-ui mini-chat-box">
+              <div id="bento-chat-feed" class="bento-chat-feed">
+                <div class="mini-msg in">iPhone 16: Waiting on the export...</div>
+              </div>
+              <div class="bento-reply-chips">
+                <button type="button" class="q-pill apple-press" data-quick-say="Sending now over Wi-Fi">Sending now</button>
+                <button type="button" class="q-pill apple-press" data-quick-say="Copied link to clipboard">Link copied</button>
+                <button type="button" class="q-pill apple-press" data-quick-say="Done! Check Shared Vault.">Check Vault</button>
+              </div>
             </div>
-            <h3>Office Room PIN &amp; Host Approval</h3>
-            <p>
-              Built for shared office and co-working Wi-Fi. Enforce a 4-digit Room PIN with
-              constant-time verification, HMAC-signed <code>httpOnly</code> session cookies, host
-              approval whitelists, targeted peer-only files, and brute-force rate limiting.
-            </p>
-          </article>
-
-          <article class="ab-card bento-card spotlight reveal" style="--stagger: 5">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-            </div>
-            <h3>Optional Browser E2EE</h3>
-            <p>
-              Encrypt payloads client-side with <code>PBKDF2-SHA256</code> (310,000 iterations) and
-              <code>AES-256-GCM</code> before transfer, paired with streaming Web Worker
-              <code>SHA-256</code> verification.
-            </p>
-          </article>
-
-          <article class="ab-card bento-card spotlight reveal" style="--stagger: 6">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-              </svg>
-            </div>
-            <h3>Scoped Share Links</h3>
-            <p>
-              Generate expiring, PIN-protected download links and guest upload dropboxes with caps,
-              host approval queues, and per-item bundle decryption.
-            </p>
-          </article>
-
-          <article class="ab-card bento-card spotlight reveal" style="--stagger: 7">
-            <div class="card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10" />
-                <path d="M2 12h20" />
-                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-              </svg>
-            </div>
-            <h3>Quick Look &amp; 8 Locales</h3>
-            <p>
-              Preview images with zoom, video and audio streams, PDFs, and code files in-browser.
-              Full WCAG 2.2 AA contrast and RTL Arabic layout support.
-            </p>
           </article>
         </div>
       </section>
 
-      <!-- Architecture Flow -->
-      <section class="section container" id="architecture">
-        <div class="section-head reveal">
-          <p class="eyebrow">ARCHITECTURE</p>
-          <h2>Strictly local. Wire-speed core.</h2>
-          <p class="section-desc">
-            Every byte flows directly between devices over your local router or switch. Nothing
-            leaves your subnet or touches a third-party server.
-          </p>
-        </div>
-
-        <div class="ab-card arch-card reveal">
-          <svg
-            class="arch-svg"
-            viewBox="0 0 960 360"
-            role="img"
-            aria-label="Architecture diagram showing Windows, macOS, Android/iOS, and Linux devices connecting directly over Local Wi-Fi / LAN into the AirBridge Node.js core with zero cloud relays."
-          >
-            <rect x="20" y="20" width="920" height="320" rx="18" class="arch-boundary" />
-            <text x="44" y="50" class="arch-zone-label">LOCAL WI-FI / ETHERNET SUBNET  ·  ZERO CLOUD RELAYS</text>
-
-            <path d="M 244 118 C 318 118, 318 175, 390 175" class="arch-link" data-link="win" />
-            <path d="M 244 252 C 318 252, 318 205, 390 205" class="arch-link" data-link="mac" />
-            <path d="M 716 118 C 642 118, 642 175, 570 175" class="arch-link" data-link="phone" />
-            <path d="M 716 252 C 642 252, 642 205, 570 205" class="arch-link" data-link="linux" />
-
-            <path d="M 244 118 C 318 118, 318 175, 390 175" class="arch-flow" data-link="win" />
-            <path d="M 244 252 C 318 252, 318 205, 390 205" class="arch-flow" data-link="mac" />
-            <path d="M 716 118 C 642 118, 642 175, 570 175" class="arch-flow reverse" data-link="phone" />
-            <path d="M 716 252 C 642 252, 642 205, 570 205" class="arch-flow" data-link="linux" />
-
-            <circle cx="480" cy="189" r="96" class="arch-sonar" />
-            <circle cx="480" cy="189" r="96" class="arch-sonar arch-sonar-delay" />
-
-            <circle r="4.5" class="arch-packet">
-              <animateMotion dur="2.6s" repeatCount="indefinite" path="M 244 118 C 318 118, 318 175, 390 175" />
-            </circle>
-            <circle r="4.5" class="arch-packet">
-              <animateMotion dur="2.9s" repeatCount="indefinite" path="M 244 252 C 318 252, 318 205, 390 205" />
-            </circle>
-            <circle r="4.5" class="arch-packet">
-              <animateMotion dur="2.5s" repeatCount="indefinite" path="M 570 175 C 642 175, 642 118, 716 118" />
-            </circle>
-            <circle r="4.5" class="arch-packet">
-              <animateMotion dur="3.1s" repeatCount="indefinite" path="M 716 252 C 642 252, 642 205, 570 205" />
-            </circle>
-
-            <g class="arch-node" data-node="win">
-              <rect x="44" y="84" width="200" height="68" rx="12" class="arch-box" />
-              <text x="64" y="114" class="arch-node-title">Windows PC</text>
-              <text x="64" y="135" class="arch-node-sub">Host or Browser · Explorer</text>
-            </g>
-
-            <g class="arch-node" data-node="mac">
-              <rect x="44" y="218" width="200" height="68" rx="12" class="arch-box" />
-              <text x="64" y="248" class="arch-node-title">MacBook</text>
-              <text x="64" y="269" class="arch-node-sub">Host or Browser · Finder</text>
-            </g>
-
-            <g class="arch-core">
-              <rect x="390" y="96" width="180" height="186" rx="16" class="arch-core-box" />
-              <text x="480" y="128" text-anchor="middle" class="arch-core-title">AirBridge Core</text>
-              <text x="480" y="150" text-anchor="middle" class="arch-core-sub">Port 5050 / 5443 TLS</text>
-              <line x1="414" y1="166" x2="546" y2="166" class="arch-divider" />
-              <text x="480" y="189" text-anchor="middle" class="arch-core-item">Express + WS Mesh</text>
-              <text x="480" y="212" text-anchor="middle" class="arch-core-item">Chunked Streamer</text>
-              <text x="480" y="235" text-anchor="middle" class="arch-core-item">Room PIN &amp; HMAC</text>
-              <text x="480" y="258" text-anchor="middle" class="arch-core-item">CWE-22 Vault Guard</text>
-            </g>
-
-            <g class="arch-node" data-node="phone">
-              <rect x="716" y="84" width="200" height="68" rx="12" class="arch-box" />
-              <text x="736" y="114" class="arch-node-title">Android / iPhone</text>
-              <text x="736" y="135" class="arch-node-sub">QR Join · Safari / Chrome</text>
-            </g>
-
-            <g class="arch-node" data-node="linux">
-              <rect x="716" y="218" width="200" height="68" rx="12" class="arch-box" />
-              <text x="736" y="248" class="arch-node-title">Linux / CLI</text>
-              <text x="736" y="269" class="arch-node-sub">Standalone · Docker · CLI</text>
-            </g>
-          </svg>
-
-          <div class="stack-row">
-            <div>
-              <span class="stack-key">Frontend</span>
-              <span class="stack-val">React 19, TypeScript, Tailwind CSS, Framer Motion</span>
-            </div>
-            <div>
-              <span class="stack-key">Backend</span>
-              <span class="stack-val">Node.js 20+, Express, WebSocket, Multer, Archiver</span>
-            </div>
-            <div>
-              <span class="stack-key">Security</span>
-              <span class="stack-val">CSWSH origin gate, timingSafeEqual PIN, sandbox CSP</span>
-            </div>
-            <div>
-              <span class="stack-key">Storage</span>
-              <span class="stack-val">~/Downloads/AirBridge (direct disk, no cloud bucket)</span>
-            </div>
+      <!-- DOWNLOADS (with OS filter & SHA256SUMS viewer) -->
+      <section class="section container" id="downloads">
+        <div class="sec-head-split reveal">
+          <div>
+            <span class="sec-kicker">STANDALONE RELEASES · v1.1.0</span>
+            <h2>No Node.js setup required.</h2>
+          </div>
+          <div class="vault-filters" id="dl-filters" role="group" aria-label="Filter downloads by OS">
+            <button type="button" class="vf-btn is-active" data-dlfilter="all">All</button>
+            <button type="button" class="vf-btn" data-dlfilter="macos">macOS</button>
+            <button type="button" class="vf-btn" data-dlfilter="windows">Windows</button>
+            <button type="button" class="vf-btn" data-dlfilter="linux">Linux</button>
           </div>
         </div>
-      </section>
 
-      <!-- Downloads -->
-      <section class="section container" id="downloads">
-        <div class="section-head reveal">
-          <p class="eyebrow">STANDALONE RELEASES · v1.1.0</p>
-          <h2>No Node.js setup required.</h2>
-          <p class="section-desc">
-            Download the prebuilt single-file binary for your host machine, extract, and launch.
-            Your phones and other computers connect straight from their browser.
-          </p>
+        <div class="vault-card reveal" id="dl-list">
+          <div class="vault-row" data-os-row="macos-arm64" data-os-cat="macos">
+            <span class="v-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg></span>
+            <div class="v-info"><strong>AirBridge-v1.1.0-macos-arm64.tar.xz</strong><span>19.1 MB · Apple Silicon (M1-M4)</span></div>
+            <span class="v-rec" data-rec="macos-arm64" hidden>Recommended</span>
+            <a href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz" class="app-btn btn-glass btn-sm apple-press" data-dl-btn="macos-arm64">Download</a>
+          </div>
+          <div class="vault-row" data-os-row="macos-x64" data-os-cat="macos">
+            <span class="v-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg></span>
+            <div class="v-info"><strong>AirBridge-v1.1.0-macos-x64.tar.xz</strong><span>21.2 MB · Intel macOS 12+</span></div>
+            <span class="v-rec" data-rec="macos-x64" hidden>Recommended</span>
+            <a href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz" class="app-btn btn-glass btn-sm apple-press" data-dl-btn="macos-x64">Download</a>
+          </div>
+          <div class="vault-row" data-os-row="windows-x64" data-os-cat="windows">
+            <span class="v-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg></span>
+            <div class="v-info"><strong>AirBridge-v1.1.0-windows-x64.zip</strong><span>26.1 MB · Windows 10 / 11 (64-bit)</span></div>
+            <span class="v-rec" data-rec="windows-x64" hidden>Recommended</span>
+            <a href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip" class="app-btn btn-glass btn-sm apple-press" data-dl-btn="windows-x64">Download</a>
+          </div>
+          <div class="vault-row" data-os-row="linux-x64" data-os-cat="linux">
+            <span class="v-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>
+            <div class="v-info"><strong>AirBridge-v1.1.0-linux-x64.tar.xz</strong><span>23.3 MB · Ubuntu / Debian / Fedora / Arch</span></div>
+            <span class="v-rec" data-rec="linux-x64" hidden>Recommended</span>
+            <a href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz" class="app-btn btn-glass btn-sm apple-press" data-dl-btn="linux-x64">Download</a>
+          </div>
         </div>
-
-        <div class="download-grid">
-          <a
-            href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz"
-            class="ab-card download-card spotlight reveal"
-            style="--stagger: 0"
-            data-os="macos-arm64"
-          >
-            <div class="dl-top">
-              <span class="dl-os">macOS (Apple Silicon)</span>
-              <span class="dl-badge" data-badge="macos-arm64" hidden>Recommended</span>
-            </div>
-            <div class="dl-meta">arm64 · M1 / M2 / M3 / M4</div>
-            <div class="dl-file">AirBridge-v1.1.0-macos-arm64.tar.xz</div>
-            <div class="dl-bottom">
-              <span class="dl-size">19.1 MB</span>
-              <span class="dl-action">Download</span>
-            </div>
-          </a>
-
-          <a
-            href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz"
-            class="ab-card download-card spotlight reveal"
-            style="--stagger: 1"
-            data-os="macos-x64"
-          >
-            <div class="dl-top">
-              <span class="dl-os">macOS (Intel)</span>
-              <span class="dl-badge" data-badge="macos-x64" hidden>Recommended</span>
-            </div>
-            <div class="dl-meta">x86_64 · macOS 12+</div>
-            <div class="dl-file">AirBridge-v1.1.0-macos-x64.tar.xz</div>
-            <div class="dl-bottom">
-              <span class="dl-size">21.2 MB</span>
-              <span class="dl-action">Download</span>
-            </div>
-          </a>
-
-          <a
-            href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip"
-            class="ab-card download-card spotlight reveal"
-            style="--stagger: 2"
-            data-os="windows-x64"
-          >
-            <div class="dl-top">
-              <span class="dl-os">Windows (64-bit)</span>
-              <span class="dl-badge" data-badge="windows-x64" hidden>Recommended</span>
-            </div>
-            <div class="dl-meta">x64 · Windows 10 / 11</div>
-            <div class="dl-file">AirBridge-v1.1.0-windows-x64.zip</div>
-            <div class="dl-bottom">
-              <span class="dl-size">26.1 MB</span>
-              <span class="dl-action">Download</span>
-            </div>
-          </a>
-
-          <a
-            href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz"
-            class="ab-card download-card spotlight reveal"
-            style="--stagger: 3"
-            data-os="linux-x64"
-          >
-            <div class="dl-top">
-              <span class="dl-os">Linux (x64)</span>
-              <span class="dl-badge" data-badge="linux-x64" hidden>Recommended</span>
-            </div>
-            <div class="dl-meta">x86_64 · Ubuntu / Debian / Fedora / Arch</div>
-            <div class="dl-file">AirBridge-v1.1.0-linux-x64.tar.xz</div>
-            <div class="dl-bottom">
-              <span class="dl-size">23.3 MB</span>
-              <span class="dl-action">Download</span>
-            </div>
-          </a>
+        <div class="dl-meta-row">
+          <button type="button" class="link-btn" id="toggle-checksums" aria-expanded="false" aria-controls="checksum-drawer">Verify SHA-256 checksums</button>
+          <span>·</span>
+          <a href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">Raw SHA256SUMS.txt</a>
+          <span>·</span>
+          <a href="https://github.com/ursishant/airbridge/releases" target="_blank" rel="noopener noreferrer">Browse all GitHub Releases</a>
         </div>
-
-        <div class="release-links reveal">
-          <a
-            href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Verify SHA256SUMS.txt
-          </a>
-          <span class="dot-sep" aria-hidden="true"></span>
-          <a
-            href="https://github.com/ursishant/airbridge/releases"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Browse all GitHub Releases
-          </a>
+        <div class="checksum-drawer" id="checksum-drawer" hidden>
+          <div class="cs-row"><span>macos-arm64</span><code>b2a9e819bfd2598c5bad0908fb13cb99dcc883af53a16dcf38891d9418e2f432</code><button type="button" class="demo-vact apple-press" data-copy-hash="b2a9e819bfd2598c5bad0908fb13cb99dcc883af53a16dcf38891d9418e2f432">Copy</button></div>
+          <div class="cs-row"><span>macos-x64</span><code>6cca8ba3c3eb3d47312fcbadbed9ea69d187700539b03df2eb8265e6c9a62567</code><button type="button" class="demo-vact apple-press" data-copy-hash="6cca8ba3c3eb3d47312fcbadbed9ea69d187700539b03df2eb8265e6c9a62567">Copy</button></div>
+          <div class="cs-row"><span>windows-x64</span><code>b9238e1a88c69edbec29a7698b5c639fff33c126f33f2bed28db006ca71c04a4</code><button type="button" class="demo-vact apple-press" data-copy-hash="b9238e1a88c69edbec29a7698b5c639fff33c126f33f2bed28db006ca71c04a4">Copy</button></div>
+          <div class="cs-row"><span>linux-x64</span><code>63e935561edb4127549cd001024d15be22b0208ddbe274ddda93c09264879b5d</code><button type="button" class="demo-vact apple-press" data-copy-hash="63e935561edb4127549cd001024d15be22b0208ddbe274ddda93c09264879b5d">Copy</button></div>
         </div>
       </section>
 
-      <!-- Comparison Table -->
-      <section class="section container" id="comparison">
-        <div class="section-head reveal">
-          <p class="eyebrow">COMPARISON</p>
-          <h2>How AirBridge stacks up.</h2>
+      <!-- QUICKSTART (with live IP & Port command customizer!) -->
+      <section class="section container" id="quickstart">
+        <div class="sec-head-split reveal">
+          <div>
+            <span class="sec-kicker">QUICKSTART</span>
+            <h2>Running in 30 seconds.</h2>
+          </div>
+          <div class="term-custom-inputs">
+            <label>IP <input type="text" id="qs-ip" value="192.168.1.10" aria-label="Custom LAN IP" /></label>
+            <label>Port <input type="text" id="qs-port" value="5050" aria-label="Custom port" /></label>
+          </div>
         </div>
 
-        <div class="ab-card table-wrap reveal" tabindex="0" role="region" aria-label="Feature comparison table">
-          <table class="compare-table">
-            <thead>
-              <tr>
-                <th>Feature</th>
-                <th class="col-highlight">AirBridge</th>
-                <th>AirDrop</th>
-                <th>LocalSend</th>
-                <th>PairDrop</th>
-                <th>Cloud Drive</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>All 5 Platforms</td>
-                <td class="col-highlight is-yes">Yes</td>
-                <td>Apple only</td>
-                <td>Yes</td>
-                <td>Yes</td>
-                <td>Yes</td>
-              </tr>
-              <tr>
-                <td>Client App Required</td>
-                <td class="col-highlight is-yes">None (QR)</td>
-                <td>Built-in</td>
-                <td>Every device</td>
-                <td>None</td>
-                <td>App / login</td>
-              </tr>
-              <tr>
-                <td>100% Offline LAN</td>
-                <td class="col-highlight is-yes">Yes</td>
-                <td>Yes</td>
-                <td>Yes</td>
-                <td>Self-host only</td>
-                <td>No</td>
-              </tr>
-              <tr>
-                <td>Folder Hierarchy + ZIP</td>
-                <td class="col-highlight is-yes">1,000+ files</td>
-                <td>Flattened</td>
-                <td>Yes</td>
-                <td>Limited</td>
-                <td>Via cloud</td>
-              </tr>
-              <tr>
-                <td>Live Text + Image Clipboard</td>
-                <td class="col-highlight is-yes">Yes</td>
-                <td>Apple only</td>
-                <td>Text only</td>
-                <td>No</td>
-                <td>No</td>
-              </tr>
-              <tr>
-                <td>Office PIN + Host Approval</td>
-                <td class="col-highlight is-yes">Yes</td>
-                <td>Contacts</td>
-                <td>Optional PIN</td>
-                <td>Rooms</td>
-                <td>Accounts</td>
-              </tr>
-              <tr>
-                <td>Peer Chat &amp; Share Links</td>
-                <td class="col-highlight is-yes">Yes</td>
-                <td>No</td>
-                <td>Link mode</td>
-                <td>No</td>
-                <td>Links only</td>
-              </tr>
-              <tr>
-                <td>Optional AES-256-GCM E2EE</td>
-                <td class="col-highlight is-yes">Yes</td>
-                <td>TLS / BLE</td>
-                <td>TLS</td>
-                <td>WebRTC DTLS</td>
-                <td>Varies</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="term-card reveal">
+          <div class="term-bar">
+            <div class="term-tabs" id="term-tablist" role="tablist" aria-label="Quickstart methods">
+              <span class="term-slider" id="term-slider" aria-hidden="true"></span>
+              <button type="button" role="tab" aria-selected="true" data-term="standalone" class="term-tab is-active">Standalone</button>
+              <button type="button" role="tab" aria-selected="false" data-term="source" class="term-tab">Source</button>
+              <button type="button" role="tab" aria-selected="false" data-term="docker" class="term-tab">Docker</button>
+              <button type="button" role="tab" aria-selected="false" data-term="cli" class="term-tab">CLI</button>
+            </div>
+            <button type="button" class="copy-btn apple-press" id="copy-term">
+              <svg class="ic-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+              <svg class="ic-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+              <span id="copy-label">Copy</span>
+            </button>
+          </div>
+          <pre class="term-body" tabindex="0"><code id="term-code"></code><span class="term-cursor" aria-hidden="true"></span></pre>
+          <p class="term-note" id="term-note"></p>
         </div>
       </section>
 
-      <!-- FAQ -->
+      <!-- FAQ CHAT -->
       <section class="section container" id="faq">
-        <div class="section-head reveal">
-          <p class="eyebrow">FAQ</p>
-          <h2>Common questions.</h2>
+        <div class="sec-head reveal">
+          <span class="sec-kicker">PEER CHAT · FAQ</span>
+          <h2>Ask AirBridge anything.</h2>
         </div>
 
-        <div class="faq-list reveal">
-          <details class="ab-card-flush faq-item" open>
-            <summary>Does AirBridge work without an internet connection?</summary>
-            <p>
-              Yes. AirBridge operates 100% locally over your Wi-Fi router, office LAN switch, or
-              phone hotspot. No files ever leave your local network or pass through cloud servers.
-            </p>
-          </details>
-
-          <details class="ab-card-flush faq-item">
-            <summary>Do phones or other laptops need to install an app?</summary>
-            <p>
-              No. Run AirBridge on one host machine (standalone binary, Docker, or Node.js) and scan
-              the QR code from any phone camera or open the LAN URL in Chrome, Safari, Edge, Brave,
-              or Firefox.
-            </p>
-          </details>
-
-          <details class="ab-card-flush faq-item">
-            <summary>What is the maximum file or folder size?</summary>
-            <p>
-              The resumable parallel chunked pipeline streams individual files and nested folders up
-              to 10GB+ without buffering entire payloads into browser memory.
-            </p>
-          </details>
-
-          <details class="ab-card-flush faq-item">
-            <summary>Is it safe on shared office or co-working Wi-Fi?</summary>
-            <p>
-              Yes. Turn on Office Room Protection in the Dynamic Island header to require a 4-digit
-              PIN and optional Host Approval before peers on the same subnet can access files, chat,
-              or clipboard sync. You can also enable optional client-side AES-256-GCM encryption.
-            </p>
-          </details>
-
-          <details class="ab-card-flush faq-item">
-            <summary>Can I sync screenshots and images via clipboard?</summary>
-            <p>
-              Yes. Both UTF-8 text snippets and clipboard images (PNG, JPEG, WebP, GIF) sync in
-              real time across connected devices with search, preview, and per-item deletion.
-            </p>
-          </details>
-
-          <details class="ab-card-flush faq-item">
-            <summary>How is AirBridge different from LocalSend or PairDrop?</summary>
-            <p>
-              Unlike LocalSend, receiving devices do not need a native app installed. Unlike hosted
-              PairDrop instances, AirBridge runs offline on your own machine and includes recursive
-              folder beaming, image clipboard sync, peer chat, Room PIN protection, scoped share
-              links, and a terminal CLI.
-            </p>
-          </details>
+        <div class="chat-card reveal">
+          <div class="chat-head">
+            <div class="chat-peer">
+              <span class="chat-avatar" aria-hidden="true">
+                <svg viewBox="120 120 760 760" fill="none"><path d="M 160 290 C 160 245, 185 225, 225 225 L 425 272 C 455 278, 470 295, 470 325 L 470 435 C 440 448, 412 460, 385 470 L 385 390 C 385 370, 375 358, 355 352 L 270 330 C 250 325, 245 338, 245 358 L 245 642 C 245 662, 250 675, 270 670 L 355 648 C 375 642, 385 630, 385 610 L 385 530 C 412 520, 440 512, 470 510 L 470 675 C 470 705, 455 722, 425 728 L 225 775 C 185 775, 160 755, 160 710 Z" fill="currentColor"/><path d="M 840 290 C 840 245, 815 225, 775 225 L 575 272 C 545 278, 530 295, 530 325 L 530 435 C 560 448, 588 460, 615 470 L 615 390 C 615 370, 625 358, 645 352 L 730 330 C 750 325, 755 338, 755 358 L 755 642 C 755 662, 750 675, 730 670 L 645 648 C 625 642, 615 630, 615 610 L 615 530 C 588 520, 560 512, 530 510 L 530 675 C 530 705, 545 722, 575 728 L 775 775 C 815 775, 840 755, 840 710 Z" fill="currentColor"/></svg>
+                <i class="avatar-dot"></i>
+              </span>
+              <div><strong>AirBridge FAQ</strong><span>Online · Instant answers</span></div>
+            </div>
+            <button type="button" class="app-btn btn-glass btn-sm apple-press" id="chat-reset">Reset</button>
+          </div>
+          <div class="chat-messages" id="chat-messages" aria-live="polite">
+            <div class="bubble out">Does it work without internet?</div>
+            <div class="bubble in">Yes. Everything runs 100% locally over your Wi-Fi router, office switch, or phone hotspot with zero cloud relays.</div>
+            <div class="bubble out">Do phones need to install an app?</div>
+            <div class="bubble in">No. Just scan the QR code from any phone camera to open AirBridge straight in Chrome or Safari.</div>
+          </div>
+          <div class="chat-pills">
+            <button type="button" class="q-pill apple-press" data-q="size">Max file size?</button>
+            <button type="button" class="q-pill apple-press" data-q="security">Office Wi-Fi PIN?</button>
+            <button type="button" class="q-pill apple-press" data-q="clipboard">Image clipboard?</button>
+            <button type="button" class="q-pill apple-press" data-q="compare">vs LocalSend / PairDrop?</button>
+          </div>
+          <form class="chat-form" id="chat-form">
+            <input type="text" id="chat-input" class="chat-input" placeholder="Ask about file limits, security, clipboard..." aria-label="Ask AirBridge a question" />
+            <button type="submit" class="chat-send apple-press" aria-label="Send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button>
+          </form>
         </div>
       </section>
-
-      <!-- Final CTA -->
+      <!-- FINAL CTA -->
       <section class="section container">
-        <div class="ab-card cta-banner reveal">
-          <h2>Ready to ditch cables and cloud uploads?</h2>
-          <p>
-            Free, Apache-2.0 open source, and built to stay out of your way on every OS in your
-            room.
-          </p>
-          <div class="cta-actions">
-            <a href="#downloads" class="ab-btn ab-btn-primary btn-lg">Download v1.1.0</a>
-            <a
-              href="https://github.com/ursishant/airbridge"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="ab-btn ab-btn-ghost btn-lg"
-            >
-              View Source on GitHub
+        <div class="cta-banner reveal">
+          <h2>Built for your Wi-Fi. Free forever.</h2>
+          <p>Apache-2.0 open source, single-file standalone releases, and zero cloud tracking.</p>
+          <div class="hero-actions">
+            <a href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz" class="app-btn btn-solid apple-press" id="cta-dl-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span id="cta-dl-label">Download v1.1.0</span>
+            </a>
+            <a href="https://github.com/ursishant/airbridge" target="_blank" rel="noopener noreferrer" class="app-btn btn-glass apple-press">
+              <svg class="tint-amber" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+              <span id="cta-star-label">Star on GitHub</span>
             </a>
           </div>
         </div>
       </section>
     </main>
 
-    <footer class="site-footer container">
-      <div class="footer-left">
-        <span class="footer-brand">AirBridge</span>
-        <span class="footer-note">Apache-2.0 License · Open-source local Wi-Fi continuity</span>
-      </div>
+    <footer class="footer container">
+      <div class="footer-brand">AirBridge · Apache-2.0 License</div>
       <div class="footer-links">
         <a href="https://github.com/ursishant/airbridge" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a href="https://github.com/ursishant/airbridge/releases" target="_blank" rel="noopener noreferrer">Releases</a>
@@ -863,11 +628,63 @@
       </div>
     </footer>
 
-    <div class="island-toast" id="island-toast" aria-hidden="true">
-      <span class="status-dot small" aria-hidden="true"></span>
-      <span id="island-toast-text"></span>
+    <!-- Interactive QR Pair Modal -->
+    <div class="modal-backdrop" id="pair-modal" role="dialog" aria-modal="true" aria-labelledby="pair-title" hidden>
+      <div class="modal-box">
+        <div class="modal-top">
+          <div>
+            <h2 id="pair-title">Pair a device</h2>
+            <p>Scan or share this local join link (interactive demo).</p>
+          </div>
+          <button type="button" class="drawer-icon-btn apple-press" id="close-pair-modal" aria-label="Close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div class="seg-group pair-mode-tabs">
+          <button type="button" class="seg-btn is-active" data-pair-mode="qr">Scan QR</button>
+          <button type="button" class="seg-btn" data-pair-mode="code">6-Digit Code</button>
+        </div>
+        <div class="pair-qr-pane" id="pair-qr-pane">
+          <div class="modal-qr"><svg viewBox="0 0 64 64" fill="currentColor" id="modal-qr-svg"></svg></div>
+        </div>
+        <div class="pair-code-pane" id="pair-code-pane" hidden>
+          <div class="pair-code-display" id="pair-code-display">482 916</div>
+        </div>
+        <div class="pair-url-pill" id="pair-url-display">http://192.168.1.10:5050</div>
+        <div class="pair-toggles">
+          <div class="seg-group">
+            <button type="button" class="seg-btn is-active" data-pair-proto="http">HTTP</button>
+            <button type="button" class="seg-btn" data-pair-proto="https">HTTPS</button>
+          </div>
+          <div class="seg-group">
+            <button type="button" class="seg-btn is-active" data-pair-host="ip">IP</button>
+            <button type="button" class="seg-btn" data-pair-host="local">.local</button>
+          </div>
+        </div>
+        <button type="button" class="app-btn btn-solid apple-press pair-copy-btn" id="pair-copy-btn">Copy join link</button>
+      </div>
     </div>
-    <div class="sr-only" role="status" aria-live="polite" id="live-status"></div>
-    <script src="app.js" defer></script>
+
+    <!-- Interactive File Preview Modal -->
+    <div class="modal-backdrop" id="preview-modal" role="dialog" aria-modal="true" aria-labelledby="pv-title" hidden>
+      <div class="modal-box">
+        <div class="modal-top">
+          <div><h2 id="pv-title">File Preview</h2><p id="pv-meta">Local preview</p></div>
+          <button type="button" class="drawer-icon-btn apple-press" id="close-pv-modal" aria-label="Close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div class="pv-body" id="pv-body"></div>
+      </div>
+    </div>
+
+    <!-- Toast with optional Undo action -->
+    <div class="toast" id="toast" aria-live="polite">
+      <i class="live-dot" aria-hidden="true"></i>
+      <span id="toast-text"></span>
+      <button type="button" class="toast-undo" id="toast-undo" hidden>Undo</button>
+    </div>
+
+    <script src="app.js?v=full5" defer></script>
   </body>
 </html>
