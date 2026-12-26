@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useId, useRef } from 'react';
 import { m } from 'framer-motion';
 import { X, RefreshCw, AlertCircle } from 'lucide-react';
 import type { TabPanelProps } from '../hooks/useTabList';
@@ -11,6 +11,7 @@ import {
   formatRestartSummary,
   type AdapterPreviewResult,
   type InterfaceFilterMode,
+  type NetworkErrorField,
   type NetworkRuntimeInfo,
   type TransferSpeedPresetId,
 } from '../utils/networkInterfaceFilter';
@@ -37,6 +38,7 @@ export interface NetworkTabPanelProps {
   refreshingAdapters: boolean;
   netLoadFailed: boolean;
   netError: string;
+  netErrorField?: NetworkErrorField | null;
   isRestartingServer: boolean;
   isSavingNetwork: boolean;
   isStoppingServer: boolean;
@@ -76,6 +78,7 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
   refreshingAdapters,
   netLoadFailed,
   netError,
+  netErrorField = null,
   isRestartingServer,
   isSavingNetwork,
   isStoppingServer,
@@ -93,9 +96,16 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
   onApplyAndRestart,
 }) => {
   const { t } = useTranslation();
+  const netErrorId = useId();
   const patternInputRef = useRef<HTMLInputElement | null>(null);
   const chipRemoveRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const { scheduleListRemovalFocus } = useFocusTransition();
+
+  const hasNetError = Boolean(netError);
+  const isHttpPortInvalid = hasNetError && (netErrorField === 'httpPort' || netErrorField === 'ports');
+  const isHttpsPortInvalid = hasNetError && (netErrorField === 'httpsPort' || netErrorField === 'ports');
+  const isSpeedLimitInvalid = hasNetError && netErrorField === 'speedLimit';
+  const isPatternInvalid = hasNetError && netErrorField === 'adapterPattern';
 
   const handleRemovePattern = useCallback(
     (pattern: string) => {
@@ -139,6 +149,8 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
             value={netHttpPort}
             onChange={(e) => onHttpPortChange(e.target.value)}
             disabled={networkInputsDisabled}
+            aria-invalid={isHttpPortInvalid}
+            aria-describedby={isHttpPortInvalid ? netErrorId : undefined}
             className="ab-input w-24 px-3 py-1.5 text-sm font-mono text-end disabled:opacity-50"
           />
         </div>
@@ -180,6 +192,8 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
               value={netHttpsPort}
               onChange={(e) => onHttpsPortChange(e.target.value)}
               disabled={!netHttpsEnabled || networkInputsDisabled}
+              aria-invalid={isHttpsPortInvalid}
+              aria-describedby={isHttpsPortInvalid ? netErrorId : undefined}
               className="ab-input w-24 px-3 py-1.5 text-sm font-mono text-end disabled:opacity-50"
             />
           </div>
@@ -253,6 +267,8 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
               placeholder={t('networkSettings.speedUnlimited')}
               onChange={(e) => onCustomSpeedChange(e.target.value)}
               disabled={networkInputsDisabled}
+              aria-invalid={isSpeedLimitInvalid}
+              aria-describedby={isSpeedLimitInvalid ? netErrorId : undefined}
               className="ab-input w-28 sm:w-32 px-3 py-1.5 min-h-[24px] text-sm font-mono text-end text-[#0F1115] dark:text-white placeholder:text-xs placeholder:font-sans placeholder:text-[#64748B] dark:placeholder:text-zinc-500 disabled:opacity-50"
             />
             <span className="text-xs font-mono text-[#475569] dark:text-zinc-400 shrink-0">
@@ -321,6 +337,8 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
               }
             }}
             disabled={networkInputsDisabled}
+            aria-invalid={isPatternInvalid}
+            aria-describedby={isPatternInvalid ? netErrorId : undefined}
             placeholder={t('networkSettings.patternPlaceholder')}
             className="ab-input flex-1 px-3 py-1.5 text-xs disabled:opacity-50"
           />
@@ -477,6 +495,7 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
       </LiveStatusRegion>
 
       <LiveStatusRegion
+        id={netErrorId}
         politeness="assertive"
         active={Boolean(netError)}
         data-testid="network-settings-error"

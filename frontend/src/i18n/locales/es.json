@@ -1245,6 +1245,8 @@
   "header.searchSettings": "Buscar un ajuste...",
   "header.clearSearch": "Limpiar busqueda",
   "header.noSettingsFound": "No hay ajustes que coincidan",
+  "header.searchSettingsCount": "{count} ajustes coincidentes",
+  "header.searchSettingsCountOne": "1 ajuste coincidente",
   "header.customDescLayout": "Zona, vista, ancho y alertas",
   "header.customDescAppearance": "Tema, contraste, bordes, fuente y movimiento",
   "header.customDescChat": "Burbujas, espacio, envio y detalles",

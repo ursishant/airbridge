@@ -62,6 +62,48 @@ describe('networkInterfaceFilter', () => {
       interfacePatterns: [],
     });
     assert.equal(samePort.ok, false);
+    if (!samePort.ok) assert.equal(samePort.field, 'ports');
+
+    const badHttp = validateNetworkSettingsDraft({
+      httpPort: '80',
+      httpsEnabled: true,
+      httpsPort: '5443',
+      interfaceFilterMode: 'none',
+      interfacePatterns: [],
+    });
+    assert.equal(badHttp.ok, false);
+    if (!badHttp.ok) assert.equal(badHttp.field, 'httpPort');
+
+    const badHttps = validateNetworkSettingsDraft({
+      httpPort: '5050',
+      httpsEnabled: true,
+      httpsPort: '443',
+      interfaceFilterMode: 'none',
+      interfacePatterns: [],
+    });
+    assert.equal(badHttps.ok, false);
+    if (!badHttps.ok) assert.equal(badHttps.field, 'httpsPort');
+
+    const badSpeed = validateNetworkSettingsDraft({
+      httpPort: '5050',
+      httpsEnabled: true,
+      httpsPort: '5443',
+      interfaceFilterMode: 'none',
+      interfacePatterns: [],
+      transferRateLimitBytesPerSec: -1,
+    });
+    assert.equal(badSpeed.ok, false);
+    if (!badSpeed.ok) assert.equal(badSpeed.field, 'speedLimit');
+
+    const badPattern = validateNetworkSettingsDraft({
+      httpPort: '5050',
+      httpsEnabled: true,
+      httpsPort: '5443',
+      interfaceFilterMode: 'blocklist',
+      interfacePatterns: ['**'],
+    });
+    assert.equal(badPattern.ok, false);
+    if (!badPattern.ok) assert.equal(badPattern.field, 'adapterPattern');
 
     const valid = validateNetworkSettingsDraft({
       httpPort: '5055',

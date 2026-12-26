@@ -1245,6 +1245,8 @@
   "header.searchSettings": "設定を検索...",
   "header.clearSearch": "検索をクリア",
   "header.noSettingsFound": "一致する設定がありません",
+  "header.searchSettingsCount": "{count} 件の一致する設定",
+  "header.searchSettingsCountOne": "1 件の一致する設定",
   "header.customDescLayout": "ドロップ領域・表示形式・幅・通知",
   "header.customDescAppearance": "テーマ・コントラスト・角丸・フォント・動き",
   "header.customDescChat": "吹き出し・間隔・送信キー・表示項目",

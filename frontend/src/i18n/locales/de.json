@@ -1245,6 +1245,8 @@
   "header.searchSettings": "Einstellung suchen...",
   "header.clearSearch": "Suche leeren",
   "header.noSettingsFound": "Keine passenden Einstellungen",
+  "header.searchSettingsCount": "{count} passende Einstellungen",
+  "header.searchSettingsCountOne": "1 passende Einstellung",
   "header.customDescLayout": "Ablage, Tresoransicht, Breite & Hinweise",
   "header.customDescAppearance": "Design, Kontrast, Ecken, Schrift & Bewegung",
   "header.customDescChat": "Blasen, Abstand, Senden-Taste & Details",

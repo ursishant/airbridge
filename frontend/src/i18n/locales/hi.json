@@ -1245,6 +1245,8 @@
   "header.searchSettings": "सेटिंग खोजें...",
   "header.clearSearch": "खोज साफ करें",
   "header.noSettingsFound": "कोई सेटिंग नहीं मिली",
+  "header.searchSettingsCount": "{count} मिलती-जुलती सेटिंग्स",
+  "header.searchSettingsCountOne": "1 मिलती-जुलती सेटिंग",
   "header.customDescLayout": "ड्रॉप ज़ोन, व्यू, चौड़ाई और अलर्ट",
   "header.customDescAppearance": "थीम, कंट्रास्ट, कोने, फॉन्ट, साइज़ और मोशन",
   "header.customDescChat": "बबल, गैप, सेंड की और डिटेल्स",

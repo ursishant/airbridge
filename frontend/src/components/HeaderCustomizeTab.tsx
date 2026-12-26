@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { m } from 'framer-motion';
 import {
   Bell,
@@ -31,6 +31,7 @@ import {
 import { useTranslation, LOCALE_METADATA, getLocaleMetadata } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
 import { SlidingIndicator } from './SlidingIndicator';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
 import type { ToastInfo } from '../hooks/useWebSocket';
 import {
@@ -877,6 +878,26 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
     : [];
 
   const activeSectionSettings = allSettings.filter((item) => item.section === section);
+  const filteredCount = filteredSettings.length;
+  const [searchStatusMessage, setSearchStatusMessage] = useState('');
+
+  useEffect(() => {
+    if (!isSearching) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (filteredCount === 0) {
+        setSearchStatusMessage(t('header.noSettingsFound'));
+      } else if (filteredCount === 1) {
+        setSearchStatusMessage(t('header.searchSettingsCountOne'));
+      } else {
+        setSearchStatusMessage(t('header.searchSettingsCount', { count: filteredCount }));
+      }
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [isSearching, filteredCount, t]);
+
+  const activeSearchStatusMessage = isSearching ? searchStatusMessage : '';
 
   return (
     <m.div
@@ -890,14 +911,21 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
       {/* Compact Accent Row (must remain directly before Language fieldset) */}
       <div className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-3 ${islandCard}`}>
         <div className="flex items-center gap-2 min-w-0">
-          <span className={`text-[11px] font-medium shrink-0 ${islandText}`}>
+          <span
+            id={`${idPrefix}-accent-color-label`}
+            className={`text-[11px] font-medium shrink-0 ${islandText}`}
+          >
             {t('header.accentColor')}
           </span>
           <span className={`text-[10px] font-mono truncate hidden sm:inline ${islandMuted}`}>
             {activeAccentLabel}
           </span>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div
+          role="group"
+          aria-labelledby={`${idPrefix}-accent-color-label`}
+          className="flex flex-wrap items-center justify-end gap-2"
+        >
           {(Object.keys(ACCENT_PRESETS) as AccentPreset[]).map((key) => {
             const preset = ACCENT_PRESETS[key];
             const active = uiPrefs.accentColor === key;
@@ -916,6 +944,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
               >
                 {active && (
                   <m.span
+                    aria-hidden="true"
                     initial={{ scale: 0.72, opacity: 0 }}
                     animate={{ scale: 1, opacity: 1 }}
                     className={`absolute -inset-0.5 rounded-full border-2 pointer-events-none ${
@@ -926,6 +955,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
                 )}
                 {active && (
                   <Check
+                    aria-hidden="true"
                     className="w-3 h-3 relative z-10"
                     style={{ color: isDark ? '#0B0B0E' : '#FFFFFF' }}
                   />
@@ -1049,6 +1079,15 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
           </button>
         )}
       </div>
+
+      <LiveStatusRegion
+        politeness="polite"
+        visuallyHidden
+        active={Boolean(activeSearchStatusMessage)}
+        data-testid="customize-search-status"
+      >
+        {activeSearchStatusMessage}
+      </LiveStatusRegion>
 
       {/* Clear Section Switcher + Reset */}
       {!isSearching && (

@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useEffect, useCallback, useRef, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useId, useRef, Suspense } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -35,6 +35,7 @@ import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
+import { ProgressBar } from './ProgressBar';
 import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
 import {
   indexVaultFiles,
@@ -46,8 +47,8 @@ import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
 import { countPendingShareRequests } from '../hooks/useShareLinks';
 import { ShareLinksContext, useShareLinksContext } from '../hooks/useShareLinksContext';
 import {
+  buildDecryptProgressProps,
   buildVaultItemInteractiveSurfaceProps,
-  getDecryptProgressBarWidth,
   type VaultDecryptProgressState,
   type VaultDecryptStage,
 } from '../utils/vaultItemActions';
@@ -293,6 +294,19 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
     onDelete({ name: file.name, isDirectory: file.isDirectory });
   }, [onDelete, file.name, file.isDirectory]);
 
+  const metaId = useId();
+  const selectLabel = isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem');
+  const surfaceProps = buildVaultItemInteractiveSurfaceProps({
+    name: file.name,
+    isDirectory,
+    canPreview,
+    onOpenFolder: handleOpenFolder,
+    onPreview: handlePreview,
+    useVisibleLabel: true,
+    describedById: metaId,
+  });
+  const isInteractiveSurface = Boolean(surfaceProps.onClick);
+
   return (
     <div
       className="px-3 sm:px-4 py-2.5 sm:py-3 flex flex-col gap-2 transition-colors group first:rounded-t-2xl last:rounded-b-2xl"
@@ -304,14 +318,21 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
       <div className="flex items-center justify-between gap-2 sm:gap-3">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <button
+            type="button"
             onClick={handleToggleSelect}
+            aria-pressed={isSelected}
+            aria-label={selectLabel}
             className={`w-6 h-6 flex items-center justify-center rounded-md transition-opacity shrink-0 ${
               isSelected ? 'opacity-100' : 'opacity-40 group-hover:opacity-100'
             }`}
             style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
-            title={isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem')}
+            title={selectLabel}
           >
-            {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
+            {isSelected ? (
+              <CheckSquare className="w-4 h-4" aria-hidden="true" />
+            ) : (
+              <Square className="w-4 h-4" aria-hidden="true" />
+            )}
           </button>
 
           <div
@@ -363,21 +384,18 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
             </div>
           ) : (
             <InteractiveSurface
-              {...buildVaultItemInteractiveSurfaceProps({
-                name: file.name,
-                isDirectory,
-                canPreview,
-                onOpenFolder: handleOpenFolder,
-                onPreview: handlePreview,
-                openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
-                previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
-              })}
+              {...surfaceProps}
               className="min-w-0 flex-1 rounded-lg"
             >
               <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                 {file.name}
               </span>
-              <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+              <span
+                id={metaId}
+                aria-hidden={isInteractiveSurface ? true : undefined}
+                className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
                 {isEncrypted ? (
                   <>
                     <span>{formatByteCount(file.size)}</span>
@@ -441,15 +459,15 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
       </div>
 
       {isDecrypting && (
-        <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--surface-alt)' }}>
-          <div
-            className="h-full rounded-full transition-all duration-200"
-            style={{
-              background: 'var(--success)',
-              width: getDecryptProgressBarWidth(decryptStage, decryptProgress),
-            }}
-          />
-        </div>
+        <ProgressBar
+          {...buildDecryptProgressProps({
+            itemName: file.name,
+            decryptStage,
+            decryptProgress,
+            actionLabel: t('encryptedMenu.decryptDownload'),
+          })}
+          trackStyle={{ background: 'var(--surface-alt)' }}
+        />
       )}
     </div>
   );
@@ -598,6 +616,17 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
     onGridImageError(gridImageKey, useRawFallback, file.name, file.size, isDirectory);
   }, [onGridImageError, gridImageKey, useRawFallback, file.name, file.size, isDirectory]);
 
+  const selectLabel = isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem');
+  const surfaceProps = buildVaultItemInteractiveSurfaceProps({
+    name: file.name,
+    isDirectory,
+    canPreview,
+    onOpenFolder: handleOpenFolder,
+    onPreview: handlePreview,
+    openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
+    previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
+  });
+
   return (
     <div
       className="group rounded-2xl p-3 flex flex-col justify-between transition-colors"
@@ -609,13 +638,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
       {/* Uniform Visual Top Preview Area (Image/Video Thumbnail or Clean Emblem) */}
       {isImg ? (
         <InteractiveSurface
-          {...buildVaultItemInteractiveSurfaceProps({
-            name: file.name,
-            isDirectory: false,
-            canPreview,
-            onPreview: handlePreview,
-            previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
-          })}
+          {...surfaceProps}
           className="relative block w-full h-36 mb-3 rounded-xl overflow-hidden bg-black/5 dark:bg-black/25"
           style={{ border: '1px solid var(--border)' }}
         >
@@ -638,13 +661,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
         </InteractiveSurface>
       ) : isVideoFile ? (
         <InteractiveSurface
-          {...buildVaultItemInteractiveSurfaceProps({
-            name: file.name,
-            isDirectory: false,
-            canPreview,
-            onPreview: handlePreview,
-            previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
-          })}
+          {...surfaceProps}
           className="relative block w-full h-36 mb-3 rounded-xl overflow-hidden bg-[#121215]"
           style={{ border: '1px solid var(--border)' }}
         >
@@ -680,19 +697,12 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
         </InteractiveSurface>
       ) : (
         <InteractiveSurface
-          {...buildVaultItemInteractiveSurfaceProps({
-            name: file.name,
-            isDirectory,
-            canPreview,
-            onOpenFolder: handleOpenFolder,
-            onPreview: handlePreview,
-            openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
-            previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
-          })}
+          {...surfaceProps}
           className="relative w-full h-36 mb-3 rounded-xl flex flex-col items-center justify-center gap-2"
           style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
         >
           <span
+            aria-hidden="true"
             className="w-11 h-11 rounded-2xl flex items-center justify-center"
             style={{
               background: 'var(--surface)',
@@ -710,6 +720,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
             )}
           </span>
           <span
+            aria-hidden="true"
             className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full"
             style={{ background: 'var(--surface)', color: 'var(--text-tertiary)', border: '1px solid var(--border)' }}
           >
@@ -720,12 +731,19 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
 
       <div className="flex items-center gap-2.5 min-w-0">
         <button
+          type="button"
           onClick={handleToggleSelect}
+          aria-pressed={isSelected}
+          aria-label={selectLabel}
           className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center shrink-0"
           style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
-          title={isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem')}
+          title={selectLabel}
         >
-          {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 opacity-50" />}
+          {isSelected ? (
+            <CheckSquare className="w-4 h-4" aria-hidden="true" />
+          ) : (
+            <Square className="w-4 h-4 opacity-50" aria-hidden="true" />
+          )}
         </button>
 
         <div className="min-w-0 flex-1">

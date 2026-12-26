@@ -43,11 +43,19 @@ export interface VaultInteractiveSurfaceOptions {
   onPreview?: () => void;
   openFolderLabel?: string;
   previewLabel?: string;
+  /**
+   * When true, omit `aria-label` so the button's accessible name comes from its
+   * visible filename text (WCAG 2.2 SC 2.5.3 Label in Name).
+   */
+  useVisibleLabel?: boolean;
+  /** Optional `aria-describedby` element ID for secondary item metadata. */
+  describedById?: string;
 }
 
 export interface VaultInteractiveSurfaceProps {
   onClick?: () => void;
   'aria-label'?: string;
+  'aria-describedby'?: string;
 }
 
 /**
@@ -138,18 +146,55 @@ export function formatDecryptButtonLabel({
 }
 
 /**
+ * Computes the clamped numeric percentage (0-100) for an inline decrypt progress bar.
+ */
+export function getDecryptProgressPercent(
+  decryptStage: VaultDecryptStage = 'idle',
+  decryptProgress?: VaultDecryptProgressState | null
+): number {
+  if (decryptStage === 'decrypting') {
+    return 100;
+  }
+  const rawPercent = decryptProgress?.percent ?? 15;
+  return Math.min(100, Math.max(0, rawPercent));
+}
+
+/**
  * Computes the CSS width string for an inline decrypt progress bar.
  */
 export function getDecryptProgressBarWidth(
   decryptStage: VaultDecryptStage = 'idle',
   decryptProgress?: VaultDecryptProgressState | null
 ): string {
-  if (decryptStage === 'decrypting') {
-    return '100%';
-  }
-  const rawPercent = decryptProgress?.percent ?? 15;
-  const clamped = Math.min(100, Math.max(0, rawPercent));
-  return `${clamped}%`;
+  return `${getDecryptProgressPercent(decryptStage, decryptProgress)}%`;
+}
+
+/**
+ * Builds `ProgressBar` value, label, and valueText props for encrypted item decryption.
+ */
+export function buildDecryptProgressProps({
+  itemName,
+  decryptStage = 'idle',
+  decryptProgress,
+  actionLabel,
+}: {
+  itemName: string;
+  decryptStage?: VaultDecryptStage;
+  decryptProgress?: VaultDecryptProgressState | null;
+  actionLabel: string;
+}) {
+  return {
+    value: getDecryptProgressPercent(decryptStage, decryptProgress),
+    label: `${actionLabel}: ${itemName}`,
+    valueText: formatDecryptButtonLabel({
+      layout: 'list',
+      isDecrypting: true,
+      decryptStage,
+      decryptProgress,
+      idleLabel: actionLabel,
+    }),
+    fillStyle: { background: 'var(--success)' },
+  };
 }
 
 /**
@@ -163,18 +208,21 @@ export function buildVaultItemInteractiveSurfaceProps({
   onPreview,
   openFolderLabel,
   previewLabel,
+  useVisibleLabel = false,
+  describedById,
 }: VaultInteractiveSurfaceOptions): VaultInteractiveSurfaceProps {
-  if (isDirectory && onOpenFolder) {
-    return {
-      onClick: onOpenFolder,
-      'aria-label': openFolderLabel ?? `Open folder ${name}`,
-    };
+  const onClick = isDirectory ? onOpenFolder : canPreview ? onPreview : undefined;
+  if (!onClick) {
+    return {};
   }
-  if (!isDirectory && canPreview && onPreview) {
-    return {
-      onClick: onPreview,
-      'aria-label': previewLabel ?? `Preview ${name}`,
-    };
+  const props: VaultInteractiveSurfaceProps = { onClick };
+  if (!useVisibleLabel) {
+    props['aria-label'] = isDirectory
+      ? openFolderLabel ?? `Open folder ${name}`
+      : previewLabel ?? `Preview ${name}`;
   }
-  return {};
+  if (describedById) {
+    props['aria-describedby'] = describedById;
+  }
+  return props;
 }

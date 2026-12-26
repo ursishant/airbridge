@@ -5,6 +5,7 @@ import {
   formatDecryptButtonLabel,
   formatDownloadButtonLabel,
   getDecryptProgressBarWidth,
+  getDecryptProgressPercent,
   hasActiveShareLink,
   normalizeVaultShareRelPath,
 } from '../src/utils/vaultItemActions.ts';
@@ -208,7 +209,14 @@ describe('vaultItemActions utilities', () => {
       );
     });
 
-    it('computes clamped progress bar width for decrypt stages', () => {
+    it('computes clamped progress bar width and numeric percent for decrypt stages', () => {
+      assert.equal(getDecryptProgressPercent('decrypting', { loaded: 50, total: 100, percent: 50 }), 100);
+      assert.equal(getDecryptProgressPercent('downloading', { loaded: 50, total: 100, percent: 62 }), 62);
+      assert.equal(getDecryptProgressPercent('downloading', { loaded: 50, total: 0, percent: null }), 15);
+      assert.equal(getDecryptProgressPercent('downloading', null), 15);
+      assert.equal(getDecryptProgressPercent('downloading', { loaded: 200, total: 100, percent: 140 }), 100);
+      assert.equal(getDecryptProgressPercent('downloading', { loaded: 0, total: 100, percent: -10 }), 0);
+
       assert.equal(getDecryptProgressBarWidth('decrypting', { loaded: 50, total: 100, percent: 50 }), '100%');
       assert.equal(getDecryptProgressBarWidth('downloading', { loaded: 50, total: 100, percent: 62 }), '62%');
       assert.equal(getDecryptProgressBarWidth('downloading', { loaded: 50, total: 0, percent: null }), '15%');
@@ -242,6 +250,34 @@ describe('vaultItemActions utilities', () => {
       });
       assert.equal(props.onClick, onPreview);
       assert.equal(props['aria-label'], 'Preview vacation.jpg');
+    });
+
+    it('omits aria-label and wires aria-describedby when useVisibleLabel is true', () => {
+      const onOpenFolder = () => {};
+      const onPreview = () => {};
+      const folderProps = buildVaultItemInteractiveSurfaceProps({
+        name: 'Photos',
+        isDirectory: true,
+        canPreview: false,
+        onOpenFolder,
+        useVisibleLabel: true,
+        describedById: 'folder-meta-1',
+      });
+      assert.equal(folderProps.onClick, onOpenFolder);
+      assert.equal(folderProps['aria-label'], undefined);
+      assert.equal(folderProps['aria-describedby'], 'folder-meta-1');
+
+      const fileProps = buildVaultItemInteractiveSurfaceProps({
+        name: 'vacation.jpg',
+        isDirectory: false,
+        canPreview: true,
+        onPreview,
+        useVisibleLabel: true,
+        describedById: 'file-meta-2',
+      });
+      assert.equal(fileProps.onClick, onPreview);
+      assert.equal(fileProps['aria-label'], undefined);
+      assert.equal(fileProps['aria-describedby'], 'file-meta-2');
     });
 
     it('returns empty props for non-previewable files or when callbacks are omitted', () => {

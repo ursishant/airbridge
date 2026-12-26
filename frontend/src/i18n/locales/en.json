@@ -1245,6 +1245,8 @@
   "header.searchSettings": "Find a setting...",
   "header.clearSearch": "Clear search",
   "header.noSettingsFound": "No matching settings",
+  "header.searchSettingsCount": "{count} matching settings",
+  "header.searchSettingsCountOne": "1 matching setting",
   "header.customDescLayout": "Drop zone, vault view, width & alerts",
   "header.customDescAppearance": "Theme, contrast, corners, font, size & motion",
   "header.customDescChat": "Bubbles, spacing, send key & details",

@@ -29,6 +29,7 @@ import {
   type InterfaceFilterMode,
   type NetworkAdapterEntry,
   type NetworkDraftSnapshot,
+  type NetworkErrorField,
   type NetworkRuntimeInfo,
   type TransferSpeedPresetId,
 } from '../utils/networkInterfaceFilter';
@@ -140,6 +141,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     Array.isArray(serverInfo?.allIps) ? serverInfo.allIps : []
   ));
   const [netError, setNetError] = useState<string>('');
+  const [netErrorField, setNetErrorField] = useState<NetworkErrorField | null>(null);
+  const clearNetError = useCallback(() => {
+    setNetError('');
+    setNetErrorField(null);
+  }, []);
+  const setNetValidationError = useCallback((message: string, field: NetworkErrorField | null = null) => {
+    setNetError(message);
+    setNetErrorField(field);
+  }, []);
   const [systemError, setSystemError] = useState<string>('');
   const [netLoadFailed, setNetLoadFailed] = useState<boolean>(false);
   const [isSavingNetwork, setIsSavingNetwork] = useState<boolean>(false);
@@ -214,8 +224,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setNetPatternInput('');
     setNetSpeedPreset(resolveTransferSpeedPreset(netSavedSnapshot.transferRateLimitBytesPerSec));
     setNetCustomSpeedMBs(formatTransferSpeedMBs(netSavedSnapshot.transferRateLimitBytesPerSec));
-    setNetError('');
-  }, [netSavedSnapshot]);
+    clearNetError();
+  }, [clearNetError, netSavedSnapshot]);
 
   const handleSelectHostTab = useCallback(
     (nextTab: HostSettingsTabId) => {
@@ -672,24 +682,24 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     const trimmed = netPatternInput.trim();
     if (!trimmed) return;
     if (!isValidInterfacePattern(trimmed)) {
-      setNetError(t('networkSettings.invalidPatternHint'));
+      setNetValidationError(t('networkSettings.invalidPatternHint'), 'adapterPattern');
       return;
     }
     const lower = trimmed.toLowerCase();
     if (netPatterns.some((p) => p.toLowerCase() === lower)) {
       setNetPatternInput('');
-      setNetError('');
+      clearNetError();
       return;
     }
     setNetPatterns((prev) => [...prev, trimmed]);
     setNetPatternInput('');
-    setNetError('');
+    clearNetError();
   };
 
   const handleRemovePattern = (patternToRemove: string) => {
     if (networkInputsDisabled) return;
     setNetPatterns((prev) => prev.filter((p) => p !== patternToRemove));
-    if (netError) setNetError('');
+    if (netError) clearNetError();
   };
 
   const flushPendingPatternInput = (): { ok: true; patterns: string[] } | { ok: false; error: string } => {
@@ -718,7 +728,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         customSpeedInputRef.current?.focus();
       });
     }
-    if (netError) setNetError('');
+    if (netError) clearNetError();
   };
 
   const handleCustomSpeedChange = (raw: string) => {
@@ -739,14 +749,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         setNetSpeedPreset('custom');
       }
     }
-    if (netError) setNetError('');
+    if (netError) clearNetError();
   };
 
   const handleSaveNetworkSettings = async () => {
     if (isSavingNetwork || loadingNetwork || netLoadFailed) return;
     const flushed = flushPendingPatternInput();
     if (!flushed.ok) {
-      setNetError(flushed.error);
+      setNetValidationError(flushed.error, 'adapterPattern');
       return;
     }
 
@@ -762,12 +772,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       t
     );
     if (!validation.ok) {
-      setNetError(validation.error);
+      setNetValidationError(validation.error, validation.field);
       return;
     }
 
     setIsSavingNetwork(true);
-    setNetError('');
+    clearNetError();
     try {
       const res = await fetch(buildServerUrl('/api/network-settings'), {
         method: 'POST',
@@ -841,7 +851,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
     const flushed = flushPendingPatternInput();
     if (!flushed.ok) {
-      setNetError(flushed.error);
+      setNetValidationError(flushed.error, 'adapterPattern');
       return;
     }
 
@@ -857,12 +867,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       t
     );
     if (!validation.ok) {
-      setNetError(validation.error);
+      setNetValidationError(validation.error, validation.field);
       return;
     }
 
     setIsRestartingServer(true);
-    setNetError('');
+    clearNetError();
     try {
       const saveRes = await fetch(buildServerUrl('/api/network-settings'), {
         method: 'POST',
@@ -1299,30 +1309,31 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               refreshingAdapters={refreshingAdapters}
               netLoadFailed={netLoadFailed}
               netError={netError}
+              netErrorField={netErrorField}
               isRestartingServer={isRestartingServer}
               isSavingNetwork={isSavingNetwork}
               isStoppingServer={isStoppingServer}
               onHttpPortChange={(value) => {
                 setNetHttpPort(value.replace(/[^0-9]/g, '').slice(0, 5));
-                if (netError) setNetError('');
+                if (netError) clearNetError();
               }}
               onHttpsEnabledChange={(enabled) => {
                 setNetHttpsEnabled(enabled);
-                if (netError) setNetError('');
+                if (netError) clearNetError();
               }}
               onHttpsPortChange={(value) => {
                 setNetHttpsPort(value.replace(/[^0-9]/g, '').slice(0, 5));
-                if (netError) setNetError('');
+                if (netError) clearNetError();
               }}
               onSelectSpeedPreset={handleSelectSpeedPreset}
               onCustomSpeedChange={handleCustomSpeedChange}
               onFilterModeChange={(mode) => {
                 setNetFilterMode(mode);
-                if (netError) setNetError('');
+                if (netError) clearNetError();
               }}
               onPatternInputChange={(value) => {
                 setNetPatternInput(value);
-                if (netError) setNetError('');
+                if (netError) clearNetError();
               }}
               onAddPattern={handleAddPattern}
               onRemovePattern={handleRemovePattern}

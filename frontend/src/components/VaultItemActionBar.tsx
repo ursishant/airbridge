@@ -10,11 +10,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import { EncryptedFileOverflowMenu } from './EncryptedFileOverflowMenu';
+import { ProgressBar } from './ProgressBar';
 import { useTranslation } from '../i18n';
 import {
+  buildDecryptProgressProps,
   formatDecryptButtonLabel,
   formatDownloadButtonLabel,
-  getDecryptProgressBarWidth,
   hasActiveShareLink,
   type VaultDecryptProgressState,
   type VaultDecryptStage,
@@ -270,18 +271,16 @@ const VaultItemActionBarComponent: React.FC<VaultItemActionBarProps> = ({
           </div>
         </div>
         {isDecrypting && (
-          <div
-            className="mt-2 w-full h-1.5 rounded-full overflow-hidden"
-            style={{ background: 'var(--surface)' }}
-          >
-            <div
-              className="h-full rounded-full transition-all duration-200"
-              style={{
-                background: 'var(--success)',
-                width: getDecryptProgressBarWidth(decryptStage, decryptProgress),
-              }}
-            />
-          </div>
+          <ProgressBar
+            {...buildDecryptProgressProps({
+              itemName,
+              decryptStage,
+              decryptProgress,
+              actionLabel: t('encryptedMenu.decryptDownload'),
+            })}
+            trackClassName="mt-2 w-full h-1.5 rounded-full overflow-hidden"
+            trackStyle={{ background: 'var(--surface)' }}
+          />
         )}
       </>
     );

@@ -246,6 +246,13 @@ export function parseCustomTransferSpeedMBs(raw: string): number | null {
   return bytesPerSec;
 }
 
+export type NetworkErrorField =
+  | 'httpPort'
+  | 'httpsPort'
+  | 'ports'
+  | 'speedLimit'
+  | 'adapterPattern';
+
 export function validateNetworkSettingsDraft(
   draft: {
     httpPort: string | number;
@@ -256,10 +263,11 @@ export function validateNetworkSettingsDraft(
     transferRateLimitBytesPerSec?: number | string;
   },
   t: NetworkSettingsTranslator = defaultTranslator
-): { ok: true; settings: NetworkSettings } | { ok: false; error: string } {
+): { ok: true; settings: NetworkSettings } | { ok: false; error: string; field: NetworkErrorField } {
   if (!isValidNetworkPort(draft.httpPort)) {
     return {
       ok: false,
+      field: 'httpPort',
       error: t('networkSettings.errorHttpPortRange', {
         min: MIN_NETWORK_PORT,
         max: MAX_NETWORK_PORT,
@@ -269,6 +277,7 @@ export function validateNetworkSettingsDraft(
   if (!isValidNetworkPort(draft.httpsPort)) {
     return {
       ok: false,
+      field: 'httpsPort',
       error: t('networkSettings.errorHttpsPortRange', {
         min: MIN_NETWORK_PORT,
         max: MAX_NETWORK_PORT,
@@ -278,11 +287,12 @@ export function validateNetworkSettingsDraft(
   const httpPort = Number(String(draft.httpPort).trim());
   const httpsPort = Number(String(draft.httpsPort).trim());
   if (httpPort === httpsPort) {
-    return { ok: false, error: t('networkSettings.errorSamePorts') };
+    return { ok: false, field: 'ports', error: t('networkSettings.errorSamePorts') };
   }
   if (draft.interfacePatterns.length > MAX_INTERFACE_PATTERNS) {
     return {
       ok: false,
+      field: 'adapterPattern',
       error: t('networkSettings.errorMaxPatterns', {
         max: MAX_INTERFACE_PATTERNS,
       }),
@@ -292,6 +302,7 @@ export function validateNetworkSettingsDraft(
     if (!isValidInterfacePattern(pattern)) {
       return {
         ok: false,
+        field: 'adapterPattern',
         error: t('networkSettings.errorInvalidPattern', { pattern }),
       };
     }
@@ -300,6 +311,7 @@ export function validateNetworkSettingsDraft(
   if (!isValidTransferRateLimitBytes(rawRateLimit)) {
     return {
       ok: false,
+      field: 'speedLimit',
       error: t('networkSettings.errorTransferRateLimit'),
     };
   }

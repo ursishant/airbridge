@@ -1245,6 +1245,8 @@
   "header.searchSettings": "Rechercher un reglage...",
   "header.clearSearch": "Effacer la recherche",
   "header.noSettingsFound": "Aucun reglage correspondant",
+  "header.searchSettingsCount": "{count} reglages correspondants",
+  "header.searchSettingsCountOne": "1 reglage correspondant",
   "header.customDescLayout": "Zone, vue, largeur et alertes",
   "header.customDescAppearance": "Theme, contraste, coins, police et mouvement",
   "header.customDescChat": "Bulles, densite, envoi et details",

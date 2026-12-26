@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Download,
@@ -181,7 +181,6 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
   onDownload,
   onShareFile,
 }) => {
-  const { t } = useTranslation();
   const {
     entry,
     leafName,
@@ -211,6 +210,17 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
   const handlePreview = useCallback(() => {
     onPreviewFile({ ...entry, name: leafName });
   }, [onPreviewFile, entry, leafName]);
+
+  const metaId = useId();
+  const surfaceProps = buildVaultItemInteractiveSurfaceProps({
+    name: leafName,
+    isDirectory: false,
+    canPreview,
+    onPreview: handlePreview,
+    useVisibleLabel: true,
+    describedById: metaId,
+  });
+  const isInteractiveSurface = Boolean(surfaceProps.onClick);
 
   const handleDecrypt = useCallback(() => {
     onDecryptFile({ path: entry.path, name: leafName, size: entry.size });
@@ -271,16 +281,11 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
         </div>
       ) : (
         <InteractiveSurface
-          {...buildVaultItemInteractiveSurfaceProps({
-            name: leafName,
-            isDirectory: false,
-            canPreview,
-            onPreview: handlePreview,
-            previewLabel: t('fileTransfer.previewItemAria', { name: leafName }),
-          })}
+          {...surfaceProps}
           className="flex items-center gap-2.5 min-w-0 flex-1 rounded-lg"
         >
           <div
+            aria-hidden="true"
             className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
             style={{
               background: isEncrypted ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
@@ -297,7 +302,12 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
             <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
               {entry.name}
             </span>
-            <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+            <span
+              id={metaId}
+              aria-hidden={isInteractiveSurface ? true : undefined}
+              className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate"
+              style={{ color: 'var(--text-tertiary)' }}
+            >
               {isEncrypted ? (
                 <>
                   <span>{formatByteCount(entry.size)}</span>

@@ -1245,6 +1245,8 @@
   "header.searchSettings": "ابحث عن إعداد...",
   "header.clearSearch": "مسح البحث",
   "header.noSettingsFound": "لا توجد إعدادات مطابقة",
+  "header.searchSettingsCount": "{count} إعدادات مطابقة",
+  "header.searchSettingsCountOne": "إعداد واحد مطابق",
   "header.customDescLayout": "منطقة الإفلات والعرض والتنبيهات",
   "header.customDescAppearance": "السمة والتباين والحواف والخط والحركة",
   "header.customDescChat": "الفقاعات والتباعد ومفتاح الإرسال والتفاصيل",

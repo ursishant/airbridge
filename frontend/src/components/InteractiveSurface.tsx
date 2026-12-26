@@ -18,6 +18,7 @@ export interface InteractiveSurfaceProps {
   title?: string;
   disabled?: boolean;
   'aria-label'?: string;
+  'aria-labelledby'?: string;
   'aria-pressed'?: boolean;
   'aria-describedby'?: string;
 }
@@ -26,6 +27,8 @@ export interface InteractiveSurfaceProps {
  * Renders a native `<button type="button">` when `onClick` is active,
  * and a static `<div>` when inactive so non-interactive items do not
  * create dead tab stops or misleading roles.
+ * Callers rendering visible label text inside `children` should omit `aria-label`
+ * (and attach secondary metadata via `aria-describedby`) to satisfy WCAG 2.2 SC 2.5.3.
  */
 export const InteractiveSurface: React.FC<InteractiveSurfaceProps> = ({
   children,
@@ -38,6 +41,7 @@ export const InteractiveSurface: React.FC<InteractiveSurfaceProps> = ({
   title,
   disabled = false,
   'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
   'aria-pressed': ariaPressed,
   'aria-describedby': ariaDescribedBy,
 }) => {
@@ -51,6 +55,7 @@ export const InteractiveSurface: React.FC<InteractiveSurfaceProps> = ({
         onDrop={onDrop}
         disabled={disabled}
         aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
         aria-pressed={ariaPressed}
         aria-describedby={ariaDescribedBy}
         title={title}
