@@ -132,6 +132,17 @@ function compareArchiveName(a, b) {
   return 0;
 }
 
+const verifiedArchiveEntryPaths = new WeakMap();
+
+function isVerifiedArchiveEntry(entry) {
+  return Boolean(
+    entry &&
+    typeof entry === 'object' &&
+    typeof entry.fullPath === 'string' &&
+    verifiedArchiveEntryPaths.get(entry) === entry.fullPath,
+  );
+}
+
 /**
  * Non-blocking async parallel archive entry collector for huge folders.
  */
@@ -180,12 +191,14 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
               } else if (st.isFile()) {
                 const rel = path.relative(dirPath, full).replace(/\\/g, '/');
                 const archiveName = prefixDir ? `${prefixDir}/${rel}` : rel;
-                entries.push({
+                const entry = {
                   fullPath: full,
                   archiveName: archiveName.replace(/^\/+/, ''),
                   size: st.size,
                   mtimeMs: st.mtimeMs,
-                });
+                };
+                verifiedArchiveEntryPaths.set(entry, full);
+                entries.push(entry);
               }
             }),
           );
@@ -1644,6 +1657,7 @@ async function streamCompressedZipResponse(entries, req, res, options = {}) {
 module.exports = {
   HAS_NATIVE_CRC32,
   isCompressiblePath,
+  isVerifiedArchiveEntry,
   collectArchiveEntriesAsync,
   buildStoredZipPlan,
   crc32Combine,

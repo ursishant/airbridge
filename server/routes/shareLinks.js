@@ -12,7 +12,10 @@ const {
   getCachedUploadPaths,
   hasHiddenPathSegment,
 } = require('../lib/uploadPaths');
-const { collectArchiveEntriesAsync } = require('../lib/fastZip');
+const {
+  collectArchiveEntriesAsync,
+  isVerifiedArchiveEntry,
+} = require('../lib/fastZip');
 const { mapWithConcurrency } = require('../lib/concurrency');
 const {
   isHostRequest,
@@ -282,6 +285,33 @@ function renderShareErrorHtml({ status, message, token }) {
   <p class="footer">Direct local network transfer</p>
 </body>
 </html>`;
+}
+
+function isPathStrictlyInsideDir(resolvedParent, candidatePath) {
+  if (
+    typeof resolvedParent !== 'string' ||
+    typeof candidatePath !== 'string' ||
+    !resolvedParent ||
+    !candidatePath ||
+    resolvedParent.includes('\0') ||
+    candidatePath.includes('\0') ||
+    !path.isAbsolute(candidatePath)
+  ) {
+    return false;
+  }
+  const normalizedRaw = candidatePath.replace(/\\/g, '/');
+  if (/(^|\/)\.\.(\/|$)/.test(normalizedRaw)) {
+    return false;
+  }
+  const resolvedCandidate = path.resolve(candidatePath);
+  const relative = path.relative(resolvedParent, resolvedCandidate);
+  return Boolean(
+    relative &&
+    relative !== '.' &&
+    relative !== '..' &&
+    !relative.startsWith('..' + path.sep) &&
+    !path.isAbsolute(relative),
+  );
 }
 
 async function resolveDirectoryStatsAsync(
@@ -2215,23 +2245,46 @@ function createShareLinksPublicRouter({
         },
       );
 
+      const entrySafety = [];
       const nestedChecks = [];
       for (const desc of itemDescriptors) {
         if (!desc.isDirectory) continue;
+        const rootDir = path.resolve(desc.entry.resolved.ROOT);
+        const folderDir = path.resolve(desc.entry.resolved.fullPath);
         for (const nested of desc.entries) {
-          nestedChecks.push({
-            rootDir: desc.entry.resolved.ROOT,
-            fullPath: nested.fullPath,
-          });
+          const entryIndex = entrySafety.length;
+          const candidatePath = nested && nested.fullPath;
+          const withinBounds =
+            isPathStrictlyInsideDir(rootDir, candidatePath) &&
+            isPathStrictlyInsideDir(folderDir, candidatePath);
+          if (!withinBounds) {
+            entrySafety.push(false);
+          } else if (isVerifiedArchiveEntry(nested)) {
+            entrySafety.push(true);
+          } else {
+            entrySafety.push(null);
+            nestedChecks.push({
+              entryIndex,
+              rootDir: desc.entry.resolved.ROOT,
+              fullPath: candidatePath,
+            });
+          }
         }
       }
 
-      const safetyFlags = await mapWithConcurrency(
-        nestedChecks,
-        SHARE_BUNDLE_FS_CONCURRENCY,
-        (check) =>
-          isSafeVaultPathAsync(check.rootDir, check.fullPath, { verifiedDirs }),
-      );
+      if (nestedChecks.length > 0) {
+        const safetyFlags = await mapWithConcurrency(
+          nestedChecks,
+          SHARE_BUNDLE_FS_CONCURRENCY,
+          (check) =>
+            isSafeVaultPathAsync(check.rootDir, check.fullPath, {
+              verifiedDirs,
+            }),
+        );
+        for (let i = 0; i < nestedChecks.length; i++) {
+          entrySafety[nestedChecks[i].entryIndex] = Boolean(safetyFlags[i]);
+        }
+      }
 
       const explicitEntries = [];
       let safetyIndex = 0;
@@ -2239,7 +2292,7 @@ function createShareLinksPublicRouter({
         const { entry } = desc;
         if (desc.isDirectory) {
           for (const nested of desc.entries) {
-            const isSafe = safetyFlags[safetyIndex++];
+            const isSafe = entrySafety[safetyIndex++];
             if (!isSafe) continue;
             const nestedRel =
               nested.relFromUploads ||

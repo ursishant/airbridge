@@ -7429,4 +7429,293 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       assert.equal(limitedRes.status, 429);
     });
   });
+
+  it('skips per-leaf lstat calls on warm-cache multi-folder bundle downloads while preserving identical ZIP output', async () => {
+    await withServer(async (url) => {
+      const bundleRoot = path.join(UPLOADS_DIR, 'warm-bundle-lstat');
+      const folderARel = 'warm-bundle-lstat/folder_a';
+      const folderBRel = 'warm-bundle-lstat/folder_b';
+      const leafPaths = new Set();
+
+      for (const folderRel of [folderARel, folderBRel]) {
+        for (let sub = 0; sub < 3; sub++) {
+          const subDir = path.join(UPLOADS_DIR, folderRel, `sub_${sub}`);
+          fs.mkdirSync(subDir, { recursive: true });
+          for (let f = 0; f < 20; f++) {
+            const filePath = path.join(subDir, `file_${f}.txt`);
+            fs.writeFileSync(filePath, `${folderRel}-sub_${sub}-file_${f}`);
+            leafPaths.add(path.resolve(filePath));
+          }
+        }
+      }
+
+      try {
+        const createRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            paths: [folderARel, folderBRel],
+            expiresIn: '1h',
+            requirePin: false,
+            singleUse: false,
+            autoAccept: true,
+          }),
+        });
+        assert.equal(createRes.status, 201);
+        const created = await createRes.json();
+
+        // Warm dirStatsCache with initial download
+        const firstRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/download?compress=0`,
+        );
+        assert.equal(firstRes.status, 200);
+        const firstContentLength = firstRes.headers.get('content-length');
+        const firstContentDisposition = firstRes.headers.get(
+          'content-disposition',
+        );
+        const firstZipBuf = Buffer.from(await firstRes.arrayBuffer());
+        assert.ok(firstZipBuf.length > 0);
+
+        // Instrument fs.promises.lstat on warm-cache download
+        const origLstat = fs.promises.lstat;
+        const lstatCalls = [];
+        fs.promises.lstat = async (targetPath, ...args) => {
+          lstatCalls.push(path.resolve(String(targetPath)));
+          return origLstat.call(fs.promises, targetPath, ...args);
+        };
+
+        try {
+          const secondRes = await fetch(
+            `${url}/api/share/${encodeURIComponent(created.token)}/download?compress=0`,
+          );
+          assert.equal(secondRes.status, 200);
+          assert.equal(
+            secondRes.headers.get('content-length'),
+            firstContentLength,
+          );
+          assert.equal(
+            secondRes.headers.get('content-disposition'),
+            firstContentDisposition,
+          );
+          const secondZipBuf = Buffer.from(await secondRes.arrayBuffer());
+          assert.equal(
+            secondZipBuf.equals(firstZipBuf),
+            true,
+            'Expected identical ZIP byte output on warm-cache bundle download',
+          );
+
+          const leafLstats = lstatCalls.filter((p) => leafPaths.has(p));
+          assert.equal(
+            leafLstats.length,
+            0,
+            `Expected 0 per-leaf lstat calls on warm cache, got ${leafLstats.length}`,
+          );
+          assert.ok(
+            lstatCalls.length < 15,
+            `Expected O(K) top-level lstat calls instead of O(M), got ${lstatCalls.length}`,
+          );
+        } finally {
+          fs.promises.lstat = origLstat;
+        }
+      } finally {
+        try {
+          fs.rmSync(bundleRoot, { recursive: true, force: true });
+        } catch {}
+      }
+    });
+  });
+
+  it('enforces lexical boundary checks on nested bundle entries and validates unverified synthetic entries via isSafeVaultPathAsync', async () => {
+    const express = require('express');
+    const {
+      createShareLinksManagementRouter,
+      createShareLinksPublicRouter,
+    } = require('../routes/shareLinks');
+    const { collectArchiveEntriesAsync } = require('../lib/fastZip');
+
+    const bundleRoot = path.join(UPLOADS_DIR, 'lexical-boundary-bundle');
+    const folderARel = 'lexical-boundary-bundle/folder_a';
+    const folderBRel = 'lexical-boundary-bundle/folder_b';
+    const folderAAbs = path.join(UPLOADS_DIR, folderARel);
+    const folderBAbs = path.join(UPLOADS_DIR, folderBRel);
+    fs.mkdirSync(folderAAbs, { recursive: true });
+    fs.mkdirSync(folderBAbs, { recursive: true });
+
+    const verifiedA = path.join(folderAAbs, 'a_verified.txt');
+    const unverifiedLegitA = path.join(folderAAbs, 'b_unverified_legit.txt');
+    const verifiedB = path.join(folderBAbs, 'c_verified_b.txt');
+    fs.writeFileSync(verifiedA, 'verified-a');
+    fs.writeFileSync(unverifiedLegitA, 'unverified-legit');
+    fs.writeFileSync(verifiedB, 'verified-b');
+
+    const outsideDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-lexical-sym-'),
+    );
+    const outsideSecret = path.join(outsideDir, 'secret.txt');
+    fs.writeFileSync(outsideSecret, 'top-secret');
+    const symlinkInA = path.join(folderAAbs, 'evil_sym.txt');
+    let symlinkCreated = true;
+    try {
+      fs.symlinkSync(outsideSecret, symlinkInA, 'file');
+    } catch (err) {
+      if (err.code === 'EPERM' || err.code === 'EACCES') symlinkCreated = false;
+      else throw err;
+    }
+
+    // Pre-collect verified entries so the custom provider simulates warm cache + injected entries
+    const cachedA = (await collectArchiveEntriesAsync(folderAAbs, '')).filter(
+      (e) => path.basename(e.fullPath) === 'a_verified.txt',
+    );
+    const cachedB = await collectArchiveEntriesAsync(folderBAbs, '');
+
+    const customGetDirectoryStatsAsync = async (dirPath) => {
+      if (path.resolve(dirPath) === path.resolve(folderAAbs)) {
+        const entries = [
+          ...cachedA,
+          // Verified entry belonging to folder_b (cross-folder containment escape)
+          cachedB[0],
+          // Lexical '..' escape
+          {
+            fullPath: path.join(
+              folderAAbs,
+              '..',
+              'folder_b',
+              'c_verified_b.txt',
+            ),
+            archiveName: '../folder_b/c_verified_b.txt',
+            size: 10,
+            mtimeMs: Date.now(),
+          },
+          // Absolute path override outside vault
+          {
+            fullPath: outsideSecret,
+            archiveName: 'outside.txt',
+            size: 10,
+            mtimeMs: Date.now(),
+          },
+          // Null-byte injection
+          {
+            fullPath: `${verifiedA}\0.png`,
+            archiveName: 'nullbyte.txt',
+            size: 10,
+            mtimeMs: Date.now(),
+          },
+          // Unverified legitimate regular file (must be lstat-checked and included)
+          {
+            fullPath: unverifiedLegitA,
+            archiveName: 'b_unverified_legit.txt',
+            size: 16,
+            mtimeMs: Date.now(),
+          },
+        ];
+        if (symlinkCreated) {
+          entries.push({
+            fullPath: symlinkInA,
+            archiveName: 'evil_sym.txt',
+            size: 10,
+            mtimeMs: Date.now(),
+          });
+        }
+        return {
+          totalBytes: entries.reduce((sum, e) => sum + e.size, 0),
+          count: entries.length,
+          entries,
+        };
+      }
+      return {
+        totalBytes: cachedB.reduce((sum, e) => sum + e.size, 0),
+        count: cachedB.length,
+        entries: cachedB,
+      };
+    };
+
+    const customApp = express();
+    customApp.use(express.json());
+    customApp.use(
+      '/api/share-links',
+      createShareLinksManagementRouter({
+        UPLOADS_DIR,
+        stateStore,
+        getDirectoryStatsAsync: customGetDirectoryStatsAsync,
+      }),
+    );
+    customApp.use(
+      '/api/share',
+      createShareLinksPublicRouter({
+        UPLOADS_DIR,
+        stateStore,
+        getDirectoryStatsAsync: customGetDirectoryStatsAsync,
+        streamScopedBundleZip: (req, res, explicitEntries) =>
+          res
+            .status(200)
+            .json({ entries: explicitEntries.map((e) => e.archiveName) }),
+      }),
+    );
+
+    const customServer = http.createServer(customApp);
+    await new Promise((resolve) =>
+      customServer.listen(0, '127.0.0.1', resolve),
+    );
+    const url = `http://127.0.0.1:${customServer.address().port}`;
+
+    try {
+      const createRes = await fetch(`${url}/api/share-links`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paths: [folderARel, folderBRel],
+          expiresIn: '1h',
+          autoAccept: true,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      const origLstat = fs.promises.lstat;
+      const lstatTargets = [];
+      fs.promises.lstat = async (targetPath, ...args) => {
+        lstatTargets.push(path.resolve(String(targetPath)));
+        return origLstat.call(fs.promises, targetPath, ...args);
+      };
+
+      try {
+        const dlRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/download`,
+        );
+        assert.equal(dlRes.status, 200);
+        const dlBody = await dlRes.json();
+
+        assert.deepEqual(dlBody.entries, [
+          `${folderARel}/a_verified.txt`,
+          `${folderARel}/b_unverified_legit.txt`,
+          `${folderBRel}/c_verified_b.txt`,
+        ]);
+
+        // Verified entries skipped per-leaf lstat
+        assert.equal(lstatTargets.includes(path.resolve(verifiedA)), false);
+        assert.equal(lstatTargets.includes(path.resolve(verifiedB)), false);
+        // Unverified entries were checked via isSafeVaultPathAsync
+        assert.equal(
+          lstatTargets.includes(path.resolve(unverifiedLegitA)),
+          true,
+        );
+        if (symlinkCreated) {
+          assert.equal(lstatTargets.includes(path.resolve(symlinkInA)), true);
+        }
+      } finally {
+        fs.promises.lstat = origLstat;
+      }
+    } finally {
+      await new Promise((resolve) => customServer.close(resolve));
+      try {
+        fs.rmSync(bundleRoot, { recursive: true, force: true });
+      } catch {}
+      try {
+        fs.rmSync(outsideDir, { recursive: true, force: true });
+      } catch {}
+    }
+  });
 });

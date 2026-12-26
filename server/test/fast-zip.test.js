@@ -10,6 +10,7 @@ const { execFileSync } = require('child_process');
 const { EventEmitter } = require('events');
 const {
   HAS_NATIVE_CRC32,
+  isVerifiedArchiveEntry,
   collectArchiveEntriesAsync,
   buildStoredZipPlan,
   crc32Combine,
@@ -1240,6 +1241,48 @@ describe('Fast Stored ZIP Streamer', () => {
           `Expected prompt cancellation on throttled ZIP abort, took ${elapsedMs.toFixed(0)}ms`,
         );
       }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('marks collectArchiveEntriesAsync regular-file entries as verified and rejects forged or mutated objects', async () => {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-fastzip-verified-'),
+    );
+    const srcDir = path.join(tmpDir, 'payload');
+    fs.mkdirSync(path.join(srcDir, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'alpha.txt'), 'alpha');
+    fs.writeFileSync(path.join(srcDir, 'nested', 'beta.txt'), 'beta');
+
+    try {
+      const entries = await collectArchiveEntriesAsync(srcDir, 'payload');
+      assert.equal(entries.length, 2);
+
+      for (const entry of entries) {
+        assert.equal(isVerifiedArchiveEntry(entry), true);
+        // Plain objects or shallow clones with identical fields must not be verified
+        assert.equal(isVerifiedArchiveEntry({ ...entry }), false);
+        assert.equal(
+          isVerifiedArchiveEntry({
+            fullPath: entry.fullPath,
+            archiveName: entry.archiveName,
+            size: entry.size,
+            mtimeMs: entry.mtimeMs,
+          }),
+          false,
+        );
+      }
+
+      assert.equal(isVerifiedArchiveEntry(null), false);
+      assert.equal(isVerifiedArchiveEntry(undefined), false);
+      assert.equal(isVerifiedArchiveEntry('not-an-entry'), false);
+      assert.equal(isVerifiedArchiveEntry({}), false);
+
+      // Mutating fullPath invalidates the verification mark
+      const tampered = entries[0];
+      tampered.fullPath = path.join(tmpDir, 'outside.txt');
+      assert.equal(isVerifiedArchiveEntry(tampered), false);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
