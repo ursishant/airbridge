@@ -25,9 +25,9 @@ RUN apk add --no-cache openssl
 WORKDIR /app
 
 # Root package.json is read by server/index.js for APP_VERSION;
-# bin/lib/autostart.js is required by server/routes/networkSettings.js.
+# bin/lib/autostart.js (and its ./standalone helper) is required by server/index.js and server/routes/networkSettings.js.
 COPY package.json ./package.json
-COPY bin/lib/autostart.js ./bin/lib/autostart.js
+COPY bin/lib/autostart.js bin/lib/standalone.js ./bin/lib/
 COPY server/ ./server/
 COPY --from=server-deps /build/server/node_modules ./server/node_modules
 COPY --from=frontend-builder /build/server/public ./server/public
