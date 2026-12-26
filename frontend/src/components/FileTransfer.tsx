@@ -769,6 +769,8 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
 });
 VaultGridCard.displayName = 'VaultGridCard';
 
+const VAULT_PAGE_SIZE = 50;
+
 export const FileTransfer: React.FC<FileTransferProps> = ({
   isMac,
   isWindows = false,
@@ -844,6 +846,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   }
   const [activeCategory, setActiveCategory] = useState<FilterCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [visibleCount, setVisibleCount] = useState(VAULT_PAGE_SIZE);
   const [deleteTarget, setDeleteTarget] = useState<{ name: string; isDirectory?: boolean } | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
@@ -1416,6 +1419,19 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const activeFilterTabId: FilterCategory = filterTabIds.includes(activeCategory)
     ? activeCategory
     : 'all';
+  const paginationResetKey = `${searchQuery}\0${activeFilterTabId}\0${viewMode}`;
+  const [prevPaginationResetKey, setPrevPaginationResetKey] = useState(paginationResetKey);
+  if (prevPaginationResetKey !== paginationResetKey) {
+    setPrevPaginationResetKey(paginationResetKey);
+    if (visibleCount !== VAULT_PAGE_SIZE) {
+      setVisibleCount(VAULT_PAGE_SIZE);
+    }
+  }
+  const visibleEntries = useMemo(
+    () => filteredEntries.slice(0, visibleCount),
+    [filteredEntries, visibleCount]
+  );
+  const remainingEntriesCount = Math.max(0, filteredEntries.length - visibleEntries.length);
   const hasFilterTabs = !activeOpenedFolder && allFiles.length > 0;
 
   const {
@@ -1978,85 +1994,117 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           />
         </div>
       ) : viewMode === 'table' ? (
-        <div
-          {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
-          className="rounded-2xl divide-y"
-          style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
-        >
-          {filteredEntries.map((entry) => {
-            const { file, downloadKey } = entry;
-            const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
+        <div {...(hasFilterTabs ? getFilterTabPanelProps() : {})}>
+          <div
+            className="rounded-2xl divide-y"
+            style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
+          >
+            {visibleEntries.map((entry) => {
+              const { file, downloadKey } = entry;
+              const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
 
-            return (
-              <VaultTableRow
-                key={file.name}
-                entry={entry}
-                isSelected={selectedFiles.has(file.name)}
-                isEditing={renamingItem === file.name}
-                isOpeningFolder={loadingFolderName === file.name}
-                isDecrypting={isThisDecrypting}
-                decryptStage={isThisDecrypting ? decryptStage : 'idle'}
-                decryptProgress={isThisDecrypting ? decryptProgress : null}
-                timing={mergedDownloadTimings[downloadKey] || mergedDownloadTimings[file.name]}
-                activeLinkPaths={activeLinkPaths}
-                encryptedMenuCloseSignal={encryptedMenuCloseSignal}
-                canRevealInFileManager={canRevealInFileManager}
-                revealTitle={revealTitle}
-                onToggleSelect={toggleSelectFile}
-                onStartRename={handleStartRename}
-                onCancelRename={handleCancelRename}
-                onRenamed={handleItemRenamed}
-                onOpenFolder={handleOpenFolder}
-                onPreview={setPreviewFile}
-                onDecrypt={openDecryptModal}
-                onDownload={handleSafeDownload}
-                onShare={openSingleShareModal}
-                onReveal={handleOpenInFinder}
-                onDelete={handleRequestDelete}
-                showToast={showDeferredToast}
-              />
-            );
-          })}
+              return (
+                <VaultTableRow
+                  key={file.name}
+                  entry={entry}
+                  isSelected={selectedFiles.has(file.name)}
+                  isEditing={renamingItem === file.name}
+                  isOpeningFolder={loadingFolderName === file.name}
+                  isDecrypting={isThisDecrypting}
+                  decryptStage={isThisDecrypting ? decryptStage : 'idle'}
+                  decryptProgress={isThisDecrypting ? decryptProgress : null}
+                  timing={mergedDownloadTimings[downloadKey] || mergedDownloadTimings[file.name]}
+                  activeLinkPaths={activeLinkPaths}
+                  encryptedMenuCloseSignal={encryptedMenuCloseSignal}
+                  canRevealInFileManager={canRevealInFileManager}
+                  revealTitle={revealTitle}
+                  onToggleSelect={toggleSelectFile}
+                  onStartRename={handleStartRename}
+                  onCancelRename={handleCancelRename}
+                  onRenamed={handleItemRenamed}
+                  onOpenFolder={handleOpenFolder}
+                  onPreview={setPreviewFile}
+                  onDecrypt={openDecryptModal}
+                  onDownload={handleSafeDownload}
+                  onShare={openSingleShareModal}
+                  onReveal={handleOpenInFinder}
+                  onDelete={handleRequestDelete}
+                  showToast={showDeferredToast}
+                />
+              );
+            })}
+          </div>
+          {remainingEntriesCount > 0 && (
+            <div className="mt-3 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + VAULT_PAGE_SIZE)}
+                data-testid="vault-show-more-btn"
+                className="ab-target-min text-xs font-medium px-3 py-1.5 rounded-lg transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                style={{ color: 'var(--accent)' }}
+              >
+                {t('stagingQueue.showMore', {
+                  count: Math.min(remainingEntriesCount, VAULT_PAGE_SIZE),
+                  remaining: remainingEntriesCount.toLocaleString(locale),
+                })}
+              </button>
+            </div>
+          )}
         </div>
       ) : (
-        <div
-          {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
-        >
-          {filteredEntries.map((entry) => {
-            const { file, downloadKey, gridImageKey } = entry;
-            const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
+        <div {...(hasFilterTabs ? getFilterTabPanelProps() : {})}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {visibleEntries.map((entry) => {
+              const { file, downloadKey, gridImageKey } = entry;
+              const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
 
-            return (
-              <VaultGridCard
-                key={file.name}
-                entry={entry}
-                isSelected={selectedFiles.has(file.name)}
-                isEditing={renamingItem === file.name}
-                isOpeningFolder={loadingFolderName === file.name}
-                isDecrypting={isThisDecrypting}
-                decryptStage={isThisDecrypting ? decryptStage : 'idle'}
-                decryptProgress={isThisDecrypting ? decryptProgress : null}
-                useRawFallback={rawFallbackImages.has(gridImageKey)}
-                isBrokenImage={brokenImages.has(gridImageKey)}
-                timing={mergedDownloadTimings[downloadKey] || mergedDownloadTimings[file.name]}
-                activeLinkPaths={activeLinkPaths}
-                encryptedMenuCloseSignal={encryptedMenuCloseSignal}
-                onToggleSelect={toggleSelectFile}
-                onStartRename={handleStartRename}
-                onCancelRename={handleCancelRename}
-                onRenamed={handleItemRenamed}
-                onOpenFolder={handleOpenFolder}
-                onPreview={setPreviewFile}
-                onDecrypt={openDecryptModal}
-                onDownload={handleSafeDownload}
-                onShare={openSingleShareModal}
-                onDelete={handleRequestDelete}
-                onGridImageError={handleGridImageError}
-                showToast={showDeferredToast}
-              />
-            );
-          })}
+              return (
+                <VaultGridCard
+                  key={file.name}
+                  entry={entry}
+                  isSelected={selectedFiles.has(file.name)}
+                  isEditing={renamingItem === file.name}
+                  isOpeningFolder={loadingFolderName === file.name}
+                  isDecrypting={isThisDecrypting}
+                  decryptStage={isThisDecrypting ? decryptStage : 'idle'}
+                  decryptProgress={isThisDecrypting ? decryptProgress : null}
+                  useRawFallback={rawFallbackImages.has(gridImageKey)}
+                  isBrokenImage={brokenImages.has(gridImageKey)}
+                  timing={mergedDownloadTimings[downloadKey] || mergedDownloadTimings[file.name]}
+                  activeLinkPaths={activeLinkPaths}
+                  encryptedMenuCloseSignal={encryptedMenuCloseSignal}
+                  onToggleSelect={toggleSelectFile}
+                  onStartRename={handleStartRename}
+                  onCancelRename={handleCancelRename}
+                  onRenamed={handleItemRenamed}
+                  onOpenFolder={handleOpenFolder}
+                  onPreview={setPreviewFile}
+                  onDecrypt={openDecryptModal}
+                  onDownload={handleSafeDownload}
+                  onShare={openSingleShareModal}
+                  onDelete={handleRequestDelete}
+                  onGridImageError={handleGridImageError}
+                  showToast={showDeferredToast}
+                />
+              );
+            })}
+          </div>
+          {remainingEntriesCount > 0 && (
+            <div className="mt-3 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + VAULT_PAGE_SIZE)}
+                data-testid="vault-show-more-btn"
+                className="ab-target-min text-xs font-medium px-3 py-1.5 rounded-lg transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                style={{ color: 'var(--accent)' }}
+              >
+                {t('stagingQueue.showMore', {
+                  count: Math.min(remainingEntriesCount, VAULT_PAGE_SIZE),
+                  remaining: remainingEntriesCount.toLocaleString(locale),
+                })}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

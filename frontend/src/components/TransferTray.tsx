@@ -154,12 +154,14 @@ interface TransferTrayProps {
   autoClearCompletedTransfers?: boolean;
 }
 
+const TRANSFER_DRAWER_PAGE_SIZE = 50;
+
 export const TransferTray: React.FC<TransferTrayProps> = ({
   onUnlockEncryptedDownload,
   showToast,
   autoClearCompletedTransfers = false,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const {
     jobs,
     activeCount,
@@ -187,6 +189,15 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
     panelId: 'transfer-tray-list',
   });
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
+  const [jobVisibleCounts, setJobVisibleCounts] = useState<Map<string, number>>(() => new Map());
+  const showMoreInJob = (jobId: string) => {
+    setJobVisibleCounts((prev) => {
+      const next = new Map(prev);
+      const current = next.get(jobId) ?? TRANSFER_DRAWER_PAGE_SIZE;
+      next.set(jobId, current + TRANSFER_DRAWER_PAGE_SIZE);
+      return next;
+    });
+  };
   const [prevPauseSnapshot, setPrevPauseSnapshot] = useState<PauseSnapshot>(() => buildPauseSnapshot(jobs));
   const [pauseAnnouncement, setPauseAnnouncement] = useState('');
   const autoClearRef = useRef<AutoClearTimerController | null>(null);
@@ -465,11 +476,21 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                   {...getDisclosureTriggerProps({
                                     isOpen: isJobExpanded,
                                     panelId: drawerId,
-                                    onToggle: () =>
+                                    onToggle: () => {
+                                      const nextExpanded = !isJobExpanded;
                                       setExpandedOverrides((prev) => ({
                                         ...prev,
-                                        [job.id]: !isJobExpanded,
-                                      })),
+                                        [job.id]: nextExpanded,
+                                      }));
+                                      if (!nextExpanded) {
+                                        setJobVisibleCounts((prev) => {
+                                          if (!prev.has(job.id)) return prev;
+                                          const next = new Map(prev);
+                                          next.delete(job.id);
+                                          return next;
+                                        });
+                                      }
+                                    },
                                   })}
                                   aria-label={
                                     isJobExpanded
@@ -793,7 +814,14 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                               }}
                             >
                               <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
-                                {job.files.map((file: TransferFileEntry) => {
+                                {(() => {
+                                  const visibleLimit =
+                                    jobVisibleCounts.get(job.id) ?? TRANSFER_DRAWER_PAGE_SIZE;
+                                  const visibleFiles = job.files.slice(0, visibleLimit);
+                                  const remainingFilesCount = job.files.length - visibleFiles.length;
+                                  return (
+                                    <>
+                                      {visibleFiles.map((file: TransferFileEntry) => {
                                   const displayName = file.relativePath || file.name;
                                   const isFileActive =
                                     file.status === 'uploading' || file.status === 'encrypting';
@@ -984,6 +1012,31 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                                     </li>
                                   );
                                 })}
+                                      {remainingFilesCount > 0 && (
+                                        <li
+                                          className="px-3 py-1.5 flex justify-center"
+                                          style={{ borderColor: 'var(--border)' }}
+                                        >
+                                          <button
+                                            type="button"
+                                            onClick={() => showMoreInJob(job.id)}
+                                            data-testid="transfer-job-show-more-btn"
+                                            className="ab-target-min text-xs font-medium px-2.5 py-1 rounded-lg transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                                            style={{ color: 'var(--accent)' }}
+                                          >
+                                            {t('stagingQueue.showMore', {
+                                              count: Math.min(
+                                                remainingFilesCount,
+                                                TRANSFER_DRAWER_PAGE_SIZE
+                                              ),
+                                              remaining: remainingFilesCount.toLocaleString(locale),
+                                            })}
+                                          </button>
+                                        </li>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                               </ul>
                             </div>
                           </m.div>

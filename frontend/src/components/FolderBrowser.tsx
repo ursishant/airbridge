@@ -374,6 +374,7 @@ FolderBrowserRow.displayName = 'FolderBrowserRow';
 
 const MANIFEST_REFRESH_DEBOUNCE_MS = 250;
 const SEARCH_ANNOUNCE_DEBOUNCE_MS = 300;
+const FOLDER_PAGE_SIZE = 50;
 
 export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   folder,
@@ -396,6 +397,15 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   const { t, locale } = useTranslation();
   const deferredEnLang = getDeferredEnglishLang(locale);
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
+  const [visibleCount, setVisibleCount] = useState(FOLDER_PAGE_SIZE);
+  const paginationResetKey = `${folder.name}\0${folderSearchQuery}`;
+  const [prevPaginationResetKey, setPrevPaginationResetKey] = useState(paginationResetKey);
+  if (prevPaginationResetKey !== paginationResetKey) {
+    setPrevPaginationResetKey(paginationResetKey);
+    if (visibleCount !== FOLDER_PAGE_SIZE) {
+      setVisibleCount(FOLDER_PAGE_SIZE);
+    }
+  }
   const [renamingEntry, setRenamingEntry] = useState<string | null>(null);
   const [searchStatusMessage, setSearchStatusMessage] = useState('');
   const hasSearchedRef = useRef(false);
@@ -530,6 +540,12 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     const needle = trimmedQuery.toLowerCase();
     return indexedEntries.filter((item) => item.nameLower.includes(needle));
   }, [indexedEntries, trimmedQuery]);
+
+  const visibleEntries = useMemo(
+    () => filteredEntries.slice(0, visibleCount),
+    [filteredEntries, visibleCount]
+  );
+  const remainingEntriesCount = Math.max(0, filteredEntries.length - visibleEntries.length);
 
   useEffect(() => {
     if (!trimmedQuery) {
@@ -743,35 +759,53 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           </button>
         </div>
       ) : (
-        <div
-          className="rounded-2xl divide-y"
-          style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
-        >
-          {filteredEntries.map((item) => {
-            const isRowDecrypting = Boolean(isDecrypting && decryptTargetPath === item.entry.path);
-            return (
-              <FolderBrowserRow
-                key={item.entry.name}
-                item={item}
-                isEditing={renamingEntry === item.entry.name}
-                isDecrypting={isRowDecrypting}
-                decryptStage={isRowDecrypting ? decryptStage : 'idle'}
-                decryptProgress={isRowDecrypting ? decryptProgress : null}
-                timing={localDownloadTimings[item.trackingKey]}
-                activeLinkPaths={activeLinkPaths}
-                getActiveDownload={getActiveDownload}
-                onStartRename={handleStartRename}
-                onCancelRename={handleCancelRename}
-                onRenamed={handleEntryRenamed}
-                onRenameError={handleRenameError}
-                onPreviewFile={onPreviewFile}
-                onDecryptFile={onDecryptFile}
-                onDownload={onDownload}
-                onShareFile={onShareFile}
-              />
-            );
-          })}
-        </div>
+        <>
+          <div
+            className="rounded-2xl divide-y"
+            style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
+          >
+            {visibleEntries.map((item) => {
+              const isRowDecrypting = Boolean(isDecrypting && decryptTargetPath === item.entry.path);
+              return (
+                <FolderBrowserRow
+                  key={item.entry.name}
+                  item={item}
+                  isEditing={renamingEntry === item.entry.name}
+                  isDecrypting={isRowDecrypting}
+                  decryptStage={isRowDecrypting ? decryptStage : 'idle'}
+                  decryptProgress={isRowDecrypting ? decryptProgress : null}
+                  timing={localDownloadTimings[item.trackingKey]}
+                  activeLinkPaths={activeLinkPaths}
+                  getActiveDownload={getActiveDownload}
+                  onStartRename={handleStartRename}
+                  onCancelRename={handleCancelRename}
+                  onRenamed={handleEntryRenamed}
+                  onRenameError={handleRenameError}
+                  onPreviewFile={onPreviewFile}
+                  onDecryptFile={onDecryptFile}
+                  onDownload={onDownload}
+                  onShareFile={onShareFile}
+                />
+              );
+            })}
+          </div>
+          {remainingEntriesCount > 0 && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + FOLDER_PAGE_SIZE)}
+                data-testid="folder-show-more-btn"
+                className="ab-target-min text-xs font-medium px-3 py-1.5 rounded-lg transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                style={{ color: 'var(--accent)' }}
+              >
+                {t('stagingQueue.showMore', {
+                  count: Math.min(remainingEntriesCount, FOLDER_PAGE_SIZE),
+                  remaining: remainingEntriesCount.toLocaleString(locale),
+                })}
+              </button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
