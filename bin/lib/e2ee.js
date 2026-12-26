@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { createAbortError, unlinkQuietly } = require('./transferHelpers');
@@ -180,129 +181,27 @@ async function decryptBufferAesGcm(
   }
 
   const raw = toBuffer(encryptedInput);
-  if (raw.length < ABENC_MAGIC.length) {
-    throw new Error('Invalid or truncated encrypted payload');
-  }
-
-  const format = detectAbencFormat(raw);
-  if (!format) {
-    throw new Error('Unsupported encrypted file format');
-  }
-
-  if (format === 'ABENC2') {
-    if (raw.length < ABENC2_HEADER_BYTES + 4) {
-      throw new Error('Invalid or truncated encrypted payload');
-    }
-    const header = raw.subarray(0, ABENC2_HEADER_BYTES);
-    const salt = header.subarray(
-      ABENC2_MAGIC.length,
-      ABENC2_MAGIC.length + SALT_BYTES,
-    );
-    const baseNonce = header.subarray(
-      ABENC2_MAGIC.length + SALT_BYTES,
-      ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES,
-    );
-    const chunkSize = validateAbenc2ChunkSize(
-      header.readUInt32BE(ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES),
-    );
-    const metaCipherLen = raw.readUInt32BE(ABENC2_HEADER_BYTES);
-    if (
-      metaCipherLen < GCM_TAG_BYTES ||
-      metaCipherLen > MAX_METADATA_BYTES + GCM_TAG_BYTES
-    ) {
-      throw new Error('Corrupted encrypted metadata length');
-    }
-    const prefixBytesLength = ABENC2_HEADER_BYTES + 4 + metaCipherLen;
-    if (raw.length < prefixBytesLength + GCM_TAG_BYTES) {
-      throw new Error('Invalid or truncated encrypted payload');
-    }
-
-    const key = await deriveAesGcmKey(passphrase, salt);
-    const metaPlain = decryptAbenc2Frame(
-      key,
-      baseNonce,
-      header,
-      0,
-      false,
-      raw.subarray(ABENC2_HEADER_BYTES + 4, prefixBytesLength),
-    );
-    const { name, mimeType } = parseMetadataJson(metaPlain, fallbackName);
-
-    const encryptedFrameSize = chunkSize + GCM_TAG_BYTES;
-    const plainChunks = [];
-    let offset = prefixBytesLength;
-    let chunkIndex = 1;
-    while (offset < raw.length) {
-      const frameEnd = Math.min(raw.length, offset + encryptedFrameSize);
-      const isFinal = frameEnd === raw.length;
-      const plainFrame = decryptAbenc2Frame(
-        key,
-        baseNonce,
-        header,
-        chunkIndex,
-        isFinal,
-        raw.subarray(offset, frameEnd),
-      );
-      if (plainFrame.length > 0) {
-        plainChunks.push(plainFrame);
-      }
-      offset = frameEnd;
-      chunkIndex += 1;
-    }
-
-    return {
-      name,
-      mimeType,
-      bytes:
-        plainChunks.length === 1 ? plainChunks[0] : Buffer.concat(plainChunks),
-    };
-  }
-
-  if (raw.length < HEADER_BYTES + GCM_TAG_BYTES) {
-    throw new Error('Invalid or truncated encrypted payload');
-  }
-
-  const header = raw.subarray(0, HEADER_BYTES);
-  const salt = raw.subarray(
-    ABENC_MAGIC.length,
-    ABENC_MAGIC.length + SALT_BYTES,
+  const tempDir = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), 'airbridge-e2ee-'),
   );
-  const iv = raw.subarray(ABENC_MAGIC.length + SALT_BYTES, HEADER_BYTES);
-  const ciphertext = raw.subarray(HEADER_BYTES, raw.length - GCM_TAG_BYTES);
-  const authTag = raw.subarray(raw.length - GCM_TAG_BYTES);
-
-  let plainBytes;
   try {
-    const key = await deriveAesGcmKey(passphrase, salt);
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAAD(header);
-    decipher.setAuthTag(authTag);
-    const first = decipher.update(ciphertext);
-    const final = decipher.final();
-    plainBytes = final.length > 0 ? Buffer.concat([first, final]) : first;
-  } catch {
-    throw new Error('Incorrect passphrase or tampered encrypted file');
+    await fs.promises.chmod(tempDir, 0o700).catch(() => {});
+    const inputPath = path.join(tempDir, 'input.abenc');
+    const tempOutputPath = path.join(tempDir, 'output.bin');
+    await fs.promises.writeFile(inputPath, raw, { mode: 0o600 });
+    const { name, mimeType } = await decryptFileAesGcm({
+      inputPath,
+      tempOutputPath,
+      passphrase,
+      fallbackName,
+    });
+    const bytes = await fs.promises.readFile(tempOutputPath);
+    return { name, mimeType, bytes };
+  } finally {
+    await fs.promises
+      .rm(tempDir, { recursive: true, force: true })
+      .catch(() => {});
   }
-
-  if (plainBytes.length < 4) {
-    throw new Error('Corrupted encrypted metadata');
-  }
-
-  const metaLen = plainBytes.readUInt32BE(0);
-  if (metaLen > plainBytes.length - 4 || metaLen > MAX_METADATA_BYTES) {
-    throw new Error('Corrupted encrypted metadata length');
-  }
-
-  const { name, mimeType } = parseMetadataJson(
-    plainBytes.subarray(4, 4 + metaLen),
-    fallbackName,
-  );
-
-  return {
-    name,
-    mimeType,
-    bytes: plainBytes.subarray(4 + metaLen),
-  };
 }
 
 async function writeAll(handle, chunk) {

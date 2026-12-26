@@ -300,7 +300,7 @@ describe('ABENC1 E2EE decryption compatibility & security', () => {
     }
   });
 
-  it('rejects wrong passphrase, tampered ciphertext, tampered header AAD, tampered tag, and leaves no temp file', async () => {
+  it('rejects wrong passphrase, tampered ciphertext, tampered header AAD, tampered tag, bad magic, and truncated payload in decryptFileAesGcm with temp cleanup', async () => {
     const payload = Buffer.from('sensitive plaintext bytes', 'utf8');
     const { encryptedBytes } = await encryptWithFrontendWebCrypto(
       payload,
@@ -309,66 +309,127 @@ describe('ABENC1 E2EE decryption compatibility & security', () => {
       'my-secret-pass',
     );
 
-    // Wrong passphrase
-    await assert.rejects(
-      () => decryptBufferAesGcm(encryptedBytes, 'wrong-pass'),
-      /Incorrect passphrase or tampered encrypted file/,
-    );
-
     // Tampered ciphertext byte
     const tamperedCipher = Buffer.from(encryptedBytes);
     tamperedCipher[encryptedBytes.length - 17] ^= 0xff;
-    await assert.rejects(
-      () => decryptBufferAesGcm(tamperedCipher, 'my-secret-pass'),
-      /Incorrect passphrase or tampered encrypted file/,
-    );
 
     // Tampered header AAD (salt byte)
     const tamperedHeader = Buffer.from(encryptedBytes);
     tamperedHeader[ABENC_MAGIC.length] ^= 0x01;
-    await assert.rejects(
-      () => decryptBufferAesGcm(tamperedHeader, 'my-secret-pass'),
-      /Incorrect passphrase or tampered encrypted file/,
-    );
 
     // Tampered trailing GCM tag
     const tamperedTag = Buffer.from(encryptedBytes);
     tamperedTag[tamperedTag.length - 1] ^= 0x80;
-    await assert.rejects(
-      () => decryptBufferAesGcm(tamperedTag, 'my-secret-pass'),
-      /Incorrect passphrase or tampered encrypted file/,
-    );
 
     // Bad magic header
     const badMagic = Buffer.from(encryptedBytes);
     badMagic[0] = 0x00;
-    await assert.rejects(
-      () => decryptBufferAesGcm(badMagic, 'my-secret-pass'),
-      /Unsupported encrypted file format/,
-    );
 
-    // Truncated payload
-    await assert.rejects(
-      () =>
-        decryptBufferAesGcm(encryptedBytes.subarray(0, 20), 'my-secret-pass'),
-      /Invalid or truncated encrypted payload/,
-    );
-
-    // File decryption leaves zero temp output file on auth failure
     const workDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'e2ee-cleanup-'));
-    const encPath = path.join(workDir, 'secret.txt.abenc');
-    const tempOut = path.join(workDir, 'should-not-exist.tmp');
-    fs.writeFileSync(encPath, tamperedCipher);
+    const negativeCases = [
+      {
+        label: 'wrong-passphrase',
+        bytes: encryptedBytes,
+        passphrase: 'wrong-pass',
+        expectedError: /Incorrect passphrase or tampered encrypted file/,
+      },
+      {
+        label: 'tampered-ciphertext',
+        bytes: tamperedCipher,
+        passphrase: 'my-secret-pass',
+        expectedError: /Incorrect passphrase or tampered encrypted file/,
+      },
+      {
+        label: 'tampered-header-aad',
+        bytes: tamperedHeader,
+        passphrase: 'my-secret-pass',
+        expectedError: /Incorrect passphrase or tampered encrypted file/,
+      },
+      {
+        label: 'tampered-gcm-tag',
+        bytes: tamperedTag,
+        passphrase: 'my-secret-pass',
+        expectedError: /Incorrect passphrase or tampered encrypted file/,
+      },
+      {
+        label: 'bad-magic-header',
+        bytes: badMagic,
+        passphrase: 'my-secret-pass',
+        expectedError: /Unsupported encrypted file format/,
+      },
+      {
+        label: 'truncated-payload',
+        bytes: encryptedBytes.subarray(0, 20),
+        passphrase: 'my-secret-pass',
+        expectedError: /Invalid or truncated encrypted payload/,
+      },
+    ];
+
+    for (const testCase of negativeCases) {
+      const encPath = path.join(workDir, `${testCase.label}.abenc`);
+      const tempOut = path.join(workDir, `${testCase.label}.tmp`);
+      fs.writeFileSync(encPath, testCase.bytes);
+      await assert.rejects(
+        () =>
+          decryptFileAesGcm({
+            inputPath: encPath,
+            tempOutputPath: tempOut,
+            passphrase: testCase.passphrase,
+          }),
+        testCase.expectedError,
+      );
+      assert.equal(
+        fs.existsSync(tempOut),
+        false,
+        `Expected temp output to be removed for ${testCase.label}`,
+      );
+    }
+  });
+
+  it('decryptBufferAesGcm wrapper delegates round-trip decryption and cleans up temporary directories on success and failure', async () => {
+    const payload = Buffer.from('wrapper delegation test payload', 'utf8');
+    const { encryptedName, encryptedBytes } =
+      await encryptWithFrontendWebCrypto(
+        payload,
+        'wrapped.txt',
+        'text/plain',
+        'wrapper-pass',
+      );
+
+    const listE2eeTempDirs = () =>
+      fs
+        .readdirSync(os.tmpdir())
+        .filter((entry) => entry.startsWith('airbridge-e2ee-'));
+
+    const beforeSuccess = new Set(listE2eeTempDirs());
+    const decrypted = await decryptBufferAesGcm(
+      new Uint8Array(encryptedBytes),
+      'wrapper-pass',
+      encryptedName,
+    );
+    assert.equal(decrypted.name, 'wrapped.txt');
+    assert.equal(decrypted.mimeType, 'text/plain');
+    assert.equal(Buffer.isBuffer(decrypted.bytes), true);
+    assert.deepEqual(decrypted.bytes, payload);
+    const leakedAfterSuccess = listE2eeTempDirs().filter(
+      (entry) => !beforeSuccess.has(entry),
+    );
+    assert.deepEqual(leakedAfterSuccess, []);
+
+    const beforeFailure = new Set(listE2eeTempDirs());
     await assert.rejects(
-      () =>
-        decryptFileAesGcm({
-          inputPath: encPath,
-          tempOutputPath: tempOut,
-          passphrase: 'my-secret-pass',
-        }),
+      () => decryptBufferAesGcm(encryptedBytes, 'wrong-wrapper-pass'),
       /Incorrect passphrase or tampered encrypted file/,
     );
-    assert.equal(fs.existsSync(tempOut), false);
+    const leakedAfterFailure = listE2eeTempDirs().filter(
+      (entry) => !beforeFailure.has(entry),
+    );
+    assert.deepEqual(leakedAfterFailure, []);
+
+    await assert.rejects(
+      () => decryptBufferAesGcm('not-a-buffer', 'wrapper-pass'),
+      /Encrypted input must be a Buffer, TypedArray, or ArrayBuffer/,
+    );
   });
 
   it('resolves passphrases from --passphrase-env and --passphrase-file and fails clearly in non-TTY mode', async () => {
