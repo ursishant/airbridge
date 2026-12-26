@@ -10,6 +10,10 @@
   --border: #E5E7EB;
   --border-hover: #D1D5DB;
   --input-border: #6B7280;
+  --switch-track-off: #6B7280;
+  --placeholder-text: #59606D;
+  --media-accent: #60A5FA;
+  --media-track-bg: rgba(255, 255, 255, 0.38);
   --text-primary: #111827;
   --text-secondary: #4B5563;
   --text-tertiary: #59606D;
@@ -109,7 +113,9 @@ html[data-layout-width="wide"] .ab-main-container {
   --surface-alt: #18181B;
   --border: rgba(255, 255, 255, 0.08);
   --border-hover: rgba(255, 255, 255, 0.14);
-  --input-border: #71717A;
+  --input-border: #7E7E8A;
+  --switch-track-off: #71717A;
+  --placeholder-text: #A1A1AA;
   --text-primary: #FAFAFA;
   --text-secondary: #A1A1AA;
   --text-tertiary: #8E8E98;
@@ -308,12 +314,12 @@ button, [role="button"], a {
   .ab-input {
     @apply w-full text-sm transition-colors duration-150 px-3.5 py-2;
     background: var(--surface-alt);
-    border: 1px solid var(--border);
+    border: 1px solid var(--input-border);
     border-radius: var(--ab-radius-input);
     color: var(--text-primary);
   }
   .ab-input::placeholder {
-    color: var(--text-tertiary);
+    color: var(--placeholder-text);
   }
   .ab-input:focus {
     outline: 2px solid transparent;

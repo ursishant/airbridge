@@ -33,6 +33,8 @@ import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { StagingQueueCard } from '/src/components/StagingQueueCard.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
+import { MediaPreviewSurface } from '/src/components/MediaPreviewSurface.tsx';
+import { FilePreviewModal } from '/src/components/FilePreviewModal.tsx';
 
 const MOCK_INCOMING_SESSION = {
   sessionId: 'audit-session-1',
@@ -287,6 +289,47 @@ function ContrastHarness() {
     );
   }
 
+  if (mode === 'media-preview-video') {
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6 flex items-center justify-center', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(
+        'div',
+        { className: 'w-full max-w-3xl h-[520px] rounded-3xl overflow-hidden bg-[#0C0C0E] border border-white/10 p-4 flex items-center justify-center' },
+        React.createElement(MediaPreviewSurface, {
+          kind: 'video',
+          fileName: 'product-demo-4k.mp4',
+          mediaUrl: '/mock-preview-video.mp4',
+          zoomed: false,
+          onToggleZoom: () => {},
+          onDownload: () => {},
+        })
+      )
+    );
+  }
+
+  if (mode === 'media-preview-image') {
+    const mockImageFile = {
+      name: 'hero-banner.png',
+      size: 1548288,
+      path: '/api/files/hero-banner.png',
+      modified: Date.now(),
+      isDirectory: false,
+    };
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(FilePreviewModal, {
+        file: mockImageFile,
+        files: [mockImageFile],
+        onSelectFile: () => {},
+        onDownload: () => {},
+        onClose: () => {},
+        showToast: () => {},
+      })
+    );
+  }
+
   return React.createElement(
     'main',
     { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
@@ -300,6 +343,12 @@ function ContrastHarness() {
 }
 
 document.documentElement.classList.toggle('dark', localStorage.getItem('airbridge_theme') === 'dark');
+const harnessSurface = new URLSearchParams(window.location.search).get('surface');
+if (harnessSurface && harnessSurface !== 'default') {
+  document.documentElement.setAttribute('data-surface-style', harnessSurface);
+} else {
+  document.documentElement.removeAttribute('data-surface-style');
+}
 createRoot(document.getElementById('root')).render(
   React.createElement(LazyMotion, { features: domAnimation, strict: true }, React.createElement(ContrastHarness))
 );
@@ -859,6 +908,565 @@ async function runControlBorderContrastCheck(
   }
 }
 
+async function runSwitchContrastCheck(
+  page,
+  label,
+  selector,
+  failures,
+  { minRatio = 3.0, minCount = 1 } = {}
+) {
+  await page.waitForTimeout(180);
+  const checks = await page.evaluate((sel) => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!match) return null;
+      return { r: Number(match[1]), g: Number(match[2]), b: Number(match[3]), a: match[4] !== undefined ? Number(match[4]) : 1 };
+    }
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return { r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a), b: fg.b * a + bg.b * (1 - a), a: 1 };
+    }
+    function resolveEffectiveBackground(element) {
+      const layers = [];
+      let current = element;
+      while (current && current.nodeType === 1) {
+        const parsed = parseRgba(getComputedStyle(current).backgroundColor);
+        if (parsed && parsed.a > 0) {
+          layers.push(parsed);
+          if (parsed.a >= 0.999) break;
+        }
+        current = current.parentElement;
+      }
+      let result = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) result = compositeOver(layers[i], result);
+      return result;
+    }
+    function toLinear(c) {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+    function relativeLuminance(c) {
+      return 0.2126 * toLinear(c.r) + 0.7152 * toLinear(c.g) + 0.0722 * toLinear(c.b);
+    }
+    function contrastRatio(c1, c2) {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+    function toHex(c) {
+      return '#' + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase();
+    }
+
+    const switches = Array.from(document.querySelectorAll(sel));
+    return switches.map((sw, index) => {
+      const track = sw.querySelector('span[aria-hidden="true"].rounded-full') || sw.querySelector('span.rounded-full');
+      const thumb = track ? track.firstElementChild : null;
+      const trackBg = track ? resolveEffectiveBackground(track) : null;
+      const cardBg = track && track.parentElement ? resolveEffectiveBackground(track.parentElement) : resolveEffectiveBackground(sw);
+      const thumbBg = thumb ? resolveEffectiveBackground(thumb) : null;
+      return {
+        index,
+        text: (sw.textContent || '').trim().slice(0, 50),
+        trackHex: trackBg ? toHex(trackBg) : 'none',
+        cardHex: toHex(cardBg),
+        thumbHex: thumbBg ? toHex(thumbBg) : 'none',
+        trackVsCard: trackBg ? Number(contrastRatio(trackBg, cardBg).toFixed(2)) : 0,
+        thumbVsTrack: trackBg && thumbBg ? Number(contrastRatio(thumbBg, trackBg).toFixed(2)) : 0,
+        html: sw.outerHTML.slice(0, 240),
+      };
+    });
+  }, selector);
+
+  if (checks.length < minCount) {
+    failures.push({
+      label,
+      target: selector,
+      summary: `Expected at least ${minCount} switch(es) matching "${selector}", found ${checks.length}.`,
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: expected >= ${minCount} switch(es), found ${checks.length}`);
+    return;
+  }
+
+  let failedCount = 0;
+  for (const check of checks) {
+    if (check.trackVsCard < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `${selector}[${check.index}] "${check.text}" (track vs card)`,
+        summary: `SC 1.4.11 switch track contrast failed: ${check.trackHex} vs ${check.cardHex} is ${check.trackVsCard}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+    if (check.thumbVsTrack < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `${selector}[${check.index}] "${check.text}" (thumb vs track)`,
+        summary: `SC 1.4.11 switch thumb contrast failed: ${check.thumbHex} vs ${check.trackHex} is ${check.thumbVsTrack}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+  }
+
+  if (failedCount > 0) {
+    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.11 switch contrast check(s) failed`);
+  } else {
+    const minTrack = Math.min(...checks.map((c) => c.trackVsCard)).toFixed(2);
+    const minThumb = Math.min(...checks.map((c) => c.thumbVsTrack)).toFixed(2);
+    console.log(`  [PASS] ${label} [${checks.length} switch(es), min track/card ${minTrack}:1, min thumb/track ${minThumb}:1]`);
+  }
+}
+
+async function runPlaceholderContrastCheck(
+  page,
+  label,
+  selector,
+  failures,
+  { minRatio = 4.5, minCount = 1 } = {}
+) {
+  await page.waitForTimeout(180);
+  const checks = await page.evaluate((sel) => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!match) return null;
+      return { r: Number(match[1]), g: Number(match[2]), b: Number(match[3]), a: match[4] !== undefined ? Number(match[4]) : 1 };
+    }
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return { r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a), b: fg.b * a + bg.b * (1 - a), a: 1 };
+    }
+    function resolveEffectiveBackground(element) {
+      const layers = [];
+      let current = element;
+      while (current && current.nodeType === 1) {
+        const parsed = parseRgba(getComputedStyle(current).backgroundColor);
+        if (parsed && parsed.a > 0) {
+          layers.push(parsed);
+          if (parsed.a >= 0.999) break;
+        }
+        current = current.parentElement;
+      }
+      let result = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) result = compositeOver(layers[i], result);
+      return result;
+    }
+    function toLinear(c) {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+    function relativeLuminance(c) {
+      return 0.2126 * toLinear(c.r) + 0.7152 * toLinear(c.g) + 0.0722 * toLinear(c.b);
+    }
+    function contrastRatio(c1, c2) {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+    function toHex(c) {
+      return '#' + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase();
+    }
+
+    const inputs = Array.from(document.querySelectorAll(sel));
+    return inputs.map((el, index) => {
+      const phStyle = getComputedStyle(el, '::placeholder');
+      const rawPh = parseRgba(phStyle.color);
+      const phOpacity = Number.isFinite(parseFloat(phStyle.opacity)) ? parseFloat(phStyle.opacity) : 1;
+      const bg = resolveEffectiveBackground(el);
+      const effectivePh = rawPh ? compositeOver({ ...rawPh, a: rawPh.a * phOpacity }, bg) : null;
+      const ratio = effectivePh ? contrastRatio(effectivePh, bg) : 0;
+      return {
+        index,
+        placeholder: el.getAttribute('placeholder') || `input-${index}`,
+        phHex: effectivePh ? toHex(effectivePh) : 'none',
+        bgHex: toHex(bg),
+        ratio: Number(ratio.toFixed(2)),
+        html: el.outerHTML.slice(0, 240),
+      };
+    });
+  }, selector);
+
+  if (checks.length < minCount) {
+    failures.push({
+      label,
+      target: selector,
+      summary: `Expected at least ${minCount} input(s) matching "${selector}" for SC 1.4.3 placeholder contrast verification, found ${checks.length}.`,
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: expected >= ${minCount} input(s), found ${checks.length}`);
+    return;
+  }
+
+  let failedCount = 0;
+  for (const check of checks) {
+    if (check.ratio < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `${selector}[${check.index}] placeholder="${check.placeholder}"`,
+        summary: `SC 1.4.3 placeholder contrast failed: ${check.phHex} vs ${check.bgHex} is ${check.ratio}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+  }
+
+  if (failedCount > 0) {
+    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.3 placeholder contrast check(s) failed`);
+  } else {
+    const minFound = Math.min(...checks.map((c) => c.ratio)).toFixed(2);
+    console.log(`  [PASS] ${label} [${checks.length} input(s), min placeholder/bg ${minFound}:1]`);
+  }
+}
+
+async function runIconContrastCheck(
+  page,
+  label,
+  selector,
+  failures,
+  { minRatio = 3.0, minCount = 1 } = {}
+) {
+  await page.waitForTimeout(180);
+  const checks = await page.locator(selector).evaluateAll((elements) => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!match) return null;
+      return { r: Number(match[1]), g: Number(match[2]), b: Number(match[3]), a: match[4] !== undefined ? Number(match[4]) : 1 };
+    }
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return { r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a), b: fg.b * a + bg.b * (1 - a), a: 1 };
+    }
+    function resolveEffectiveBackground(element) {
+      const layers = [];
+      let current = element;
+      while (current && current.nodeType === 1) {
+        const parsed = parseRgba(getComputedStyle(current).backgroundColor);
+        if (parsed && parsed.a > 0) {
+          layers.push(parsed);
+          if (parsed.a >= 0.999) break;
+        }
+        current = current.parentElement;
+      }
+      let result = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) result = compositeOver(layers[i], result);
+      return result;
+    }
+    function resolveEffectiveOpacity(element) {
+      let opacity = 1;
+      let current = element;
+      while (current && current.nodeType === 1) {
+        const op = parseFloat(getComputedStyle(current).opacity);
+        if (Number.isFinite(op)) opacity *= op;
+        current = current.parentElement;
+      }
+      return opacity;
+    }
+    function toLinear(c) {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+    function relativeLuminance(c) {
+      return 0.2126 * toLinear(c.r) + 0.7152 * toLinear(c.g) + 0.0722 * toLinear(c.b);
+    }
+    function contrastRatio(c1, c2) {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+    function toHex(c) {
+      return '#' + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase();
+    }
+
+    return elements.map((el, index) => {
+      const iconTarget = el.tagName.toLowerCase() === 'svg' ? el : (el.querySelector('svg') || el);
+      const rawColor = parseRgba(getComputedStyle(iconTarget).color);
+      const effOpacity = resolveEffectiveOpacity(iconTarget);
+      const bg = resolveEffectiveBackground(el);
+      const effectiveFg = rawColor ? compositeOver({ ...rawColor, a: rawColor.a * effOpacity }, bg) : null;
+      const ratio = effectiveFg ? contrastRatio(effectiveFg, bg) : 0;
+      return {
+        index,
+        ariaLabel: el.getAttribute('aria-label') || el.getAttribute('title') || `icon-${index}`,
+        opacity: Number(effOpacity.toFixed(2)),
+        fgHex: effectiveFg ? toHex(effectiveFg) : 'none',
+        bgHex: toHex(bg),
+        ratio: Number(ratio.toFixed(2)),
+        html: el.outerHTML.slice(0, 240),
+      };
+    });
+  });
+
+  if (checks.length < minCount) {
+    failures.push({
+      label,
+      target: selector,
+      summary: `Expected at least ${minCount} icon control(s) matching "${selector}", found ${checks.length}.`,
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: expected >= ${minCount} icon(s), found ${checks.length}`);
+    return;
+  }
+
+  let failedCount = 0;
+  for (const check of checks) {
+    if (check.ratio < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `${selector}[${check.index}] "${check.ariaLabel}" (opacity=${check.opacity})`,
+        summary: `SC 1.4.11 icon contrast failed: ${check.fgHex} vs ${check.bgHex} is ${check.ratio}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+  }
+
+  if (failedCount > 0) {
+    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.11 icon contrast check(s) failed`);
+  } else {
+    const minFound = Math.min(...checks.map((c) => c.ratio)).toFixed(2);
+    console.log(`  [PASS] ${label} [${checks.length} icon(s), min icon/bg ${minFound}:1]`);
+  }
+}
+
+async function runMediaPreviewVideoLuminanceCheck(page, label, failures, minRatio = 3.0) {
+  await page.waitForTimeout(200);
+  const loopBtn = page.locator('button[aria-label="Toggle loop"]').first();
+  if ((await loopBtn.getAttribute('aria-pressed')) !== 'true') {
+    await loopBtn.click();
+    await page.waitForTimeout(120);
+  }
+
+  const checks = await page.evaluate(() => {
+    function parseRgba(cssColor) {
+      if (!cssColor || cssColor === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+      const match = cssColor.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+      if (!match) return null;
+      return { r: Number(match[1]), g: Number(match[2]), b: Number(match[3]), a: match[4] !== undefined ? Number(match[4]) : 1 };
+    }
+    function compositeOver(fg, bg) {
+      const a = fg.a;
+      return { r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a), b: fg.b * a + bg.b * (1 - a), a: 1 };
+    }
+    function resolveEffectiveBackground(element) {
+      const layers = [];
+      let current = element;
+      while (current && current.nodeType === 1) {
+        const parsed = parseRgba(getComputedStyle(current).backgroundColor);
+        if (parsed && parsed.a > 0) {
+          layers.push(parsed);
+          if (parsed.a >= 0.999) break;
+        }
+        current = current.parentElement;
+      }
+      let result = { r: 255, g: 255, b: 255, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i -= 1) result = compositeOver(layers[i], result);
+      return result;
+    }
+    function toLinear(c) {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+    function relativeLuminance(c) {
+      return 0.2126 * toLinear(c.r) + 0.7152 * toLinear(c.g) + 0.0722 * toLinear(c.b);
+    }
+    function contrastRatio(c1, c2) {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+    function toHex(c) {
+      return '#' + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase();
+    }
+
+    const results = [];
+    const rangeInput = document.querySelector('input[type="range"]');
+    const scrubberWrap = rangeInput ? rangeInput.parentElement : null;
+    const unfilledTrack = scrubberWrap ? scrubberWrap.querySelector('div.h-1\\.5.rounded-full') : null;
+    const dock = scrubberWrap ? scrubberWrap.parentElement : null;
+    const dockBg = dock ? resolveEffectiveBackground(dock) : { r: 22, g: 22, b: 26, a: 1 };
+
+    if (unfilledTrack) {
+      const trackBg = resolveEffectiveBackground(unfilledTrack);
+      results.push({
+        name: 'unfilled scrubber track vs dock',
+        fgHex: toHex(trackBg),
+        bgHex: toHex(dockBg),
+        ratio: Number(contrastRatio(trackBg, dockBg).toFixed(2)),
+        html: unfilledTrack.outerHTML.slice(0, 200),
+      });
+      const playedTrack = unfilledTrack.children[1];
+      if (playedTrack) {
+        const playedBg = resolveEffectiveBackground(playedTrack);
+        results.push({
+          name: 'played scrubber track vs dock',
+          fgHex: toHex(playedBg),
+          bgHex: toHex(dockBg),
+          ratio: Number(contrastRatio(playedBg, dockBg).toFixed(2)),
+          html: playedTrack.outerHTML.slice(0, 200),
+        });
+      }
+    }
+
+    const thumb = scrubberWrap ? scrubberWrap.querySelector('span.rounded-full') : null;
+    if (thumb) {
+      const thumbBg = resolveEffectiveBackground(thumb);
+      results.push({
+        name: 'scrubber thumb vs dock',
+        fgHex: toHex(thumbBg),
+        bgHex: toHex(dockBg),
+        ratio: Number(contrastRatio(thumbBg, dockBg).toFixed(2)),
+        html: thumb.outerHTML.slice(0, 200),
+      });
+    }
+
+    const activeLoop = document.querySelector('button[aria-label="Toggle loop"][aria-pressed="true"]');
+    if (activeLoop) {
+      const loopBg = resolveEffectiveBackground(activeLoop);
+      const rawFg = parseRgba(getComputedStyle(activeLoop).color);
+      const loopFg = rawFg ? compositeOver(rawFg, loopBg) : null;
+      results.push({
+        name: 'active loop icon vs active button bg',
+        fgHex: loopFg ? toHex(loopFg) : 'none',
+        bgHex: toHex(loopBg),
+        ratio: loopFg ? Number(contrastRatio(loopFg, loopBg).toFixed(2)) : 0,
+        html: activeLoop.outerHTML.slice(0, 200),
+      });
+    }
+
+    const spinner = document.querySelector('[data-testid="preview-loading-overlay"] svg');
+    const overlay = document.querySelector('[data-testid="preview-loading-overlay"]');
+    if (spinner && overlay) {
+      const stageBg = resolveEffectiveBackground(overlay);
+      const rawFg = parseRgba(getComputedStyle(spinner).color);
+      const spinnerFg = rawFg ? compositeOver(rawFg, stageBg) : null;
+      results.push({
+        name: 'loading spinner vs dark stage',
+        fgHex: spinnerFg ? toHex(spinnerFg) : 'none',
+        bgHex: toHex(stageBg),
+        ratio: spinnerFg ? Number(contrastRatio(spinnerFg, stageBg).toFixed(2)) : 0,
+        html: spinner.outerHTML.slice(0, 200),
+      });
+    }
+
+    return results;
+  });
+
+  if (checks.length < 4) {
+    failures.push({
+      label,
+      target: 'MediaPreviewSurface video controls',
+      summary: `Expected at least 4 dark media preview controls to be audited, found ${checks.length}.`,
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: expected >= 4 controls, found ${checks.length}`);
+    return;
+  }
+
+  let failedCount = 0;
+  for (const check of checks) {
+    if (check.ratio < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: check.name,
+        summary: `SC 1.4.11 media preview contrast failed: ${check.fgHex} vs ${check.bgHex} is ${check.ratio}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+  }
+
+  if (failedCount > 0) {
+    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.11 media preview check(s) failed`);
+  } else {
+    const summary = checks.map((c) => `${c.name} ${c.ratio}:1`).join('; ');
+    console.log(`  [PASS] ${label} [${summary}]`);
+  }
+}
+
+async function runMediaZoomFocusRingCheck(page, label, failures, minRatio = 3.0) {
+  await page.waitForTimeout(180);
+  const checks = await page.evaluate(() => {
+    function parseHex(hex) {
+      const clean = hex.trim().replace('#', '');
+      if (clean.length !== 6) return null;
+      return {
+        r: parseInt(clean.slice(0, 2), 16),
+        g: parseInt(clean.slice(2, 4), 16),
+        b: parseInt(clean.slice(4, 6), 16),
+        a: 1,
+      };
+    }
+    function toLinear(c) {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    }
+    function relativeLuminance(c) {
+      return 0.2126 * toLinear(c.r) + 0.7152 * toLinear(c.g) + 0.0722 * toLinear(c.b);
+    }
+    function contrastRatio(c1, c2) {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+
+    const mediaAccentHex = getComputedStyle(document.documentElement).getPropertyValue('--media-accent').trim();
+    const mediaAccent = parseHex(mediaAccentHex);
+    const zoomButtons = Array.from(document.querySelectorAll('button[aria-label*="Zoom"]'));
+    return zoomButtons.map((btn, index) => {
+      const cls = btn.className || '';
+      const usesMediaAccent = cls.includes('focus-visible:ring-[var(--media-accent)]');
+      const isModalHeader = cls.includes('ring-offset-[#121621]');
+      const bgHex = isModalHeader ? '#121621' : '#0C0C0E';
+      const bg = parseHex(bgHex);
+      const ratio = usesMediaAccent && mediaAccent && bg ? contrastRatio(mediaAccent, bg) : 0;
+      return {
+        index,
+        surface: isModalHeader ? 'FilePreviewModal header (#121621)' : 'MediaPreviewSurface stage (#0C0C0E)',
+        usesMediaAccent,
+        ringHex: mediaAccentHex || 'missing',
+        bgHex,
+        ratio: Number(ratio.toFixed(2)),
+        html: btn.outerHTML.slice(0, 240),
+      };
+    });
+  });
+
+  if (checks.length < 2) {
+    failures.push({
+      label,
+      target: 'button[aria-label*="Zoom"]',
+      summary: `Expected 2 image zoom buttons (modal header + stage), found ${checks.length}.`,
+      html: '',
+    });
+    console.error(`  [FAIL] ${label}: expected 2 zoom buttons, found ${checks.length}`);
+    return;
+  }
+
+  let failedCount = 0;
+  for (const check of checks) {
+    if (!check.usesMediaAccent || check.ratio < minRatio) {
+      failedCount += 1;
+      failures.push({
+        label,
+        target: `${check.surface} zoom focus ring`,
+        summary: `SC 1.4.11 focus ring contrast failed: usesMediaAccent=${check.usesMediaAccent}, ${check.ringHex} vs ${check.bgHex} is ${check.ratio}:1 (minimum ${minRatio.toFixed(1)}:1).`,
+        html: check.html,
+      });
+    }
+  }
+
+  if (failedCount > 0) {
+    console.error(`  [FAIL] ${label}: ${failedCount} SC 1.4.11 focus ring check(s) failed`);
+  } else {
+    const summary = checks.map((c) => `${c.surface} ${c.ratio}:1`).join('; ');
+    console.log(`  [PASS] ${label} [${summary}]`);
+  }
+}
+
 async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devices = [], sendRingRef = null } = {}) {
   const serverInfo = createMockServerInfo({ isHost, officeEnabled });
   const now = Date.now();
@@ -929,17 +1537,27 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
     })
   );
 
+  const mockRoomSettings = {
+    roomName: 'AirBridge Room',
+    maxParticipants: 0,
+    allowUploads: false,
+    allowChat: true,
+    allowClipboard: true,
+  };
+
   await page.route('**/api/room-settings', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({
-        roomName: 'AirBridge Room',
-        maxParticipants: 0,
-        allowUploads: true,
-        allowChat: true,
-        allowClipboard: true,
-      }),
+      body: JSON.stringify(mockRoomSettings),
+    })
+  );
+
+  await page.route('**/api/office/room-settings', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ success: true, roomSettings: mockRoomSettings }),
     })
   );
 
@@ -976,6 +1594,7 @@ async function setupAppRoutes(page, { isHost = true, officeEnabled = true, devic
           timestamp: now,
         },
       ],
+      roomSettings: mockRoomSettings,
       serverInfo,
     };
 
@@ -1043,6 +1662,104 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.waitForSelector('text=quarterly-report.pdf', { timeout: 10000 });
     await runContrastCheck(page, `${theme}: Files tab (list view)`, failures);
+    await runIconContrastCheck(
+      page,
+      `${theme}: FileTransfer list view unselected select icon`,
+      'button[title="Select"]',
+      failures,
+      { minCount: 1 }
+    );
+
+    // Switch to Grid view and verify unselected vault card selection icon
+    await page.locator('button[aria-label="Grid view"]').first().click();
+    await page.waitForTimeout(200);
+    await runIconContrastCheck(
+      page,
+      `${theme}: FileTransfer grid view unselected select icon`,
+      'button[title="Select"]',
+      failures,
+      { minCount: 1 }
+    );
+    await page.locator('button[aria-label="List view"]').first().click();
+    await page.waitForTimeout(150);
+
+    // Dynamic Island: PIN shield icon, copied Check icon, Room tab inputs & switches, Customize tab search & switches
+    await runIconContrastCheck(
+      page,
+      `${theme}: Dynamic Island PIN shield icon`,
+      'header button[title*="PIN"]',
+      failures,
+      { minCount: 1 }
+    );
+    await page.locator('button[title="Expand Dynamic Island"]').first().click();
+    await page.waitForTimeout(220);
+    const islandCopyBtn = page.locator('header button:has-text("Copy")').first();
+    if ((await islandCopyBtn.count()) > 0) {
+      await islandCopyBtn.click();
+      await page.waitForTimeout(150);
+      await runIconContrastCheck(
+        page,
+        `${theme}: Dynamic Island copied Check icon`,
+        'header button:has-text("Copied")',
+        failures,
+        { minCount: 1 }
+      );
+    }
+
+    await page.locator('header [role="tab"]:has-text("Room")').first().click();
+    await page.waitForTimeout(220);
+    await runContrastCheck(page, `${theme}: Dynamic Island Room tab`, failures);
+    await runControlBorderContrastCheck(
+      page,
+      `${theme}: Dynamic Island Room name input border`,
+      'header input[type="text"][placeholder]',
+      failures,
+      { minCount: 1 }
+    );
+    await runPlaceholderContrastCheck(
+      page,
+      `${theme}: Dynamic Island Room name input placeholder`,
+      'header input[type="text"][placeholder]',
+      failures,
+      { minCount: 1 }
+    );
+    await runSwitchContrastCheck(
+      page,
+      `${theme}: Dynamic Island Room permissions unchecked switch`,
+      'header [role="switch"][aria-checked="false"]',
+      failures,
+      { minCount: 1 }
+    );
+
+    await page.locator('header [role="tab"]:has-text("Customize")').first().click();
+    await page.waitForSelector('header input[aria-label="Find a setting..."]', { timeout: 5000 });
+    await runContrastCheck(page, `${theme}: Dynamic Island Customize tab`, failures);
+    await runControlBorderContrastCheck(
+      page,
+      `${theme}: Dynamic Island Customize search input border`,
+      'header input[aria-label="Find a setting..."]',
+      failures,
+      { minCount: 1 }
+    );
+    await runPlaceholderContrastCheck(
+      page,
+      `${theme}: Dynamic Island Customize search input placeholder`,
+      'header input[aria-label="Find a setting..."]',
+      failures,
+      { minCount: 1 }
+    );
+    await runSwitchContrastCheck(
+      page,
+      `${theme}: Dynamic Island Customize unchecked SwitchRow`,
+      'header [role="switch"][aria-checked="false"]',
+      failures,
+      { minCount: 1 }
+    );
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `dynamic-island-customize-${theme}.png`) });
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
 
     // Open Change Host Save Folder modal and trigger vault-folder-error
     await page.locator('[data-testid="vault-folder-pill"]').click();
@@ -1067,6 +1784,19 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.getByRole('button', { name: 'Chat' }).first().click();
     await page.waitForSelector('text=airbridge.local/guide', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: Chat tab`, failures);
+
+    // Check mobile Chat unfocused copy icon at mobile viewport (< 640px)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(180);
+    await runIconContrastCheck(
+      page,
+      `${theme}: PeerChat mobile unfocused copy icon`,
+      'button[aria-label="Copy"]',
+      failures,
+      { minCount: 1 }
+    );
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.waitForTimeout(150);
 
     // Switch to Tools tab
     await page.getByRole('button', { name: 'Tools' }).first().click();
@@ -1423,6 +2153,20 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Security tab)`, failures);
     await runControlBorderContrastCheck(
       page,
+      `${theme}: OfficeSecuritySettingsModal (Security tab .ab-input borders)`,
+      '.ab-input',
+      failures,
+      { minCount: 1 }
+    );
+    await runPlaceholderContrastCheck(
+      page,
+      `${theme}: OfficeSecuritySettingsModal (Security tab .ab-input placeholders)`,
+      '.ab-input[placeholder]',
+      failures,
+      { minCount: 1 }
+    );
+    await runControlBorderContrastCheck(
+      page,
       `${theme}: OfficeSecuritySettingsModal (unselected room limit preset borders)`,
       '.ab-card:has(input[type="number"]) button:not(.border-transparent)',
       failures,
@@ -1440,6 +2184,20 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.getByRole('tab', { name: 'Network', exact: true }).click();
     await page.waitForSelector('text=docker0 · 172.17.0.1', { timeout: 5000 });
     await runContrastCheck(page, `${theme}: OfficeSecuritySettingsModal (Network tab - ignored adapters)`, failures);
+    await runControlBorderContrastCheck(
+      page,
+      `${theme}: OfficeSecuritySettingsModal (Network tab .ab-input borders)`,
+      '.ab-input',
+      failures,
+      { minCount: 2 }
+    );
+    await runPlaceholderContrastCheck(
+      page,
+      `${theme}: OfficeSecuritySettingsModal (Network tab custom speed placeholder)`,
+      '#airbridge-transfer-speed-limit',
+      failures,
+      { minCount: 1 }
+    );
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-network-${theme}.png`) });
     }
@@ -1450,6 +2208,75 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `host-settings-system-${theme}.png`) });
     }
+
+    // Soft light surface verification for Settings tab panels (Security, Network, System & About)
+    if (theme === 'light') {
+      await page.goto(`${baseUrl}/contrast-harness.html?mode=host-settings&surface=soft`, { waitUntil: 'networkidle' });
+      await page.waitForSelector('button[title="Approve access"]', { timeout: 5000 });
+      await runContrastCheck(page, `light-soft: OfficeSecuritySettingsModal (Security tab)`, failures);
+      await runControlBorderContrastCheck(
+        page,
+        `light-soft: OfficeSecuritySettingsModal (Security tab .ab-input borders)`,
+        '.ab-input',
+        failures,
+        { minCount: 1 }
+      );
+      await runPlaceholderContrastCheck(
+        page,
+        `light-soft: OfficeSecuritySettingsModal (Security tab .ab-input placeholders)`,
+        '.ab-input[placeholder]',
+        failures,
+        { minCount: 1 }
+      );
+      await page.getByRole('tab', { name: 'Network', exact: true }).click();
+      await page.waitForSelector('text=docker0 · 172.17.0.1', { timeout: 5000 });
+      await runContrastCheck(page, `light-soft: OfficeSecuritySettingsModal (Network tab)`, failures);
+      await runPlaceholderContrastCheck(
+        page,
+        `light-soft: OfficeSecuritySettingsModal (Network tab custom speed placeholder)`,
+        '#airbridge-transfer-speed-limit',
+        failures,
+        { minCount: 1 }
+      );
+      await page.getByRole('tab', { name: 'System & About', exact: true }).click();
+      await page.waitForSelector('[data-testid="about-updates-card"]', { timeout: 5000 });
+      await runContrastCheck(page, `light-soft: OfficeSecuritySettingsModal (System & About tab)`, failures);
+    }
+
+    // Dark media preview controls (verified in both light and dark app themes)
+    await page.route('**/mock-preview-video.mp4*', async (route) => {
+      if (route.request().method() === 'HEAD') {
+        await route.fulfill({
+          status: 200,
+          headers: { 'content-type': 'video/mp4', 'content-length': '1024' },
+        });
+        return;
+      }
+      // Keep media request pending so loading overlay + dark video control dock remain mounted
+      await new Promise(() => {});
+    });
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=media-preview-video`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('button[aria-label="Toggle loop"]', { timeout: 5000 });
+    await runMediaPreviewVideoLuminanceCheck(page, `${theme}: MediaPreviewSurface (dark video controls)`, failures);
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `media-preview-video-${theme}.png`) });
+    }
+
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    await page.route('**/api/files-raw/hero-banner.png*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: tinyPng,
+      })
+    );
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=media-preview-image`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('button[aria-label*="Zoom"]', { timeout: 5000 });
+    await runMediaZoomFocusRingCheck(page, `${theme}: MediaPreviewSurface & FilePreviewModal zoom focus rings`, failures);
+    await runContrastCheck(page, `${theme}: FilePreviewModal (image preview)`, failures);
 
     // StagingQueueCard (near-capacity state: SC 1.4.3 axe-core + SC 1.4.11 progress bar contrast)
     await page.goto(`${baseUrl}/contrast-harness.html?mode=staging-queue-near-capacity`, { waitUntil: 'networkidle' });

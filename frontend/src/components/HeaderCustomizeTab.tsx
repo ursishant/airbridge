@@ -235,10 +235,8 @@ function SwitchRow({
       <span className="inline-flex items-center gap-2 shrink-0">
         {statusLabel && <span className={`text-[10px] font-mono ${mutedClass}`}>{statusLabel}</span>}
         <span
-          className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors ${
-            checked ? '' : isDark ? 'bg-white/15' : 'bg-black/15'
-          }`}
-          style={checked ? { background: 'var(--accent)' } : undefined}
+          className="w-7 h-4 rounded-full p-0.5 flex items-center transition-colors"
+          style={{ background: checked ? 'var(--accent)' : 'var(--switch-track-off)' }}
           aria-hidden="true"
         >
           <m.span
@@ -1032,10 +1030,10 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t('header.searchSettings')}
           aria-label={t('header.searchSettings')}
-          className={`w-full h-8 ps-8 pe-8 rounded-xl border text-[12px] outline-none transition-colors focus-visible:border-[var(--focus-ring)] ${
+          className={`w-full h-8 ps-8 pe-8 rounded-xl border border-[var(--input-border)] text-[12px] outline-none transition-colors focus-visible:border-[var(--focus-ring)] placeholder:text-[var(--placeholder-text)] ${
             isDark
-              ? 'bg-white/[0.04] border-white/[0.08] text-white placeholder-zinc-500'
-              : 'bg-black/[0.025] border-black/[0.08] text-[#111827] placeholder-gray-500'
+              ? 'bg-white/[0.04] text-white'
+              : 'bg-black/[0.025] text-[#111827]'
           }`}
         />
         {query && (

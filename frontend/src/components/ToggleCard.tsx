@@ -57,7 +57,7 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
           {icon}
           <span>{title}</span>
         </span>
-        <span className="block text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
+        <span className="block text-xs text-[var(--text-tertiary)] mt-0.5">
           {description}
         </span>
       </span>

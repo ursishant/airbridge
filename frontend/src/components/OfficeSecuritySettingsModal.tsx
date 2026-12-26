@@ -1213,7 +1213,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           <button
             type="button"
             onClick={handleRequestClose}
-            className="group apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#64748B] dark:text-[#94A3B8] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]"
+            className="group apple-press absolute top-4 end-4 w-8 h-8 rounded-full bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[var(--text-tertiary)] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             aria-label={t('common.close')}
           >
             <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
@@ -1228,7 +1228,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               <h3 id={titleId} className="font-display text-[17px] font-bold tracking-tight text-[#0F1115] dark:text-[#F3F4F6] leading-snug">
                 {isHost ? t('hostSettings.title') : t('officeSecurity.title')}
               </h3>
-              <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5 leading-relaxed">
+              <p className="text-xs text-[var(--text-tertiary)] mt-0.5 leading-relaxed">
                 {isHost ? t('hostSettings.subtitle') : t('officeSecurity.subtitle')}
               </p>
             </div>

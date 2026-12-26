@@ -228,7 +228,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   onClick={() => setZoomed((z) => !z)}
                   aria-pressed={zoomed}
                   aria-label={zoomed ? `${t('filePreview.zoomOut')} ${file.name}` : `${t('filePreview.zoomIn')} ${file.name}`}
-                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
+                  className="apple-press p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--media-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121621]"
                   title={zoomed ? t('filePreview.resetZoom') : t('filePreview.zoomIn')}
                 >
                   {zoomed ? <ZoomOut className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
