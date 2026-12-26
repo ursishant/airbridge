@@ -22,7 +22,7 @@ const HARNESS_HTML = `<!doctype html>
 </html>`;
 
 const HARNESS_ENTRY = `
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
@@ -32,6 +32,8 @@ import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
 import { SystemAboutTabPanel } from '/src/components/SystemAboutTabPanel.tsx';
 import { NetworkTabPanel } from '/src/components/NetworkTabPanel.tsx';
 import { PeerChat } from '/src/components/PeerChat.tsx';
+import { FileTransfer } from '/src/components/FileTransfer.tsx';
+import { TransferManagerProvider } from '/src/contexts/TransferManagerContext.tsx';
 
 function OnTheGoHarness() {
   const [open, setOpen] = useState(true);
@@ -352,6 +354,63 @@ function PeerChatHarness() {
   );
 }
 
+function SharedVaultHarness() {
+  const theme = new URLSearchParams(window.location.search).get('theme') === 'dark' ? 'dark' : 'light';
+  const [roomSettings, setRoomSettings] = useState({
+    roomName: 'AirBridge Room',
+    maxParticipants: 0,
+    allowUploads: true,
+    allowChat: true,
+    allowClipboard: true,
+    collisionPolicy: 'auto_suffix',
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  return React.createElement(
+    'main',
+    {
+      className: 'min-h-screen p-6 max-w-4xl mx-auto',
+      style: { background: 'var(--surface)', color: 'var(--text-primary)' },
+    },
+    React.createElement(
+      TransferManagerProvider,
+      null,
+      React.createElement(FileTransfer, {
+        isMac: true,
+        serverInfo: {
+          primaryIp: '192.168.1.42',
+          port: 5050,
+          httpsPort: 5443,
+          mdnsActive: true,
+          localHostname: 'airbridge.local',
+          os: 'macOS',
+          isMac: true,
+          isWindows: false,
+          isLinux: false,
+          isHost: true,
+          allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+        },
+        files: [],
+        onOptimisticRemove: () => {},
+        onRefreshFiles: () => {},
+        autoReceiveDrops: false,
+        onToggleAutoReceiveDrops: () => {},
+        mobileTurboParallel: false,
+        onToggleMobileTurboParallel: () => {},
+        showToast: () => {},
+        roomSettings,
+        onUpdateRoomSettings: async (patch) => {
+          setRoomSettings((prev) => ({ ...prev, ...patch }));
+          return true;
+        },
+      })
+    )
+  );
+}
+
 const params = new URLSearchParams(window.location.search);
 const view = params.get('view') || 'onthego';
 
@@ -362,6 +421,7 @@ function App() {
   else if (view === 'system') content = React.createElement(SystemAboutHarness);
   else if (view === 'network') content = React.createElement(NetworkTabHarness);
   else if (view === 'chat') content = React.createElement(PeerChatHarness);
+  else if (view === 'vault') content = React.createElement(SharedVaultHarness);
 
   return React.createElement(
     I18nProvider,
@@ -806,6 +866,78 @@ async function testJoinRoomNetworkError(browser, baseUrl) {
   }
 }
 
+async function testSharedVaultCollisionPolicyFocus(browser, baseUrl, screenshotDir) {
+  for (const theme of ['light', 'dark']) {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: 'reduce' });
+    try {
+      const page = await context.newPage();
+      await page.route('**/api/**', async (route) => {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      });
+
+      await page.goto(`${baseUrl}/__focus-handoff-harness?view=vault&theme=${theme}`, { waitUntil: 'networkidle' });
+      const moreOptionsBtn = page.getByRole('button', { name: 'More vault options' });
+      await moreOptionsBtn.waitFor({ state: 'visible', timeout: 10000 });
+      await moreOptionsBtn.click();
+
+      const policySelect = page.locator('[data-testid="collision-policy-select"]');
+      await policySelect.waitFor({ state: 'visible', timeout: 5000 });
+
+      // Focus the preceding popover button and press Tab so :focus-visible triggers on <select>
+      const autoSaveBtn = page.locator('button[aria-pressed]').last();
+      await autoSaveBtn.focus();
+      await page.keyboard.press('Tab');
+      await page.evaluate(async () => {
+        const el = document.activeElement;
+        if (el && typeof el.getAnimations === 'function') {
+          await Promise.all(el.getAnimations().map((anim) => anim.finished.catch(() => {})));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+
+      const focusStyle = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el) return null;
+        const style = window.getComputedStyle(el);
+        return {
+          tag: el.tagName,
+          testId: el.getAttribute('data-testid'),
+          outlineStyle: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+          outlineOffset: style.outlineOffset,
+          boxShadow: style.boxShadow,
+          borderRadius: style.borderRadius,
+        };
+      });
+
+      assert.ok(focusStyle, `[${theme}] Collision policy select must be focused`);
+      assert.equal(focusStyle.tag, 'SELECT', `[${theme}] Tab from Auto-save toggle must focus collision policy select`);
+      assert.equal(focusStyle.testId, 'collision-policy-select');
+      assert.equal(focusStyle.outlineStyle, 'solid', `[${theme}] Collision policy select must have solid focus outline`);
+      assert.equal(focusStyle.outlineWidth, '2px', `[${theme}] Collision policy select must have 2px focus outline`);
+      assert.equal(focusStyle.outlineOffset, '2px', `[${theme}] Collision policy select must have 2px outline offset`);
+      assert.notEqual(
+        focusStyle.boxShadow,
+        'none',
+        `[${theme}] Collision policy select must keep two-color focus offset box-shadow`
+      );
+      assert.notEqual(
+        focusStyle.borderRadius,
+        '0px',
+        `[${theme}] Collision policy select must have rounded corners for focus ring clarity`
+      );
+
+      if (screenshotDir) {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        await page.screenshot({ path: path.join(screenshotDir, `shared-vault-collision-policy-focus-${theme}.png`) });
+      }
+    } finally {
+      await context.close();
+    }
+  }
+  console.log('  [PASS] FileTransfer: Shared Vault collision policy select focus indicator (light & dark)');
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -863,6 +995,7 @@ async function main() {
     await testSystemAboutTabPanel(browser, baseUrl);
     await testNetworkTabPanel(browser, baseUrl);
     await testPeerChat(browser, baseUrl);
+    await testSharedVaultCollisionPolicyFocus(browser, baseUrl, screenshotDir);
     await testJoinRoomNetworkError(browser, baseUrl);
     console.log('\nAll focus handoff and menu button flow tests passed.');
   } finally {

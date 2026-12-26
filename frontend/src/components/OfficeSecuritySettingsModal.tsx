@@ -10,11 +10,12 @@ import { AccessibleModal } from './AccessibleModal';
 import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
 import { SecurityTabPanel } from './SecurityTabPanel';
-import { NetworkTabPanel } from './NetworkTabPanel';
+import { NetworkTabPanel, type ManualRedirectFallback } from './NetworkTabPanel';
 import { SystemAboutTabPanel } from './SystemAboutTabPanel';
 import { useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
+import { useVisibilityAwarePoll } from '../hooks/useVisibilityAwarePoll';
 import {
   BYTES_PER_MB,
   evaluateAdapterPreview,
@@ -30,6 +31,7 @@ import {
   type NetworkAdapterEntry,
   type NetworkDraftSnapshot,
   type NetworkRuntimeInfo,
+  type NetworkSettings,
   type TransferSpeedPresetId,
 } from '../utils/networkInterfaceFilter';
 import {
@@ -46,10 +48,16 @@ import {
 import {
   formatLastCheckedLabel,
   formatVersionTag,
+  getRemainingCooldownSecondsFromDeadline,
   getSafeReleaseNotesUrl,
   getUpdateStatusSummary,
+  isUpdateStatusActive,
+  shouldStopUpdateStatusPoll,
   type UpdateStatusInfo,
 } from '../utils/updateStatus';
+
+const UPDATE_STATUS_POLL_INTERVAL_MS = 2000;
+const MAX_CONSECUTIVE_UPDATE_POLL_FAILURES = 3;
 
 type HostSettingsTabId = 'security' | 'network' | 'system';
 const HOST_SETTINGS_TABS: readonly HostSettingsTabId[] = ['security', 'network', 'system'];
@@ -140,6 +148,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     Array.isArray(serverInfo?.allIps) ? serverInfo.allIps : []
   ));
   const [netError, setNetError] = useState<string>('');
+  const [manualRedirectFallback, setManualRedirectFallback] = useState<ManualRedirectFallback | null>(null);
   const [systemError, setSystemError] = useState<string>('');
   const [netLoadFailed, setNetLoadFailed] = useState<boolean>(false);
   const [isSavingNetwork, setIsSavingNetwork] = useState<boolean>(false);
@@ -155,9 +164,13 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [updateStatus, setUpdateStatus] = useState<UpdateStatusInfo | null>(null);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState<boolean>(false);
   const [updateCheckError, setUpdateCheckError] = useState<string>('');
+  const [updateCooldownDeadlineMs, setUpdateCooldownDeadlineMs] = useState<number | null>(null);
+  const [updateCooldownNowMs, setUpdateCooldownNowMs] = useState<number>(() => Date.now());
+  const [isApplyingUpdateRestart, setIsApplyingUpdateRestart] = useState<boolean>(false);
   const networkAbortRef = useRef<AbortController | null>(null);
   const networkRequestIdRef = useRef<number>(0);
   const updateStatusAbortRef = useRef<AbortController | null>(null);
+  const updatePollFailureCountRef = useRef<number>(0);
   const tRef = useRef(t);
   useEffect(() => {
     tRef.current = t;
@@ -215,6 +228,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setNetSpeedPreset(resolveTransferSpeedPreset(netSavedSnapshot.transferRateLimitBytesPerSec));
     setNetCustomSpeedMBs(formatTransferSpeedMBs(netSavedSnapshot.transferRateLimitBytesPerSec));
     setNetError('');
+    setManualRedirectFallback(null);
   }, [netSavedSnapshot]);
 
   const handleSelectHostTab = useCallback(
@@ -234,6 +248,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setPendingDiscardAction({ type: 'close' });
       return;
     }
+    setManualRedirectFallback(null);
     onClose();
   }, [effectiveHostTab, isHost, isNetworkDirty, onClose]);
 
@@ -337,6 +352,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setConfirmingStop(false);
       setNetLoadFailed(false);
       setNetError('');
+      setManualRedirectFallback(null);
       setSystemError('');
       setPendingDiscardAction(null);
       setUpdateCheckError('');
@@ -345,6 +361,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       setLoadingNetwork(false);
       setAutostartLoading(false);
       setConfirmingStop(false);
+      setManualRedirectFallback(null);
       setPendingDiscardAction(null);
       setUpdateCheckError('');
       setRefreshingAdapters(false);
@@ -555,6 +572,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
+    updatePollFailureCountRef.current = 0;
     const controller = new AbortController();
     updateStatusAbortRef.current = controller;
     fetch(buildServerUrl('/api/update/status'), {
@@ -563,6 +581,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     })
       .then(async (res) => {
         if (cancelled) return;
+        setUpdateCooldownNowMs(Date.now());
         if (!res.ok) {
           if (isHost) {
             setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
@@ -586,6 +605,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       });
     return () => {
       cancelled = true;
+      updatePollFailureCountRef.current = 0;
       controller.abort();
       if (updateStatusAbortRef.current === controller) {
         updateStatusAbortRef.current = null;
@@ -593,10 +613,71 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     };
   }, [isOpen, isHost]);
 
+  const pollUpdateStatus = useCallback(
+    async (signal: AbortSignal): Promise<boolean> => {
+      try {
+        const res = await fetch(buildServerUrl('/api/update/status'), {
+          headers: getAuthHeaders(),
+          signal,
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json().catch(() => null);
+        if (!data || typeof data !== 'object') {
+          throw new Error('Invalid update status payload');
+        }
+        const nextStatus = data as UpdateStatusInfo;
+        updatePollFailureCountRef.current = 0;
+        setUpdateStatus(nextStatus);
+        setUpdateCheckError('');
+        return shouldStopUpdateStatusPoll(nextStatus.status);
+      } catch (err) {
+        if (signal.aborted || isAbortError(err)) {
+          return false;
+        }
+        updatePollFailureCountRef.current += 1;
+        if (updatePollFailureCountRef.current >= MAX_CONSECUTIVE_UPDATE_POLL_FAILURES) {
+          updatePollFailureCountRef.current = 0;
+          if (isHost) {
+            setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
+          }
+          setUpdateStatus((prev) =>
+            prev && isUpdateStatusActive(prev.status) ? { ...prev, status: 'error' } : prev
+          );
+          return true;
+        }
+        return false;
+      }
+    },
+    [isHost]
+  );
+
+  useVisibilityAwarePoll({
+    enabled: Boolean(isOpen && isUpdateStatusActive(updateStatus?.status)),
+    intervalMs: UPDATE_STATUS_POLL_INTERVAL_MS,
+    poll: pollUpdateStatus,
+  });
+
+  useEffect(() => {
+    if (!isOpen || updateCooldownDeadlineMs === null) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setUpdateCooldownNowMs(now);
+      if (now >= updateCooldownDeadlineMs) {
+        setUpdateCooldownDeadlineMs(null);
+      }
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isOpen, updateCooldownDeadlineMs]);
+
   const handleCheckForUpdates = useCallback(async () => {
-    if (!isHost || isCheckingUpdates) return;
+    if (!isHost || isCheckingUpdates || isApplyingUpdateRestart) return;
     setIsCheckingUpdates(true);
     setUpdateCheckError('');
+    updatePollFailureCountRef.current = 0;
     try {
       const res = await fetch(buildServerUrl('/api/update/check'), {
         method: 'POST',
@@ -616,14 +697,73 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         return;
       }
       if (data && typeof data === 'object') {
-        setUpdateStatus(data as UpdateStatusInfo);
+        const nextStatus = data as UpdateStatusInfo;
+        setUpdateStatus(nextStatus);
+        if (
+          typeof nextStatus.cooldownRemainingMs === 'number' &&
+          Number.isFinite(nextStatus.cooldownRemainingMs) &&
+          nextStatus.cooldownRemainingMs > 0
+        ) {
+          const now = Date.now();
+          setUpdateCooldownNowMs(now);
+          setUpdateCooldownDeadlineMs(now + nextStatus.cooldownRemainingMs);
+        } else {
+          setUpdateCooldownDeadlineMs(null);
+        }
       }
     } catch {
       setUpdateCheckError(tRef.current('aboutUpdates.checkFailed'));
     } finally {
       setIsCheckingUpdates(false);
     }
-  }, [isHost, isCheckingUpdates]);
+  }, [isHost, isCheckingUpdates, isApplyingUpdateRestart]);
+
+  const handleApplyUpdateRestart = useCallback(async () => {
+    if (!isHost || isApplyingUpdateRestart || isRestartingServer || isStoppingServer) return;
+    setIsApplyingUpdateRestart(true);
+    setUpdateCheckError('');
+    try {
+      const res = await fetch(buildServerUrl('/api/update/apply-restart'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const serverError =
+          data && typeof data === 'object' && typeof data.error === 'string'
+            ? data.error
+            : '';
+        setUpdateCheckError(serverError || tRef.current('aboutUpdates.restartFailed'));
+        setIsApplyingUpdateRestart(false);
+        return;
+      }
+
+      showToast(tRef.current('aboutUpdates.restartReconnecting'));
+
+      if (typeof window !== 'undefined') {
+        const reachable = await probeTargetOriginReachable(window.location.origin, {
+          timeoutMs: 15000,
+          intervalMs: 300,
+          initialDelayMs: 600,
+        });
+        if (!reachable) {
+          setUpdateCheckError(tRef.current('aboutUpdates.restartTimeout'));
+          setIsApplyingUpdateRestart(false);
+          return;
+        }
+        window.location.reload();
+        return;
+      }
+      setIsApplyingUpdateRestart(false);
+    } catch {
+      setUpdateCheckError(tRef.current('aboutUpdates.restartFailed'));
+      setIsApplyingUpdateRestart(false);
+    }
+  }, [isHost, isApplyingUpdateRestart, isRestartingServer, isStoppingServer, showToast]);
 
   const installedVersionTag = formatVersionTag(updateStatus?.currentVersion);
   const readyVersionTag = formatVersionTag(
@@ -631,12 +771,15 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   );
   const releaseNotesUrl = getSafeReleaseNotesUrl(updateStatus);
   const updateStatusBusy =
-    isCheckingUpdates ||
-    updateStatus?.status === 'checking' ||
-    updateStatus?.status === 'downloading';
+    isCheckingUpdates || isUpdateStatusActive(updateStatus?.status);
+  const updateCooldownSeconds = getRemainingCooldownSecondsFromDeadline(
+    updateCooldownDeadlineMs,
+    updateCooldownNowMs
+  );
   const updateStatusSummary = getUpdateStatusSummary(updateStatus, isCheckingUpdates, t);
   const lastCheckedLabel = formatLastCheckedLabel(updateStatus?.checkedAt, locale, t);
   const isUpdateReady = updateStatus?.status === 'ready';
+  const isStandaloneUpdate = Boolean(updateStatus?.isStandalone);
 
   const serverAllIps = serverInfo?.allIps;
   const effectiveAdapters = useMemo<NetworkAdapterEntry[]>(() => {
@@ -684,12 +827,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setNetPatterns((prev) => [...prev, trimmed]);
     setNetPatternInput('');
     setNetError('');
+    if (manualRedirectFallback) setManualRedirectFallback(null);
   };
 
   const handleRemovePattern = (patternToRemove: string) => {
     if (networkInputsDisabled) return;
     setNetPatterns((prev) => prev.filter((p) => p !== patternToRemove));
     if (netError) setNetError('');
+    if (manualRedirectFallback) setManualRedirectFallback(null);
   };
 
   const flushPendingPatternInput = (): { ok: true; patterns: string[] } | { ok: false; error: string } => {
@@ -719,6 +864,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       });
     }
     if (netError) setNetError('');
+    if (manualRedirectFallback) setManualRedirectFallback(null);
   };
 
   const handleCustomSpeedChange = (raw: string) => {
@@ -740,6 +886,62 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       }
     }
     if (netError) setNetError('');
+    if (manualRedirectFallback) setManualRedirectFallback(null);
+  };
+
+  const syncSavedNetworkState = (
+    data: {
+      networkSettings?: Partial<NetworkSettings>;
+      activeRuntime?: NetworkRuntimeInfo;
+      restartRequired?: boolean;
+      preview?: { allIps?: NetworkAdapterEntry[] };
+    } | null,
+    fallbackSettings: NetworkSettings
+  ) => {
+    const savedSettings = data?.networkSettings ?? fallbackSettings;
+    const savedHttpPort = String(savedSettings.httpPort ?? fallbackSettings.httpPort);
+    const savedHttpsEnabled = Boolean(
+      typeof savedSettings.httpsEnabled === 'boolean'
+        ? savedSettings.httpsEnabled
+        : fallbackSettings.httpsEnabled
+    );
+    const savedHttpsPort = String(savedSettings.httpsPort ?? fallbackSettings.httpsPort);
+    const savedFilterMode: InterfaceFilterMode =
+      savedSettings.interfaceFilterMode ?? fallbackSettings.interfaceFilterMode;
+    const savedPatterns: string[] = Array.isArray(savedSettings.interfacePatterns)
+      ? savedSettings.interfacePatterns
+      : [...fallbackSettings.interfacePatterns];
+    const savedRateLimit =
+      typeof savedSettings.transferRateLimitBytesPerSec === 'number'
+        ? savedSettings.transferRateLimitBytesPerSec
+        : fallbackSettings.transferRateLimitBytesPerSec;
+
+    setNetHttpPort(savedHttpPort);
+    setNetHttpsEnabled(savedHttpsEnabled);
+    setNetHttpsPort(savedHttpsPort);
+    setNetFilterMode(savedFilterMode);
+    setNetPatterns(savedPatterns);
+    setNetPatternInput('');
+    setNetSpeedPreset(resolveTransferSpeedPreset(savedRateLimit));
+    setNetCustomSpeedMBs(formatTransferSpeedMBs(savedRateLimit));
+    setNetSavedSnapshot({
+      httpPort: savedHttpPort,
+      httpsEnabled: savedHttpsEnabled,
+      httpsPort: savedHttpsPort,
+      interfaceFilterMode: savedFilterMode,
+      interfacePatterns: [...savedPatterns],
+      transferRateLimitBytesPerSec: savedRateLimit,
+    });
+
+    if (data?.activeRuntime) {
+      setNetActiveRuntime(data.activeRuntime);
+    }
+    if (typeof data?.restartRequired === 'boolean') {
+      setNetSavedRestartRequired(data.restartRequired);
+    }
+    if (Array.isArray(data?.preview?.allIps)) {
+      setNetAdapters(data.preview.allIps);
+    }
   };
 
   const handleSaveNetworkSettings = async () => {
@@ -768,6 +970,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
     setIsSavingNetwork(true);
     setNetError('');
+    setManualRedirectFallback(null);
     try {
       const res = await fetch(buildServerUrl('/api/network-settings'), {
         method: 'POST',
@@ -782,45 +985,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         setNetError(data?.error || t('networkSettings.saveError'));
         return;
       }
-      const savedSettings = data?.networkSettings ?? validation.settings;
-      const savedHttpPort = String(savedSettings.httpPort);
-      const savedHttpsEnabled = Boolean(savedSettings.httpsEnabled);
-      const savedHttpsPort = String(savedSettings.httpsPort);
-      const savedFilterMode: InterfaceFilterMode = savedSettings.interfaceFilterMode;
-      const savedPatterns: string[] = Array.isArray(savedSettings.interfacePatterns)
-        ? savedSettings.interfacePatterns
-        : [];
-      const savedRateLimit =
-        typeof savedSettings.transferRateLimitBytesPerSec === 'number'
-          ? savedSettings.transferRateLimitBytesPerSec
-          : validation.settings.transferRateLimitBytesPerSec;
-
-      setNetHttpPort(savedHttpPort);
-      setNetHttpsEnabled(savedHttpsEnabled);
-      setNetHttpsPort(savedHttpsPort);
-      setNetFilterMode(savedFilterMode);
-      setNetPatterns(savedPatterns);
-      setNetPatternInput('');
-      setNetSpeedPreset(resolveTransferSpeedPreset(savedRateLimit));
-      setNetCustomSpeedMBs(formatTransferSpeedMBs(savedRateLimit));
-      setNetSavedSnapshot({
-        httpPort: savedHttpPort,
-        httpsEnabled: savedHttpsEnabled,
-        httpsPort: savedHttpsPort,
-        interfaceFilterMode: savedFilterMode,
-        interfacePatterns: [...savedPatterns],
-        transferRateLimitBytesPerSec: savedRateLimit,
-      });
-
-      if (data?.activeRuntime) {
-        setNetActiveRuntime(data.activeRuntime);
-      }
-      if (typeof data?.restartRequired === 'boolean') {
-        setNetSavedRestartRequired(data.restartRequired);
-      }
-      if (Array.isArray(data?.preview?.allIps)) {
-        setNetAdapters(data.preview.allIps);
-      }
+      syncSavedNetworkState(data, validation.settings);
       showToast(
         data?.restartRequired
           ? t('networkSettings.savedRestartRequired')
@@ -863,6 +1028,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
 
     setIsRestartingServer(true);
     setNetError('');
+    setManualRedirectFallback(null);
     try {
       const saveRes = await fetch(buildServerUrl('/api/network-settings'), {
         method: 'POST',
@@ -877,6 +1043,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         setNetError(saveData?.error || t('networkSettings.saveError'));
         return;
       }
+      syncSavedNetworkState(saveData, validation.settings);
 
       const restartRes = await fetch(buildServerUrl('/api/network-settings/restart'), {
         method: 'POST',
@@ -907,7 +1074,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
       if (typeof window !== 'undefined') {
         const resolved = resolveRestartTarget(window.location, targetRuntime);
 
-        if (isBoundSynchronously) {
+        if (isBoundSynchronously && !resolved.isHttpsTarget) {
           showToast(
             t('networkSettings.restartRedirecting', {
               httpPort: resolved.httpPort,
@@ -917,21 +1084,47 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
           return;
         }
 
-        // Verified fallback probing for close-then-bind same-port transitions
-        const reachable = await probeTargetOriginReachable(resolved.targetOrigin, {
-          timeoutMs: 4500,
-          intervalMs: 180,
-          initialDelayMs: 180,
-        });
+        const reachable = await probeTargetOriginReachable(
+          resolved.targetOrigin,
+          isBoundSynchronously
+            ? {
+                timeoutMs: 1800,
+                intervalMs: 250,
+              }
+            : {
+                timeoutMs: 4500,
+                intervalMs: 180,
+                initialDelayMs: 180,
+              }
+        );
         if (!reachable) {
-          setNetError(t('networkSettings.restartUnreachable', { url: resolved.targetOrigin }));
+          if (resolved.isHttpsTarget) {
+            if (isBoundSynchronously) {
+              if (restartData?.activeRuntime) {
+                setNetActiveRuntime(restartData.activeRuntime);
+              }
+              setNetSavedRestartRequired(false);
+            }
+            setManualRedirectFallback({
+              targetUrl: resolved.targetUrl,
+              targetOrigin: resolved.targetOrigin,
+              fallbackHttpUrl: resolved.fallbackHttpUrl,
+              httpPort: resolved.httpPort,
+            });
+          } else {
+            setNetError(t('networkSettings.restartUnreachable', { url: resolved.targetOrigin }));
+          }
           return;
         }
 
         showToast(
-          t('networkSettings.restartRedirecting', {
-            httpPort: resolved.httpPort,
-          })
+          resolved.isHttpsTarget && resolved.httpsPort !== null
+            ? t('networkSettings.restartRedirectingHttps', {
+                httpsPort: resolved.httpsPort,
+              })
+            : t('networkSettings.restartRedirecting', {
+                httpPort: resolved.httpPort,
+              })
         );
         window.location.assign(resolved.targetUrl);
       }
@@ -1299,30 +1492,36 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               refreshingAdapters={refreshingAdapters}
               netLoadFailed={netLoadFailed}
               netError={netError}
+              manualRedirectFallback={manualRedirectFallback}
               isRestartingServer={isRestartingServer}
               isSavingNetwork={isSavingNetwork}
               isStoppingServer={isStoppingServer}
               onHttpPortChange={(value) => {
                 setNetHttpPort(value.replace(/[^0-9]/g, '').slice(0, 5));
                 if (netError) setNetError('');
+                if (manualRedirectFallback) setManualRedirectFallback(null);
               }}
               onHttpsEnabledChange={(enabled) => {
                 setNetHttpsEnabled(enabled);
                 if (netError) setNetError('');
+                if (manualRedirectFallback) setManualRedirectFallback(null);
               }}
               onHttpsPortChange={(value) => {
                 setNetHttpsPort(value.replace(/[^0-9]/g, '').slice(0, 5));
                 if (netError) setNetError('');
+                if (manualRedirectFallback) setManualRedirectFallback(null);
               }}
               onSelectSpeedPreset={handleSelectSpeedPreset}
               onCustomSpeedChange={handleCustomSpeedChange}
               onFilterModeChange={(mode) => {
                 setNetFilterMode(mode);
                 if (netError) setNetError('');
+                if (manualRedirectFallback) setManualRedirectFallback(null);
               }}
               onPatternInputChange={(value) => {
                 setNetPatternInput(value);
                 if (netError) setNetError('');
+                if (manualRedirectFallback) setManualRedirectFallback(null);
               }}
               onAddPattern={handleAddPattern}
               onRemovePattern={handleRemovePattern}
@@ -1350,12 +1549,16 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               updateStatusSummary={updateStatusSummary}
               lastCheckedLabel={lastCheckedLabel}
               isUpdateReady={isUpdateReady}
+              isStandaloneUpdate={isStandaloneUpdate}
+              updateCooldownSeconds={updateCooldownSeconds}
+              isApplyingUpdateRestart={isApplyingUpdateRestart}
               updateCheckError={updateCheckError}
               onToggleAutostart={(nextEnabled) => void handleToggleAutostart(nextEnabled)}
               onStartStopConfirm={() => setConfirmingStop(true)}
               onCancelStopConfirm={() => setConfirmingStop(false)}
               onConfirmStopServer={() => void handleConfirmStopServer()}
               onCheckForUpdates={() => void handleCheckForUpdates()}
+              onApplyUpdateRestart={() => void handleApplyUpdateRestart()}
             />
           ) : (
             <SecurityTabPanel

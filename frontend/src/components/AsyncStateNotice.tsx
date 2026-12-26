@@ -20,6 +20,7 @@ export interface AsyncStateNoticeProps {
   title?: string;
   description?: string;
   detail?: string | null;
+  detailLang?: string;
   icon?: React.ReactNode;
   onRetry?: () => void;
   retryLabel?: string;
@@ -37,6 +38,7 @@ export const AsyncStateNotice: React.FC<AsyncStateNoticeProps> = ({
   title,
   description,
   detail,
+  detailLang,
   icon,
   onRetry,
   retryLabel,
@@ -160,7 +162,17 @@ export const AsyncStateNotice: React.FC<AsyncStateNoticeProps> = ({
                 style={{ color: isDarkStage ? '#E2E8F0' : 'var(--text-secondary)' }}
               >
                 {description}
-                {description && detail ? ` (${detail})` : detail || ''}
+                {description && detail ? (
+                  <>
+                    {' ('}
+                    <span lang={detailLang}>{detail}</span>
+                    {')'}
+                  </>
+                ) : detail ? (
+                  <span lang={detailLang}>{detail}</span>
+                ) : (
+                  ''
+                )}
               </p>
             )}
           </div>
@@ -258,6 +270,7 @@ export const AsyncStateNotice: React.FC<AsyncStateNoticeProps> = ({
         )}
         {detail && (
           <p
+            lang={detailLang}
             className="text-xs font-mono break-words"
             style={{ color: isDarkStage ? '#FCA5A5' : 'var(--status-danger-text)' }}
           >
