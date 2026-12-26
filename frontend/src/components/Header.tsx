@@ -421,8 +421,8 @@ export const Header: React.FC<HeaderProps> = ({
   const islandBorder = isDark ? 'border-white/[0.08]' : 'border-black/[0.08]';
   const islandCard = isDark ? 'bg-white/[0.04] border-white/[0.07]' : 'bg-black/[0.025] border-black/[0.07]';
   const islandInput = isDark
-    ? 'bg-white/[0.07] border-white/10 text-white placeholder-zinc-500 focus-visible:border-[var(--focus-ring)]'
-    : 'bg-white border-black/10 text-[#111827] placeholder-gray-400 focus-visible:border-[var(--focus-ring)]';
+    ? 'bg-white/[0.07] border-[#7E7E8A] text-white placeholder-zinc-400 focus-visible:border-[var(--focus-ring)]'
+    : 'bg-white border-[#6B7280] text-[#111827] placeholder-[#59606D] focus-visible:border-[var(--focus-ring)]';
 
   return (
     <>
@@ -595,7 +595,7 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={onOpenSecuritySettings}
                   {...createPrefetchHandlers(LazyOfficeSecuritySettingsModal.preload)}
-                  className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center border border-emerald-500/25 shrink-0"
+                  className="apple-press w-7 h-7 rounded-full bg-emerald-500/15 text-[var(--status-success-text)] flex items-center justify-center border border-emerald-500/25 shrink-0"
                   aria-label={t('pairing.roomPin', { pin: officePin })}
                   title={t('pairing.roomPin', { pin: officePin })}
                 >
@@ -1275,7 +1275,7 @@ export const Header: React.FC<HeaderProps> = ({
                             onClick={handleCopyLatestClip}
                             className={`apple-press h-7 px-2.5 rounded-full text-[11px] font-semibold shrink-0 inline-flex items-center gap-1 ${islandPillActive}`}
                           >
-                            {copiedClip ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                            {copiedClip ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                             <span>{copiedClip ? t('common.copied') : t('common.copy')}</span>
                           </button>
                         </div>
@@ -1476,7 +1476,7 @@ export const Header: React.FC<HeaderProps> = ({
                             <span
                               aria-hidden="true"
                               className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors duration-150 shrink-0 ${
-                                perm.val ? 'bg-emerald-500' : isDark ? 'bg-white/15' : 'bg-black/15'
+                                perm.val ? 'bg-emerald-500' : isDark ? 'bg-[#71717A]' : 'bg-[#6B7280]'
                               }`}
                             >
                               <m.span

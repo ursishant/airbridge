@@ -82,7 +82,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
     >
       {/* Server & Startup Card */}
       <section className="ab-card rounded-2xl p-4 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
-        <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
+        <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-tertiary)] dark:text-zinc-400">
           {t('networkSettings.serverStartupTitle')}
         </h4>
 
@@ -92,7 +92,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
             <div className="text-sm font-medium text-[#0F1115] dark:text-white leading-tight">
               {t('networkSettings.launchAtStartup')}
             </div>
-            <p className="text-xs text-[#64748B] dark:text-zinc-400 mt-0.5 leading-snug">
+            <p className="text-xs text-[var(--text-tertiary)] dark:text-zinc-400 mt-0.5 leading-snug">
               {t('networkSettings.launchAtStartupDesc')}
             </p>
           </div>
@@ -114,7 +114,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
             <div className="text-sm font-medium text-[#0F1115] dark:text-white leading-tight">
               {t('networkSettings.hostServerTitle')}
             </div>
-            <p className="text-xs text-[#64748B] dark:text-zinc-400 mt-0.5 leading-snug font-mono">
+            <p className="text-xs text-[var(--text-tertiary)] dark:text-zinc-400 mt-0.5 leading-snug font-mono">
               {netActiveRuntime?.httpsPort
                 ? t('networkSettings.runningWithHttps', {
                     httpPort: netActiveRuntime.httpPort,
@@ -167,7 +167,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
         data-testid="about-updates-card"
         className="ab-card rounded-2xl p-4 border border-black/[0.08] dark:border-white/[0.07] space-y-3"
       >
-        <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
+        <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-tertiary)] dark:text-zinc-400">
           {t('aboutUpdates.title')}
         </h4>
 
@@ -194,7 +194,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
               {updateStatusSummary}
             </p>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
-              <span className="text-xs text-[#64748B] dark:text-zinc-400">
+              <span className="text-xs text-[var(--text-tertiary)] dark:text-zinc-400">
                 {lastCheckedLabel}
               </span>
               <a
@@ -202,7 +202,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="about-updates-release-notes"
-                className="inline-flex items-center min-h-[24px] text-xs font-medium text-[#0071E3] dark:text-[#38BDF8] hover:underline"
+                className="inline-flex items-center min-h-[24px] text-xs font-medium text-[var(--accent)] dark:text-[#38BDF8] hover:underline"
               >
                 {t('aboutUpdates.viewReleaseNotes')}
               </a>
