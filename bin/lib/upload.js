@@ -33,6 +33,8 @@ const DEFAULT_SMALL_BATCH_MAX_BYTES = 16 * 1024 * 1024; // 16 MiB
 const MIN_THROTTLED_SMALL_BATCH_BYTES = 256 * 1024; // 256 KiB
 const DEFAULT_MAX_INFLIGHT_SMALL_BATCHES = 2;
 const DEFAULT_STREAM_HIGH_WATER_MARK = 128;
+const DEFAULT_DISCOVERY_HIGH_WATER_MARK = 16384;
+const MAX_DISCOVERY_HIGH_WATER_MARK = 65536;
 const DEFAULT_CHUNK_MAX_RETRIES = 3;
 const DEFAULT_CHUNK_RETRY_BASE_MS = 250;
 const DEFAULT_CHUNK_RETRY_MAX_MS = 5000;
@@ -160,7 +162,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
     excludePatterns = [],
     signal = null,
     fsConcurrency = DEFAULT_FS_CONCURRENCY,
-    highWaterMark = DEFAULT_STREAM_HIGH_WATER_MARK,
+    highWaterMark = DEFAULT_DISCOVERY_HIGH_WATER_MARK,
     state = null,
     onDiscoveryComplete = null,
   } = options || {};
@@ -168,7 +170,8 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
   const fsLimit = normalizePositiveInt(fsConcurrency, DEFAULT_FS_CONCURRENCY);
   const queueLimit = normalizePositiveInt(
     highWaterMark,
-    DEFAULT_STREAM_HIGH_WATER_MARK,
+    DEFAULT_DISCOVERY_HIGH_WATER_MARK,
+    MAX_DISCOVERY_HIGH_WATER_MARK,
   );
   const excludeMatcher = compileExcludeMatcher(excludePatterns);
   const runLimited = createConcurrencyLimiter(fsLimit);
@@ -795,6 +798,7 @@ async function uploadFileParallel(options) {
     pin = null,
     chunkSizeBytes = DEFAULT_PARALLEL_CHUNK_BYTES,
     concurrency = DEFAULT_PARALLEL_CONCURRENCY,
+    httpLimiter = null,
     fetchImpl = fetch,
     signal = null,
     onChunkBytes = null,
@@ -811,6 +815,8 @@ async function uploadFileParallel(options) {
   } = options;
 
   const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
+  const runHttp =
+    typeof httpLimiter === 'function' ? httpLimiter : (fn) => fn();
   let chunkSize = Math.max(
     1,
     Math.min(
@@ -934,13 +940,15 @@ async function uploadFileParallel(options) {
 
     const receivedSet = new Set();
     if (resume) {
-      const status = await fetchParallelUploadStatus({
-        baseUrl,
-        fileId,
-        pin,
-        fetchImpl,
-        signal: workerAbortController.signal,
-      });
+      const status = await runHttp(() =>
+        fetchParallelUploadStatus({
+          baseUrl,
+          fileId,
+          pin,
+          fetchImpl,
+          signal: workerAbortController.signal,
+        }),
+      );
 
       if (status && status.completed && status.file) {
         if (totalSize > 0 && typeof onResumedBytes === 'function') {
@@ -1086,31 +1094,38 @@ async function uploadFileParallel(options) {
           }
           form.append('chunk', new Blob([chunkBuf]), uploadFilename);
 
-          anyChunkSent = true;
           try {
-            const response = await fetchImpl(`${baseUrl}/api/upload-parallel`, {
-              method: 'POST',
-              headers,
-              body: form,
-              signal: workerAbortController.signal,
-            });
-
-            let payload;
-            try {
-              payload = await parseJsonResponse(
-                response,
-                'Parallel chunk upload failed',
-              );
-            } catch (err) {
-              if (
-                err.statusCode === 404 ||
-                err.statusCode === 405 ||
-                err.statusCode === 501
-              ) {
-                err.parallelUnsupported = true;
+            const payload = await runHttp(async () => {
+              if (firstError || workerAbortController.signal.aborted) {
+                throw createAbortError('Upload cancelled.');
               }
-              throw err;
-            }
+              anyChunkSent = true;
+              const response = await fetchImpl(
+                `${baseUrl}/api/upload-parallel`,
+                {
+                  method: 'POST',
+                  headers,
+                  body: form,
+                  signal: workerAbortController.signal,
+                },
+              );
+
+              try {
+                return await parseJsonResponse(
+                  response,
+                  'Parallel chunk upload failed',
+                );
+              } catch (err) {
+                if (
+                  err.statusCode === 404 ||
+                  err.statusCode === 405 ||
+                  err.statusCode === 501
+                ) {
+                  err.parallelUnsupported = true;
+                }
+                throw err;
+              }
+            });
 
             if (typeof onChunkBytes === 'function') {
               onChunkBytes(chunkBuf.length, uploadRelativePath);
@@ -1223,6 +1238,7 @@ async function uploadSmallBatch(options) {
     progress = null,
     throttleBytesPerSec = 0,
     bandwidthLimiter = null,
+    httpLimiter = null,
     fsConcurrency = DEFAULT_FS_CONCURRENCY,
     encrypt = false,
     passphrase = null,
@@ -1230,6 +1246,8 @@ async function uploadSmallBatch(options) {
   } = options;
 
   const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
+  const runHttp =
+    typeof httpLimiter === 'function' ? httpLimiter : (fn) => fn();
 
   if (signal && signal.aborted) {
     throw createAbortError('Upload cancelled.');
@@ -1324,95 +1342,101 @@ async function uploadSmallBatch(options) {
     limiter && limiter.getRate() > 0 && batchBytes > 0,
   );
   let reportedBytes = 0;
-  let sourceStream = null;
-  let throttleTransform = null;
-  let progressStream = null;
-  let onAbort = null;
 
-  let response;
-  try {
-    let requestBody = form;
-    let useDuplexHalf = false;
-
-    if (shouldThrottleStream) {
-      const formResponse = new Response(form);
-      if (formResponse.body) {
-        const contentType = formResponse.headers.get('content-type');
-        if (contentType) {
-          headers['Content-Type'] = contentType;
-        }
-        sourceStream = Readable.fromWeb(formResponse.body);
-        throttleTransform = limiter.createThrottleTransform({ signal });
-        let pacedStream = throttleTransform;
-
-        if (progress) {
-          progressStream = new Transform({
-            transform(chunk, _encoding, callback) {
-              if (chunk && chunk.length > 0 && reportedBytes < batchBytes) {
-                const delta = Math.min(
-                  chunk.length,
-                  batchBytes - reportedBytes,
-                );
-                if (delta > 0) {
-                  reportedBytes += delta;
-                  progress.addBytes(delta);
-                }
-              }
-              callback(null, chunk);
-            },
-          });
-          pacedStream = progressStream;
-          pipeline(sourceStream, throttleTransform, progressStream, () => {});
-        } else {
-          pipeline(sourceStream, throttleTransform, () => {});
-        }
-
-        if (signal) {
-          onAbort = () => {
-            if (!pacedStream.destroyed) {
-              pacedStream.destroy(createAbortError('Upload cancelled.'));
-            }
-          };
-          if (signal.aborted) {
-            onAbort();
-            throw createAbortError('Upload cancelled.');
-          }
-          signal.addEventListener('abort', onAbort, { once: true });
-        }
-
-        requestBody = Readable.toWeb(pacedStream);
-        useDuplexHalf = true;
-      }
-    }
-
-    response = await fetchImpl(`${baseUrl}/api/upload`, {
-      method: 'POST',
-      headers,
-      body: requestBody,
-      ...(useDuplexHalf ? { duplex: 'half' } : {}),
-      ...(signal ? { signal } : {}),
-    });
-  } catch (err) {
-    if (isAbortError(err, signal)) {
+  const payload = await runHttp(async () => {
+    if (signal && signal.aborted) {
       throw createAbortError('Upload cancelled.');
     }
-    throw err;
-  } finally {
-    if (signal && onAbort) {
-      signal.removeEventListener('abort', onAbort);
-    }
-    if (progressStream && !progressStream.destroyed) {
-      progressStream.destroy();
-    }
-    if (throttleTransform && !throttleTransform.destroyed) {
-      throttleTransform.destroy();
-    }
-    if (sourceStream && !sourceStream.destroyed) {
-      sourceStream.destroy();
-    }
-  }
 
-  const payload = await parseJsonResponse(response, 'Upload failed');
+    let sourceStream = null;
+    let throttleTransform = null;
+    let progressStream = null;
+    let onAbort = null;
+
+    let response;
+    try {
+      let requestBody = form;
+      let useDuplexHalf = false;
+
+      if (shouldThrottleStream) {
+        const formResponse = new Response(form);
+        if (formResponse.body) {
+          const contentType = formResponse.headers.get('content-type');
+          if (contentType) {
+            headers['Content-Type'] = contentType;
+          }
+          sourceStream = Readable.fromWeb(formResponse.body);
+          throttleTransform = limiter.createThrottleTransform({ signal });
+          let pacedStream = throttleTransform;
+
+          if (progress) {
+            progressStream = new Transform({
+              transform(chunk, _encoding, callback) {
+                if (chunk && chunk.length > 0 && reportedBytes < batchBytes) {
+                  const delta = Math.min(
+                    chunk.length,
+                    batchBytes - reportedBytes,
+                  );
+                  if (delta > 0) {
+                    reportedBytes += delta;
+                    progress.addBytes(delta);
+                  }
+                }
+                callback(null, chunk);
+              },
+            });
+            pacedStream = progressStream;
+            pipeline(sourceStream, throttleTransform, progressStream, () => {});
+          } else {
+            pipeline(sourceStream, throttleTransform, () => {});
+          }
+
+          if (signal) {
+            onAbort = () => {
+              if (!pacedStream.destroyed) {
+                pacedStream.destroy(createAbortError('Upload cancelled.'));
+              }
+            };
+            if (signal.aborted) {
+              onAbort();
+              throw createAbortError('Upload cancelled.');
+            }
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+
+          requestBody = Readable.toWeb(pacedStream);
+          useDuplexHalf = true;
+        }
+      }
+
+      response = await fetchImpl(`${baseUrl}/api/upload`, {
+        method: 'POST',
+        headers,
+        body: requestBody,
+        ...(useDuplexHalf ? { duplex: 'half' } : {}),
+        ...(signal ? { signal } : {}),
+      });
+      return await parseJsonResponse(response, 'Upload failed');
+    } catch (err) {
+      if (isAbortError(err, signal)) {
+        throw createAbortError('Upload cancelled.');
+      }
+      throw err;
+    } finally {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      if (progressStream && !progressStream.destroyed) {
+        progressStream.destroy();
+      }
+      if (throttleTransform && !throttleTransform.destroyed) {
+        throttleTransform.destroy();
+      }
+      if (sourceStream && !sourceStream.destroyed) {
+        sourceStream.destroy();
+      }
+    }
+  });
 
   if (progress) {
     const remainingBytes = batchBytes - reportedBytes;
@@ -1845,7 +1869,7 @@ async function uploadPathsStreaming(options) {
     smallBatchMaxFiles = DEFAULT_SMALL_BATCH_MAX_FILES,
     smallBatchMaxBytes = DEFAULT_SMALL_BATCH_MAX_BYTES,
     maxInflightSmallBatches = DEFAULT_MAX_INFLIGHT_SMALL_BATCHES,
-    highWaterMark = DEFAULT_STREAM_HIGH_WATER_MARK,
+    highWaterMark = DEFAULT_DISCOVERY_HIGH_WATER_MARK,
     encrypt = false,
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
@@ -1860,6 +1884,18 @@ async function uploadPathsStreaming(options) {
   const threshold = Math.max(
     1,
     Number(parallelThresholdBytes) || DEFAULT_PARALLEL_THRESHOLD_BYTES,
+  );
+  const httpConcurrency = normalizePositiveInt(
+    concurrency,
+    DEFAULT_PARALLEL_CONCURRENCY,
+  );
+  const runHttpRequest = createConcurrencyLimiter(httpConcurrency);
+  let activeLargeHttp = 0;
+  const largeHttpWaiters = [];
+  const discoveryHighWaterMark = normalizePositiveInt(
+    highWaterMark,
+    DEFAULT_DISCOVERY_HIGH_WATER_MARK,
+    MAX_DISCOVERY_HIGH_WATER_MARK,
   );
   const batchMaxFiles = normalizePositiveInt(
     smallBatchMaxFiles,
@@ -1904,11 +1940,16 @@ async function uploadPathsStreaming(options) {
   };
   const uploadedFiles = [];
   const inflightBatches = new Set();
+  const largeFileQueue = [];
+  let largeQueueHead = 0;
+  let largeWorkerPromise = null;
+  const largeCapacityWaiters = [];
   let pendingSmallBatch = [];
   let pendingSmallBytes = 0;
   let parallelSupported = true;
   let lastPayload = null;
   let firstError = null;
+  let pausedResumableInfo = null;
   let yieldedCount = 0;
   let discoveryComplete = false;
 
@@ -1921,11 +1962,123 @@ async function uploadPathsStreaming(options) {
     });
   }
 
+  function largeQueueSize() {
+    return largeFileQueue.length - largeQueueHead;
+  }
+
+  function shouldReserveSmallSlot() {
+    if (httpConcurrency <= 1) return false;
+    return (
+      !discoveryComplete ||
+      pendingSmallBatch.length > 0 ||
+      inflightBatches.size > 0
+    );
+  }
+
+  function wakeLargeHttpWaiters() {
+    while (largeHttpWaiters.length > 0) {
+      const largeCap = shouldReserveSmallSlot()
+        ? httpConcurrency - 1
+        : httpConcurrency;
+      if (
+        !firstError &&
+        !coordinatorAbort.signal.aborted &&
+        activeLargeHttp >= largeCap
+      ) {
+        break;
+      }
+      const resolve = largeHttpWaiters.shift();
+      resolve();
+    }
+  }
+
+  async function runLargeHttpRequest(fn) {
+    while (true) {
+      if (firstError) {
+        throw firstError;
+      }
+      if (coordinatorAbort.signal.aborted) {
+        throw createAbortError('Upload cancelled.');
+      }
+      const largeCap = shouldReserveSmallSlot()
+        ? httpConcurrency - 1
+        : httpConcurrency;
+      if (activeLargeHttp < largeCap) {
+        activeLargeHttp += 1;
+        break;
+      }
+      await new Promise((resolve) => {
+        largeHttpWaiters.push(resolve);
+      });
+    }
+    try {
+      return await runHttpRequest(fn);
+    } finally {
+      activeLargeHttp -= 1;
+      wakeLargeHttpWaiters();
+    }
+  }
+
+  function notifyLargeCapacity() {
+    if (
+      firstError ||
+      coordinatorAbort.signal.aborted ||
+      largeQueueSize() < discoveryHighWaterMark
+    ) {
+      while (largeCapacityWaiters.length > 0) {
+        const resolve = largeCapacityWaiters.shift();
+        resolve();
+      }
+    }
+  }
+
+  function waitForLargeQueueCapacity() {
+    if (
+      firstError ||
+      coordinatorAbort.signal.aborted ||
+      largeQueueSize() < discoveryHighWaterMark
+    ) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      largeCapacityWaiters.push(resolve);
+    });
+  }
+
+  const onCoordinatorAbort = () => {
+    notifyLargeCapacity();
+    wakeLargeHttpWaiters();
+  };
+  coordinatorAbort.signal.addEventListener('abort', onCoordinatorAbort, {
+    once: true,
+  });
+
+  function recordFatalError(err) {
+    if (err && err.resumablePaused && !pausedResumableInfo) {
+      pausedResumableInfo = { fileId: err.fileId };
+    }
+    if (!firstError) {
+      firstError = isAbortError(err, coordinatorAbort.signal)
+        ? createAbortError('Upload cancelled.')
+        : err;
+      if (pausedResumableInfo && firstError && typeof firstError === 'object') {
+        firstError.resumablePaused = true;
+        firstError.fileId = pausedResumableInfo.fileId;
+      }
+    }
+    coordinatorAbort.abort();
+    notifyLargeCapacity();
+    wakeLargeHttpWaiters();
+  }
+
   async function waitForBatchSlot() {
     while (inflightBatches.size >= maxInflight) {
       await Promise.race(inflightBatches);
       if (firstError) {
         throw firstError;
+      }
+      if (coordinatorAbort.signal.aborted) {
+        throw createAbortError('Upload cancelled.');
       }
     }
   }
@@ -1952,6 +2105,7 @@ async function uploadPathsStreaming(options) {
           signal: coordinatorAbort.signal,
           progress,
           bandwidthLimiter: limiter,
+          httpLimiter: runHttpRequest,
           fsConcurrency: fsLimit,
           encrypt,
           passphrase,
@@ -1962,24 +2116,20 @@ async function uploadPathsStreaming(options) {
           uploadedFiles.push(...batchRes.files);
         }
       } catch (err) {
-        if (!firstError) {
-          firstError = isAbortError(err, coordinatorAbort.signal)
-            ? createAbortError('Upload cancelled.')
-            : err;
-        }
-        coordinatorAbort.abort();
+        recordFatalError(err);
       }
     })();
 
     inflightBatches.add(batchPromise);
     batchPromise.finally(() => {
       inflightBatches.delete(batchPromise);
+      wakeLargeHttpWaiters();
     });
   }
 
   async function enqueueSmallItem(item) {
     const itemBytes = Math.max(0, Number(item.size) || 0);
-    if (
+    while (
       pendingSmallBatch.length > 0 &&
       (pendingSmallBatch.length >= batchMaxFiles ||
         pendingSmallBytes + itemBytes > batchMaxBytes)
@@ -2004,6 +2154,119 @@ async function uploadPathsStreaming(options) {
     }
   }
 
+  async function flushPendingSmallBatch() {
+    if (pendingSmallBatch.length > 0) {
+      const toSend = pendingSmallBatch;
+      pendingSmallBatch = [];
+      pendingSmallBytes = 0;
+      await dispatchSmallBatch(toSend);
+    }
+  }
+
+  function ensureLargeWorkerRunning() {
+    if (largeWorkerPromise) return;
+    largeWorkerPromise = (async () => {
+      try {
+        while (largeQueueHead < largeFileQueue.length) {
+          if (firstError || coordinatorAbort.signal.aborted) {
+            break;
+          }
+          const item = largeFileQueue[largeQueueHead];
+          largeFileQueue[largeQueueHead] = undefined;
+          largeQueueHead += 1;
+          if (
+            largeQueueHead > 64 &&
+            largeQueueHead * 2 >= largeFileQueue.length
+          ) {
+            largeFileQueue.splice(0, largeQueueHead);
+            largeQueueHead = 0;
+          }
+          notifyLargeCapacity();
+
+          if (!parallelSupported) {
+            await enqueueSmallItem(item);
+            continue;
+          }
+
+          if (progress) {
+            progress.update({ label: item.relativePath }, false);
+          }
+
+          try {
+            const fileInfo = await uploadFileParallel({
+              baseUrl,
+              item,
+              recipients,
+              sender,
+              pin,
+              ...(options.chunkSizeBytes !== undefined
+                ? { chunkSizeBytes }
+                : {}),
+              concurrency: httpConcurrency,
+              httpLimiter: runLargeHttpRequest,
+              bandwidthLimiter: limiter,
+              fetchImpl,
+              signal: coordinatorAbort.signal,
+              encrypt,
+              passphrase,
+              abencChunkSize,
+              resume,
+              ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
+              ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
+              ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
+              onChunkBytes: progress
+                ? (delta, label) => progress.addBytes(delta, label)
+                : null,
+              onResumedBytes: progress
+                ? (delta, label) => progress.addPreexistingBytes(delta, label)
+                : null,
+            });
+            uploadedFiles.push(fileInfo);
+            if (progress) {
+              progress.incrementFiles(item.relativePath);
+            }
+          } catch (err) {
+            if (err && err.parallelUnsupported) {
+              parallelSupported = false;
+              await enqueueSmallItem(item);
+              continue;
+            }
+            recordFatalError(err);
+            break;
+          }
+        }
+      } catch (err) {
+        recordFatalError(err);
+      } finally {
+        largeWorkerPromise = null;
+        notifyLargeCapacity();
+        if (
+          !firstError &&
+          !coordinatorAbort.signal.aborted &&
+          largeQueueHead < largeFileQueue.length
+        ) {
+          ensureLargeWorkerRunning();
+        }
+      }
+    })();
+  }
+
+  async function enqueueLargeItem(item) {
+    await waitForLargeQueueCapacity();
+    if (firstError) {
+      throw firstError;
+    }
+    if (coordinatorAbort.signal.aborted) {
+      throw createAbortError('Upload cancelled.');
+    }
+    if (!parallelSupported) {
+      await enqueueSmallItem(item);
+      return;
+    }
+    largeFileQueue.push(item);
+    ensureLargeWorkerRunning();
+  }
+
   try {
     if (coordinatorAbort.signal.aborted) {
       throw createAbortError('Upload cancelled.');
@@ -2013,10 +2276,11 @@ async function uploadPathsStreaming(options) {
       excludePatterns,
       signal: coordinatorAbort.signal,
       fsConcurrency: fsLimit,
-      highWaterMark,
+      highWaterMark: discoveryHighWaterMark,
       state: walkState,
       onDiscoveryComplete: ({ discoveredFiles, discoveredBytes }) => {
         discoveryComplete = true;
+        wakeLargeHttpWaiters();
         if (
           progress &&
           !coordinatorAbort.signal.aborted &&
@@ -2049,49 +2313,7 @@ async function uploadPathsStreaming(options) {
           await enqueueSmallItem(item);
           continue;
         }
-
-        if (progress) {
-          progress.update({ label: item.relativePath }, false);
-        }
-
-        try {
-          const fileInfo = await uploadFileParallel({
-            baseUrl,
-            item,
-            recipients,
-            sender,
-            pin,
-            ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
-            concurrency,
-            bandwidthLimiter: limiter,
-            fetchImpl,
-            signal: coordinatorAbort.signal,
-            encrypt,
-            passphrase,
-            abencChunkSize,
-            resume,
-            ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
-            ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
-            ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
-            onChunkBytes: progress
-              ? (delta, label) => progress.addBytes(delta, label)
-              : null,
-            onResumedBytes: progress
-              ? (delta, label) => progress.addPreexistingBytes(delta, label)
-              : null,
-          });
-          uploadedFiles.push(fileInfo);
-          if (progress) {
-            progress.incrementFiles(item.relativePath);
-          }
-        } catch (err) {
-          if (err && err.parallelUnsupported) {
-            parallelSupported = false;
-            await enqueueSmallItem(item);
-            continue;
-          }
-          throw err;
-        }
+        await enqueueLargeItem(item);
       } else {
         await enqueueSmallItem(item);
       }
@@ -2115,14 +2337,22 @@ async function uploadPathsStreaming(options) {
       );
     }
 
-    if (pendingSmallBatch.length > 0) {
-      const toSend = pendingSmallBatch;
-      pendingSmallBatch = [];
-      pendingSmallBytes = 0;
-      await dispatchSmallBatch(toSend);
+    // Flush small items discovered so far while large files continue uploading
+    await flushPendingSmallBatch();
+
+    // Wait for all queued/active large files (which may enqueue fallback items into small lane)
+    while (largeWorkerPromise) {
+      await largeWorkerPromise;
     }
 
-    if (inflightBatches.size > 0) {
+    if (firstError) {
+      throw firstError;
+    }
+
+    // Flush any remaining small items (including parallelUnsupported fallback items)
+    await flushPendingSmallBatch();
+
+    while (inflightBatches.size > 0) {
       await Promise.all(Array.from(inflightBatches));
     }
 
@@ -2152,23 +2382,35 @@ async function uploadPathsStreaming(options) {
       excludedCount: walkState.excludedCount,
     };
   } catch (err) {
+    if (err && err.resumablePaused && !pausedResumableInfo) {
+      pausedResumableInfo = { fileId: err.fileId };
+    }
     coordinatorAbort.abort();
+    notifyLargeCapacity();
+    const pendingSettlement = Array.from(inflightBatches);
+    if (largeWorkerPromise) {
+      pendingSettlement.push(largeWorkerPromise);
+    }
+    if (pendingSettlement.length > 0) {
+      await Promise.allSettled(pendingSettlement);
+    }
+    // Wait once more in case largeWorkerPromise dispatched a fallback batch right before abort
     if (inflightBatches.size > 0) {
       await Promise.allSettled(Array.from(inflightBatches));
     }
-    if (firstError) {
-      throw firstError;
+    let finalErr = firstError;
+    if (!finalErr) {
+      finalErr = isAbortError(err, coordinatorAbort.signal)
+        ? createAbortError('Upload cancelled.')
+        : err;
     }
-    if (isAbortError(err, coordinatorAbort.signal)) {
-      const abortErr = createAbortError('Upload cancelled.');
-      if (err && err.resumablePaused) {
-        abortErr.resumablePaused = true;
-        abortErr.fileId = err.fileId;
-      }
-      throw abortErr;
+    if (pausedResumableInfo && finalErr && typeof finalErr === 'object') {
+      finalErr.resumablePaused = true;
+      finalErr.fileId = pausedResumableInfo.fileId;
     }
-    throw err;
+    throw finalErr;
   } finally {
+    coordinatorAbort.signal.removeEventListener('abort', onCoordinatorAbort);
     if (signal) {
       signal.removeEventListener('abort', onExternalAbort);
     }
@@ -2187,6 +2429,8 @@ module.exports = {
   DEFAULT_SMALL_BATCH_MAX_BYTES,
   DEFAULT_MAX_INFLIGHT_SMALL_BATCHES,
   DEFAULT_STREAM_HIGH_WATER_MARK,
+  DEFAULT_DISCOVERY_HIGH_WATER_MARK,
+  MAX_DISCOVERY_HIGH_WATER_MARK,
   DEFAULT_CHUNK_MAX_RETRIES,
   DEFAULT_CHUNK_RETRY_BASE_MS,
   DEFAULT_CHUNK_RETRY_MAX_MS,
