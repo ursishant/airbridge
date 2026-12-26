@@ -942,6 +942,8 @@
   "pairing.troubleTlsHttpNotice": "HTTPS is not enabled on this host. Running in local HTTP mode.",
   "pairing.codeRotatedAfterUse": "Previous code used — fresh code ready",
   "pairing.ticketRotatedAfterUse": "Previous QR used — fresh QR ready",
+  "pairing.publicUrlBadge": "Public URL",
+  "pairing.publicUrlBadgeHint": "Controlled by AIRBRIDGE_PUBLIC_URL",
   "aboutUpdates.title": "About & Updates",
   "aboutUpdates.installedVersion": "Installed Version",
   "aboutUpdates.checkForUpdates": "Check for Updates",

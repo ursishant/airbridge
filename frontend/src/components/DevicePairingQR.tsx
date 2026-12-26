@@ -27,6 +27,7 @@ import {
   PairingAddressModeToggle,
   PairingIpSelector,
   PairingProtocolToggle,
+  PairingPublicOriginBadge,
   PairingQrFrame,
   PairingTicketRefreshButton,
 } from './PairingControls';
@@ -81,10 +82,11 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     selectIp,
     setProtocol,
     setAddressMode,
-    hasHttps,
     useHttps,
+    canSwitchProtocol,
     hasMdns,
     useMdns,
+    isPublicUrl,
     activeIp,
     fallbackIpPort,
     joinUrl,
@@ -153,14 +155,20 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               <p className="text-xs text-ab-textSecondary mt-1 max-w-xs mx-auto">
                 {t('pairing.modalSubtitle')}
               </p>
-              {officeSecurityEnabled && (officePin || isHost) && (
+              {(isPublicUrl || (officeSecurityEnabled && (officePin || isHost))) && (
                 <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
-                  {officePin && (
+                  {isPublicUrl && (
+                    <PairingPublicOriginBadge
+                      variant="modal"
+                      testId="pairing-modal-public-origin-badge"
+                    />
+                  )}
+                  {officeSecurityEnabled && officePin && (
                     <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full ab-badge-success text-xs font-mono font-semibold tabular-nums">
                       <span>{t('pairing.roomPin', { pin: officePin })}</span>
                     </div>
                   )}
-                  {isHost && (
+                  {officeSecurityEnabled && isHost && (
                     <PairingTicketRefreshButton
                       loading={loadingTicket}
                       status={ticketStatus}
@@ -175,10 +183,10 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             </div>
 
             {/* Protocol & Address Mode Toggles */}
-            {(hasHttps || hasMdns) && (
+            {(canSwitchProtocol || hasMdns) && (
               <div className="mb-3 flex flex-col items-center gap-2">
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  {hasHttps && (
+                  {canSwitchProtocol && (
                     <PairingProtocolToggle
                       useHttps={useHttps}
                       onSelectProtocol={setProtocol}
@@ -365,7 +373,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
             )}
 
             {/* Wi-Fi IP Dropdown if multiple */}
-            {serverInfo && (
+            {!isPublicUrl && serverInfo && (
               <PairingIpSelector
                 allIps={serverInfo.allIps}
                 activeIp={activeIp}

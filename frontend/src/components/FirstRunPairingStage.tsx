@@ -27,6 +27,7 @@ import {
   PairingAddressModeToggle,
   PairingIpSelector,
   PairingProtocolToggle,
+  PairingPublicOriginBadge,
   PairingQrFrame,
   PairingTicketRefreshButton,
 } from './PairingControls';
@@ -87,10 +88,11 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     selectIp,
     setProtocol,
     setAddressMode,
-    hasHttps,
     useHttps,
+    canSwitchProtocol,
     hasMdns,
     useMdns,
+    isPublicUrl,
     activeIp,
     fallbackIpPort,
     baseUrl,
@@ -220,14 +222,20 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                 />
               </PairingQrFrame>
 
-              {officeSecurityEnabled && (officePin || isHost) && (
+              {(isPublicUrl || (officeSecurityEnabled && (officePin || isHost))) && (
                 <div className="flex flex-wrap items-center justify-center gap-1.5">
-                  {officePin && (
+                  {isPublicUrl && (
+                    <PairingPublicOriginBadge
+                      variant="stage"
+                      testId="first-run-public-origin-badge"
+                    />
+                  )}
+                  {officeSecurityEnabled && officePin && (
                     <span className="inline-flex items-center px-2.5 py-1 rounded-full ab-badge-success text-xs font-mono font-semibold tabular-nums">
                       {t('pairing.roomPin', { pin: officePin })}
                     </span>
                   )}
-                  {isHost && (
+                  {officeSecurityEnabled && isHost && (
                     <PairingTicketRefreshButton
                       loading={loadingTicket}
                       status={ticketStatus}
@@ -371,6 +379,15 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     />
                   </button>
 
+                  {isPublicUrl && (
+                    <div className="mb-2">
+                      <PairingPublicOriginBadge
+                        variant="stage"
+                        testId="first-run-code-public-origin-badge"
+                      />
+                    </div>
+                  )}
+
                   <p className="text-xs text-ab-textSecondary leading-relaxed max-w-[270px] break-words">
                     {t('pairing.codeInstruction', { url: joinUrl || '/join' })}
                   </p>
@@ -399,9 +416,9 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
           </LiveStatusRegion>
 
           {/* Bottom Controls: One calm centered toggle bar (Copy lives inline inside the URL bar on QR tab) */}
-          {(hasHttps || hasMdns || (isHost && activeTab === 'code')) && (
+          {(canSwitchProtocol || hasMdns || (isHost && activeTab === 'code')) && (
             <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
-              {hasHttps && (
+              {canSwitchProtocol && (
                 <PairingProtocolToggle
                   useHttps={useHttps}
                   onSelectProtocol={setProtocol}
@@ -467,7 +484,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             </div>
           )}
 
-          {serverInfo && (
+          {!isPublicUrl && serverInfo && (
             <PairingIpSelector
               allIps={serverInfo.allIps}
               activeIp={activeIp}

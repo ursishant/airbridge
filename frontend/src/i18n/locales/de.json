@@ -942,6 +942,8 @@
   "pairing.troubleTlsHttpNotice": "HTTPS ist auf diesem Host nicht aktiviert. Läuft im lokalen HTTP-Modus.",
   "pairing.codeRotatedAfterUse": "Vorheriger Code verwendet — neuer Code bereit",
   "pairing.ticketRotatedAfterUse": "Vorheriger QR verwendet — neuer QR bereit",
+  "pairing.publicUrlBadge": "Öffentliche URL",
+  "pairing.publicUrlBadgeHint": "Gesteuert durch AIRBRIDGE_PUBLIC_URL",
   "aboutUpdates.title": "Info & Updates",
   "aboutUpdates.installedVersion": "Installierte Version",
   "aboutUpdates.checkForUpdates": "Nach Updates suchen",

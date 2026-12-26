@@ -76,7 +76,9 @@ import {
 } from '../utils/serverLifecycleTransition';
 import {
   PAIRING_CREDENTIAL_CONSUMED_EVENT,
+  mergeNetworkSettingsServerInfo,
   type PairingCredentialConsumedDetail,
+  type PairingOrigin,
 } from '../utils/pairing';
 
 export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget };
@@ -212,6 +214,7 @@ export interface ServerInfo {
   tlsFingerprint?: string;
   url: string;
   httpsUrl?: string;
+  pairingOrigin?: PairingOrigin;
   localHostname?: string;
   mdnsUrl?: string;
   mdnsHttpsUrl?: string;
@@ -1232,13 +1235,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'network_settings_updated': {
-              setServerInfo((prev) => prev ? {
-                ...prev,
-                ...(typeof data.primaryIp === 'string' && data.primaryIp ? { primaryIp: data.primaryIp } : {}),
-                ...(Array.isArray(data.allIps) ? { allIps: data.allIps } : {}),
-                ...(typeof data.url === 'string' && data.url ? { url: data.url } : {}),
-                ...(typeof data.httpsUrl === 'string' ? { httpsUrl: data.httpsUrl } : {}),
-              } : prev);
+              setServerInfo((prev) => mergeNetworkSettingsServerInfo(prev, data));
               break;
             }
 

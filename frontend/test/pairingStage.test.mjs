@@ -32,11 +32,13 @@ import '/src/index.css';
 import { I18nProvider } from '/src/i18n/index.ts';
 import { FirstRunPairingStage } from '/src/components/FirstRunPairingStage.tsx';
 import { DevicePairingQR } from '/src/components/DevicePairingQR.tsx';
+import { Header } from '/src/components/Header.tsx';
 
 const params = new URLSearchParams(window.location.search);
 const mode = params.get('mode') || 'stage';
 const theme = params.get('theme') || 'dark';
 const tlsEnabled = params.get('tls') !== '0' && params.get('httpOnly') !== '1';
+const publicUrlParam = params.get('publicUrl') || '';
 const hostToken = params.get('hostToken') || '';
 if (hostToken) {
   sessionStorage.setItem('airbridge_host_token', hostToken);
@@ -49,25 +51,95 @@ if (theme === 'light') {
   document.documentElement.classList.add('dark');
 }
 
+const isPublicHttps = publicUrlParam.startsWith('https://');
 const serverInfo = {
-  primaryIp: '192.168.1.42',
+  primaryIp: publicUrlParam ? '172.17.0.2' : '192.168.1.42',
   port: 5050,
   httpsPort: tlsEnabled ? 5443 : null,
+  url: publicUrlParam || 'http://192.168.1.42:5050',
+  httpsUrl: publicUrlParam
+    ? (isPublicHttps ? publicUrlParam : (tlsEnabled ? publicUrlParam.replace(/^http:/, 'https:').replace(/:5050$/, ':5443') : undefined))
+    : (tlsEnabled ? 'https://192.168.1.42:5443' : undefined),
+  pairingOrigin: publicUrlParam
+    ? {
+        origin: publicUrlParam,
+        ...(isPublicHttps
+          ? { httpsOrigin: publicUrlParam }
+          : tlsEnabled
+            ? { httpsOrigin: publicUrlParam.replace(/^http:/, 'https:').replace(/:5050$/, ':5443') }
+            : {}),
+        source: 'public_url',
+      }
+    : {
+        origin: 'http://192.168.1.42:5050',
+        ...(tlsEnabled ? { httpsOrigin: 'https://192.168.1.42:5443' } : {}),
+        source: 'lan_ip',
+      },
   localHostname: 'airbridge.local',
   mdnsUrl: 'http://airbridge.local:5050',
   mdnsHttpsUrl: tlsEnabled ? 'https://airbridge.local:5443' : undefined,
   mdnsActive: true,
   tlsFingerprint: tlsEnabled ? 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99' : undefined,
   isHost: true,
-  allIps: [
-    { interface: 'en0', address: '192.168.1.42', isWifi: true },
-    { interface: 'en7', address: '10.0.0.15', isWifi: false, isEthernet: true },
-  ],
+  hostname: 'airbridge-host',
+  downloadsDir: '/downloads',
+  allIps: publicUrlParam
+    ? [
+        { interface: 'eth0', address: '172.17.0.2', isWifi: false, isEthernet: true },
+        { interface: 'docker0', address: '172.18.0.1', isWifi: false },
+      ]
+    : [
+        { interface: 'en0', address: '192.168.1.42', isWifi: true },
+        { interface: 'en7', address: '10.0.0.15', isWifi: false, isEthernet: true },
+      ],
 };
 
 window.__pairingEvents = [];
 
 function Harness() {
+  if (mode === 'header') {
+    return React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(
+        'div',
+        { className: 'min-h-screen p-6', style: { background: 'var(--bg-canvas)', color: 'var(--text-primary)' } },
+        React.createElement(Header, {
+          isConnected: true,
+          devices: [{ id: 'dev-host', name: 'MacBook Pro', os: 'macOS', isHost: true }],
+          myDeviceId: 'dev-host',
+          serverInfo,
+          deviceName: 'MacBook Pro',
+          theme: theme === 'light' ? 'light' : 'dark',
+          officeSecurityEnabled: false,
+          officePin: '',
+          roomSettings: {
+            roomName: 'AirBridge Room',
+            maxParticipants: 0,
+            allowUploads: true,
+            allowChat: true,
+            allowClipboard: true,
+          },
+          uiPrefs: {
+            accent: 'blue',
+            soundEnabled: false,
+            notificationsEnabled: false,
+            autoDownload: false,
+            compactMode: false,
+          },
+          onUpdateUiPrefs: () => {},
+          onUpdateRoomSettings: async () => true,
+          onToggleTheme: () => {},
+          onOpenQR: () => {},
+          onOpenOnTheGo: () => {},
+          onUpdateName: () => {},
+          onRingPhone: () => {},
+          onPingMac: () => {},
+        })
+      )
+    );
+  }
+
   if (mode === 'modal') {
     return React.createElement(
       I18nProvider,
@@ -512,8 +584,76 @@ try {
   });
   assert.ok(ticketCounter >= 3, 'Expected ticket to rotate upon credential_consumed SSE event');
 
+  // 6. Verify canonical pairingOrigin with source='public_url' across all three pairing surfaces
+  const publicHttpsOrigin = 'https://share.example.com';
+
+  // 6a. FirstRunPairingStage (public_url + DISABLE_HTTPS=1)
+  await page.goto(
+    `${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark&tls=0&publicUrl=${encodeURIComponent(publicHttpsOrigin)}`,
+    { waitUntil: 'domcontentloaded' }
+  );
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="first-run-public-origin-badge"]')?.textContent?.trim() === 'Public URL',
+    null,
+    { timeout: 5000 }
+  );
+  assert.equal(await page.locator('#first-run-ip-select').count(), 0, 'Container NIC selector must be hidden when public_url is active');
+  const stageBodyText = await page.locator('main').innerText();
+  assert.ok(stageBodyText.includes(publicHttpsOrigin), `Expected ${publicHttpsOrigin} in FirstRunPairingStage`);
+  assert.ok(!stageBodyText.includes('172.17.0.2'), 'Container bridge IP must not appear in FirstRunPairingStage');
+  if (SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-public-url-dark.png') });
+  }
+
+  // 6b. DevicePairingQR modal (public_url + DISABLE_HTTPS=1)
+  await page.goto(
+    `${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark&tls=0&publicUrl=${encodeURIComponent(publicHttpsOrigin)}`,
+    { waitUntil: 'domcontentloaded' }
+  );
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="pairing-modal-public-origin-badge"]')?.textContent?.trim() === 'Public URL',
+    null,
+    { timeout: 5000 }
+  );
+  assert.equal(await page.locator('select').count(), 0, 'Container NIC selector must be hidden in DevicePairingQR when public_url is active');
+  const modalBodyText = await page.locator('[role="dialog"]').innerText();
+  assert.ok(modalBodyText.includes(publicHttpsOrigin), `Expected ${publicHttpsOrigin} in DevicePairingQR`);
+  assert.ok(!modalBodyText.includes('172.17.0.2'), 'Container bridge IP must not appear in DevicePairingQR');
+  if (SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'device-pairing-modal-public-url-dark.png') });
+  }
+
+  // 6c. Header quick-QR popover (public_url + DISABLE_HTTPS=1)
+  await page.goto(
+    `${baseUrl}/pairing-stage-harness.html?mode=header&theme=dark&tls=0&publicUrl=${encodeURIComponent(publicHttpsOrigin)}`,
+    { waitUntil: 'domcontentloaded' }
+  );
+  await page.locator('header button[aria-expanded="false"]').first().click();
+  await page.getByRole('button', { name: /Quick QR/i }).click();
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="header-public-origin-badge"]')?.textContent?.trim() === 'Public URL',
+    null,
+    { timeout: 5000 }
+  );
+  const headerText = await page.locator('header').innerText();
+  assert.ok(headerText.includes(publicHttpsOrigin), `Expected ${publicHttpsOrigin} in Header quick-QR popover`);
+  assert.ok(!headerText.includes('172.17.0.2'), 'Container bridge IP must not appear in Header quick-QR popover');
+  if (SCREENSHOT_DIR) {
+    await page.locator('header svg[role="img"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'header-quick-qr-public-url-dark.png') });
+  }
+
+  // 6d. Verify lan_ip mode does NOT render the public URL badge and retains NIC selector
+  await page.goto(
+    `${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark`,
+    { waitUntil: 'domcontentloaded' }
+  );
+  await page.locator('#first-run-ip-select').waitFor({ state: 'visible', timeout: 5000 });
+  assert.equal(await page.getByTestId('first-run-public-origin-badge').count(), 0);
+
   await context.close();
-  console.log('[PASS] FirstRunPairingStage & DevicePairingQR 6-digit code and guided recovery drawer tests');
+  console.log('[PASS] FirstRunPairingStage, DevicePairingQR, and Header pairingOrigin tests');
 } finally {
   await browser.close();
   await vite.close();

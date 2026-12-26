@@ -6,6 +6,13 @@ import { serverOrigin, serverUrl } from './serverUrl.ts';
 
 export type PairingProtocol = 'http' | 'https';
 export type PairingAddressMode = 'mdns' | 'ip';
+export type PairingOriginSource = 'public_url' | 'lan_ip';
+
+export interface PairingOrigin {
+  origin: string;
+  httpsOrigin?: string;
+  source: PairingOriginSource;
+}
 
 export const DEFAULT_JOIN_TICKET_TTL_MS = 5 * 60 * 1000;
 export const TICKET_AUTO_REFRESH_LEAD_MS = 30 * 1000;
@@ -71,10 +78,117 @@ export interface PairingServerInfo {
   allIps?: PairingNetworkIp[];
   port: number;
   httpsPort?: number | null;
+  url?: string;
+  httpsUrl?: string;
+  pairingOrigin?: PairingOrigin;
   localHostname?: string;
   mdnsUrl?: string;
   mdnsHttpsUrl?: string;
   mdnsActive?: boolean;
+}
+
+function normalizeOriginString(value?: string | null): string {
+  return typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
+}
+
+export function normalizePairingOrigin(raw: unknown): PairingOrigin | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const candidate = raw as Record<string, unknown>;
+  const origin = normalizeOriginString(
+    typeof candidate.origin === 'string' ? candidate.origin : ''
+  );
+  const source = candidate.source;
+  if (!origin || (source !== 'public_url' && source !== 'lan_ip')) {
+    return undefined;
+  }
+  const httpsOrigin = normalizeOriginString(
+    typeof candidate.httpsOrigin === 'string' ? candidate.httpsOrigin : ''
+  );
+  return {
+    origin,
+    ...(httpsOrigin ? { httpsOrigin } : {}),
+    source,
+  };
+}
+
+export function mergeNetworkSettingsServerInfo<T extends PairingServerInfo>(
+  prev: T | null,
+  data: Record<string, unknown>
+): T | null {
+  if (!prev) return prev;
+  const nextPairingOrigin = normalizePairingOrigin(data.pairingOrigin);
+  const hasHttpsUrlString = typeof data.httpsUrl === 'string';
+  return {
+    ...prev,
+    ...(typeof data.primaryIp === 'string' && data.primaryIp ? { primaryIp: data.primaryIp } : {}),
+    ...(Array.isArray(data.allIps) ? { allIps: data.allIps as T['allIps'] } : {}),
+    ...(typeof data.url === 'string' && data.url ? { url: data.url } : {}),
+    ...(hasHttpsUrlString
+      ? { httpsUrl: data.httpsUrl as string }
+      : nextPairingOrigin && !nextPairingOrigin.httpsOrigin
+        ? { httpsUrl: undefined }
+        : {}),
+    ...(nextPairingOrigin ? { pairingOrigin: nextPairingOrigin } : {}),
+  };
+}
+
+export interface DerivedPairingOriginState {
+  pairingOriginSource: PairingOriginSource;
+  isPublicUrl: boolean;
+  hasHttps: boolean;
+  useHttps: boolean;
+  canSwitchProtocol: boolean;
+  hasMdns: boolean;
+}
+
+export function derivePairingOriginState(
+  serverInfo: PairingServerInfo | null | undefined,
+  protocol: PairingProtocol = 'http'
+): DerivedPairingOriginState {
+  const pairingOrigin = normalizePairingOrigin(serverInfo?.pairingOrigin);
+  const pairingOriginSource: PairingOriginSource =
+    pairingOrigin?.source === 'public_url' ? 'public_url' : 'lan_ip';
+  const isPublicUrl = pairingOriginSource === 'public_url';
+
+  const hasHttps = Boolean(
+    pairingOrigin?.httpsOrigin ||
+    serverInfo?.httpsPort ||
+    (!pairingOrigin && normalizeOriginString(serverInfo?.httpsUrl))
+  );
+
+  const isHttpsOnlyPublicUrl = Boolean(
+    isPublicUrl &&
+    pairingOrigin?.httpsOrigin &&
+    pairingOrigin.origin === pairingOrigin.httpsOrigin
+  );
+
+  const useHttps = isHttpsOnlyPublicUrl || (hasHttps && protocol === 'https');
+  const canSwitchProtocol = hasHttps && !isHttpsOnlyPublicUrl;
+  const hasMdns = !isPublicUrl && Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
+
+  return {
+    pairingOriginSource,
+    isPublicUrl,
+    hasHttps,
+    useHttps,
+    canSwitchProtocol,
+    hasMdns,
+  };
+}
+
+function hasLegacyPublicUrlOverride(serverInfo: PairingServerInfo): boolean {
+  if (serverInfo.pairingOrigin) return false;
+  const url = normalizeOriginString(serverInfo.url);
+  const httpsUrl = normalizeOriginString(serverInfo.httpsUrl);
+  if (!url && !httpsUrl) return false;
+  if (!serverInfo.primaryIp) return true;
+  const defaultLanHttp = `http://${serverInfo.primaryIp}:${serverInfo.port}`;
+  const defaultLanHttps = serverInfo.httpsPort
+    ? `https://${serverInfo.primaryIp}:${serverInfo.httpsPort}`
+    : '';
+  if (url && url !== defaultLanHttp) return true;
+  if (httpsUrl && httpsUrl !== defaultLanHttps) return true;
+  return false;
 }
 
 export function resolveDefaultAddressMode(
@@ -371,12 +485,41 @@ export function buildPairingBaseUrl(
 ): string {
   const { selectedIp, protocol = 'http', addressMode, fallbackOrigin } = options;
   if (serverInfo) {
-    const useHttps = protocol === 'https' && Boolean(serverInfo.httpsPort);
+    const pairingOrigin = normalizePairingOrigin(serverInfo.pairingOrigin);
+    if (pairingOrigin?.source === 'public_url') {
+      if (protocol === 'https' && pairingOrigin.httpsOrigin) {
+        return pairingOrigin.httpsOrigin;
+      }
+      return pairingOrigin.origin;
+    }
+
+    const useHttps =
+      protocol === 'https' &&
+      Boolean(
+        pairingOrigin?.httpsOrigin ||
+          serverInfo.httpsPort ||
+          (!pairingOrigin && normalizeOriginString(serverInfo.httpsUrl))
+      );
+
+    if (!pairingOrigin && hasLegacyPublicUrlOverride(serverInfo)) {
+      const legacyHttpsUrl = normalizeOriginString(serverInfo.httpsUrl);
+      const legacyUrl = normalizeOriginString(serverInfo.url);
+      if (useHttps && legacyHttpsUrl) {
+        return legacyHttpsUrl;
+      }
+      if (legacyUrl) {
+        return legacyUrl;
+      }
+      if (legacyHttpsUrl) {
+        return legacyHttpsUrl;
+      }
+    }
+
     const effectiveMode: PairingAddressMode = addressMode ?? resolveDefaultAddressMode(serverInfo);
     const localHostname = serverInfo.localHostname?.trim() || '';
 
     if (effectiveMode === 'mdns' && localHostname) {
-      if (useHttps) {
+      if (useHttps && serverInfo.httpsPort) {
         return serverInfo.mdnsHttpsUrl || `https://${localHostname}:${serverInfo.httpsPort}`;
       }
       return serverInfo.mdnsUrl || `http://${localHostname}:${serverInfo.port}`;
@@ -384,9 +527,28 @@ export function buildPairingBaseUrl(
 
     const activeIp = resolveActiveIp(serverInfo, selectedIp);
     if (activeIp) {
-      return useHttps
+      return useHttps && serverInfo.httpsPort
         ? `https://${activeIp}:${serverInfo.httpsPort}`
         : `http://${activeIp}:${serverInfo.port}`;
+    }
+
+    if (pairingOrigin) {
+      if (useHttps && pairingOrigin.httpsOrigin) {
+        return pairingOrigin.httpsOrigin;
+      }
+      return pairingOrigin.origin;
+    }
+
+    const fallbackServerHttps = normalizeOriginString(serverInfo.httpsUrl);
+    const fallbackServerHttp = normalizeOriginString(serverInfo.url);
+    if (useHttps && fallbackServerHttps) {
+      return fallbackServerHttps;
+    }
+    if (fallbackServerHttp) {
+      return fallbackServerHttp;
+    }
+    if (fallbackServerHttps) {
+      return fallbackServerHttps;
     }
   }
   if (fallbackOrigin !== undefined) {

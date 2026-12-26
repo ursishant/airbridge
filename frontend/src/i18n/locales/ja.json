@@ -942,6 +942,8 @@
   "pairing.troubleTlsHttpNotice": "このホストでは HTTPS が有効ではありません。ローカル HTTP モードで動作中です。",
   "pairing.codeRotatedAfterUse": "前回のコードが使用されました — 新しいコードを表示中",
   "pairing.ticketRotatedAfterUse": "前回の QR が使用されました — 新しい QR を表示中",
+  "pairing.publicUrlBadge": "公開 URL",
+  "pairing.publicUrlBadgeHint": "AIRBRIDGE_PUBLIC_URL により制御",
   "aboutUpdates.title": "バージョン情報とアップデート",
   "aboutUpdates.installedVersion": "インストール済みバージョン",
   "aboutUpdates.checkForUpdates": "アップデートを確認",

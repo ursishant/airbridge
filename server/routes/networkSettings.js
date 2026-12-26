@@ -3,12 +3,14 @@ const {
   isHostRequest,
   recordSecurityEvent,
   getNormalizedRemoteAddress,
+  getPublicUrlInfo,
 } = require('../middleware/auth');
 const {
   normalizeNetworkSettings,
   validateNetworkSettingsPayload,
   isRestartRequired,
 } = require('../lib/networkSettings');
+const { buildPairingOriginInfo } = require('../lib/pairingOrigin');
 const defaultAutostart = require('../../bin/lib/autostart');
 
 function createNetworkSettingsRouter(options) {
@@ -23,6 +25,7 @@ function createNetworkSettingsRouter(options) {
     bandwidthLimiter = null,
     autostart = defaultAutostart,
     onAutostartUpdated = null,
+    getPublicUrlInfo: getPublicUrlInfoOpt = null,
   } = options;
 
   function getActiveRuntime(req) {
@@ -106,14 +109,23 @@ function createNetworkSettingsRouter(options) {
     });
 
     if (typeof broadcast === 'function') {
+      const publicUrlInfo =
+        typeof getPublicUrlInfoOpt === 'function'
+          ? getPublicUrlInfoOpt()
+          : getPublicUrlInfo();
+      const { url, httpsUrl, pairingOrigin } = buildPairingOriginInfo({
+        publicUrlInfo,
+        primaryIp: net.primaryIp,
+        httpPort: activeRuntime.httpPort,
+        httpsPort: activeRuntime.httpsPort,
+      });
       broadcast({
         type: 'network_settings_updated',
         primaryIp: net.primaryIp,
         allIps: net.allIps,
-        url: `http://${net.primaryIp}:${activeRuntime.httpPort}`,
-        httpsUrl: activeRuntime.httpsPort
-          ? `https://${net.primaryIp}:${activeRuntime.httpsPort}`
-          : undefined,
+        url,
+        httpsUrl,
+        pairingOrigin,
       });
     }
 

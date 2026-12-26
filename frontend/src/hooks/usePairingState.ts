@@ -12,6 +12,7 @@ import {
   PAIRING_CREDENTIAL_CONSUMED_EVENT,
   buildJoinPathUrl,
   buildPairingBaseUrl,
+  derivePairingOriginState,
   formatPairingCode,
   formatPairingQrLabel,
   formatTicketCountdown,
@@ -22,6 +23,7 @@ import {
   resolvePairingUrl,
   type PairingAddressMode,
   type PairingCredentialConsumedDetail,
+  type PairingOriginSource,
   type PairingProtocol,
   type PairingTicketStatus,
 } from '../utils/pairing';
@@ -110,9 +112,12 @@ export interface UsePairingStateResult {
   setAddressMode: (mode: PairingAddressMode) => void;
   hasHttps: boolean;
   useHttps: boolean;
+  canSwitchProtocol: boolean;
   hasMdns: boolean;
   addressMode: PairingAddressMode;
   useMdns: boolean;
+  isPublicUrl: boolean;
+  pairingOriginSource: PairingOriginSource;
   activeIp: string;
   fallbackIpPort: string;
   baseUrl: string;
@@ -266,9 +271,14 @@ export function usePairingState({
     setAddressModeOverride('ip');
   }, []);
 
-  const hasHttps = Boolean(serverInfo?.httpsPort);
-  const useHttps = hasHttps && protocol === 'https';
-  const hasMdns = Boolean(serverInfo?.mdnsActive && serverInfo?.localHostname);
+  const {
+    pairingOriginSource,
+    isPublicUrl,
+    hasHttps,
+    useHttps,
+    canSwitchProtocol,
+    hasMdns,
+  } = derivePairingOriginState(serverInfo, protocol);
   const defaultAddressMode = resolveDefaultAddressMode(serverInfo);
   const addressMode: PairingAddressMode = hasMdns
     ? (addressModeOverride ?? defaultAddressMode)
@@ -277,7 +287,7 @@ export function usePairingState({
 
   const activeIp = resolveActiveIp(serverInfo, selectedIp);
   const activePort = useHttps ? serverInfo?.httpsPort : serverInfo?.port;
-  const fallbackIpPort = activeIp && activePort ? `${activeIp}:${activePort}` : '';
+  const fallbackIpPort = !isPublicUrl && activeIp && activePort ? `${activeIp}:${activePort}` : '';
   const baseUrl = buildPairingBaseUrl(serverInfo, { selectedIp, protocol, addressMode });
   const joinUrl = buildJoinPathUrl(baseUrl);
   const hasValidTicket = Boolean(joinTicket) && ticketStatus !== 'expired' && !ticketError;
@@ -343,9 +353,12 @@ export function usePairingState({
     setAddressMode,
     hasHttps,
     useHttps,
+    canSwitchProtocol,
     hasMdns,
     addressMode,
     useMdns,
+    isPublicUrl,
+    pairingOriginSource,
     activeIp,
     fallbackIpPort,
     baseUrl,

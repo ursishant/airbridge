@@ -86,6 +86,7 @@ import { usePairingState } from '../hooks/usePairingState';
 import {
   PairingAddressModeToggle,
   PairingProtocolToggle,
+  PairingPublicOriginBadge,
   PairingQrFrame,
   PairingTicketRefreshButton,
 } from './PairingControls';
@@ -247,10 +248,11 @@ export const Header: React.FC<HeaderProps> = ({
     refreshJoinTicket: refreshIslandTicket,
     setProtocol: setPairingProtocol,
     setAddressMode: setPairingAddressMode,
-    hasHttps,
     useHttps,
+    canSwitchProtocol,
     hasMdns,
     useMdns,
+    isPublicUrl,
     hasValidTicket: hasValidIslandTicket,
     baseUrl: rawPairingUrl,
     currentUrl: pairingUrl,
@@ -880,7 +882,11 @@ export const Header: React.FC<HeaderProps> = ({
                             </div>
                           )}
                           <p className={`text-[11px] font-mono truncate mt-0.5 ${islandMuted}`}>
-                            {serverInfo?.primaryIp ? `${serverInfo.primaryIp}:${serverInfo.port}` : t('common.online')}
+                            {isPublicUrl && rawPairingUrl
+                              ? rawPairingUrl.replace(/^https?:\/\//, '')
+                              : serverInfo?.primaryIp
+                                ? `${serverInfo.primaryIp}:${serverInfo.port}`
+                                : t('common.online')}
                             {maxLimit > 0 ? ` · ${totalOnline}/${maxLimit}` : ` · ${t('header.peersOnline', { count: totalOnline })}`}
                           </p>
                         </div>
@@ -1188,10 +1194,18 @@ export const Header: React.FC<HeaderProps> = ({
                                 </PairingQrFrame>
                                 <div className="w-full space-y-1.5 text-center sm:text-start min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
-                                    <p className="text-xs font-semibold">{t('header.scanToJoinRoom')}</p>
-                                    {(hasHttps || hasMdns) && (
+                                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5">
+                                      <p className="text-xs font-semibold">{t('header.scanToJoinRoom')}</p>
+                                      {isPublicUrl && (
+                                        <PairingPublicOriginBadge
+                                          variant="island"
+                                          testId="header-public-origin-badge"
+                                        />
+                                      )}
+                                    </div>
+                                    {(canSwitchProtocol || hasMdns) && (
                                       <div className="flex flex-wrap items-center justify-center gap-1.5">
-                                        {hasHttps && (
+                                        {canSwitchProtocol && (
                                           <PairingProtocolToggle
                                             useHttps={useHttps}
                                             onSelectProtocol={setPairingProtocol}
@@ -1236,7 +1250,7 @@ export const Header: React.FC<HeaderProps> = ({
                                       {pairingUrl}
                                     </p>
                                   )}
-                                  {hasHttps && (
+                                  {canSwitchProtocol && (
                                     <p className={`text-[10px] leading-snug ${islandMuted}`}>
                                       {useHttps
                                         ? t('header.quickQrHttpsHint')

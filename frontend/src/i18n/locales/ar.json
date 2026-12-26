@@ -942,6 +942,8 @@
   "pairing.troubleTlsHttpNotice": "بروتوكول HTTPS غير مفعّل على هذا المضيف. يعمل حالياً بوضع HTTP المحلي.",
   "pairing.codeRotatedAfterUse": "تم استخدام الرمز السابق — الرمز الجديد جاهز",
   "pairing.ticketRotatedAfterUse": "تم استخدام رمز QR السابق — الرمز الجديد جاهز",
+  "pairing.publicUrlBadge": "رابط عام",
+  "pairing.publicUrlBadgeHint": "يُدار عبر AIRBRIDGE_PUBLIC_URL",
   "aboutUpdates.title": "حول والتحديثات",
   "aboutUpdates.installedVersion": "الإصدار المثبّت",
   "aboutUpdates.checkForUpdates": "التحقق من التحديثات",

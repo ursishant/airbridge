@@ -9,13 +9,16 @@ import {
   buildPairingBaseUrl,
   computeAutoRefreshDelayMs,
   computeRemainingSeconds,
+  derivePairingOriginState,
   derivePairingTicketStatus,
   formatNetworkIpOptionLabel,
   formatPairingCode,
   formatPairingQrLabel,
   formatTicketCountdown,
+  mergeNetworkSettingsServerInfo,
   mintJoinTicket,
   mintPairingCode,
+  normalizePairingOrigin,
   resolveActiveIp,
   resolveDefaultAddressMode,
   resolvePairingUrl,
@@ -166,6 +169,220 @@ describe('pairing utilities', () => {
         writable: true,
       });
       assert.equal(buildPairingBaseUrl(null), 'http://localhost:5050');
+    });
+
+    it('treats pairingOrigin as authoritative when source is public_url and ignores container IPs and mDNS', () => {
+      const reverseProxyInfo: PairingServerInfo = {
+        primaryIp: '172.17.0.2',
+        allIps: [
+          { interface: 'eth0', address: '172.17.0.2', isWifi: false, isEthernet: true },
+          { interface: 'docker0', address: '172.18.0.1', isWifi: false },
+        ],
+        port: 5050,
+        httpsPort: null,
+        url: 'https://share.example.com',
+        httpsUrl: 'https://share.example.com',
+        pairingOrigin: {
+          origin: 'https://share.example.com',
+          httpsOrigin: 'https://share.example.com',
+          source: 'public_url',
+        },
+        localHostname: 'container.local',
+        mdnsUrl: 'http://container.local:5050',
+        mdnsActive: true,
+      };
+
+      assert.equal(buildPairingBaseUrl(reverseProxyInfo), 'https://share.example.com');
+      assert.equal(
+        buildPairingBaseUrl(reverseProxyInfo, { protocol: 'https', selectedIp: '172.18.0.1', addressMode: 'mdns' }),
+        'https://share.example.com'
+      );
+
+      const proxyDerived = derivePairingOriginState(reverseProxyInfo, 'http');
+      assert.deepEqual(proxyDerived, {
+        pairingOriginSource: 'public_url',
+        isPublicUrl: true,
+        hasHttps: true,
+        useHttps: true,
+        canSwitchProtocol: false,
+        hasMdns: false,
+      });
+
+      const bridgeHttpInfo: PairingServerInfo = {
+        primaryIp: '172.17.0.2',
+        port: 5050,
+        httpsPort: 5443,
+        url: 'http://192.168.1.50:5050',
+        httpsUrl: 'https://192.168.1.50:5443',
+        pairingOrigin: {
+          origin: 'http://192.168.1.50:5050',
+          httpsOrigin: 'https://192.168.1.50:5443',
+          source: 'public_url',
+        },
+      };
+      assert.equal(buildPairingBaseUrl(bridgeHttpInfo, { protocol: 'http' }), 'http://192.168.1.50:5050');
+      assert.equal(buildPairingBaseUrl(bridgeHttpInfo, { protocol: 'https' }), 'https://192.168.1.50:5443');
+      assert.deepEqual(derivePairingOriginState(bridgeHttpInfo, 'http'), {
+        pairingOriginSource: 'public_url',
+        isPublicUrl: true,
+        hasHttps: true,
+        useHttps: false,
+        canSwitchProtocol: true,
+        hasMdns: false,
+      });
+
+      const bridgeHttpOnlyInfo: PairingServerInfo = {
+        primaryIp: '172.17.0.2',
+        port: 5050,
+        httpsPort: null,
+        url: 'http://192.168.1.50:5050',
+        pairingOrigin: {
+          origin: 'http://192.168.1.50:5050',
+          source: 'public_url',
+        },
+      };
+      assert.equal(buildPairingBaseUrl(bridgeHttpOnlyInfo, { protocol: 'https' }), 'http://192.168.1.50:5050');
+      assert.deepEqual(derivePairingOriginState(bridgeHttpOnlyInfo, 'http'), {
+        pairingOriginSource: 'public_url',
+        isPublicUrl: true,
+        hasHttps: false,
+        useHttps: false,
+        canSwitchProtocol: false,
+        hasMdns: false,
+      });
+    });
+
+    it('preserves NIC selection, mDNS mode, and protocol switching when source is lan_ip', () => {
+      const lanInfo: PairingServerInfo = {
+        ...sampleServerInfo,
+        url: 'http://192.168.1.42:5050',
+        httpsUrl: 'https://192.168.1.42:5443',
+        pairingOrigin: {
+          origin: 'http://192.168.1.42:5050',
+          httpsOrigin: 'https://192.168.1.42:5443',
+          source: 'lan_ip',
+        },
+        localHostname: 'macbook-pro.local',
+        mdnsUrl: 'http://macbook-pro.local:5050',
+        mdnsHttpsUrl: 'https://macbook-pro.local:5443',
+        mdnsActive: true,
+      };
+
+      assert.deepEqual(derivePairingOriginState(lanInfo, 'http'), {
+        pairingOriginSource: 'lan_ip',
+        isPublicUrl: false,
+        hasHttps: true,
+        useHttps: false,
+        canSwitchProtocol: true,
+        hasMdns: true,
+      });
+      assert.equal(buildPairingBaseUrl(lanInfo), 'http://macbook-pro.local:5050');
+      assert.equal(
+        buildPairingBaseUrl(lanInfo, { addressMode: 'ip', selectedIp: '10.0.0.15', protocol: 'https' }),
+        'https://10.0.0.15:5443'
+      );
+    });
+
+    it('falls back cleanly to url/httpsUrl or local IP when pairingOrigin is absent on older server payloads', () => {
+      const legacyProxyPayload: PairingServerInfo = {
+        primaryIp: '172.17.0.2',
+        port: 5050,
+        httpsPort: null,
+        url: 'https://legacy-proxy.example.com',
+        httpsUrl: 'https://legacy-proxy.example.com',
+      };
+      assert.equal(buildPairingBaseUrl(legacyProxyPayload), 'https://legacy-proxy.example.com');
+      assert.equal(
+        buildPairingBaseUrl(legacyProxyPayload, { protocol: 'https' }),
+        'https://legacy-proxy.example.com'
+      );
+      assert.equal(derivePairingOriginState(legacyProxyPayload, 'http').hasHttps, true);
+
+      const legacyLanPayload: PairingServerInfo = {
+        ...sampleServerInfo,
+        url: 'http://192.168.1.42:5050',
+        httpsUrl: 'https://192.168.1.42:5443',
+      };
+      assert.equal(
+        buildPairingBaseUrl(legacyLanPayload, { selectedIp: '10.0.0.15', protocol: 'https' }),
+        'https://10.0.0.15:5443'
+      );
+
+      const missingIpPayload: PairingServerInfo = {
+        primaryIp: '',
+        port: 5050,
+        httpsPort: null,
+        url: 'http://192.168.1.99:5050',
+      };
+      assert.equal(buildPairingBaseUrl(missingIpPayload), 'http://192.168.1.99:5050');
+    });
+  });
+
+  describe('normalizePairingOrigin & mergeNetworkSettingsServerInfo', () => {
+    it('normalizes valid pairingOrigin objects and rejects malformed inputs', () => {
+      assert.deepEqual(
+        normalizePairingOrigin({
+          origin: 'https://share.example.com/',
+          httpsOrigin: 'https://share.example.com/',
+          source: 'public_url',
+        }),
+        {
+          origin: 'https://share.example.com',
+          httpsOrigin: 'https://share.example.com',
+          source: 'public_url',
+        }
+      );
+      assert.equal(normalizePairingOrigin({ origin: 'https://share.example.com', source: 'invalid' }), undefined);
+      assert.equal(normalizePairingOrigin(null), undefined);
+    });
+
+    it('merges network_settings_updated payloads including pairingOrigin into ServerInfo', () => {
+      const prev: PairingServerInfo = {
+        ...sampleServerInfo,
+        url: 'http://192.168.1.42:5050',
+        httpsUrl: 'https://192.168.1.42:5443',
+        pairingOrigin: {
+          origin: 'http://192.168.1.42:5050',
+          httpsOrigin: 'https://192.168.1.42:5443',
+          source: 'lan_ip',
+        },
+      };
+
+      const mergedPublic = mergeNetworkSettingsServerInfo(prev, {
+        primaryIp: '172.17.0.2',
+        allIps: [{ interface: 'eth0', address: '172.17.0.2', isWifi: false }],
+        url: 'https://share.example.com',
+        httpsUrl: 'https://share.example.com',
+        pairingOrigin: {
+          origin: 'https://share.example.com',
+          httpsOrigin: 'https://share.example.com',
+          source: 'public_url',
+        },
+      });
+      assert.equal(mergedPublic?.primaryIp, '172.17.0.2');
+      assert.equal(mergedPublic?.url, 'https://share.example.com');
+      assert.equal(mergedPublic?.httpsUrl, 'https://share.example.com');
+      assert.deepEqual(mergedPublic?.pairingOrigin, {
+        origin: 'https://share.example.com',
+        httpsOrigin: 'https://share.example.com',
+        source: 'public_url',
+      });
+
+      const mergedHttpOnlyPublic = mergeNetworkSettingsServerInfo(mergedPublic, {
+        primaryIp: '172.17.0.2',
+        url: 'http://192.168.1.50:5050',
+        pairingOrigin: {
+          origin: 'http://192.168.1.50:5050',
+          source: 'public_url',
+        },
+      });
+      assert.equal(mergedHttpOnlyPublic?.httpsUrl, undefined);
+      assert.deepEqual(mergedHttpOnlyPublic?.pairingOrigin, {
+        origin: 'http://192.168.1.50:5050',
+        source: 'public_url',
+      });
+
+      assert.equal(mergeNetworkSettingsServerInfo(null, { url: 'http://192.168.1.42:5050' }), null);
     });
   });
 

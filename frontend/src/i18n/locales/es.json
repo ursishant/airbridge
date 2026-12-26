@@ -942,6 +942,8 @@
   "pairing.troubleTlsHttpNotice": "HTTPS no está habilitado en este equipo. Ejecutándose en modo HTTP local.",
   "pairing.codeRotatedAfterUse": "Código anterior usado — nuevo código listo",
   "pairing.ticketRotatedAfterUse": "QR anterior usado — nuevo QR listo",
+  "pairing.publicUrlBadge": "URL pública",
+  "pairing.publicUrlBadgeHint": "Controlada por AIRBRIDGE_PUBLIC_URL",
   "aboutUpdates.title": "Acerca de y actualizaciones",
   "aboutUpdates.installedVersion": "Versión instalada",
   "aboutUpdates.checkForUpdates": "Buscar actualizaciones",

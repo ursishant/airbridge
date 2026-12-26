@@ -29,8 +29,10 @@ const {
   setAllowedOriginPorts,
 } = require('../middleware/auth');
 const { buildCertSanList, ensureSelfSignedCert } = require('../security');
+const { buildPairingOriginInfo } = require('../lib/pairingOrigin');
 const { createServerInfoBuilder } = require('../routes/info');
-const { server, stateStore } = require('../index');
+const { createNetworkSettingsRouter } = require('../routes/networkSettings');
+const { server, stateStore, BOOT_HOST_SECRET } = require('../index');
 
 function httpRequest({
   port,
@@ -560,6 +562,10 @@ describe('Public URL and Allowed-Origin Configuration', () => {
         'http://192.168.1.50:5050',
       );
       assert.equal(bridgeInfoRes.json.url, 'http://192.168.1.50:5050');
+      assert.deepEqual(bridgeInfoRes.json.pairingOrigin, {
+        origin: 'http://192.168.1.50:5050',
+        source: 'public_url',
+      });
       assert.ok(
         typeof bridgeInfoRes.json.deviceToken === 'string' &&
           bridgeInfoRes.json.deviceToken.length > 0,
@@ -654,6 +660,11 @@ describe('Public URL and Allowed-Origin Configuration', () => {
       );
       assert.equal(proxyInfoRes.json.url, 'https://airbridge.example.com');
       assert.equal(proxyInfoRes.json.httpsUrl, 'https://airbridge.example.com');
+      assert.deepEqual(proxyInfoRes.json.pairingOrigin, {
+        origin: 'https://airbridge.example.com',
+        httpsOrigin: 'https://airbridge.example.com',
+        source: 'public_url',
+      });
       assert.ok(proxyInfoRes.json.deviceToken);
 
       const proxyWs = await attemptWsUpgrade({
@@ -661,6 +672,197 @@ describe('Public URL and Allowed-Origin Configuration', () => {
         origin: 'https://airbridge.example.com',
       });
       assert.equal(proxyWs.ok, true);
+
+      // 3. Unset AIRBRIDGE_PUBLIC_URL emits source: 'lan_ip'
+      configureOriginSettings({
+        publicUrl: '',
+        warn: () => {},
+      });
+      const lanInfoRes = await httpRequest({
+        port,
+        reqPath: '/api/info',
+      });
+      assert.equal(lanInfoRes.status, 200);
+      assert.equal(lanInfoRes.json.pairingOrigin.source, 'lan_ip');
+      assert.equal(lanInfoRes.json.pairingOrigin.origin, lanInfoRes.json.url);
+    });
+  });
+
+  describe('buildPairingOriginInfo & network_settings_updated pairingOrigin contract', () => {
+    it('builds canonical pairingOrigin for public_url (HTTPS, HTTP-only, HTTP+HTTPS) and lan_ip', () => {
+      const httpsProxy = buildPairingOriginInfo({
+        publicUrlInfo: parseConfiguredOrigin('https://share.example.com').value,
+        primaryIp: '172.17.0.2',
+        httpPort: 5050,
+        httpsPort: null,
+      });
+      assert.deepEqual(httpsProxy, {
+        url: 'https://share.example.com',
+        httpsUrl: 'https://share.example.com',
+        pairingOrigin: {
+          origin: 'https://share.example.com',
+          httpsOrigin: 'https://share.example.com',
+          source: 'public_url',
+        },
+      });
+
+      const httpBridgeOnly = buildPairingOriginInfo({
+        publicUrlInfo: parseConfiguredOrigin('http://192.168.1.50:5050').value,
+        primaryIp: '172.17.0.2',
+        httpPort: 5050,
+        httpsPort: null,
+      });
+      assert.deepEqual(httpBridgeOnly, {
+        url: 'http://192.168.1.50:5050',
+        httpsUrl: undefined,
+        pairingOrigin: {
+          origin: 'http://192.168.1.50:5050',
+          source: 'public_url',
+        },
+      });
+
+      const httpBridgeWithHttps = buildPairingOriginInfo({
+        publicUrlInfo: parseConfiguredOrigin('http://192.168.1.50:5050').value,
+        primaryIp: '172.17.0.2',
+        httpPort: 5050,
+        httpsPort: 5443,
+      });
+      assert.deepEqual(httpBridgeWithHttps, {
+        url: 'http://192.168.1.50:5050',
+        httpsUrl: 'https://192.168.1.50:5443',
+        pairingOrigin: {
+          origin: 'http://192.168.1.50:5050',
+          httpsOrigin: 'https://192.168.1.50:5443',
+          source: 'public_url',
+        },
+      });
+
+      const lanDual = buildPairingOriginInfo({
+        publicUrlInfo: null,
+        primaryIp: '192.168.1.42',
+        httpPort: 5050,
+        httpsPort: 5443,
+      });
+      assert.deepEqual(lanDual, {
+        url: 'http://192.168.1.42:5050',
+        httpsUrl: 'https://192.168.1.42:5443',
+        pairingOrigin: {
+          origin: 'http://192.168.1.42:5050',
+          httpsOrigin: 'https://192.168.1.42:5443',
+          source: 'lan_ip',
+        },
+      });
+
+      const lanHttpOnly = buildPairingOriginInfo({
+        publicUrlInfo: null,
+        primaryIp: '192.168.1.42',
+        httpPort: 5050,
+        httpsPort: null,
+      });
+      assert.deepEqual(lanHttpOnly, {
+        url: 'http://192.168.1.42:5050',
+        httpsUrl: undefined,
+        pairingOrigin: {
+          origin: 'http://192.168.1.42:5050',
+          source: 'lan_ip',
+        },
+      });
+    });
+
+    it('emits pairingOrigin in createServerInfoBuilder and network_settings_updated broadcasts', async () => {
+      const express = require('express');
+      const netStub = {
+        primaryIp: '172.17.0.2',
+        allIps: [{ interface: 'eth0', address: '172.17.0.2', isWifi: false }],
+      };
+
+      let currentPublicUrlInfo = parseConfiguredOrigin(
+        'https://share.example.com',
+      ).value;
+
+      const buildInfo = createServerInfoBuilder({
+        getNetworkIps: () => netStub,
+        PORT: 5050,
+        getHttpPort: () => 5050,
+        getHttpsPort: () => null,
+        getMdnsInfo: () => ({ localHostname: 'airbridge.local', active: true }),
+        getSanitizedHostname: () => 'airbridge-host',
+        isWindows: false,
+        isMac: false,
+        isLinux: true,
+        getSanitizedDownloadsDir: () => '/downloads',
+        getUniqueDevices: () => [],
+        getPublicUrlInfo: () => currentPublicUrlInfo,
+      });
+
+      const infoWithPublicUrl = buildInfo({ req: {}, state: {} });
+      assert.deepEqual(infoWithPublicUrl.pairingOrigin, {
+        origin: 'https://share.example.com',
+        httpsOrigin: 'https://share.example.com',
+        source: 'public_url',
+      });
+      assert.equal(infoWithPublicUrl.primaryIp, '172.17.0.2');
+
+      const broadcasts = [];
+      const mockState = { networkSettings: {} };
+      const router = createNetworkSettingsRouter({
+        stateStore: {
+          getState: () => mockState,
+          save: async () => {},
+        },
+        getNetworkIps: () => netStub,
+        getHttpPort: () => 5050,
+        getHttpsPort: () => null,
+        broadcast: (msg) => broadcasts.push(msg),
+        getPublicUrlInfo: () => currentPublicUrlInfo,
+      });
+
+      const app = express();
+      app.use(express.json());
+      app.use('/api', router);
+      const tempServer = await new Promise((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const tempPort = tempServer.address().port;
+
+      try {
+        const resPublic = await httpRequest({
+          port: tempPort,
+          method: 'POST',
+          reqPath: '/api/network-settings',
+          headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+          body: { httpPort: 5050, httpsEnabled: false },
+        });
+        assert.equal(resPublic.status, 200);
+        assert.equal(broadcasts.length, 1);
+        assert.equal(broadcasts[0].type, 'network_settings_updated');
+        assert.equal(broadcasts[0].url, 'https://share.example.com');
+        assert.equal(broadcasts[0].httpsUrl, 'https://share.example.com');
+        assert.deepEqual(broadcasts[0].pairingOrigin, {
+          origin: 'https://share.example.com',
+          httpsOrigin: 'https://share.example.com',
+          source: 'public_url',
+        });
+
+        currentPublicUrlInfo = null;
+        const resLan = await httpRequest({
+          port: tempPort,
+          method: 'POST',
+          reqPath: '/api/network-settings',
+          headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+          body: { httpPort: 5050, httpsEnabled: false },
+        });
+        assert.equal(resLan.status, 200);
+        assert.equal(broadcasts.length, 2);
+        assert.equal(broadcasts[1].url, `http://172.17.0.2:${tempPort}`);
+        assert.equal(broadcasts[1].httpsUrl, undefined);
+        assert.deepEqual(broadcasts[1].pairingOrigin, {
+          origin: `http://172.17.0.2:${tempPort}`,
+          source: 'lan_ip',
+        });
+      } finally {
+        await new Promise((resolve) => tempServer.close(resolve));
+      }
     });
   });
 });

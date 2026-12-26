@@ -20,6 +20,7 @@ const {
 } = require('../middleware/auth');
 const { getLocalCertInfo, getTlsStatus } = require('../security');
 const { getLocalHostname } = require('../lib/mdnsResponder');
+const { buildPairingOriginInfo } = require('../lib/pairingOrigin');
 
 function normalizeTlsStatus(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -212,23 +213,12 @@ function createServerInfoBuilder(options) {
       typeof getPublicUrlInfoOpt === 'function'
         ? getPublicUrlInfoOpt()
         : getPublicUrlInfo();
-    let url = `http://${net.primaryIp}:${activeHttpPort}`;
-    let httpsUrl = activeHttpsPort
-      ? `https://${net.primaryIp}:${activeHttpsPort}`
-      : undefined;
-    if (publicUrlInfo) {
-      url = publicUrlInfo.origin;
-      if (publicUrlInfo.protocol === 'https:') {
-        httpsUrl = publicUrlInfo.origin;
-      } else if (activeHttpsPort) {
-        httpsUrl =
-          Number(activeHttpsPort) === 443
-            ? `https://${publicUrlInfo.hostname}`
-            : `https://${publicUrlInfo.hostname}:${activeHttpsPort}`;
-      } else {
-        httpsUrl = undefined;
-      }
-    }
+    const { url, httpsUrl, pairingOrigin } = buildPairingOriginInfo({
+      publicUrlInfo,
+      primaryIp: net.primaryIp,
+      httpPort: activeHttpPort,
+      httpsPort: activeHttpsPort,
+    });
 
     return {
       primaryIp: net.primaryIp,
@@ -239,6 +229,7 @@ function createServerInfoBuilder(options) {
       tls: tlsStatus,
       url,
       httpsUrl,
+      pairingOrigin,
       localHostname,
       mdnsUrl,
       mdnsHttpsUrl,

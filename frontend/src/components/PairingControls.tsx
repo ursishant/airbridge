@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertCircle, Lock, RefreshCw, Wifi } from 'lucide-react';
+import { AlertCircle, Globe, Lock, RefreshCw, Wifi } from 'lucide-react';
 import { useTranslation } from '../i18n';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { SlidingIndicator } from './SlidingIndicator';
@@ -355,6 +355,36 @@ export const PairingTicketRefreshButton: React.FC<PairingTicketRefreshButtonProp
       <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
       <span>{label}</span>
     </button>
+  );
+};
+
+interface PairingPublicOriginBadgeProps {
+  variant: 'modal' | 'stage' | 'island';
+  testId?: string;
+}
+
+export const PairingPublicOriginBadge: React.FC<PairingPublicOriginBadgeProps> = ({
+  variant,
+  testId,
+}) => {
+  const { t } = useTranslation();
+  const sizeClass =
+    variant === 'island'
+      ? 'px-2 py-0.5 text-[10px]'
+      : 'px-2.5 py-0.5 text-[11px]';
+
+  return (
+    <span
+      data-testid={testId}
+      title={t('pairing.publicUrlBadgeHint')}
+      className={`inline-flex items-center gap-1 rounded-full font-semibold leading-tight shrink-0 bg-sky-500/10 border border-sky-500/25 text-ab-statusInfo ${sizeClass}`}
+    >
+      <Globe
+        className={variant === 'island' ? 'w-2.5 h-2.5 shrink-0' : 'w-3 h-3 shrink-0'}
+        aria-hidden="true"
+      />
+      <span>{t('pairing.publicUrlBadge')}</span>
+    </span>
   );
 };
 
