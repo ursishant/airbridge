@@ -14,8 +14,9 @@ const INDEX_HTML_PATH = path.join(PUBLIC_DIR, 'index.html');
 // 350 kB entry bundle budget (decimal kilobytes, matching Vite build output)
 const ENTRY_BUDGET_BYTES = 350_000;
 // Initial dashboard static JS gzipped budget (adjusted for PRs #360, #413-#416, #420,
-// #425-#500, #477/#485/#495/#508/#510/#516/#522, and the lazy /join route registration)
-const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 262_000;
+// #425-#500, #477/#485/#495/#508/#510/#516/#522, lazy /join route registration, and
+// @tanstack/react-virtual for post-upload vault list virtualization)
+const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 266_000;
 
 function listSourceFiles(dir: string): string[] {
   const results: string[] = [];

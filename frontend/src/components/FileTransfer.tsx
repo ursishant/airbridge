@@ -36,6 +36,7 @@ import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
 import { VaultInlineRenameForm, type VaultInlineRenameFormProps } from './VaultInlineRenameForm';
 import { VaultItemActionBar, type VaultItemActionBarProps } from './VaultItemActionBar';
+import { VirtualizedWindowGrid, VirtualizedWindowList } from './VirtualizedWindowList';
 import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
 import {
   indexVaultFiles,
@@ -371,6 +372,8 @@ function useVaultItemBindings(
 }
 
 interface VaultTableRowProps extends VaultItemBaseProps {
+  isFirst?: boolean;
+  isLast?: boolean;
   canRevealInFileManager: boolean;
   revealTitle: string;
   onReveal: (filename?: string) => void;
@@ -379,6 +382,8 @@ interface VaultTableRowProps extends VaultItemBaseProps {
 const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
   const {
     entry,
+    isFirst = false,
+    isLast = false,
     isSelected,
     isEditing,
     isDecrypting,
@@ -398,7 +403,7 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
 
   return (
     <div
-      className="px-3 sm:px-4 py-2.5 sm:py-3 flex flex-col gap-2 transition-colors group first:rounded-t-2xl last:rounded-b-2xl"
+      className={`px-3 sm:px-4 py-2.5 sm:py-3 flex flex-col gap-2 transition-colors group ${isFirst ? 'rounded-t-2xl' : ''} ${isLast ? 'rounded-b-2xl' : ''}`}
       style={{
         background: isSelected ? 'var(--accent-soft)' : 'var(--surface)',
         borderColor: 'var(--border)',
@@ -605,7 +610,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
 
   return (
     <div
-      className="group rounded-2xl p-3 flex flex-col justify-between transition-colors"
+      className="group h-full rounded-2xl p-3 flex flex-col justify-between transition-colors"
       style={{
         background: isSelected ? 'var(--accent-soft)' : 'var(--surface)',
         border: `1px solid ${isSelected ? 'var(--accent)' : 'var(--border)'}`,
@@ -1978,85 +1983,95 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           />
         </div>
       ) : viewMode === 'table' ? (
-        <div
-          {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
-          className="rounded-2xl divide-y"
-          style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
-        >
-          {filteredEntries.map((entry) => {
-            const { file, downloadKey } = entry;
-            const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
+        <div {...(hasFilterTabs ? getFilterTabPanelProps() : {})}>
+          <VirtualizedWindowList
+            items={filteredEntries}
+            estimateSize={64}
+            overscan={6}
+            getItemKey={(entry) => entry.file.name}
+            itemTestId="vault-table-row"
+            className="rounded-2xl"
+            style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
+            renderItem={(entry, _index, { isFirst, isLast }) => {
+              const { file, downloadKey } = entry;
+              const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
 
-            return (
-              <VaultTableRow
-                key={file.name}
-                entry={entry}
-                isSelected={selectedFiles.has(file.name)}
-                isEditing={renamingItem === file.name}
-                isOpeningFolder={loadingFolderName === file.name}
-                isDecrypting={isThisDecrypting}
-                decryptStage={isThisDecrypting ? decryptStage : 'idle'}
-                decryptProgress={isThisDecrypting ? decryptProgress : null}
-                timing={mergedDownloadTimings[downloadKey] || mergedDownloadTimings[file.name]}
-                activeLinkPaths={activeLinkPaths}
-                encryptedMenuCloseSignal={encryptedMenuCloseSignal}
-                canRevealInFileManager={canRevealInFileManager}
-                revealTitle={revealTitle}
-                onToggleSelect={toggleSelectFile}
-                onStartRename={handleStartRename}
-                onCancelRename={handleCancelRename}
-                onRenamed={handleItemRenamed}
-                onOpenFolder={handleOpenFolder}
-                onPreview={setPreviewFile}
-                onDecrypt={openDecryptModal}
-                onDownload={handleSafeDownload}
-                onShare={openSingleShareModal}
-                onReveal={handleOpenInFinder}
-                onDelete={handleRequestDelete}
-                showToast={showDeferredToast}
-              />
-            );
-          })}
+              return (
+                <VaultTableRow
+                  entry={entry}
+                  isFirst={isFirst}
+                  isLast={isLast}
+                  isSelected={selectedFiles.has(file.name)}
+                  isEditing={renamingItem === file.name}
+                  isOpeningFolder={loadingFolderName === file.name}
+                  isDecrypting={isThisDecrypting}
+                  decryptStage={isThisDecrypting ? decryptStage : 'idle'}
+                  decryptProgress={isThisDecrypting ? decryptProgress : null}
+                  timing={mergedDownloadTimings[downloadKey] || mergedDownloadTimings[file.name]}
+                  activeLinkPaths={activeLinkPaths}
+                  encryptedMenuCloseSignal={encryptedMenuCloseSignal}
+                  canRevealInFileManager={canRevealInFileManager}
+                  revealTitle={revealTitle}
+                  onToggleSelect={toggleSelectFile}
+                  onStartRename={handleStartRename}
+                  onCancelRename={handleCancelRename}
+                  onRenamed={handleItemRenamed}
+                  onOpenFolder={handleOpenFolder}
+                  onPreview={setPreviewFile}
+                  onDecrypt={openDecryptModal}
+                  onDownload={handleSafeDownload}
+                  onShare={openSingleShareModal}
+                  onReveal={handleOpenInFinder}
+                  onDelete={handleRequestDelete}
+                  showToast={showDeferredToast}
+                />
+              );
+            }}
+          />
         </div>
       ) : (
-        <div
-          {...(hasFilterTabs ? getFilterTabPanelProps() : {})}
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
-        >
-          {filteredEntries.map((entry) => {
-            const { file, downloadKey, gridImageKey } = entry;
-            const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
+        <div {...(hasFilterTabs ? getFilterTabPanelProps() : {})}>
+          <VirtualizedWindowGrid
+            items={filteredEntries}
+            estimateRowHeight={260}
+            overscan={5}
+            gap={12}
+            getItemKey={(entry) => entry.file.name}
+            itemTestId="vault-grid-card"
+            renderItem={(entry) => {
+              const { file, downloadKey, gridImageKey } = entry;
+              const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
 
-            return (
-              <VaultGridCard
-                key={file.name}
-                entry={entry}
-                isSelected={selectedFiles.has(file.name)}
-                isEditing={renamingItem === file.name}
-                isOpeningFolder={loadingFolderName === file.name}
-                isDecrypting={isThisDecrypting}
-                decryptStage={isThisDecrypting ? decryptStage : 'idle'}
-                decryptProgress={isThisDecrypting ? decryptProgress : null}
-                useRawFallback={rawFallbackImages.has(gridImageKey)}
-                isBrokenImage={brokenImages.has(gridImageKey)}
-                timing={mergedDownloadTimings[downloadKey] || mergedDownloadTimings[file.name]}
-                activeLinkPaths={activeLinkPaths}
-                encryptedMenuCloseSignal={encryptedMenuCloseSignal}
-                onToggleSelect={toggleSelectFile}
-                onStartRename={handleStartRename}
-                onCancelRename={handleCancelRename}
-                onRenamed={handleItemRenamed}
-                onOpenFolder={handleOpenFolder}
-                onPreview={setPreviewFile}
-                onDecrypt={openDecryptModal}
-                onDownload={handleSafeDownload}
-                onShare={openSingleShareModal}
-                onDelete={handleRequestDelete}
-                onGridImageError={handleGridImageError}
-                showToast={showDeferredToast}
-              />
-            );
-          })}
+              return (
+                <VaultGridCard
+                  entry={entry}
+                  isSelected={selectedFiles.has(file.name)}
+                  isEditing={renamingItem === file.name}
+                  isOpeningFolder={loadingFolderName === file.name}
+                  isDecrypting={isThisDecrypting}
+                  decryptStage={isThisDecrypting ? decryptStage : 'idle'}
+                  decryptProgress={isThisDecrypting ? decryptProgress : null}
+                  useRawFallback={rawFallbackImages.has(gridImageKey)}
+                  isBrokenImage={brokenImages.has(gridImageKey)}
+                  timing={mergedDownloadTimings[downloadKey] || mergedDownloadTimings[file.name]}
+                  activeLinkPaths={activeLinkPaths}
+                  encryptedMenuCloseSignal={encryptedMenuCloseSignal}
+                  onToggleSelect={toggleSelectFile}
+                  onStartRename={handleStartRename}
+                  onCancelRename={handleCancelRename}
+                  onRenamed={handleItemRenamed}
+                  onOpenFolder={handleOpenFolder}
+                  onPreview={setPreviewFile}
+                  onDecrypt={openDecryptModal}
+                  onDownload={handleSafeDownload}
+                  onShare={openSingleShareModal}
+                  onDelete={handleRequestDelete}
+                  onGridImageError={handleGridImageError}
+                  showToast={showDeferredToast}
+                />
+              );
+            }}
+          />
         </div>
       )}
 

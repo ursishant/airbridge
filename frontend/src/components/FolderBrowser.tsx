@@ -15,6 +15,7 @@ import { M3DocumentIcon, M3FolderIcon } from './M3Icons';
 import { InteractiveSurface } from './InteractiveSurface';
 import { VaultInlineRenameForm } from './VaultInlineRenameForm';
 import { VaultItemActionBar } from './VaultItemActionBar';
+import { VirtualizedWindowList } from './VirtualizedWindowList';
 import {
   buildVaultItemInteractiveSurfaceProps,
   normalizeVaultShareRelPath,
@@ -161,6 +162,8 @@ FolderArchiveDownloadButton.displayName = 'FolderArchiveDownloadButton';
 
 interface FolderBrowserRowProps {
   item: IndexedFolderEntry;
+  isFirst?: boolean;
+  isLast?: boolean;
   isEditing: boolean;
   isDecrypting?: boolean;
   decryptStage?: VaultDecryptStage;
@@ -180,6 +183,8 @@ interface FolderBrowserRowProps {
 
 const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
   item,
+  isFirst = false,
+  isLast = false,
   isEditing,
   isDecrypting = false,
   decryptStage = 'idle',
@@ -246,7 +251,7 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
 
   return (
     <div
-      className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors first:rounded-t-2xl last:rounded-b-2xl"
+      className={`px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 transition-colors ${isFirst ? 'rounded-t-2xl' : ''} ${isLast ? 'rounded-b-2xl' : ''}`}
       style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
     >
       {isEditing ? (
@@ -743,16 +748,21 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           </button>
         </div>
       ) : (
-        <div
-          className="rounded-2xl divide-y"
+        <VirtualizedWindowList
+          items={filteredEntries}
+          estimateSize={60}
+          overscan={6}
+          getItemKey={(item) => item.entry.name}
+          itemTestId="folder-browser-row"
+          className="rounded-2xl"
           style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
-        >
-          {filteredEntries.map((item) => {
+          renderItem={(item, _index, { isFirst, isLast }) => {
             const isRowDecrypting = Boolean(isDecrypting && decryptTargetPath === item.entry.path);
             return (
               <FolderBrowserRow
-                key={item.entry.name}
                 item={item}
+                isFirst={isFirst}
+                isLast={isLast}
                 isEditing={renamingEntry === item.entry.name}
                 isDecrypting={isRowDecrypting}
                 decryptStage={isRowDecrypting ? decryptStage : 'idle'}
@@ -770,8 +780,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
                 onShareFile={onShareFile}
               />
             );
-          })}
-        </div>
+          }}
+        />
       )}
     </div>
   );

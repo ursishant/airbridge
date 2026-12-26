@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   AlertCircle,
@@ -53,6 +54,265 @@ function buildPauseSnapshot(jobs: TransferJob[]): PauseSnapshot {
   }
   return snapshot;
 }
+
+interface TransferJobFileDrawerProps {
+  drawerId: string;
+  jobId: string;
+  jobLabel: string;
+  files: TransferFileEntry[];
+  onRetryFile: (jobId: string, fileKey: string) => void;
+  onSkipFile: (jobId: string, fileKey: string) => void;
+}
+
+const TransferJobFileDrawer: React.FC<TransferJobFileDrawerProps> = ({
+  drawerId,
+  jobId,
+  jobLabel,
+  files,
+  onRetryFile,
+  onSkipFile,
+}) => {
+  const { t } = useTranslation();
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // oxlint-disable-next-line react/incompatible-library
+  const rowVirtualizer = useVirtualizer({
+    count: files.length,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => 40,
+    overscan: 6,
+    initialRect: { width: 320, height: 240 },
+    getItemKey: (index) => files[index]?.fileKey ?? index,
+  });
+
+  const virtualRows = rowVirtualizer.getVirtualItems();
+
+  return (
+    <div
+      ref={scrollContainerRef}
+      {...getDisclosurePanelProps(drawerId)}
+      role="region"
+      aria-label={t('transferTray.filesInJob', { label: jobLabel })}
+      tabIndex={0}
+      data-testid="transfer-file-drawer"
+      className="max-h-52 md:max-h-60 overflow-y-auto rounded-xl border"
+      style={{
+        background: 'var(--surface-alt)',
+        borderColor: 'var(--border)',
+      }}
+    >
+      <ul
+        className="relative w-full"
+        style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+      >
+        {virtualRows.map((virtualRow) => {
+          const file = files[virtualRow.index];
+          if (!file) return null;
+          const displayName = file.relativePath || file.name;
+          const isFileActive = file.status === 'uploading' || file.status === 'encrypting';
+
+          return (
+            <li
+              key={virtualRow.key}
+              data-index={virtualRow.index}
+              ref={rowVirtualizer.measureElement}
+              data-testid="transfer-file-row"
+              data-file-status={file.status}
+              aria-setsize={files.length}
+              aria-posinset={virtualRow.index + 1}
+              className="px-3 py-2 flex flex-col gap-1.5"
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                transform: `translateY(${virtualRow.start}px)`,
+                borderTop: virtualRow.index > 0 ? '1px solid var(--border)' : undefined,
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {file.status === 'completed' ? (
+                    <Check
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: 'var(--status-success-text)' }}
+                      aria-hidden="true"
+                    />
+                  ) : file.status === 'uploading' ? (
+                    <Upload
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: 'var(--accent)' }}
+                      aria-hidden="true"
+                    />
+                  ) : file.status === 'encrypting' ? (
+                    <Lock
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: 'var(--accent-purple-text)' }}
+                      aria-hidden="true"
+                    />
+                  ) : file.status === 'failed' ? (
+                    <AlertCircle
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: 'var(--status-danger-text)' }}
+                      aria-hidden="true"
+                    />
+                  ) : file.status === 'skipped' ? (
+                    <Slash
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: 'var(--text-tertiary)' }}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Clock
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: 'var(--text-tertiary)' }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span
+                    className="text-xs font-medium truncate"
+                    style={{
+                      color:
+                        file.status === 'skipped'
+                          ? 'var(--text-tertiary)'
+                          : 'var(--text-primary)',
+                    }}
+                    title={displayName}
+                  >
+                    {displayName}
+                  </span>
+                  <span
+                    className="font-mono tabular-nums text-[11px] shrink-0"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
+                    {formatByteCount(file.size)}
+                  </span>
+                </div>
+
+                {file.status === 'completed' ? (
+                  <span
+                    className="text-[11px] font-medium shrink-0"
+                    style={{ color: 'var(--status-success-text)' }}
+                  >
+                    {t('transferTray.fileUploaded')}
+                  </span>
+                ) : file.status === 'uploading' ? (
+                  <span
+                    className="font-mono tabular-nums text-[11px] font-medium shrink-0"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    {Math.round(file.percent)}%
+                  </span>
+                ) : file.status === 'encrypting' ? (
+                  <span
+                    className="text-[11px] font-medium shrink-0"
+                    style={{ color: 'var(--accent-purple-text)' }}
+                  >
+                    {t('transferTray.fileEncrypting')}
+                  </span>
+                ) : file.status === 'failed' ? (
+                  <span
+                    className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0"
+                    style={{
+                      background: 'rgba(244, 63, 94, 0.12)',
+                      color: 'var(--status-danger-text)',
+                      border: '1px solid rgba(244, 63, 94, 0.22)',
+                    }}
+                  >
+                    {t('transferTray.failed')}
+                  </span>
+                ) : file.status === 'skipped' ? (
+                  <span
+                    className="text-[11px] font-medium shrink-0"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
+                    {t('transferTray.fileSkipped')}
+                  </span>
+                ) : (
+                  <span
+                    className="text-[11px] font-medium shrink-0"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
+                    {t('transferTray.queued')}
+                  </span>
+                )}
+              </div>
+
+              {isFileActive && (
+                <div
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(Math.min(100, Math.max(0, file.percent)))}
+                  aria-label={
+                    file.status === 'encrypting'
+                      ? t('transferTray.fileEncryptingProgress', { name: displayName })
+                      : t('liveAnnouncer.uploading', { target: displayName })
+                  }
+                  className="w-full h-1 rounded-full overflow-hidden"
+                  style={{ background: 'var(--border)' }}
+                >
+                  <div
+                    className="h-full rounded-full transition-[width] duration-150"
+                    style={{
+                      width: `${Math.min(100, Math.max(4, file.percent))}%`,
+                      background:
+                        file.status === 'encrypting'
+                          ? 'var(--accent-purple-text)'
+                          : 'var(--accent)',
+                    }}
+                  />
+                </div>
+              )}
+
+              {file.status === 'failed' && (
+                <div className="flex items-start justify-between gap-2 ps-5">
+                  <p
+                    className="text-[11px] leading-snug break-words min-w-0 flex-1"
+                    style={{ color: 'var(--status-danger-text)' }}
+                  >
+                    {file.error || t('transferTray.uploadFailed')}
+                  </p>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {file.canRetry && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onRetryFile(jobId, file.fileKey)}
+                          aria-label={t('transferTray.retryFileAria', { name: displayName })}
+                          className="ab-target-min text-[11px] font-semibold underline underline-offset-2 rounded px-2 py-0.5 transition-colors hover:opacity-80"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {t('common.retry')}
+                        </button>
+                        <span
+                          className="text-[10px]"
+                          style={{ color: 'var(--text-tertiary)' }}
+                          aria-hidden="true"
+                        >
+                          ·
+                        </span>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onSkipFile(jobId, file.fileKey)}
+                      aria-label={t('transferTray.skipFileAria', { name: displayName })}
+                      className="ab-target-min text-[11px] font-medium rounded px-2 py-0.5 transition-colors hover:underline"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {t('transferTray.skip')}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+};
 
 function getPauseTransitionAnnouncement(prev: PauseSnapshot, jobs: TransferJob[]): string | null {
   const announcements: string[] = [];
@@ -780,212 +1040,14 @@ export const TransferTray: React.FC<TransferTrayProps> = ({
                             transition={{ duration: 0.16, ease: 'easeOut' }}
                             className="overflow-hidden"
                           >
-                            <div
-                              {...getDisclosurePanelProps(drawerId)}
-                              role="region"
-                              aria-label={t('transferTray.filesInJob', { label: job.label })}
-                              tabIndex={0}
-                              data-testid="transfer-file-drawer"
-                              className="max-h-52 md:max-h-60 overflow-y-auto rounded-xl border"
-                              style={{
-                                background: 'var(--surface-alt)',
-                                borderColor: 'var(--border)',
-                              }}
-                            >
-                              <ul className="divide-y" style={{ borderColor: 'var(--border)' }}>
-                                {job.files.map((file: TransferFileEntry) => {
-                                  const displayName = file.relativePath || file.name;
-                                  const isFileActive =
-                                    file.status === 'uploading' || file.status === 'encrypting';
-                                  return (
-                                    <li
-                                      key={file.fileKey}
-                                      data-testid="transfer-file-row"
-                                      data-file-status={file.status}
-                                      className="px-3 py-2 flex flex-col gap-1.5"
-                                      style={{ borderColor: 'var(--border)' }}
-                                    >
-                                      <div className="flex items-center justify-between gap-2">
-                                        <div className="flex items-center gap-2 min-w-0">
-                                          {file.status === 'completed' ? (
-                                            <Check
-                                              className="w-3.5 h-3.5 shrink-0"
-                                              style={{ color: 'var(--status-success-text)' }}
-                                              aria-hidden="true"
-                                            />
-                                          ) : file.status === 'uploading' ? (
-                                            <Upload
-                                              className="w-3.5 h-3.5 shrink-0"
-                                              style={{ color: 'var(--accent)' }}
-                                              aria-hidden="true"
-                                            />
-                                          ) : file.status === 'encrypting' ? (
-                                            <Lock
-                                              className="w-3.5 h-3.5 shrink-0"
-                                              style={{ color: 'var(--accent-purple-text)' }}
-                                              aria-hidden="true"
-                                            />
-                                          ) : file.status === 'failed' ? (
-                                            <AlertCircle
-                                              className="w-3.5 h-3.5 shrink-0"
-                                              style={{ color: 'var(--status-danger-text)' }}
-                                              aria-hidden="true"
-                                            />
-                                          ) : file.status === 'skipped' ? (
-                                            <Slash
-                                              className="w-3.5 h-3.5 shrink-0"
-                                              style={{ color: 'var(--text-tertiary)' }}
-                                              aria-hidden="true"
-                                            />
-                                          ) : (
-                                            <Clock
-                                              className="w-3.5 h-3.5 shrink-0"
-                                              style={{ color: 'var(--text-tertiary)' }}
-                                              aria-hidden="true"
-                                            />
-                                          )}
-                                          <span
-                                            className="text-xs font-medium truncate"
-                                            style={{
-                                              color:
-                                                file.status === 'skipped'
-                                                  ? 'var(--text-tertiary)'
-                                                  : 'var(--text-primary)',
-                                            }}
-                                            title={displayName}
-                                          >
-                                            {displayName}
-                                          </span>
-                                          <span
-                                            className="font-mono tabular-nums text-[11px] shrink-0"
-                                            style={{ color: 'var(--text-tertiary)' }}
-                                          >
-                                            {formatByteCount(file.size)}
-                                          </span>
-                                        </div>
-
-                                        {file.status === 'completed' ? (
-                                          <span
-                                            className="text-[11px] font-medium shrink-0"
-                                            style={{ color: 'var(--status-success-text)' }}
-                                          >
-                                            {t('transferTray.fileUploaded')}
-                                          </span>
-                                        ) : file.status === 'uploading' ? (
-                                          <span
-                                            className="font-mono tabular-nums text-[11px] font-medium shrink-0"
-                                            style={{ color: 'var(--accent)' }}
-                                          >
-                                            {Math.round(file.percent)}%
-                                          </span>
-                                        ) : file.status === 'encrypting' ? (
-                                          <span
-                                            className="text-[11px] font-medium shrink-0"
-                                            style={{ color: 'var(--accent-purple-text)' }}
-                                          >
-                                            {t('transferTray.fileEncrypting')}
-                                          </span>
-                                        ) : file.status === 'failed' ? (
-                                          <span
-                                            className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0"
-                                            style={{
-                                              background: 'rgba(244, 63, 94, 0.12)',
-                                              color: 'var(--status-danger-text)',
-                                              border: '1px solid rgba(244, 63, 94, 0.22)',
-                                            }}
-                                          >
-                                            {t('transferTray.failed')}
-                                          </span>
-                                        ) : file.status === 'skipped' ? (
-                                          <span
-                                            className="text-[11px] font-medium shrink-0"
-                                            style={{ color: 'var(--text-tertiary)' }}
-                                          >
-                                            {t('transferTray.fileSkipped')}
-                                          </span>
-                                        ) : (
-                                          <span
-                                            className="text-[11px] font-medium shrink-0"
-                                            style={{ color: 'var(--text-tertiary)' }}
-                                          >
-                                            {t('transferTray.queued')}
-                                          </span>
-                                        )}
-                                      </div>
-
-                                      {isFileActive && (
-                                        <div
-                                          role="progressbar"
-                                          aria-valuemin={0}
-                                          aria-valuemax={100}
-                                          aria-valuenow={Math.round(Math.min(100, Math.max(0, file.percent)))}
-                                          aria-label={
-                                            file.status === 'encrypting'
-                                              ? t('transferTray.fileEncryptingProgress', { name: displayName })
-                                              : t('liveAnnouncer.uploading', { target: displayName })
-                                          }
-                                          className="w-full h-1 rounded-full overflow-hidden"
-                                          style={{ background: 'var(--border)' }}
-                                        >
-                                          <div
-                                            className="h-full rounded-full transition-[width] duration-150"
-                                            style={{
-                                              width: `${Math.min(100, Math.max(4, file.percent))}%`,
-                                              background:
-                                                file.status === 'encrypting'
-                                                  ? 'var(--accent-purple-text)'
-                                                  : 'var(--accent)',
-                                            }}
-                                          />
-                                        </div>
-                                      )}
-
-                                      {file.status === 'failed' && (
-                                        <div className="flex items-start justify-between gap-2 ps-5">
-                                          <p
-                                            className="text-[11px] leading-snug break-words min-w-0 flex-1"
-                                            style={{ color: 'var(--status-danger-text)' }}
-                                          >
-                                            {file.error || t('transferTray.uploadFailed')}
-                                          </p>
-                                          <div className="flex items-center gap-1.5 shrink-0">
-                                            {file.canRetry && (
-                                              <>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => retryTransferFile(job.id, file.fileKey)}
-                                                  aria-label={t('transferTray.retryFileAria', { name: displayName })}
-                                                  className="ab-target-min text-[11px] font-semibold underline underline-offset-2 rounded px-2 py-0.5 transition-colors hover:opacity-80"
-                                                  style={{ color: 'var(--text-primary)' }}
-                                                >
-                                                  {t('common.retry')}
-                                                </button>
-                                                <span
-                                                  className="text-[10px]"
-                                                  style={{ color: 'var(--text-tertiary)' }}
-                                                  aria-hidden="true"
-                                                >
-                                                  ·
-                                                </span>
-                                              </>
-                                            )}
-                                            <button
-                                              type="button"
-                                              onClick={() => skipTransferFile(job.id, file.fileKey)}
-                                              aria-label={t('transferTray.skipFileAria', { name: displayName })}
-                                              className="ab-target-min text-[11px] font-medium rounded px-2 py-0.5 transition-colors hover:underline"
-                                              style={{ color: 'var(--text-secondary)' }}
-                                            >
-                                              {t('transferTray.skip')}
-                                            </button>
-                                          </div>
-                                        </div>
-                                      )}
-                                    </li>
-                                  );
-                                })}
-                              </ul>
-                            </div>
+                            <TransferJobFileDrawer
+                              drawerId={drawerId}
+                              jobId={job.id}
+                              jobLabel={job.label}
+                              files={job.files}
+                              onRetryFile={retryTransferFile}
+                              onSkipFile={skipTransferFile}
+                            />
                           </m.div>
                         )}
                       </AnimatePresence>
