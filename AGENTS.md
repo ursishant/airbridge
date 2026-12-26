@@ -82,7 +82,19 @@ node --test scripts/release-scripts.test.mjs
 node tools/tray-helper/build.mjs --target linux-x64 --out "$(mktemp -d)/airbridge-tray"
 ```
 
+Native macOS and Windows tray helper compile checks (run on their respective OS):
+
+```bash
+# macOS (Apple clang with -Wall -Wextra -Werror)
+node tools/tray-helper/build.mjs --target macos-arm64 --out "$(mktemp -d)/airbridge-tray"
+node tools/tray-helper/build.mjs --target macos-x64 --out "$(mktemp -d)/airbridge-tray"
+
+# Windows (MinGW gcc with -Wall -Wextra -Werror or MSVC cl with /W4 /WX)
+node tools/tray-helper/build.mjs --target windows-x64 --out "$(mktemp -d)/airbridge-tray.exe"
+```
+
 - Runs in the `cli` CI job to verify CLI, script, and `tools/tray-helper/` syntax, syntax checker unit tests, release version-parity tests, `scripts/standalone-node-runtime.json` manifest validation, and native Linux tray helper compilation (`-Wall -Wextra -Werror`). The `cli` CI job also runs the `Standalone Toolchain` checks below.
+- The `tray-helper-native` CI job compiles `macos-arm64` and `macos-x64` on `macos-latest` and `windows-x64` on `windows-latest` automatically on every `push` to `main` and on pull requests touching `tools/tray-helper/*` or `.github/workflows/ci.yml` (failing open if `BASE_SHA` is unavailable).
 
 ### Workflow Lint
 
