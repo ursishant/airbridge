@@ -80,6 +80,7 @@ const {
   resolveWsRequestAuth,
   setAllowedOriginPorts,
   isAllowedBrowserOrigin,
+  getPublicUrl,
   createRequireOfficeAuth,
   isDownloadTokenAllowedRoute,
   verifySessionToken,
@@ -4004,11 +4005,15 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
         }
       }
 
+      const publicUrl = getPublicUrl();
       const primaryUrl = `http://${net.primaryIp}:${PORT}`;
       const mdnsUrl = localHostname ? `http://${localHostname}:${PORT}` : null;
       const localUrl = `http://localhost:${PORT}`;
       const defaultUrl =
-        net.primaryIp && net.primaryIp !== '127.0.0.1' ? primaryUrl : localUrl;
+        publicUrl ||
+        (net.primaryIp && net.primaryIp !== '127.0.0.1'
+          ? primaryUrl
+          : localUrl);
       const hostPlatform = isWindows ? 'Windows' : isMac ? 'macOS' : 'Linux';
 
       console.log(
@@ -4020,7 +4025,12 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
       console.log(
         '============================================================',
       );
-      console.log(`\n  Default (LAN IP):        ${defaultUrl}`);
+      if (publicUrl) {
+        console.log(`\n  Public URL:              ${publicUrl}`);
+        console.log(`  Container/LAN IP:        ${primaryUrl}`);
+      } else {
+        console.log(`\n  Default (LAN IP):        ${defaultUrl}`);
+      }
       console.log(`  Localhost (${hostPlatform}): ${localUrl}`);
       if (mdnsUrl) {
         console.log(`  Stable .local URL:       ${mdnsUrl}`);

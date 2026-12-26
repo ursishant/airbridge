@@ -4,6 +4,11 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile, execFileSync } = require('child_process');
 const { sanitizeMdnsLabel, isValidDnsName } = require('../lib/mdnsResponder');
+const { getConfiguredOriginHosts } = require('./networkOrigin');
+
+const IPV4_RE =
+  /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+const DOTTED_NUMERIC_RE = /^\d+(?:\.\d+){3}$/;
 
 const CERT_VALIDITY_DAYS = 825;
 const CERT_COMMON_NAME = 'AirBridge Local';
@@ -502,14 +507,16 @@ function extractCertMetadata(certBuf) {
 
 /**
  * Builds the deduplicated OpenSSL subjectAltName list including IPv4 addresses,
- * localhost, sanitized `<hostname>.local`, and valid raw OS hostname entries.
+ * localhost, sanitized `<hostname>.local`, valid raw OS hostname entries, and
+ * configured public/allowed origin hosts.
  */
-function buildCertSanList(ips, rawHostname = os.hostname()) {
+function buildCertSanList(
+  ips,
+  rawHostname = os.hostname(),
+  extraHosts = getConfiguredOriginHosts(),
+) {
   const safeIps = Array.isArray(ips)
-    ? ips.filter(
-        (addr) =>
-          typeof addr === 'string' && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(addr),
-      )
+    ? ips.filter((addr) => typeof addr === 'string' && IPV4_RE.test(addr))
     : [];
   const rawOsHost = String(rawHostname || '')
     .trim()
@@ -528,6 +535,21 @@ function buildCertSanList(ips, rawHostname = os.hostname()) {
   }
   for (const ip of safeIps) {
     sanList.push(`IP:${ip}`);
+  }
+  if (Array.isArray(extraHosts)) {
+    for (const rawExtra of extraHosts) {
+      if (typeof rawExtra !== 'string') continue;
+      const cleanHost = rawExtra.trim().toLowerCase().replace(/\.$/, '');
+      if (!cleanHost || cleanHost.includes('*')) continue;
+      if (IPV4_RE.test(cleanHost)) {
+        sanList.push(`IP:${cleanHost}`);
+      } else if (
+        !DOTTED_NUMERIC_RE.test(cleanHost) &&
+        isValidDnsName(cleanHost)
+      ) {
+        sanList.push(`DNS:${cleanHost}`);
+      }
+    }
   }
   return Array.from(new Set(sanList));
 }
@@ -599,6 +621,9 @@ function ensureSelfSignedCert(ips, options = {}) {
     const sanList = buildCertSanList(
       ips,
       options.hostname !== undefined ? options.hostname : os.hostname(),
+      options.extraHosts !== undefined
+        ? options.extraHosts
+        : getConfiguredOriginHosts(),
     );
     const sanStr = sanList.join(',');
     let prevSan = '';
@@ -912,6 +937,9 @@ function ensureSelfSignedCertAsync(ips, options = {}) {
   const sanList = buildCertSanList(
     ips,
     options.hostname !== undefined ? options.hostname : os.hostname(),
+    options.extraHosts !== undefined
+      ? options.extraHosts
+      : getConfiguredOriginHosts(),
   );
   const sanStr = sanList.join(',');
   const inflightKey = `${sslDir}\0${sanStr}`;
