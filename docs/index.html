@@ -31,7 +31,7 @@
         }
       } catch (e) {}
     </script>
-    <link rel="stylesheet" href="styles.css?v=full5" />
+    <link rel="stylesheet" href="styles.css?v=full6" />
   </head>
   <body>
     <a href="#main" class="skip-link">Skip to main content</a>
@@ -546,10 +546,10 @@
           <div class="term-bar">
             <div class="term-tabs" id="term-tablist" role="tablist" aria-label="Quickstart methods">
               <span class="term-slider" id="term-slider" aria-hidden="true"></span>
-              <button type="button" role="tab" aria-selected="true" data-term="standalone" class="term-tab is-active">Standalone</button>
-              <button type="button" role="tab" aria-selected="false" data-term="source" class="term-tab">Source</button>
-              <button type="button" role="tab" aria-selected="false" data-term="docker" class="term-tab">Docker</button>
-              <button type="button" role="tab" aria-selected="false" data-term="cli" class="term-tab">CLI</button>
+              <button type="button" role="tab" id="term-tab-standalone" aria-selected="true" aria-controls="term-panel" tabindex="0" data-term="standalone" class="term-tab is-active">Standalone</button>
+              <button type="button" role="tab" id="term-tab-source" aria-selected="false" aria-controls="term-panel" tabindex="-1" data-term="source" class="term-tab">Source</button>
+              <button type="button" role="tab" id="term-tab-docker" aria-selected="false" aria-controls="term-panel" tabindex="-1" data-term="docker" class="term-tab">Docker</button>
+              <button type="button" role="tab" id="term-tab-cli" aria-selected="false" aria-controls="term-panel" tabindex="-1" data-term="cli" class="term-tab">CLI</button>
             </div>
             <button type="button" class="copy-btn apple-press" id="copy-term">
               <svg class="ic-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
@@ -557,8 +557,21 @@
               <span id="copy-label">Copy</span>
             </button>
           </div>
-          <pre class="term-body" tabindex="0"><code id="term-code"></code><span class="term-cursor" aria-hidden="true"></span></pre>
-          <p class="term-note" id="term-note"></p>
+          <div class="term-os-bar" id="term-os-bar">
+            <span class="term-os-label" id="term-os-label">Platform</span>
+            <div class="term-os-pills" id="term-os-tablist" role="tablist" aria-labelledby="term-os-label">
+              <span class="term-os-slider" id="term-os-slider" aria-hidden="true"></span>
+              <button type="button" role="tab" id="term-os-macos-arm64" aria-selected="true" aria-controls="term-panel" tabindex="0" data-term-os="macos-arm64" class="term-os-pill is-active">macOS Apple Silicon</button>
+              <button type="button" role="tab" id="term-os-macos-x64" aria-selected="false" aria-controls="term-panel" tabindex="-1" data-term-os="macos-x64" class="term-os-pill">macOS Intel</button>
+              <button type="button" role="tab" id="term-os-linux-x64" aria-selected="false" aria-controls="term-panel" tabindex="-1" data-term-os="linux-x64" class="term-os-pill">Linux x64</button>
+              <button type="button" role="tab" id="term-os-windows-x64" aria-selected="false" aria-controls="term-panel" tabindex="-1" data-term-os="windows-x64" class="term-os-pill">Windows</button>
+            </div>
+          </div>
+          <div class="term-panel" id="term-panel" role="tabpanel" aria-labelledby="term-tab-standalone">
+            <pre class="term-body" tabindex="0"><code id="term-code"></code><span class="term-cursor" aria-hidden="true"></span></pre>
+            <p class="term-note" id="term-note"></p>
+          </div>
+          <span class="sr-only" id="term-status" role="status" aria-live="polite"></span>
         </div>
       </section>
 
@@ -685,6 +698,6 @@
       <button type="button" class="toast-undo" id="toast-undo" hidden>Undo</button>
     </div>
 
-    <script src="app.js?v=full5" defer></script>
+    <script src="app.js?v=full6" defer></script>
   </body>
 </html>

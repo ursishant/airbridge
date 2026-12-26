@@ -199,6 +199,19 @@
   const VFILTERS = ['all', 'file', 'folder', 'locked'];
   const DEMO_TABS = ['transfer', 'clipboard', 'chat', 'tools'];
   const TERM_TABS = ['standalone', 'source', 'docker', 'cli'];
+  const TERM_OS_KEYS = ['macos-arm64', 'macos-x64', 'linux-x64', 'windows-x64'];
+  const TERM_TAB_LABELS = {
+    standalone: 'Standalone',
+    source: 'Source',
+    docker: 'Docker',
+    cli: 'CLI',
+  };
+  const TERM_OS_LABELS = {
+    'macos-arm64': 'macOS Apple Silicon',
+    'macos-x64': 'macOS Intel',
+    'linux-x64': 'Linux x64',
+    'windows-x64': 'Windows',
+  };
   const DL_FILTERS = ['all', 'macos', 'windows', 'linux'];
   let state = null;
   function initialState() {
@@ -216,6 +229,7 @@
       activeChannel: 'all',
       activeDemoTab: 'transfer',
       activeTermTab: 'standalone',
+      activeTermOs: null,
       dlFilter: 'all',
       qsIp: '192.168.1.10',
       qsPort: '5050',
@@ -264,6 +278,7 @@
     if (typeof s.pin === 'string' && /^\d{4}$/.test(s.pin)) base.pin = s.pin;
     if (DEMO_TABS.includes(s.activeDemoTab)) base.activeDemoTab = s.activeDemoTab;
     if (TERM_TABS.includes(s.activeTermTab)) base.activeTermTab = s.activeTermTab;
+    if (TERM_OS_KEYS.includes(s.activeTermOs)) base.activeTermOs = s.activeTermOs;
     if (DL_FILTERS.includes(s.dlFilter)) base.dlFilter = s.dlFilter;
     if (typeof s.qsIp === 'string' && s.qsIp.trim()) base.qsIp = s.qsIp.trim().slice(0, 48);
     if (typeof s.qsPort === 'string' && s.qsPort.trim()) base.qsPort = s.qsPort.trim().slice(0, 8);
@@ -296,6 +311,7 @@
       activeChannel: state.activeChannel,
       activeDemoTab: state.activeDemoTab,
       activeTermTab: state.activeTermTab,
+      activeTermOs: state.activeTermOs,
       dlFilter: state.dlFilter,
       qsIp: state.qsIp,
       qsPort: state.qsPort,
@@ -681,6 +697,7 @@
       box.value = box.value.replace(/\D/g, '').slice(0, 1);
       state.pin = pinBoxes.map((b) => b.value || '0').join('');
       saveState();
+      if (curTerm === 'cli') renderTerm(false);
       if (!reduced) { box.classList.remove('is-typed'); void box.offsetWidth; box.classList.add('is-typed'); }
       if (box.value && pinBoxes[idx + 1]) pinBoxes[idx + 1].focus();
     });
@@ -785,6 +802,8 @@
     if (cs) cs.value = '';
     syncControlsFromState();
     renderPeers(); renderVault(); renderClips(); renderChat();
+    userSelectedTermOs = false;
+    curTermOs = detectedOsKey || detectOsKey() || 'macos-arm64';
     setDemoTab('transfer', false); setTerm('standalone', false); updatePairUrl();
     toast('Demo reset');
   });
@@ -856,40 +875,183 @@
   }
   document.querySelectorAll('[data-dlfilter]').forEach((b) => b.addEventListener('click', () => applyDlFilter(b.dataset.dlfilter)));
 
-  // Quickstart terminal with live IP/Port
+  // Quickstart terminal with live IP/Port & OS selector pills
   const termBox = document.getElementById('term-tablist');
   const termSlider = document.getElementById('term-slider');
   const termTabs = Array.from(document.querySelectorAll('.term-tab'));
+  const termOsBar = document.getElementById('term-os-bar');
+  const termOsBox = document.getElementById('term-os-tablist');
+  const termOsSlider = document.getElementById('term-os-slider');
+  const termOsPills = Array.from(document.querySelectorAll('.term-os-pill'));
+  const termPanel = document.getElementById('term-panel');
   const termCode = document.getElementById('term-code');
   const termNote = document.getElementById('term-note');
+  const termStatus = document.getElementById('term-status');
+
+  function detectOsKey() {
+    const ua = navigator.userAgent || '';
+    if (/Windows/i.test(ua)) return 'windows-x64';
+    if (/Linux/i.test(ua) && !/Android/i.test(ua)) return 'linux-x64';
+    if (/Mac/i.test(ua)) return 'macos-arm64';
+    return null;
+  }
+
+  let detectedOsKey = detectOsKey();
+  let userSelectedTermOs = TERM_OS_KEYS.includes(state.activeTermOs);
   let curTerm = 'standalone';
+  let curTermOs = userSelectedTermOs ? state.activeTermOs : (detectedOsKey || 'macos-arm64');
+
+  function announceTerm(msg) {
+    if (!termStatus) return;
+    termStatus.textContent = '';
+    window.requestAnimationFrame(() => {
+      termStatus.textContent = msg;
+    });
+  }
+
   function getCmds() {
     const ip = document.getElementById('qs-ip')?.value.trim() || '192.168.1.10';
     const port = document.getElementById('qs-port')?.value.trim() || '5050';
+    const dockerPortLines = port === '5050'
+      ? '  -p 5050:5050 -p 5443:5443 \\'
+      : `  -e PORT=${port} \\\n  -p ${port}:${port} -p 5443:5443 \\`;
     return {
-      standalone: { code: '# macOS (Apple Silicon)\ntar -xf AirBridge-v1.1.0-macos-arm64.tar.xz\n./AirBridge-macos-arm64\n\n# Linux (x64)\ntar -xf AirBridge-v1.1.0-linux-x64.tar.xz\n./AirBridge-linux-x64', note: `Opens on http://${ip}:${port} and saves files to ~/Downloads/AirBridge.` },
-      source: { code: 'git clone https://github.com/ursishant/airbridge.git\ncd airbridge\nnpm start', note: 'Requires Node.js >= 20. Optional macOS service: ./install-service.sh.' },
-      docker: { code: `docker run -d --name airbridge \\\n  --network host \\\n  -e PORT=${port} \\\n  -v "$HOME/Downloads/AirBridge:/app/uploads" \\\n  ghcr.io/ursishant/airbridge:latest`, note: 'Host networking exposes LAN discovery and mDNS automatically.' },
-      cli: { code: `airbridge send ./video.mp4 --url http://${ip}:${port}\nairbridge clipboard "https://example.com"\nairbridge peers --url http://${ip}:${port} --pin ${state.pin}`, note: 'Uses your live Room PIN, IP, and port from the sandbox above.' },
+      standalone: {
+        'macos-arm64': {
+          code: 'tar -xJf AirBridge-v1.1.0-macos-arm64.tar.xz\n./AirBridge-macos-arm64',
+          note: `Opens on http://${ip}:${port} and saves files to ~/Downloads/AirBridge. Unsigned binary: on first run, right-click AirBridge-macos-arm64 -> Open to approve macOS Gatekeeper.`,
+        },
+        'macos-x64': {
+          code: 'tar -xJf AirBridge-v1.1.0-macos-x64.tar.xz\n./AirBridge-macos-x64',
+          note: `Opens on http://${ip}:${port} and saves files to ~/Downloads/AirBridge. Unsigned binary: on first run, right-click AirBridge-macos-x64 -> Open to approve macOS Gatekeeper.`,
+        },
+        'linux-x64': {
+          code: 'tar -xJf AirBridge-v1.1.0-linux-x64.tar.xz\nchmod +x AirBridge-linux-x64\n./AirBridge-linux-x64',
+          note: `Opens on http://${ip}:${port} and saves files to ~/Downloads/AirBridge. Make the extracted binary executable with chmod +x before launching.`,
+        },
+        'windows-x64': {
+          code: 'Expand-Archive AirBridge-v1.1.0-windows-x64.zip -DestinationPath .\\AirBridge\n.\\AirBridge\\AirBridge-windows-x64.exe',
+          note: `Opens on http://${ip}:${port} and saves files to Downloads\\AirBridge. Unsigned binary: if Windows SmartScreen prompts, click More info -> Run anyway.`,
+        },
+      },
+      source: {
+        code: 'git clone https://github.com/ursishant/airbridge.git\ncd airbridge\nnpm run setup\nnpm start',
+        note: 'Requires Node.js >= 20. npm run setup installs dependencies and builds the frontend. Optional 24/7 macOS service: ./install-service.sh.',
+      },
+      docker: {
+        code: `docker run -d --name airbridge \\\n${dockerPortLines}\n  -v "$HOME/Downloads/AirBridge:/data/uploads" \\\n  ghcr.io/ursishant/airbridge:latest`,
+        note: 'Mounts /data/uploads for persistent files on macOS, Windows, and Linux. Bind-mounted folders need UID/GID 1000 write access (or use a named volume). On Linux, swap -p flags for --network host for mDNS .local discovery.',
+      },
+      cli: {
+        code: `# Register airbridge once inside a cloned repo (or run: node bin/airbridge.js)\nnpm link\nairbridge send ./video.mp4 --url http://${ip}:${port}\nairbridge clipboard "https://example.com" --url http://${ip}:${port}\nairbridge peers --url http://${ip}:${port} --pin ${state.pin}`,
+        note: 'Run npm link inside a cloned repository to register the airbridge command, or invoke node bin/airbridge.js directly. Uses your live Room PIN, IP, and port from the sandbox above.',
+      },
     };
   }
-  function setTerm(k, persist = true) {
+
+  function getActiveTermEntry() {
+    const cmds = getCmds();
+    if (curTerm === 'standalone') {
+      return cmds.standalone[curTermOs] || cmds.standalone['macos-arm64'];
+    }
+    return cmds[curTerm] || cmds.source;
+  }
+
+  function syncTermOsSlider() {
+    if (!termOsBar || termOsBar.hidden) return;
+    const activeOs = termOsPills.find((p) => p.classList.contains('is-active'));
+    if (activeOs) slide(termOsBox, termOsSlider, activeOs);
+  }
+
+  function renderTerm(announce = false) {
+    const entry = getActiveTermEntry();
+    termCode.textContent = entry.code;
+    termNote.textContent = entry.note;
+    const isStandalone = curTerm === 'standalone';
+    if (termOsBar) termOsBar.hidden = !isStandalone;
+    let activeTab = null;
+    termTabs.forEach((t) => {
+      const m = t.dataset.term === curTerm;
+      t.classList.toggle('is-active', m);
+      t.setAttribute('aria-selected', String(m));
+      t.setAttribute('tabindex', m ? '0' : '-1');
+      if (m) activeTab = t;
+    });
+    let activeOs = null;
+    termOsPills.forEach((p) => {
+      const m = p.dataset.termOs === curTermOs;
+      p.classList.toggle('is-active', m);
+      p.setAttribute('aria-selected', String(m));
+      p.setAttribute('tabindex', m ? '0' : '-1');
+      if (m) activeOs = p;
+    });
+    if (termPanel) {
+      termPanel.setAttribute(
+        'aria-labelledby',
+        isStandalone && activeOs ? activeOs.id : (activeTab ? activeTab.id : 'term-tab-standalone'),
+      );
+    }
+    if (activeTab) slide(termBox, termSlider, activeTab);
+    if (isStandalone) window.requestAnimationFrame(syncTermOsSlider);
+    if (announce) {
+      announceTerm(
+        isStandalone
+          ? `Showing Standalone quickstart commands for ${TERM_OS_LABELS[curTermOs] || curTermOs}`
+          : `Showing ${TERM_TAB_LABELS[curTerm] || curTerm} quickstart commands`,
+      );
+    }
+  }
+
+  function setTerm(k, persist = true, announce = false) {
     curTerm = TERM_TABS.includes(k) ? k : 'standalone';
     state.activeTermTab = curTerm;
-    const e = getCmds()[curTerm];
-    termCode.textContent = e.code; termNote.textContent = e.note;
-    let active = null;
-    termTabs.forEach((t) => { const m = t.dataset.term === curTerm; t.classList.toggle('is-active', m); t.setAttribute('aria-selected', String(m)); if (m) active = t; });
+    renderTerm(announce);
     if (persist) saveState();
-    if (active) slide(termBox, termSlider, active);
   }
-  termTabs.forEach((t) => t.addEventListener('click', () => setTerm(t.dataset.term)));
-  document.getElementById('qs-ip')?.addEventListener('input', (e) => { state.qsIp = e.target.value.trim() || '192.168.1.10'; saveState(); setTerm(curTerm, false); updatePairUrl(); });
-  document.getElementById('qs-port')?.addEventListener('input', (e) => { state.qsPort = e.target.value.trim() || '5050'; saveState(); setTerm(curTerm, false); updatePairUrl(); });
+
+  function setTermOs(osKey, persist = true, announce = false) {
+    curTermOs = TERM_OS_KEYS.includes(osKey) ? osKey : 'macos-arm64';
+    if (persist) {
+      userSelectedTermOs = true;
+      state.activeTermOs = curTermOs;
+      saveState();
+    }
+    renderTerm(announce);
+  }
+
+  function bindTablistKeyboard(buttons, onActivate) {
+    buttons.forEach((btn, idx) => {
+      btn.addEventListener('keydown', (e) => {
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % buttons.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + buttons.length) % buttons.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = buttons.length - 1;
+        if (nextIdx === -1) return;
+        e.preventDefault();
+        const target = buttons[nextIdx];
+        onActivate(target);
+        target.focus();
+      });
+    });
+  }
+
+  termTabs.forEach((t) => t.addEventListener('click', () => setTerm(t.dataset.term, true, true)));
+  bindTablistKeyboard(termTabs, (t) => setTerm(t.dataset.term, true, true));
+
+  termOsPills.forEach((p) => p.addEventListener('click', () => setTermOs(p.dataset.termOs, true, true)));
+  bindTablistKeyboard(termOsPills, (p) => setTermOs(p.dataset.termOs, true, true));
+
+  document.getElementById('qs-ip')?.addEventListener('input', (e) => { state.qsIp = e.target.value.trim() || '192.168.1.10'; saveState(); renderTerm(false); updatePairUrl(); });
+  document.getElementById('qs-port')?.addEventListener('input', (e) => { state.qsPort = e.target.value.trim() || '5050'; saveState(); renderTerm(false); updatePairUrl(); });
   document.getElementById('copy-term')?.addEventListener('click', async () => {
     const b = document.getElementById('copy-term');
-    try { await navigator.clipboard.writeText(getCmds()[curTerm].code); } catch { /* ignore */ }
-    b.classList.add('is-copied'); document.getElementById('copy-label').textContent = 'Copied'; toast('Commands copied');
+    const code = getActiveTermEntry().code;
+    try { await navigator.clipboard.writeText(code); } catch { /* ignore */ }
+    b.classList.add('is-copied');
+    document.getElementById('copy-label').textContent = 'Copied';
+    toast(curTerm === 'standalone' ? `Copied ${TERM_OS_LABELS[curTermOs]} commands` : 'Commands copied');
+    announceTerm(curTerm === 'standalone' ? `Copied ${TERM_OS_LABELS[curTermOs]} commands to clipboard` : 'Commands copied to clipboard');
     window.setTimeout(() => { b.classList.remove('is-copied'); document.getElementById('copy-label').textContent = 'Copy'; }, 1600);
   });
 
@@ -1014,22 +1176,21 @@
     'linux-x64': ['Download for Linux', 'For Linux', 'https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz'],
   };
   async function detectVisitorOs() {
-    const ua = navigator.userAgent || '';
-    if (/Windows/i.test(ua)) return 'windows-x64';
-    if (/Linux/i.test(ua) && !/Android/i.test(ua)) return 'linux-x64';
-    if (/Mac/i.test(ua)) {
-      if (navigator.userAgentData?.getHighEntropyValues) {
-        try {
-          const info = await navigator.userAgentData.getHighEntropyValues(['architecture']);
-          if (info.architecture === 'x86') return 'macos-x64';
-        } catch { /* default to arm64 on Mac */ }
-      }
-      return 'macos-arm64';
+    const base = detectOsKey();
+    if (base === 'macos-arm64' && navigator.userAgentData?.getHighEntropyValues) {
+      try {
+        const info = await navigator.userAgentData.getHighEntropyValues(['architecture']);
+        if (info.architecture === 'x86') return 'macos-x64';
+      } catch { /* default to arm64 on Mac */ }
     }
-    return null;
+    return base;
   }
   detectVisitorOs().then((osKey) => {
     if (!osKey || !DL[osKey]) return;
+    detectedOsKey = osKey;
+    if (!userSelectedTermOs && curTermOs !== osKey) {
+      setTermOs(osKey, false, false);
+    }
     document.getElementById('hero-dl-label').textContent = DL[osKey][0];
     document.getElementById('hero-dl-btn').href = DL[osKey][2];
     const ctaLbl = document.getElementById('cta-dl-label');
@@ -1070,6 +1231,7 @@
     const aT = termTabs.find((t) => t.classList.contains('is-active'));
     if (aD) slide(demoBox, demoSlider, aD);
     if (aT) slide(termBox, termSlider, aT);
+    syncTermOsSlider();
     if (curNav) slide(navBox, navPill, curNav);
     syncAllPillGroups();
   }
@@ -1078,6 +1240,6 @@
   window.addEventListener('load', syncSliders);
   if (typeof ResizeObserver === 'function') {
     const ro = new ResizeObserver(() => syncSliders());
-    [demoBox, termBox, navBox, ...pillGroups.map((g) => g.box)].forEach((el) => { if (el) ro.observe(el); });
+    [demoBox, termBox, termOsBox, navBox, ...pillGroups.map((g) => g.box)].forEach((el) => { if (el) ro.observe(el); });
   }
 })();
