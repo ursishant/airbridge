@@ -134,6 +134,19 @@ async function installService(options = {}) {
     (server && server.localUrl) || `http://localhost:${httpPort}`;
   const url = (server && server.url) || localUrl;
 
+  const errors = [];
+  if (
+    contextMenu &&
+    !contextMenu.skipped &&
+    (contextMenu.error || !contextMenu.installed)
+  ) {
+    errors.push({
+      step: 'contextMenu',
+      message:
+        contextMenu.error || 'Failed to install OS context menu integration.',
+    });
+  }
+
   return {
     action: 'install',
     platform,
@@ -145,6 +158,7 @@ async function installService(options = {}) {
     autostart,
     contextMenu,
     server,
+    ...(errors.length > 0 ? { errors } : {}),
   };
 }
 
@@ -246,6 +260,20 @@ async function uninstallService(options = {}) {
 
   const httpPort = (server && server.httpPort) || configuredPort;
 
+  const errors = [];
+  if (contextMenu && !contextMenu.skipped && contextMenu.error) {
+    errors.push({
+      step: 'contextMenu',
+      message: contextMenu.error,
+    });
+  }
+  if (server && server.error) {
+    errors.push({
+      step: 'server',
+      message: server.error,
+    });
+  }
+
   return {
     action: 'uninstall',
     platform,
@@ -253,6 +281,7 @@ async function uninstallService(options = {}) {
     autostart,
     contextMenu,
     server,
+    ...(errors.length > 0 ? { errors } : {}),
   };
 }
 

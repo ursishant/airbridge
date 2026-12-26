@@ -78,6 +78,72 @@ describe('cross-platform autostart module', () => {
     assert.ok(calls.some((c) => c[0] === 'launchctl' && c[1] === 'load'));
   });
 
+  it('rejects and removes plist when macOS launchctl load fails, while tolerating unload failures', async () => {
+    const unloadFailHome = path.join(TMP_ROOT, 'macos-unload-fail-home');
+    const unloadCalls = [];
+    const unloadFailExec = (cmd, args, _opts, cb) => {
+      unloadCalls.push([cmd, ...args]);
+      if (cmd === 'launchctl' && args[0] === 'unload') {
+        cb(new Error('Could not find specified service'), '', 'Not loaded');
+        return;
+      }
+      cb(null, '', '');
+    };
+
+    const enabled = await enableAutostart({
+      platform: 'darwin',
+      homeDir: unloadFailHome,
+      projectRoot: '/Users/dev/airbridge',
+      nodePath: '/opt/homebrew/bin/node',
+      execFileImpl: unloadFailExec,
+    });
+    assert.equal(enabled.enabled, true);
+    assert.equal(fs.existsSync(enabled.path), true);
+    assert.equal(unloadCalls.length, 2);
+    assert.equal(unloadCalls[0][1], 'unload');
+    assert.equal(unloadCalls[1][1], 'load');
+
+    const loadFailHome = path.join(TMP_ROOT, 'macos-load-fail-home');
+    const loadFailExec = (cmd, args, _opts, cb) => {
+      if (cmd === 'launchctl' && args[0] === 'unload') {
+        cb(new Error('Not loaded'), '', '');
+        return;
+      }
+      if (cmd === 'launchctl' && args[0] === 'load') {
+        cb(
+          new Error('Command failed'),
+          '',
+          'Load failed: 5: Input/output error',
+        );
+        return;
+      }
+      cb(null, '', '');
+    };
+
+    await assert.rejects(
+      () =>
+        enableAutostart({
+          platform: 'darwin',
+          homeDir: loadFailHome,
+          projectRoot: '/Users/dev/airbridge',
+          nodePath: '/opt/homebrew/bin/node',
+          execFileImpl: loadFailExec,
+        }),
+      (err) => {
+        assert.match(err.message, /Failed to load macOS LaunchAgent/);
+        assert.match(err.message, /Load failed: 5: Input\/output error/);
+        return true;
+      },
+    );
+
+    const status = await getAutostartStatus({
+      platform: 'darwin',
+      homeDir: loadFailHome,
+    });
+    assert.equal(status.enabled, false);
+    assert.equal(fs.existsSync(status.path), false);
+  });
+
   it('detects, rewrites, and reloads legacy macOS LaunchAgent plists with unconditional KeepAlive true', async () => {
     const homeDir = path.join(TMP_ROOT, 'macos-legacy-home');
     const launchAgentsDir = path.join(homeDir, 'Library', 'LaunchAgents');

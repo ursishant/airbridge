@@ -387,6 +387,158 @@ describe('runCli service subcommand', () => {
     assert.equal(uninstallPayload.action, 'uninstall');
     assert.equal(uninstallPayload.autostart.removed, true);
     assert.equal(uninstallPayload.server.stopped, true);
+    assert.equal('errors' in installPayload, false);
+    assert.equal('errors' in uninstallPayload, false);
+  });
+
+  it('returns exit code 1 and prints installed CLI retry hint when service install context-menu fails', async () => {
+    const homeDir = path.join(TMP_ROOT, 'cli-install-cm-fail-home');
+    const appDataDir = path.join(TMP_ROOT, 'cli-install-cm-fail-appdata');
+    fs.mkdirSync(appDataDir, { recursive: true });
+
+    const startServerImpl = async (opts) => ({
+      started: true,
+      alreadyRunning: false,
+      running: true,
+      httpPort: opts.port,
+      localUrl: `http://localhost:${opts.port}`,
+      url: `http://192.168.1.99:${opts.port}`,
+    });
+
+    const noMessageIo = createCaptureIo({
+      homeDir,
+      appDataDir,
+      env: {},
+      installContextMenuImpl: async () => ({
+        installed: false,
+        platform: 'linux',
+      }),
+      startServerImpl,
+    });
+    const noMessageCode = await runCli(
+      ['service', 'install', '--platform', 'linux'],
+      noMessageIo,
+    );
+    assert.equal(noMessageCode, 1);
+    assert.match(noMessageIo.getOut(), /Partial Failure/);
+    assert.match(
+      noMessageIo.getOut(),
+      /Failed \(run: airbridge install-context-menu\)/,
+    );
+    assert.doesNotMatch(noMessageIo.getOut(), /node bin\/airbridge\.js/);
+    assert.match(
+      noMessageIo.getErr(),
+      /\[WARN\] Could not install context menu: run: airbridge install-context-menu/,
+    );
+
+    const customBinIo = createCaptureIo({
+      homeDir,
+      appDataDir,
+      env: {},
+      argv0: '/usr/local/bin/airbridge-macos-arm64',
+      installContextMenuImpl: async () => ({
+        installed: false,
+        platform: 'linux',
+      }),
+      startServerImpl,
+    });
+    const customBinCode = await runCli(
+      ['service', 'install', '--platform', 'linux'],
+      customBinIo,
+    );
+    assert.equal(customBinCode, 1);
+    assert.match(
+      customBinIo.getOut(),
+      /Failed \(run: airbridge-macos-arm64 install-context-menu\)/,
+    );
+
+    const jsonErrorIo = createCaptureIo({
+      homeDir,
+      appDataDir,
+      env: {},
+      installContextMenuImpl: async () => {
+        throw new Error('registry access denied');
+      },
+      startServerImpl,
+    });
+    const jsonErrorCode = await runCli(
+      ['service', 'install', '--platform', 'linux', '--json'],
+      jsonErrorIo,
+    );
+    assert.equal(jsonErrorCode, 1);
+    assert.equal(jsonErrorIo.getErr(), '');
+    const payload = JSON.parse(jsonErrorIo.getOut());
+    assert.equal(payload.action, 'install');
+    assert.equal(payload.autostart.enabled, true);
+    assert.equal(payload.contextMenu.installed, false);
+    assert.match(payload.contextMenu.error, /registry access denied/);
+    assert.equal(payload.server.started, true);
+    assert.deepEqual(payload.errors, [
+      { step: 'contextMenu', message: 'registry access denied' },
+    ]);
+  });
+
+  it('returns exit code 1 and partial-failure status when service uninstall encounters step errors', async () => {
+    const homeDir = path.join(TMP_ROOT, 'cli-uninstall-fail-home');
+    const appDataDir = path.join(TMP_ROOT, 'cli-uninstall-fail-appdata');
+    fs.mkdirSync(appDataDir, { recursive: true });
+
+    const plainIo = createCaptureIo({
+      homeDir,
+      appDataDir,
+      env: {},
+      uninstallContextMenuImpl: async () => {
+        throw new Error('context menu locked');
+      },
+      stopServerImpl: async () => {
+        throw new Error('server refused shutdown');
+      },
+    });
+    const plainCode = await runCli(
+      ['service', 'uninstall', '--platform', 'linux'],
+      plainIo,
+    );
+    assert.equal(plainCode, 1);
+    assert.doesNotMatch(
+      plainIo.getOut(),
+      /\[Status\] AirBridge background service stopped and uninstalled\./,
+    );
+    assert.match(
+      plainIo.getErr(),
+      /\[WARN\] Could not remove context menu: context menu locked/,
+    );
+    assert.match(
+      plainIo.getErr(),
+      /\[WARN\] Could not stop running AirBridge server: server refused shutdown/,
+    );
+    assert.match(
+      plainIo.getErr(),
+      /\[Status\] AirBridge background service uninstall completed with errors\./,
+    );
+
+    const jsonIo = createCaptureIo({
+      homeDir,
+      appDataDir,
+      env: {},
+      uninstallContextMenuImpl: async () => ({ removed: true }),
+      stopServerImpl: async () => {
+        throw new Error('timed out stopping server');
+      },
+    });
+    const jsonCode = await runCli(
+      ['service', 'uninstall', '--platform', 'linux', '--json'],
+      jsonIo,
+    );
+    assert.equal(jsonCode, 1);
+    assert.equal(jsonIo.getErr(), '');
+    const payload = JSON.parse(jsonIo.getOut());
+    assert.equal(payload.action, 'uninstall');
+    assert.equal(payload.contextMenu.removed, true);
+    assert.equal(payload.server.stopped, false);
+    assert.match(payload.server.error, /timed out stopping server/);
+    assert.deepEqual(payload.errors, [
+      { step: 'server', message: 'timed out stopping server' },
+    ]);
   });
 
   it('returns exit code 1 on missing or invalid service action', async () => {

@@ -296,7 +296,21 @@ async function enableAutostart(options = {}) {
           'load',
           target.targetPath,
         ]);
-      } catch {}
+      } catch (err) {
+        try {
+          await removeIfExists(target.targetPath);
+        } catch {}
+        const detail =
+          (err && typeof err.stderr === 'string' && err.stderr.trim()) ||
+          (err && typeof err.stdout === 'string' && err.stdout.trim()) ||
+          (err && err.message) ||
+          String(err);
+        const loadError = new Error(
+          `Failed to load macOS LaunchAgent (${target.targetPath}): ${detail}`,
+        );
+        loadError.cause = err;
+        throw loadError;
+      }
     }
 
     return {

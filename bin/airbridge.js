@@ -5,6 +5,44 @@ const path = require('node:path');
 const pkg = require('../package.json');
 const { parseArgs, getHelpText } = require('./lib/args');
 
+function resolveCliCommandName(io = {}) {
+  const candidate =
+    typeof io.cliName === 'string' && io.cliName.trim()
+      ? io.cliName.trim()
+      : typeof io.argv0 === 'string' && io.argv0.trim()
+        ? io.argv0.trim()
+        : '';
+  if (candidate) {
+    const base = path.basename(candidate).replace(/\.(?:cmd|bat|ps1)$/i, '');
+    if (
+      base &&
+      !/\.(?:[cm]?js|ts)$/i.test(base) &&
+      !/^node(?:\.exe)?$/i.test(base)
+    ) {
+      return base;
+    }
+  }
+  const execBase = path.basename(process.execPath || '');
+  if (
+    execBase &&
+    !/^node(?:\.exe)?$/i.test(execBase) &&
+    /^airbridge/i.test(execBase)
+  ) {
+    return execBase;
+  }
+  const scriptBase = process.argv[1]
+    ? path.basename(process.argv[1]).replace(/\.(?:cmd|bat|ps1)$/i, '')
+    : '';
+  if (
+    scriptBase &&
+    !/\.(?:[cm]?js|ts)$/i.test(scriptBase) &&
+    /^airbridge/i.test(scriptBase)
+  ) {
+    return scriptBase;
+  }
+  return 'airbridge';
+}
+
 function formatCliUpdateStatus(updateStatus) {
   if (!updateStatus || typeof updateStatus !== 'object') return null;
   const state = updateStatus.status;
@@ -334,6 +372,10 @@ async function runCli(argv, io = {}) {
           startServerImpl: io.startServerImpl || undefined,
           start: io.startServiceServer,
         });
+        const hasErrors =
+          Array.isArray(result.errors) && result.errors.length > 0;
+        const cliCommand = resolveCliCommandName(io);
+        const contextMenuRetryHint = `run: ${cliCommand} install-context-menu`;
         if (parsed.json) {
           stdout.write(`${JSON.stringify(result, null, 2)}\n`);
         } else {
@@ -343,15 +385,21 @@ async function runCli(argv, io = {}) {
           } else if (result.contextMenu && result.contextMenu.installed) {
             contextMenuStatus = `Installed (${result.contextMenu.label || result.contextMenu.path})`;
           } else {
-            contextMenuStatus = `Failed (${(result.contextMenu && result.contextMenu.error) || 'run: node bin/airbridge.js install-context-menu'})`;
+            contextMenuStatus = `Failed (${(result.contextMenu && result.contextMenu.error) || contextMenuRetryHint})`;
           }
           stdout.write('\n');
           stdout.write(
             '============================================================\n',
           );
-          stdout.write(
-            '   AirBridge: Background Auto-Start Service Installed!      \n',
-          );
+          if (hasErrors) {
+            stdout.write(
+              '   AirBridge: Background Service Installed (Partial Failure)\n',
+            );
+          } else {
+            stdout.write(
+              '   AirBridge: Background Auto-Start Service Installed!      \n',
+            );
+          }
           stdout.write(
             '============================================================\n',
           );
@@ -368,16 +416,27 @@ async function runCli(argv, io = {}) {
           }
           stdout.write(`  Context Menu:            ${contextMenuStatus}\n`);
           stdout.write('\n');
-          stdout.write('  [Status] Running silently in the background 24/7.\n');
-          stdout.write(
-            '  AirBridge starts automatically whenever this machine boots.\n',
-          );
+          if (hasErrors) {
+            stdout.write(
+              '  [Status] Background service installed, but one or more steps failed.\n',
+            );
+            stderr.write(
+              `[WARN] Could not install context menu: ${(result.contextMenu && result.contextMenu.error) || contextMenuRetryHint}\n`,
+            );
+          } else {
+            stdout.write(
+              '  [Status] Running silently in the background 24/7.\n',
+            );
+            stdout.write(
+              '  AirBridge starts automatically whenever this machine boots.\n',
+            );
+          }
           stdout.write(
             '============================================================\n',
           );
           stdout.write('\n');
         }
-        return 0;
+        return hasErrors ? 1 : 0;
       }
 
       const result = await uninstallService({
@@ -399,6 +458,8 @@ async function runCli(argv, io = {}) {
         stopServerImpl: io.stopServerImpl || undefined,
         stop: io.stopServiceServer,
       });
+      const hasErrors =
+        Array.isArray(result.errors) && result.errors.length > 0;
       if (parsed.json) {
         stdout.write(`${JSON.stringify(result, null, 2)}\n`);
       } else {
@@ -431,11 +492,17 @@ async function runCli(argv, io = {}) {
             `[OK] Stopped AirBridge server (HTTP port ${result.server.httpPort}${result.server.pid ? `, PID ${result.server.pid}` : ''}).\n`,
           );
         }
-        stdout.write(
-          '[Status] AirBridge background service stopped and uninstalled.\n',
-        );
+        if (hasErrors) {
+          stderr.write(
+            '[Status] AirBridge background service uninstall completed with errors.\n',
+          );
+        } else {
+          stdout.write(
+            '[Status] AirBridge background service stopped and uninstalled.\n',
+          );
+        }
       }
-      return 0;
+      return hasErrors ? 1 : 0;
     }
     if (parsed.caCert || parsed.fingerprint || parsed.insecure) {
       const { createTlsClient } = require('./lib/tlsClient');
