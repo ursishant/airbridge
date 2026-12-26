@@ -26,6 +26,7 @@ const {
 const DEFAULT_PARALLEL_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MiB
 const DEFAULT_PARALLEL_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB
 const MAX_PARALLEL_CHUNK_BYTES = 64 * 1024 * 1024; // 64 MiB
+const MAX_PARALLEL_PREFIX_BYTES = 64 * 1024 + 64; // Matches server MAX_PREFIX_BYTES
 const DEFAULT_PARALLEL_CONCURRENCY = 4;
 const DEFAULT_FS_CONCURRENCY = 16;
 const DEFAULT_SMALL_BATCH_MAX_FILES = 64;
@@ -786,6 +787,39 @@ async function encryptFileToBlob(fullPath, options) {
   }
 }
 
+function resolveAlignedEncryptedChunkLayout({
+  requestedChunkSize,
+  encryptionSession,
+  maxChunkBytes = MAX_PARALLEL_CHUNK_BYTES,
+}) {
+  if (!encryptionSession) {
+    return { chunkSize: requestedChunkSize, prefixBytes: 0 };
+  }
+  const prefixLen = encryptionSession.prefixBytes
+    ? encryptionSession.prefixBytes.length
+    : 0;
+  const frameSize = Number(encryptionSession.encryptedFrameSize) || 0;
+  if (
+    prefixLen > 0 &&
+    prefixLen <= MAX_PARALLEL_PREFIX_BYTES &&
+    frameSize > 0
+  ) {
+    const maxAlignedChunkSize = maxChunkBytes - prefixLen;
+    const maxFrames = Math.floor(maxAlignedChunkSize / frameSize);
+    if (maxFrames >= 1) {
+      const framesPerChunk = Math.max(
+        1,
+        Math.min(maxFrames, Math.round(requestedChunkSize / frameSize)),
+      );
+      return {
+        chunkSize: framesPerChunk * frameSize,
+        prefixBytes: prefixLen,
+      };
+    }
+  }
+  return { chunkSize: requestedChunkSize, prefixBytes: 0 };
+}
+
 async function uploadFileParallel(options) {
   const {
     baseUrl,
@@ -856,7 +890,18 @@ async function uploadFileParallel(options) {
   const totalSize = encryptionSession
     ? encryptionSession.totalEncryptedSize
     : Math.max(0, Number(item.size) || 0);
-  const totalChunks = Math.max(1, Math.ceil(totalSize / chunkSize));
+  const requestedChunkSize = chunkSize;
+  const alignedLayout = resolveAlignedEncryptedChunkLayout({
+    requestedChunkSize,
+    encryptionSession,
+    maxChunkBytes: MAX_PARALLEL_CHUNK_BYTES,
+  });
+  let activeChunkSize = alignedLayout.chunkSize;
+  let activePrefixBytes = alignedLayout.prefixBytes;
+  let totalChunks = Math.max(
+    1,
+    Math.ceil(Math.max(0, totalSize - activePrefixBytes) / activeChunkSize),
+  );
   const maxRetries = Math.max(
     0,
     Math.floor(
@@ -987,7 +1032,7 @@ async function uploadFileParallel(options) {
       }
     }
 
-    const remainingIndices = [];
+    let remainingIndices = [];
     for (let i = 0; i < totalChunks; i += 1) {
       if (!receivedSet.has(i)) {
         remainingIndices.push(i);
@@ -998,12 +1043,194 @@ async function uploadFileParallel(options) {
       remainingIndices.push(totalChunks - 1);
     }
 
+    async function uploadSingleChunk(cIndex) {
+      const offset =
+        cIndex === 0 ? 0 : activePrefixBytes + cIndex * activeChunkSize;
+      const maxChunkLen =
+        cIndex === 0 ? activePrefixBytes + activeChunkSize : activeChunkSize;
+      const expectedLen = Math.max(
+        0,
+        Math.min(maxChunkLen, totalSize - offset),
+      );
+      let chunkBuf;
+      if (expectedLen === 0) {
+        chunkBuf = Buffer.alloc(0);
+      } else if (encryptionSession) {
+        chunkBuf = await encryptAbenc2FileRange(
+          fh,
+          encryptionSession,
+          offset,
+          offset + expectedLen,
+        );
+      } else {
+        chunkBuf = Buffer.allocUnsafe(expectedLen);
+        let bytesReadTotal = 0;
+        while (bytesReadTotal < expectedLen) {
+          const { bytesRead } = await fh.read(
+            chunkBuf,
+            bytesReadTotal,
+            expectedLen - bytesReadTotal,
+            offset + bytesReadTotal,
+          );
+          if (bytesRead === 0) {
+            chunkBuf = chunkBuf.subarray(0, bytesReadTotal);
+            break;
+          }
+          bytesReadTotal += bytesRead;
+        }
+      }
+
+      if (workerAbortController.signal.aborted) {
+        throw createAbortError('Upload cancelled.');
+      }
+
+      if (limiter && limiter.getRate() > 0 && chunkBuf.length > 0) {
+        try {
+          await limiter.consume(chunkBuf.length, workerAbortController.signal);
+        } catch (err) {
+          throw isAbortError(err, workerAbortController.signal)
+            ? createAbortError('Upload cancelled.')
+            : err;
+        }
+      }
+
+      for (let attempt = 0; ; attempt += 1) {
+        if (firstError || workerAbortController.signal.aborted) {
+          throw createAbortError('Upload cancelled.');
+        }
+
+        // Metadata fields MUST precede the chunk stream for direct-write server handling
+        const form = new FormData();
+        form.append('fileId', fileId);
+        form.append('chunkIndex', String(cIndex));
+        form.append('totalChunks', String(totalChunks));
+        form.append('chunkSize', String(activeChunkSize));
+        if (activePrefixBytes > 0) {
+          form.append('prefixBytes', String(activePrefixBytes));
+        }
+        form.append('filename', uploadFilename);
+        form.append('relativePath', uploadRelativePath);
+        form.append('fileSize', String(totalSize));
+        form.append('sender', senderName);
+        if (recipientsJson) {
+          form.append('recipients', recipientsJson);
+        }
+        form.append('chunk', new Blob([chunkBuf]), uploadFilename);
+
+        anyChunkSent = true;
+        try {
+          const response = await fetchImpl(`${baseUrl}/api/upload-parallel`, {
+            method: 'POST',
+            headers,
+            body: form,
+            signal: workerAbortController.signal,
+          });
+
+          let payload;
+          try {
+            payload = await parseJsonResponse(
+              response,
+              'Parallel chunk upload failed',
+            );
+          } catch (err) {
+            if (
+              err.statusCode === 404 ||
+              err.statusCode === 405 ||
+              err.statusCode === 501
+            ) {
+              err.parallelUnsupported = true;
+            }
+            throw err;
+          }
+
+          if (typeof onChunkBytes === 'function') {
+            onChunkBytes(chunkBuf.length, uploadRelativePath);
+          }
+
+          if (payload && payload.completed && payload.file) {
+            completedFile = payload.file;
+          }
+          return;
+        } catch (err) {
+          if (
+            isAbortError(err, signal) ||
+            isAbortError(err, workerAbortController.signal)
+          ) {
+            throw createAbortError('Upload cancelled.');
+          }
+
+          if (
+            attempt < maxRetries &&
+            isRetryableChunkError(err, workerAbortController.signal)
+          ) {
+            const expDelay = retryBaseMs * Math.pow(2, attempt);
+            const retryAfterDelay =
+              typeof err.retryAfterMs === 'number' &&
+              Number.isFinite(err.retryAfterMs)
+                ? err.retryAfterMs
+                : 0;
+            const waitMs = Math.min(
+              retryMaxMs,
+              Math.max(expDelay, retryAfterDelay),
+            );
+            try {
+              await sleepWithSignal(waitMs, workerAbortController.signal);
+            } catch {
+              throw createAbortError('Upload cancelled.');
+            }
+            continue;
+          }
+
+          throw err;
+        }
+      }
+    }
+
+    // When using prefixBytes offset alignment, send chunk 0 first so that if an older
+    // server rejects prefixBytes with HTTP 400, we fall back cleanly to uniform chunks
+    // before spawning parallel workers or reporting partial progress.
+    if (activePrefixBytes > 0 && remainingIndices[0] === 0) {
+      try {
+        await uploadSingleChunk(0);
+        cursor = 1;
+      } catch (err) {
+        if (
+          err &&
+          err.statusCode === 400 &&
+          !workerAbortController.signal.aborted
+        ) {
+          const failedFileId = fileId;
+          if (anyChunkSent && failedFileId) {
+            await abortParallelUpload({
+              baseUrl,
+              fileId: failedFileId,
+              pin,
+              fetchImpl,
+            });
+          }
+          activePrefixBytes = 0;
+          activeChunkSize = requestedChunkSize;
+          totalChunks = Math.max(1, Math.ceil(totalSize / activeChunkSize));
+          fileId = `cli_${crypto.randomBytes(12).toString('hex')}`;
+          remainingIndices = [];
+          for (let i = 0; i < totalChunks; i += 1) {
+            remainingIndices.push(i);
+          }
+          cursor = 0;
+          anyChunkSent = false;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    const remainingCount = Math.max(0, remainingIndices.length - cursor);
     const workerCount = Math.min(
       Math.max(
         1,
         Math.floor(Number(concurrency) || DEFAULT_PARALLEL_CONCURRENCY),
       ),
-      remainingIndices.length,
+      remainingCount,
     );
 
     async function runWorker() {
@@ -1013,157 +1240,14 @@ async function uploadFileParallel(options) {
         const cIndex = remainingIndices[cursor];
         cursor += 1;
 
-        const offset = cIndex * chunkSize;
-        const expectedLen = Math.max(
-          0,
-          Math.min(chunkSize, totalSize - offset),
-        );
-        let chunkBuf;
-        if (expectedLen === 0) {
-          chunkBuf = Buffer.alloc(0);
-        } else if (encryptionSession) {
-          chunkBuf = await encryptAbenc2FileRange(
-            fh,
-            encryptionSession,
-            offset,
-            offset + expectedLen,
-          );
-        } else {
-          chunkBuf = Buffer.allocUnsafe(expectedLen);
-          let bytesReadTotal = 0;
-          while (bytesReadTotal < expectedLen) {
-            const { bytesRead } = await fh.read(
-              chunkBuf,
-              bytesReadTotal,
-              expectedLen - bytesReadTotal,
-              offset + bytesReadTotal,
-            );
-            if (bytesRead === 0) {
-              chunkBuf = chunkBuf.subarray(0, bytesReadTotal);
-              break;
-            }
-            bytesReadTotal += bytesRead;
+        try {
+          await uploadSingleChunk(cIndex);
+        } catch (err) {
+          if (!firstError) {
+            firstError = err;
           }
-        }
-
-        if (workerAbortController.signal.aborted) {
-          if (!firstError) firstError = createAbortError('Upload cancelled.');
+          workerAbortController.abort();
           return;
-        }
-
-        if (limiter && limiter.getRate() > 0 && chunkBuf.length > 0) {
-          try {
-            await limiter.consume(
-              chunkBuf.length,
-              workerAbortController.signal,
-            );
-          } catch (err) {
-            if (!firstError) {
-              firstError = isAbortError(err, workerAbortController.signal)
-                ? createAbortError('Upload cancelled.')
-                : err;
-            }
-            workerAbortController.abort();
-            return;
-          }
-        }
-
-        for (let attempt = 0; ; attempt += 1) {
-          if (firstError || workerAbortController.signal.aborted) return;
-
-          // Metadata fields MUST precede the chunk stream for direct-write server handling
-          const form = new FormData();
-          form.append('fileId', fileId);
-          form.append('chunkIndex', String(cIndex));
-          form.append('totalChunks', String(totalChunks));
-          form.append('chunkSize', String(chunkSize));
-          form.append('filename', uploadFilename);
-          form.append('relativePath', uploadRelativePath);
-          form.append('fileSize', String(totalSize));
-          form.append('sender', senderName);
-          if (recipientsJson) {
-            form.append('recipients', recipientsJson);
-          }
-          form.append('chunk', new Blob([chunkBuf]), uploadFilename);
-
-          anyChunkSent = true;
-          try {
-            const response = await fetchImpl(`${baseUrl}/api/upload-parallel`, {
-              method: 'POST',
-              headers,
-              body: form,
-              signal: workerAbortController.signal,
-            });
-
-            let payload;
-            try {
-              payload = await parseJsonResponse(
-                response,
-                'Parallel chunk upload failed',
-              );
-            } catch (err) {
-              if (
-                err.statusCode === 404 ||
-                err.statusCode === 405 ||
-                err.statusCode === 501
-              ) {
-                err.parallelUnsupported = true;
-              }
-              throw err;
-            }
-
-            if (typeof onChunkBytes === 'function') {
-              onChunkBytes(chunkBuf.length, uploadRelativePath);
-            }
-
-            if (payload && payload.completed && payload.file) {
-              completedFile = payload.file;
-            }
-            break;
-          } catch (err) {
-            if (
-              isAbortError(err, signal) ||
-              isAbortError(err, workerAbortController.signal)
-            ) {
-              if (!firstError) {
-                firstError = createAbortError('Upload cancelled.');
-              }
-              workerAbortController.abort();
-              return;
-            }
-
-            if (
-              attempt < maxRetries &&
-              isRetryableChunkError(err, workerAbortController.signal)
-            ) {
-              const expDelay = retryBaseMs * Math.pow(2, attempt);
-              const retryAfterDelay =
-                typeof err.retryAfterMs === 'number' &&
-                Number.isFinite(err.retryAfterMs)
-                  ? err.retryAfterMs
-                  : 0;
-              const waitMs = Math.min(
-                retryMaxMs,
-                Math.max(expDelay, retryAfterDelay),
-              );
-              try {
-                await sleepWithSignal(waitMs, workerAbortController.signal);
-              } catch {
-                if (!firstError) {
-                  firstError = createAbortError('Upload cancelled.');
-                }
-                workerAbortController.abort();
-                return;
-              }
-              continue;
-            }
-
-            if (!firstError) {
-              firstError = err;
-            }
-            workerAbortController.abort();
-            return;
-          }
         }
       }
     }

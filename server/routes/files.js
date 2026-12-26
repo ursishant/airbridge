@@ -72,6 +72,7 @@ const { openBrowserUrl } = require('../lib/openBrowserUrl');
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
 const DISK_SPACE_CACHE_TTL_MS = 1000; // 1s TTL cache for async statfs checks
 const MAX_CHUNK_SIZE_BYTES = 64 * 1024 * 1024; // 64MB cap matching multer chunkUpload
+const MAX_PREFIX_BYTES = 64 * 1024 + 64; // 64 KiB metadata cap + ABENC2 header/length/GCM tag
 const MAX_TOTAL_CHUNKS = 1000000;
 const MAX_BULK_DELETE_FILES = 500;
 const DOWNLOAD_GRANT_TTL_MS = 5 * 60 * 1000; // 5-minute lease for multi-range downloads
@@ -1981,6 +1982,7 @@ function createFilesRouter(options) {
       chunkIndex,
       totalChunks,
       chunkSize,
+      prefixBytes,
       filename,
       relativePath,
       sender,
@@ -2004,6 +2006,7 @@ function createFilesRouter(options) {
     const tChunks = Number(totalChunks);
     const cSize =
       chunkSize !== undefined ? Number(chunkSize) : 16 * 1024 * 1024;
+    const pBytes = prefixBytes === undefined ? 0 : Number(prefixBytes);
     const safeFileId = String(fileId).replace(/[^a-zA-Z0-9_-]/g, '');
     const declaredSize = fileSize === undefined ? null : Number(fileSize);
     const requestedRelativePath = String(relativePath || filename);
@@ -2025,6 +2028,22 @@ function createFilesRouter(options) {
       throw createHttpError(400, 'Invalid chunkSize value');
     }
     if (
+      prefixBytes !== undefined &&
+      ((typeof prefixBytes !== 'string' && typeof prefixBytes !== 'number') ||
+        (typeof prefixBytes === 'string' && prefixBytes.trim() === '') ||
+        !Number.isSafeInteger(pBytes) ||
+        pBytes < 0 ||
+        pBytes > MAX_PREFIX_BYTES)
+    ) {
+      throw createHttpError(400, 'Invalid prefixBytes value');
+    }
+    if (
+      !Number.isSafeInteger(pBytes + cSize) ||
+      pBytes + cSize > MAX_CHUNK_SIZE_BYTES
+    ) {
+      throw createHttpError(400, 'Invalid prefixBytes value');
+    }
+    if (
       declaredSize !== null &&
       (typeof fileSize !== 'string' ||
         fileSize.trim() === '' ||
@@ -2035,17 +2054,21 @@ function createFilesRouter(options) {
     }
     if (
       declaredSize !== null &&
-      tChunks !== Math.max(1, Math.ceil(declaredSize / cSize))
+      tChunks !==
+        Math.max(1, Math.ceil(Math.max(0, declaredSize - pBytes) / cSize))
     ) {
       throw createHttpError(400, 'Chunk count does not match fileSize');
     }
 
-    const position = cIndex * cSize;
+    const position = cIndex === 0 ? 0 : pBytes + cIndex * cSize;
     if (!Number.isSafeInteger(position) || position < 0) {
       throw createHttpError(400, 'Invalid chunk byte offset');
     }
+    const maxChunkLen = cIndex === 0 ? pBytes + cSize : cSize;
     const expectedChunkSize =
-      declaredSize !== null ? Math.min(cSize, declaredSize - position) : cSize;
+      declaredSize !== null
+        ? Math.min(maxChunkLen, declaredSize - position)
+        : maxChunkLen;
     if (
       expectedChunkSize < 0 ||
       !Number.isSafeInteger(position + expectedChunkSize)
@@ -2059,6 +2082,7 @@ function createFilesRouter(options) {
       cIndex,
       tChunks,
       cSize,
+      prefixBytes: pBytes,
       filename: String(filename),
       requestedRelativePath,
       sender: sender || 'Unknown Device',
@@ -2075,6 +2099,7 @@ function createFilesRouter(options) {
       transfer.filename !== meta.filename ||
       transfer.totalChunks !== meta.tChunks ||
       transfer.chunkSize !== meta.cSize ||
+      transfer.prefixBytes !== meta.prefixBytes ||
       transfer.requestedRelativePath !== meta.requestedRelativePath ||
       transfer.fileSize !== meta.declaredSize
     ) {
@@ -2093,6 +2118,7 @@ function createFilesRouter(options) {
       safeFileId,
       tChunks,
       cSize,
+      prefixBytes,
       filename,
       requestedRelativePath,
       sender,
@@ -2144,6 +2170,7 @@ function createFilesRouter(options) {
         completed.filename !== filename ||
         completed.totalChunks !== tChunks ||
         completed.chunkSize !== cSize ||
+        completed.prefixBytes !== prefixBytes ||
         completed.relativePath !== requestedRelativePath ||
         completed.fileSize !== declaredSize
       ) {
@@ -2199,7 +2226,11 @@ function createFilesRouter(options) {
       promise: null,
     };
     initEntry.promise = (async () => {
-      if (!(await hasSufficientDiskSpace(declaredSize ?? tChunks * cSize))) {
+      if (
+        !(await hasSufficientDiskSpace(
+          declaredSize ?? prefixBytes + tChunks * cSize,
+        ))
+      ) {
         throw createHttpError(507, 'Insufficient disk space on host storage');
       }
 
@@ -2355,6 +2386,7 @@ function createFilesRouter(options) {
         received: new Set(),
         totalChunks: tChunks,
         chunkSize: cSize,
+        prefixBytes,
         filename,
         relativePath: cleanRel,
         requestedRelativePath,
@@ -2516,6 +2548,7 @@ function createFilesRouter(options) {
       filename: transfer.filename,
       totalChunks: transfer.totalChunks,
       chunkSize: transfer.chunkSize,
+      prefixBytes: transfer.prefixBytes,
       relativePath: transfer.requestedRelativePath,
       fileSize: transfer.fileSize,
       file,
