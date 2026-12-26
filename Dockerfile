@@ -1,5 +1,5 @@
 # Stage 1: Build the production frontend bundle (outputs to ../server/public)
-FROM node:20-slim AS frontend-builder
+FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS frontend-builder
 
 WORKDIR /build/frontend
 
@@ -10,7 +10,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Install production-only server dependencies
-FROM node:20-slim AS server-deps
+FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS server-deps
 
 WORKDIR /build/server
 
@@ -18,7 +18,7 @@ COPY server/package.json server/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 # Stage 3: Minimal non-root runtime image with OpenSSL for self-signed TLS
-FROM node:20-alpine AS runtime
+FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS runtime
 
 RUN apk add --no-cache openssl
 

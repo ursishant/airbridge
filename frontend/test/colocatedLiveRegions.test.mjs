@@ -331,7 +331,9 @@ function RoomDirectoryPendingRemovalsHarness() {
       'div',
       { className: 'flex flex-wrap gap-2' },
       React.createElement('button', { type: 'button', onClick: () => queueRemoval('dev-peer-1') }, 'Queue Remove Studio iPad'),
-      React.createElement('button', { type: 'button', onClick: () => queueRemoval('dev-peer-2') }, 'Queue Remove Pixel 8')
+      React.createElement('button', { type: 'button', onClick: () => queueRemoval('dev-peer-2') }, 'Queue Remove Pixel 8'),
+      React.createElement('button', { type: 'button', onClick: () => undoRemoval('dev-peer-1') }, 'Undo removing Studio iPad'),
+      React.createElement('button', { type: 'button', onClick: () => undoRemoval('dev-peer-2') }, 'Undo removing Pixel 8')
     ),
     React.createElement(RoomDirectoryCard, {
       entries,
@@ -339,8 +341,6 @@ function RoomDirectoryPendingRemovalsHarness() {
       myDeviceId: 'dev-host',
       isConnected: true,
       pendingRemovals,
-      onUndoRemoveEntry: undoRemoval,
-      onUndoAllRemovals: undoAll,
     })
   );
 }
@@ -3241,6 +3241,17 @@ async function testDecryptionProgressBar(browser, baseUrl) {
       });
     });
 
+    await page.route('**/api/share/tok-enc/encrypted-header**', async (route) => {
+      await route.fulfill({
+        status: 415,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: 'Header preflight is only supported for ABENC2 encrypted files',
+          code: 'unsupported_media_type',
+        }),
+      });
+    });
+
     await page.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-enc`, {
       waitUntil: 'domcontentloaded',
     });
@@ -3513,12 +3524,13 @@ async function testRoomDirectoryPendingRemovalsStandalone(browser, baseUrl) {
     assert.equal(await liveEl.count(), 1, 'Pending removals LiveStatusRegion must be pre-mounted');
     assert.equal(((await liveEl.textContent()) || '').trim(), '');
 
-    // Queue first removal -> announces device name without countdown seconds; Undo Strip has no aria-live
+    // Queue first removal -> announces device name without countdown seconds; inline Undo Strip is removed (centralized in global toast)
     await page.getByRole('button', { name: 'Queue Remove Studio iPad' }).click();
-    const strip = page.locator('[data-testid="room-directory-pending-removals-strip"]');
-    await strip.waitFor({ state: 'visible' });
-    assert.equal(await strip.getAttribute('role'), 'region');
-    assert.equal(await strip.getAttribute('aria-live'), null, 'Pending Removals Undo Strip must not have aria-live');
+    assert.equal(
+      await page.locator('[data-testid="room-directory-pending-removals-strip"]').count(),
+      0,
+      'Inline Pending Removals Undo Strip must not be rendered'
+    );
     assert.equal(
       await page.locator('[role="status"] button, [role="alert"] button, [aria-live] button').count(),
       0,

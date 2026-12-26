@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Copy,
@@ -111,6 +111,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   onToggleExpandedAuditId,
 }) => {
   const { t, locale } = useTranslation();
+  const defaultFolderErrorId = useId();
   const pendingRequests = serverInfo?.pendingApprovalRequests || [];
   const approvedDevices = serverInfo?.approvedDevices || [];
 
@@ -168,6 +169,8 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                   type="text"
                   dir="ltr"
                   aria-label={t('header.saveFolder')}
+                  aria-invalid={Boolean(defaultFolderError)}
+                  aria-describedby={defaultFolderError ? defaultFolderErrorId : undefined}
                   value={defaultFolderInput}
                   onChange={(e) => onDefaultFolderInputChange(e.target.value)}
                   placeholder="~/Downloads/AirBridge"
@@ -182,6 +185,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                 </button>
               </div>
               <LiveStatusRegion
+                id={defaultFolderErrorId}
                 politeness="assertive"
                 active={Boolean(defaultFolderError)}
                 data-testid="default-folder-error"

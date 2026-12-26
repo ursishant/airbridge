@@ -185,6 +185,17 @@ const VaultArchiveDownloadButton = React.memo<VaultArchiveDownloadButtonProps>((
 });
 VaultArchiveDownloadButton.displayName = 'VaultArchiveDownloadButton';
 
+const GRID_MEDIA_BADGE_CLASS =
+  'pointer-events-none absolute bottom-2 end-2 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-black/65 text-white backdrop-blur-sm';
+const GRID_MEDIA_THUMB_CLASS =
+  'w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]';
+const VAULT_VIEW_TOGGLE_CLASS =
+  'apple-press relative z-10 w-8 h-8 rounded-md flex items-center justify-center transition-colors';
+const VAULT_MENU_ROW_CLASS =
+  'apple-press w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]';
+const VAULT_MENU_BETWEEN_CLASS =
+  'apple-press w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]';
+
 interface VaultItemBaseProps {
   entry: VaultRowEntry;
   isSelected: boolean;
@@ -396,7 +407,9 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
       <div className="flex items-center justify-between gap-2 sm:gap-3">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <button
+            type="button"
             onClick={handleToggleSelect}
+            aria-pressed={isSelected}
             className="w-6 h-6 flex items-center justify-center rounded-md transition-opacity shrink-0 opacity-100"
             style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
             title={isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem')}
@@ -442,22 +455,27 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
               </span>
             </div>
           ) : (
-            <InteractiveSurface
-              {...buildVaultItemInteractiveSurfaceProps({
-                name: file.name,
-                isDirectory,
-                canPreview,
-                onOpenFolder: handleOpenFolder,
-                onPreview: handlePreview,
-                openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
-                previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
-              })}
-              className="min-w-0 flex-1 rounded-lg"
-            >
-              <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                {file.name}
-              </span>
-              <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
+            <div className="min-w-0 flex-1">
+              <InteractiveSurface
+                {...buildVaultItemInteractiveSurfaceProps({
+                  name: file.name,
+                  isDirectory,
+                  canPreview,
+                  onOpenFolder: handleOpenFolder,
+                  onPreview: handlePreview,
+                  openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
+                  previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
+                })}
+                className="block w-full rounded-lg"
+              >
+                <span className="block font-display text-xs sm:text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                  {file.name}
+                </span>
+              </InteractiveSurface>
+              <span
+                className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
                 {isEncrypted ? (
                   <>
                     <span>{formatByteCount(file.size)}</span>
@@ -487,24 +505,39 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
                   </>
                 )}
               </span>
-            </InteractiveSurface>
+            </div>
           )}
         </div>
 
         <VaultItemActionBar {...actionBarProps} />
       </div>
 
-      {isDecrypting && (
-        <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--surface-alt)' }}>
+      {isDecrypting && (() => {
+        const decryptWidth = getDecryptProgressBarWidth(decryptStage, decryptProgress);
+        return (
           <div
-            className="h-full rounded-full transition-all duration-200"
-            style={{
-              background: 'var(--success)',
-              width: getDecryptProgressBarWidth(decryptStage, decryptProgress),
-            }}
-          />
-        </div>
-      )}
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={parseInt(decryptWidth, 10)}
+            aria-label={
+              decryptStage === 'decrypting'
+                ? t('vaultDecrypt.decryptingProgressAria')
+                : t('vaultDecrypt.downloadingProgressAria')
+            }
+            className="w-full h-1.5 rounded-full overflow-hidden"
+            style={{ background: 'var(--surface-alt)' }}
+          >
+            <div
+              className="h-full rounded-full transition-all duration-200"
+              style={{
+                background: 'var(--success)',
+                width: decryptWidth,
+              }}
+            />
+          </div>
+        );
+      })()}
     </div>
   );
 });
@@ -594,17 +627,14 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
           <img
             src={thumbnailSrc}
             alt={file.name}
-            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+            className={GRID_MEDIA_THUMB_CLASS}
             loading="lazy"
             decoding="async"
             width={GRID_THUMBNAIL_WIDTH}
             height={GRID_THUMBNAIL_HEIGHT}
             onError={handleImageError}
           />
-          <span
-            className="pointer-events-none absolute bottom-2 end-2 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-black/65 text-white backdrop-blur-sm"
-            aria-hidden="true"
-          >
+          <span className={GRID_MEDIA_BADGE_CLASS} aria-hidden="true">
             {classification.label}
           </span>
         </InteractiveSurface>
@@ -627,7 +657,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
               playsInline
               preload="metadata"
               onError={() => setVideoThumbError(true)}
-              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+              className={GRID_MEDIA_THUMB_CLASS}
               aria-hidden="true"
             />
           ) : (
@@ -643,56 +673,59 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
               <Play className="w-4 h-4 fill-white translate-x-[1px]" />
             </span>
           </span>
-          <span
-            className="pointer-events-none absolute bottom-2 end-2 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-black/65 text-white backdrop-blur-sm"
-            aria-hidden="true"
-          >
+          <span className={GRID_MEDIA_BADGE_CLASS} aria-hidden="true">
             {classification.label}
           </span>
         </InteractiveSurface>
       ) : (
-        <InteractiveSurface
-          {...buildVaultItemInteractiveSurfaceProps({
-            name: file.name,
-            isDirectory,
-            canPreview,
-            onOpenFolder: handleOpenFolder,
-            onPreview: handlePreview,
-            openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
-            previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
-          })}
-          className="relative w-full h-36 mb-3 rounded-xl flex flex-col items-center justify-center gap-2"
-          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-        >
-          <span
-            className="w-11 h-11 rounded-2xl flex items-center justify-center"
-            style={{
-              background: 'var(--surface)',
-              border: '1px solid var(--border)',
-            }}
+        <div className="relative w-full h-36 mb-3">
+          <InteractiveSurface
+            {...buildVaultItemInteractiveSurfaceProps({
+              name: file.name,
+              isDirectory,
+              canPreview,
+              onOpenFolder: handleOpenFolder,
+              onPreview: handlePreview,
+              openFolderLabel: t('fileTransfer.openFolderAria', { name: file.name }),
+              previewLabel: t('fileTransfer.previewItemAria', { name: file.name }),
+            })}
+            className="w-full h-full rounded-xl flex flex-col items-center justify-center gap-2 pb-5"
+            style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
           >
-            {isDirectory ? (
-              <M3FolderIcon className="w-6 h-6 text-amber-500" />
-            ) : isEncrypted ? (
-              <Lock className="w-5 h-5" style={{ color: 'var(--success)' }} />
-            ) : isAudioFile ? (
-              <Music className="w-5 h-5" style={{ color: 'var(--accent)' }} />
-            ) : (
-              <M3DocumentIcon className="w-5 h-5" style={{ color: 'var(--accent)' }} />
-            )}
-          </span>
+            <span
+              aria-hidden="true"
+              className="w-11 h-11 rounded-2xl flex items-center justify-center"
+              style={{
+                background: 'var(--surface)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              {isDirectory ? (
+                <M3FolderIcon className="w-6 h-6 text-amber-500" />
+              ) : isEncrypted ? (
+                <Lock className="w-5 h-5" style={{ color: 'var(--success)' }} />
+              ) : isAudioFile ? (
+                <Music className="w-5 h-5" style={{ color: 'var(--accent)' }} />
+              ) : (
+                <M3DocumentIcon className="w-5 h-5" style={{ color: 'var(--accent)' }} />
+              )}
+            </span>
+          </InteractiveSurface>
           <span
-            className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full"
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full"
             style={{ background: 'var(--surface)', color: 'var(--text-tertiary)', border: '1px solid var(--border)' }}
           >
             {classification.label}
           </span>
-        </InteractiveSurface>
+        </div>
       )}
 
       <div className="flex items-center gap-2.5 min-w-0">
         <button
+          type="button"
           onClick={handleToggleSelect}
+          aria-pressed={isSelected}
           className="w-6 h-6 min-w-6 min-h-6 flex items-center justify-center shrink-0"
           style={{ color: isSelected ? 'var(--accent)' : 'var(--text-tertiary)' }}
           title={isSelected ? t('fileTransfer.deselectItem') : t('fileTransfer.selectItem')}
@@ -1004,7 +1037,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     [showDeferredToast, onRefreshFiles]
   );
 
-  const executeDelete = async (filename: string) => {
+  const executeDelete = async (filename: string): Promise<boolean> => {
+    const fallbackError = 'Failed to delete file';
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
       let res = await fetch(serverUrl('/api/files/delete'), {
@@ -1024,12 +1058,18 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showDeferredToast(`Removed ${filename}`);
         onOptimisticRemove(filename);
         onRefreshFiles();
-      } else {
-        const data = await res.json().catch(() => ({}));
-        showDeferredToast(data.error || 'Failed to delete file');
+        return true;
       }
-    } catch {
-      showDeferredToast('Failed to delete file');
+      const data = await res.json().catch(() => ({}));
+      const errorMsg = data.error || fallbackError;
+      showDeferredToast(errorMsg);
+      throw new Error(errorMsg);
+    } catch (err) {
+      if (err instanceof Error && err.message) {
+        throw err;
+      }
+      showDeferredToast(fallbackError);
+      throw new Error(fallbackError);
     }
   };
 
@@ -1050,13 +1090,21 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     }
   };
 
-  const executeBulkDelete = async () => {
-    if (selectedFiles.size === 0) return;
+  const executeBulkDelete = async (): Promise<boolean> => {
+    if (selectedFiles.size === 0) return true;
     setIsBulkDeleting(true);
     const toDelete = Array.from(selectedFiles);
     let totalDeleted = 0;
     const deletedNames: string[] = [];
     let failedError: string | null = null;
+    const pruneDeletedSelection = () => {
+      onOptimisticRemove(deletedNames);
+      setSelectedFiles((prev) => {
+        const next = new Set(prev);
+        for (const name of deletedNames) next.delete(name);
+        return next;
+      });
+    };
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
       for (let i = 0; i < toDelete.length; i += MAX_BULK_DELETE_FILES) {
@@ -1080,12 +1128,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       }
 
       if (deletedNames.length > 0) {
-        onOptimisticRemove(deletedNames);
-        setSelectedFiles((prev) => {
-          const next = new Set(prev);
-          for (const name of deletedNames) next.delete(name);
-          return next;
-        });
+        pruneDeletedSelection();
       }
 
       if (!failedError || deletedNames.length > 0) {
@@ -1093,29 +1136,30 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       }
 
       if (failedError) {
-        showDeferredToast(
+        const errorMessage =
           totalDeleted > 0
             ? `Deleted ${totalDeleted} item(s), then failed: ${failedError}`
-            : failedError
-        );
-      } else {
-        showDeferredToast(`Deleted ${totalDeleted || toDelete.length} item(s)`);
-        setSelectedFiles(new Set());
+            : failedError;
+        showDeferredToast(errorMessage);
+        throw new Error(errorMessage);
       }
-    } catch {
-      if (deletedNames.length > 0) {
-        onOptimisticRemove(deletedNames);
-        setSelectedFiles((prev) => {
-          const next = new Set(prev);
-          for (const name of deletedNames) next.delete(name);
-          return next;
-        });
+
+      showDeferredToast(`Deleted ${totalDeleted || toDelete.length} item(s)`);
+      setSelectedFiles(new Set());
+      return true;
+    } catch (err) {
+      if (deletedNames.length > 0 && !failedError) {
+        pruneDeletedSelection();
         onRefreshFiles();
       }
-      showDeferredToast('Error during bulk deletion');
+      if (failedError && err instanceof Error) {
+        throw err;
+      }
+      const fallbackError = 'Error during bulk deletion';
+      showDeferredToast(fallbackError);
+      throw new Error(fallbackError);
     } finally {
       setIsBulkDeleting(false);
-      setShowBulkConfirm(false);
     }
   };
 
@@ -1565,7 +1609,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         setShareModalConfig({ mode: 'receive' });
                       }}
                       {...createPrefetchHandlers(LazyShareLinkModal.preload)}
-                      className="apple-press w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                      className={VAULT_MENU_ROW_CLASS}
                       style={{ color: 'var(--text-primary)' }}
                       title={t('shareLink.receiveTitle')}
                     >
@@ -1580,7 +1624,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           setIsVaultMenuOpen(false);
                           handleOpenInFinder();
                         }}
-                        className="apple-press w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                        className={VAULT_MENU_ROW_CLASS}
                         style={{ color: 'var(--text-primary)' }}
                         title={isWindows || serverInfo?.isWindows ? t('fileTransfer.revealInExplorer') : t('fileTransfer.revealInFinder')}
                       >
@@ -1595,7 +1639,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                       type="button"
                       onClick={onToggleAutoReceiveDrops}
                       aria-pressed={autoReceiveDrops}
-                      className="apple-press w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                      className={VAULT_MENU_BETWEEN_CLASS}
                       style={{ color: 'var(--text-primary)' }}
                       title={t('fileTransfer.autoSaveTitle')}
                     >
@@ -1657,7 +1701,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                           lang={/* H58_DEFERRED_EN */ deferredEnLang}
                           onClick={onToggleMobileTurboParallel}
                           aria-pressed={mobileTurboParallel}
-                          className="apple-press w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors text-start hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                          className={VAULT_MENU_BETWEEN_CLASS}
                           style={{ color: mobileTurboParallel ? 'var(--accent)' : 'var(--text-primary)' }}
                           title={modeTooltip}
                         >
@@ -1751,7 +1795,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   data-sliding-active={viewMode === 'table' ? 'true' : undefined}
                   aria-label={t('fileTransfer.listView')}
                   aria-pressed={viewMode === 'table'}
-                  className="apple-press relative z-10 w-8 h-8 rounded-md flex items-center justify-center transition-colors"
+                  className={VAULT_VIEW_TOGGLE_CLASS}
                   style={{
                     color: viewMode === 'table' ? 'var(--accent-on)' : 'var(--text-tertiary)',
                   }}
@@ -1765,7 +1809,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   data-sliding-active={viewMode === 'grid' ? 'true' : undefined}
                   aria-label={t('fileTransfer.gridView')}
                   aria-pressed={viewMode === 'grid'}
-                  className="apple-press relative z-10 w-8 h-8 rounded-md flex items-center justify-center transition-colors"
+                  className={VAULT_VIEW_TOGGLE_CLASS}
                   style={{
                     color: viewMode === 'grid' ? 'var(--accent-on)' : 'var(--text-tertiary)',
                   }}
@@ -2165,8 +2209,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         itemName={deleteTarget?.name}
         itemType={deleteTarget?.isDirectory ? 'folder' : 'file'}
         confirmLabel={deleteTarget?.isDirectory ? t('fileTransfer.deleteFolderConfirm') : t('fileTransfer.deleteFileConfirm')}
-        onConfirm={() => {
-          if (deleteTarget) executeDelete(deleteTarget.name);
+        pendingLabel={t('fileTransfer.deleting')}
+        onConfirm={async () => {
+          if (!deleteTarget) return true;
+          return executeDelete(deleteTarget.name);
         }}
         onClose={() => setDeleteTarget(null)}
       />
@@ -2180,11 +2226,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         message={t('fileTransfer.deleteBulkMessage', { count: selectedFiles.size })}
         itemName={t('fileTransfer.deleteBulkItemName', { count: selectedFiles.size })}
         itemType="file"
-        confirmLabel={
-          isBulkDeleting
-            ? t('fileTransfer.deleting')
-            : t('fileTransfer.deleteBulkConfirm', { count: selectedFiles.size })
-        }
+        confirmLabel={t('fileTransfer.deleteBulkConfirm', { count: selectedFiles.size })}
+        pendingLabel={t('fileTransfer.deleting')}
         onConfirm={executeBulkDelete}
         onClose={() => setShowBulkConfirm(false)}
       />

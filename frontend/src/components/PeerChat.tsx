@@ -2662,11 +2662,15 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       <ConfirmModal
         isOpen={canClearChat && isClearConfirmOpen}
         title={t('chat.clearConfirm')}
-        message={t('chat.clearConfirm')}
-        confirmLabel={t('common.clearAll')}
-        onConfirm={() => {
-          setIsClearConfirmOpen(false);
-          if (canClearChat && onClearChat) void onClearChat();
+        message={t('chat.clearConfirmMessage')}
+        itemName={t('chat.roomBroadcast')}
+        itemType="history"
+        confirmLabel={t('chat.clearBroadcastAction')}
+        pendingLabel={t('confirmModal.clearing')}
+        onConfirm={async () => {
+          if (!canClearChat || !onClearChat) return false;
+          const ok = await onClearChat();
+          return ok !== false;
         }}
         onClose={() => setIsClearConfirmOpen(false)}
       />

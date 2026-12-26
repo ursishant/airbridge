@@ -1866,4 +1866,181 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       (globalThis as any).window = originalWindow;
     }
   });
+
+  it('verifies ABENC2 passphrase against cached header prefix before calling fetchCiphertext', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 2 + 123);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 7) & 0xff;
+    const originalFile = new File([payload], 'single-use-secret.bin', {
+      type: 'application/octet-stream',
+    });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'right-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+    const metaCipherLen = new DataView(encryptedBytes.buffer).getUint32(
+      e2eeMod.ABENC2_HEADER_BYTES,
+      false
+    );
+    const prefixBytes = encryptedBytes.slice(0, e2eeMod.ABENC2_HEADER_BYTES + 4 + metaCipherLen);
+
+    const harness = createHarness();
+    let headerCache: { key: string; bytes: Uint8Array<ArrayBuffer> } | null = null;
+    const callbacks = {
+      ...harness.callbacks,
+      getHeaderPrefixCache: () => headerCache,
+      setHeaderPrefixCache: (entry: { key: string; bytes: Uint8Array<ArrayBuffer> } | null) => {
+        headerCache = entry;
+      },
+    };
+
+    let headerFetchCalls = 0;
+    let ciphertextFetchCalls = 0;
+
+    // 3 wrong passphrases: header fetched once & cached, ciphertext NEVER fetched
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'single-use-token',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: `wrong-pass-${attempt}`,
+          fetchHeaderPrefix: async () => {
+            headerFetchCalls++;
+            return prefixBytes;
+          },
+          fetchCiphertext: async () => {
+            ciphertextFetchCalls++;
+            return new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            });
+          },
+        },
+        callbacks
+      );
+
+      assert.equal(res.status, 'error');
+      assert.equal(headerFetchCalls, 1, 'Header prefix should be cached across retries');
+      assert.equal(ciphertextFetchCalls, 0, 'Wrong passphrase must never fetch full ciphertext');
+    }
+
+    // 4th attempt with correct passphrase: reuses cached header, then fetches ciphertext once and succeeds
+    const okRes = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'single-use-token',
+        fallbackName: encryptedFile.name,
+        fallbackTotalBytes: encryptedBytes.byteLength,
+        passphrase: 'right-pass',
+        fetchHeaderPrefix: async () => {
+          headerFetchCalls++;
+          return prefixBytes;
+        },
+        fetchCiphertext: async () => {
+          ciphertextFetchCalls++;
+          return new Response(encryptedBytes, {
+            status: 200,
+            headers: { 'content-length': String(encryptedBytes.byteLength) },
+          });
+        },
+      },
+      callbacks
+    );
+
+    assert.equal(okRes.status, 'success');
+    assert.equal(headerFetchCalls, 1);
+    assert.equal(ciphertextFetchCalls, 1);
+    if (okRes.status === 'success') {
+      assert.equal(okRes.decrypted.name, 'single-use-secret.bin');
+      assert.deepEqual(okRes.decrypted.bytes, payload);
+    }
+  });
+
+  it('falls through to legacy ABENC1 full-buffer path on DECRYPT_HEADER_UNSUPPORTED and aborts cleanly on DECRYPT_FETCH_ABORT', async () => {
+    const plaintext = new TextEncoder().encode('Legacy ABENC1 payload');
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const header = new Uint8Array(34);
+    header.set(new TextEncoder().encode('ABENC1'), 0);
+    header.set(salt, 6);
+    header.set(iv, 22);
+    const metaBytes = new TextEncoder().encode(
+      JSON.stringify({ name: 'legacy.txt', mimeType: 'text/plain' })
+    );
+    const frame = new Uint8Array(4 + metaBytes.length + plaintext.length);
+    new DataView(frame.buffer).setUint32(0, metaBytes.length, false);
+    frame.set(metaBytes, 4);
+    frame.set(plaintext, 4 + metaBytes.length);
+    const baseKey = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode('legacy-pass'),
+      'PBKDF2',
+      false,
+      ['deriveKey']
+    );
+    const key = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt']
+    );
+    const cipherBuf = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: header, tagLength: 128 },
+      key,
+      frame
+    );
+    const abenc1Bytes = new Uint8Array(34 + cipherBuf.byteLength);
+    abenc1Bytes.set(header, 0);
+    abenc1Bytes.set(new Uint8Array(cipherBuf), 34);
+
+    const harness = createHarness();
+    let headerCalls = 0;
+    let cipherCalls = 0;
+
+    // 1. DECRYPT_FETCH_ABORT from fetchHeaderPrefix aborts without calling fetchCiphertext
+    const abortRes = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'abort-header',
+        fallbackName: 'legacy.txt.abenc',
+        passphrase: 'legacy-pass',
+        fetchHeaderPrefix: async () => {
+          headerCalls++;
+          return hookMod.DECRYPT_FETCH_ABORT;
+        },
+        fetchCiphertext: async () => {
+          cipherCalls++;
+          return new Response(abenc1Bytes);
+        },
+      },
+      harness.callbacks
+    );
+    assert.equal(abortRes.status, 'aborted');
+    assert.equal(headerCalls, 1);
+    assert.equal(cipherCalls, 0);
+
+    // 2. DECRYPT_HEADER_UNSUPPORTED falls through to fetchCiphertext and caches legacy ABENC1
+    const okRes = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'legacy-abenc1',
+        fallbackName: 'legacy.txt.abenc',
+        fallbackTotalBytes: abenc1Bytes.byteLength,
+        passphrase: 'legacy-pass',
+        fetchHeaderPrefix: async () => {
+          headerCalls++;
+          return hookMod.DECRYPT_HEADER_UNSUPPORTED;
+        },
+        fetchCiphertext: async () => {
+          cipherCalls++;
+          return new Response(abenc1Bytes, {
+            status: 200,
+            headers: { 'content-length': String(abenc1Bytes.byteLength) },
+          });
+        },
+      },
+      harness.callbacks
+    );
+    assert.equal(okRes.status, 'success');
+    assert.equal(headerCalls, 2);
+    assert.equal(cipherCalls, 1);
+    assert.equal(harness.cache?.key, 'legacy-abenc1');
+  });
 });
