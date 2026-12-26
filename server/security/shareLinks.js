@@ -40,6 +40,9 @@ const SSE_HEARTBEAT_INTERVAL_MS = 25 * 1000;
 /** @type {Map<string, object>} */
 const shareLinksById = new Map();
 
+/** @type {WeakMap<object, string>} */
+const initialRevokeTokens = new WeakMap();
+
 /** @type {Map<string, Map<string, { expiresAt: number, committedRanges: Array<[number, number]>, inFlight: Map<number, [number, number]> }>>} */
 const activeShareDownloadGrantsByLink = new Map();
 
@@ -505,6 +508,40 @@ function signLinkId(id) {
     .slice(0, 16);
 }
 
+function hashRevokeToken(token) {
+  return crypto.createHash('sha256').update(String(token), 'utf8').digest();
+}
+
+function generateRevokeToken() {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+function consumeInitialRevokeToken(link) {
+  if (!link || typeof link !== 'object') return null;
+  const token = initialRevokeTokens.get(link) || null;
+  if (token) {
+    initialRevokeTokens.delete(link);
+  }
+  return token;
+}
+
+function verifyShareLinkRevokeToken(link, candidateToken) {
+  if (
+    !link ||
+    !Buffer.isBuffer(link.revokeTokenHash) ||
+    typeof candidateToken !== 'string'
+  ) {
+    return false;
+  }
+  const trimmed = candidateToken.trim();
+  if (!trimmed) return false;
+  const candidateHash = hashRevokeToken(trimmed);
+  return (
+    candidateHash.length === link.revokeTokenHash.length &&
+    crypto.timingSafeEqual(candidateHash, link.revokeTokenHash)
+  );
+}
+
 function verifyLinkSignature(id, sig) {
   if (typeof id !== 'string' || typeof sig !== 'string' || !id || !sig)
     return false;
@@ -769,6 +806,8 @@ function createShareLink({
   const id = crypto.randomBytes(6).toString('base64url');
   const sig = signLinkId(id);
   const token = `${id}.${sig}`;
+  const revokeToken = generateRevokeToken();
+  const revokeTokenHash = hashRevokeToken(revokeToken);
 
   const isBundle = normalizedMode === 'send' && normalizedItems.length > 1;
   const primaryItem = normalizedItems[0] || null;
@@ -829,9 +868,11 @@ function createShareLink({
     pendingRequests: new Map(),
     revoked: false,
     revokedReason: null,
+    revokeTokenHash,
     createdBy: normalizedCreatedBy,
   };
 
+  initialRevokeTokens.set(record, revokeToken);
   shareLinksById.set(id, record);
   return record;
 }
@@ -1768,13 +1809,32 @@ function clearLeasesForLink(linkId) {
 
 function revokeShareLink(
   id,
-  { isHost = false, deviceId = null, reason = 'revoked' } = {},
+  {
+    isHost = false,
+    deviceId = null,
+    revokeToken = null,
+    reason = 'revoked',
+  } = {},
 ) {
   const link = getShareLinkById(id);
   if (!link) {
     return { ok: false, status: 404, error: 'Share link not found' };
   }
-  if (!isHost) {
+  const hasRevokeToken =
+    typeof revokeToken === 'string' && revokeToken.trim().length > 0;
+  const validRevokeToken =
+    hasRevokeToken && verifyShareLinkRevokeToken(link, revokeToken);
+
+  if (hasRevokeToken && !validRevokeToken) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Invalid revoke token',
+      invalidRevokeToken: true,
+    };
+  }
+
+  if (!isHost && !validRevokeToken) {
     if (!deviceId || link.createdBy.deviceId !== deviceId) {
       return {
         ok: false,
@@ -1895,7 +1955,7 @@ function listShareLinks({
   return results;
 }
 
-function serializeShareLinkForOwner(link) {
+function serializeShareLinkForOwner(link, { includeRevokeToken = false } = {}) {
   const now = Date.now();
   prunePendingRequestsForLink(link, now);
   const activePending = [];
@@ -1907,6 +1967,10 @@ function serializeShareLinkForOwner(link) {
     }
   }
   activePending.sort((a, b) => a.createdAt - b.createdAt);
+
+  const revokeToken = includeRevokeToken
+    ? consumeInitialRevokeToken(link)
+    : null;
 
   return {
     id: link.id,
@@ -1947,6 +2011,7 @@ function serializeShareLinkForOwner(link) {
     uploadCount: link.uploadCount || 0,
     pendingRequests: activePending,
     revoked: link.revoked,
+    ...(revokeToken ? { revokeToken } : {}),
   };
 }
 

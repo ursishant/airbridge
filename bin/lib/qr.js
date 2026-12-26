@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
 const { isLoopbackHost } = require('./serverControl');
+const { saveRevokeReceipt } = require('./revokeReceipts');
 
 const DEFAULT_SERVER_QR_PATH = path.resolve(
   __dirname,
@@ -135,6 +136,8 @@ async function createShareLinkForUpload(options = {}) {
     qrModule,
     requireFn,
     qrModulePath,
+    saveReceipt = true,
+    receiptOptions = undefined,
   } = options;
 
   const paths = deriveShareTargets(uploadedFiles);
@@ -209,9 +212,38 @@ async function createShareLinkForUpload(options = {}) {
       ? payload.singleUse
       : Boolean(qrSingleUse || resolvedMaxDownloads === 1);
 
+  const revokeToken =
+    payload &&
+    typeof payload.revokeToken === 'string' &&
+    payload.revokeToken.trim()
+      ? payload.revokeToken.trim()
+      : null;
+
+  let receiptSaved = false;
+  if (saveReceipt && payload && payload.id && revokeToken) {
+    try {
+      const saved = saveRevokeReceipt(
+        {
+          id: payload.id,
+          hostBaseUrl: baseUrl,
+          revokeToken,
+          expiresAt: payload.expiresAt || null,
+          createdAt: payload.createdAt || Date.now(),
+        },
+        receiptOptions || {},
+      );
+      receiptSaved = Boolean(saved);
+    } catch {
+      // Best-effort receipt storage; never fail an already-created share link
+      receiptSaved = false;
+    }
+  }
+
   return {
     id: payload.id || null,
     token: payload.token || null,
+    revokeToken,
+    receiptSaved,
     sharePath,
     shareUrl,
     expiresIn: payload.expiresIn || qrExpire || '1h',

@@ -84,8 +84,72 @@ async function fetchClipboardHistory(options) {
   };
 }
 
+async function deleteClipboardItem(options) {
+  const {
+    baseUrl,
+    id,
+    pin = null,
+    hostToken = null,
+    fetchImpl = fetch,
+  } = options;
+  const targetId = typeof id === 'string' ? id.trim() : '';
+  if (!targetId) {
+    throw new Error('Clipboard item ID is required.');
+  }
+
+  const extraHeaders = {
+    Accept: 'application/json',
+  };
+  if (typeof hostToken === 'string' && hostToken.trim()) {
+    extraHeaders['X-AirBridge-Host-Token'] = hostToken.trim();
+  }
+  const headers = buildAuthHeaders(pin, extraHeaders);
+
+  const response = await fetchImpl(
+    `${baseUrl}/api/clipboard/${encodeURIComponent(targetId)}`,
+    {
+      method: 'DELETE',
+      headers,
+    },
+  );
+
+  return parseJsonResponse(
+    response,
+    `Failed to delete clipboard item "${targetId}"`,
+  );
+}
+
+async function clearClipboardHistory(options) {
+  const {
+    baseUrl,
+    includePinned = false,
+    pin = null,
+    hostToken = null,
+    fetchImpl = fetch,
+  } = options;
+
+  const extraHeaders = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (typeof hostToken === 'string' && hostToken.trim()) {
+    extraHeaders['X-AirBridge-Host-Token'] = hostToken.trim();
+  }
+  const headers = buildAuthHeaders(pin, extraHeaders);
+
+  const response = await fetchImpl(`${baseUrl}/api/clipboard/clear`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ includePinned: Boolean(includePinned) }),
+  });
+
+  return parseJsonResponse(response, 'Failed to clear clipboard history');
+}
+
 module.exports = {
   readStdinText,
   pushClipboardText,
   fetchClipboardHistory,
+  deleteClipboardItem,
+  clearClipboardHistory,
 };

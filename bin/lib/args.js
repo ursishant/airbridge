@@ -49,6 +49,25 @@ const CLI_SPEC = Object.freeze({
       positionalType: 'remote',
     }),
     Object.freeze({
+      name: 'rm',
+      aliases: Object.freeze(['delete']),
+      description: 'Delete shared files or folders from the vault',
+      positionalType: 'remote',
+    }),
+    Object.freeze({
+      name: 'links',
+      aliases: Object.freeze([]),
+      description: 'List, inspect, or revoke active share links',
+      positionalType: 'enum',
+      values: Object.freeze(['ls', 'inspect', 'revoke']),
+    }),
+    Object.freeze({
+      name: 'revoke',
+      aliases: Object.freeze([]),
+      description: 'Revoke a share link using a saved receipt or link ID',
+      positionalType: 'none',
+    }),
+    Object.freeze({
       name: 'watch',
       aliases: Object.freeze(['receive']),
       description: 'Watch for incoming shared files and download them',
@@ -188,7 +207,15 @@ const CLI_SPEC = Object.freeze({
       flags: Object.freeze(['--all']),
       valueType: 'boolean',
       repeatable: false,
-      description: 'Download all shared files/folders (with "get")',
+      description:
+        'Target all shared items (with "get", "rm", "links revoke", or "revoke")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['-y', '--yes']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Skip interactive confirmation for destructive bulk commands',
     }),
     Object.freeze({
       flags: Object.freeze(['--overwrite']),
@@ -339,6 +366,13 @@ const CLI_SPEC = Object.freeze({
       description: 'Limit the --qr share link to a single download',
     }),
     Object.freeze({
+      flags: Object.freeze(['--revoke-on-exit']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Keep "send --qr" attached and revoke the share link on exit',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--no-progress']),
       valueType: 'boolean',
       repeatable: false,
@@ -390,7 +424,21 @@ const CLI_SPEC = Object.freeze({
       flags: Object.freeze(['--clear']),
       valueType: 'boolean',
       repeatable: false,
-      description: 'Clear the default saved host (with "hosts default")',
+      description:
+        'Clear the default saved host (with "hosts default") or clipboard history (with "clipboard")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--include-pinned']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Also remove pinned items when running "clipboard --clear"',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--delete']),
+      valueType: 'string',
+      valueHint: '<id>',
+      repeatable: false,
+      description: 'Delete a specific clipboard item by ID (with "clipboard")',
     }),
     Object.freeze({
       flags: Object.freeze(['--host']),
@@ -861,6 +909,14 @@ const VALUE_OPTION_HANDLERS = new Map([
       },
     },
   ],
+  [
+    '--delete',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.deleteId = requireTrimmedValue(value, flagName);
+      },
+    },
+  ],
 ]);
 
 function tryParseValueOption(argv, index, parsed, cliFlags) {
@@ -906,6 +962,10 @@ function getHelpText() {
     '  airbridge ls [options]',
     '  airbridge get|pull [options] <remote-path|share-url...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
+    '  airbridge rm|delete [options] <remote-path...>',
+    '  airbridge rm|delete --all [--yes] [options]',
+    '  airbridge links <ls|inspect|revoke> [options]',
+    '  airbridge revoke [id] [--all] [--yes] [options]',
     '  airbridge watch|receive [--out <dir>] [options]',
     '  airbridge peers|devices [options]',
     '  airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
@@ -913,6 +973,8 @@ function getHelpText() {
     '  airbridge -t <text|-> [options]',
     '  airbridge clipboard <text|-> [options]',
     '  airbridge clipboard [--get] [options]',
+    '  airbridge clipboard --clear [--include-pinned] [--yes] [options]',
+    '  airbridge clipboard --delete <id> [options]',
     '  airbridge paste [options]',
     '  airbridge start [options]',
     '  airbridge stop [options]',
@@ -931,7 +993,8 @@ function getHelpText() {
     '  -o, --out <dir|->           Output directory for "get"/"watch" (use "-" with "get" for stdout)',
     '  --stdout                    Write downloaded bytes directly to stdout (same as -o -)',
     '  --zip                       Download folder or --all as a ZIP archive',
-    '  --all                       Download all shared files/folders (with "get")',
+    '  --all                       Target all shared items (with "get", "rm", "links revoke", or "revoke")',
+    '  -y, --yes                   Skip interactive confirmation for destructive bulk commands',
     '  --overwrite                 Overwrite existing local files when downloading',
     '  --rename                    Save colliding downloads as "name (1).ext" instead of failing',
     '  --resume                    Resume partially uploaded large files or partially downloaded files when possible',
@@ -955,6 +1018,7 @@ function getHelpText() {
     '                              Expiry preset for --qr share link (default: 1h)',
     `  --qr-max-downloads <1-${MAX_QR_DOWNLOADS}> Cap total downloads for the --qr share link (1-${MAX_QR_DOWNLOADS})`,
     '  --qr-single-use             Limit the --qr share link to a single download',
+    '  --revoke-on-exit            Keep "send --qr" attached and revoke the share link on exit',
     '  --no-progress               Disable live progress bars on stderr',
     `  --timeout <ms>              Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
     '  --host-alias <name>         Target a saved host profile from hosts.json',
@@ -962,7 +1026,9 @@ function getHelpText() {
     '  --remember-as <alias>       Save the remote host profile under an explicit alias after success',
     '  --hostname <name>           Optional mDNS/LAN hostname when saving a host profile',
     '  --default                   Mark a saved host as the default target (with "hosts add")',
-    '  --clear                     Clear the default saved host (with "hosts default")',
+    '  --clear                     Clear default saved host (with "hosts default") or clipboard history (with "clipboard")',
+    '  --include-pinned            Also remove pinned items when running "clipboard --clear"',
+    '  --delete <id>               Delete a specific clipboard item by ID (with "clipboard")',
     '  --host <host>               AirBridge server host (default: AIRBRIDGE_HOST or 127.0.0.1)',
     '  -p, --port <port>           AirBridge server port (default: AIRBRIDGE_PORT, PORT, or 5050)',
     '  --url <url>                 Full AirBridge server base URL (overrides --host/--port)',
@@ -1047,6 +1113,7 @@ function parseArgs(argv, env = process.env) {
     autostartAction: null,
     completionShell: null,
     hostsAction: null,
+    linksAction: null,
     paths: [],
     text: null,
     readStdin: false,
@@ -1055,6 +1122,7 @@ function parseArgs(argv, env = process.env) {
     stdout: false,
     zip: false,
     all: false,
+    yes: false,
     overwrite: false,
     rename: false,
     resume: false,
@@ -1076,6 +1144,7 @@ function parseArgs(argv, env = process.env) {
     qrExpire: '1h',
     qrMaxDownloads: null,
     qrSingleUse: false,
+    revokeOnExit: false,
     recipients: [],
     host: envHost || DEFAULT_HOST,
     port: defaultPort,
@@ -1092,6 +1161,9 @@ function parseArgs(argv, env = process.env) {
     hostname: null,
     setDefault: false,
     clearDefault: false,
+    clear: false,
+    includePinned: false,
+    deleteId: null,
     sender: null,
     notify: false,
     autoStart: true,
@@ -1172,6 +1244,11 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (arg === '-y' || arg === '--yes') {
+      parsed.yes = true;
+      continue;
+    }
+
     if (arg === '--overwrite') {
       parsed.overwrite = true;
       continue;
@@ -1223,6 +1300,12 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (arg === '--revoke-on-exit') {
+      parsed.revokeOnExit = true;
+      parsed.qr = true;
+      continue;
+    }
+
     if (arg === '--insecure') {
       cliFlags.insecure = true;
       parsed.insecure = true;
@@ -1236,6 +1319,12 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--clear') {
       parsed.clearDefault = true;
+      parsed.clear = true;
+      continue;
+    }
+
+    if (arg === '--include-pinned') {
+      parsed.includePinned = true;
       continue;
     }
 
@@ -1374,9 +1463,32 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (parsed.command === 'links' && parsed.linksAction === null) {
+      const normalized = String(arg).trim().toLowerCase();
+      const actionMap = {
+        ls: 'ls',
+        list: 'ls',
+        inspect: 'inspect',
+        show: 'inspect',
+        get: 'inspect',
+        revoke: 'revoke',
+        rm: 'revoke',
+        delete: 'revoke',
+      };
+      if (!Object.prototype.hasOwnProperty.call(actionMap, normalized)) {
+        throw new Error(
+          `Invalid links action "${arg}". Expected one of: ls, inspect, revoke.`,
+        );
+      }
+      parsed.linksAction = actionMap[normalized];
+      continue;
+    }
+
     if (
       parsed.command === 'clipboard' &&
       !parsed.get &&
+      !parsed.clear &&
+      parsed.deleteId === null &&
       parsed.text === null &&
       !parsed.readStdin
     ) {
@@ -1392,7 +1504,7 @@ function parseArgs(argv, env = process.env) {
   }
 
   if (!parsed.command) {
-    if (parsed.text !== null || parsed.readStdin) {
+    if (parsed.text !== null || parsed.readStdin || parsed.deleteId !== null) {
       parsed.command = 'clipboard';
     } else if (parsed.get && parsed.paths.length === 0) {
       parsed.command = 'clipboard';
@@ -1426,22 +1538,67 @@ function parseArgs(argv, env = process.env) {
   }
 
   if (parsed.command === 'clipboard') {
-    if (
-      !parsed.get &&
-      parsed.text === null &&
-      !parsed.readStdin &&
-      parsed.paths.length === 0
-    ) {
+    const hasWriteInput =
+      parsed.text !== null || parsed.readStdin || parsed.paths.length > 0;
+    const hasDelete = parsed.deleteId !== null;
+    if (!parsed.get && !parsed.clear && !hasDelete && !hasWriteInput) {
       parsed.get = true;
     }
-    if (
-      parsed.get &&
-      (parsed.text !== null || parsed.readStdin || parsed.paths.length > 0)
-    ) {
+    const modeCount =
+      (parsed.get ? 1 : 0) +
+      (parsed.clear ? 1 : 0) +
+      (hasDelete ? 1 : 0) +
+      (hasWriteInput ? 1 : 0);
+    if (modeCount > 1) {
+      if (parsed.get && hasWriteInput) {
+        throw new Error(
+          'Cannot combine clipboard read mode (--get/paste) with clipboard text input.',
+        );
+      }
       throw new Error(
-        'Cannot combine clipboard read mode (--get/paste) with clipboard text input.',
+        'Cannot combine multiple clipboard modes (--get, --clear, --delete, or text input).',
       );
     }
+  }
+
+  if (
+    parsed.includePinned &&
+    (parsed.command !== 'clipboard' || !parsed.clear)
+  ) {
+    throw new Error(
+      '--include-pinned can only be used with "clipboard --clear".',
+    );
+  }
+
+  if (
+    parsed.deleteId !== null &&
+    parsed.command &&
+    parsed.command !== 'clipboard'
+  ) {
+    throw new Error('--delete can only be used with "clipboard".');
+  }
+
+  if (parsed.revokeOnExit && parsed.command && parsed.command !== 'send') {
+    throw new Error('--revoke-on-exit is only supported with "send".');
+  }
+
+  if (parsed.command === 'rm' && parsed.all && parsed.paths.length > 0) {
+    throw new Error('Cannot combine --all with explicit paths for "rm".');
+  }
+
+  if (
+    parsed.command === 'links' &&
+    parsed.linksAction === 'revoke' &&
+    parsed.all &&
+    parsed.paths.length > 0
+  ) {
+    throw new Error(
+      'Cannot combine --all with a share link ID for "links revoke".',
+    );
+  }
+
+  if (parsed.command === 'revoke' && parsed.all && parsed.paths.length > 0) {
+    throw new Error('Cannot combine --all with a share link ID for "revoke".');
   }
 
   if (

@@ -620,7 +620,9 @@ function createShareLinksManagementRouter({
         path: link.relPath,
       });
 
-      return res.status(201).json(serializeShareLinkForOwner(link));
+      return res
+        .status(201)
+        .json(serializeShareLinkForOwner(link, { includeRevokeToken: true }));
     }
 
     // Send mode: support either `paths` array (multi-file bundle) or legacy single `path`
@@ -833,7 +835,9 @@ function createShareLinksManagementRouter({
       path: link.relPath,
     });
 
-    return res.status(201).json(serializeShareLinkForOwner(link));
+    return res
+      .status(201)
+      .json(serializeShareLinkForOwner(link, { includeRevokeToken: true }));
   });
 
   // List active scoped share links
@@ -1063,9 +1067,26 @@ function createShareLinksManagementRouter({
     );
     const isHost = isHostRequest(req) && !isSimulatedPeer;
     const deviceId = getClientDeviceId(req);
-    const result = revokeShareLink(req.params.id, { isHost, deviceId });
+    const rawRevokeHeader =
+      req.headers && req.headers['x-airbridge-revoke-token'];
+    const revokeToken = Array.isArray(rawRevokeHeader)
+      ? rawRevokeHeader[0]
+      : typeof rawRevokeHeader === 'string'
+        ? rawRevokeHeader
+        : null;
+    const result = revokeShareLink(req.params.id, {
+      isHost,
+      deviceId,
+      revokeToken,
+    });
 
     if (!result.ok) {
+      if (result.invalidRevokeToken) {
+        recordSecurityEvent('share_link_revoke_token_invalid', {
+          ip: getNormalizedRemoteAddress(req),
+          detail: `Invalid revoke token presented for share link ${String(req.params.id || '').slice(0, 64)}`,
+        });
+      }
       return res.status(result.status).json({ error: result.error });
     }
 
