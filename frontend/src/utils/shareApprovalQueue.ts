@@ -1,3 +1,5 @@
+import type { TranslationKey, TranslationParams } from '../i18n/types.ts';
+
 export interface PendingShareRequest {
   id: string;
   deviceLabel: string;
@@ -89,19 +91,35 @@ export function countPendingShareRequests(links: ShareLinkRecord[], nowMs?: numb
   return collectPendingShareRequests(links, nowMs).length;
 }
 
-export function formatShareRequestActionText(entry: QueuedShareRequest): string {
+type ShareRequestTranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
+
+export function formatShareRequestActionText(
+  entry: QueuedShareRequest,
+  t?: ShareRequestTranslateFn
+): string {
   const { link, request } = entry;
   if (request.action === 'upload') {
     const summary = request.summary?.trim();
     if (summary && summary.toLowerCase() !== 'upload request') {
-      return `requested to upload (${summary}) to ${link.name}`;
+      return t
+        ? t('app.shareRequestUploadWithSummary', { summary, name: link.name })
+        : `requested to upload (${summary}) to ${link.name}`;
     }
-    return `requested to upload to ${link.name}`;
+    return t
+      ? t('app.shareRequestUpload', { name: link.name })
+      : `requested to upload to ${link.name}`;
   }
-  return `requested to download ${link.name}`;
+  return t
+    ? t('app.shareRequestDownload', { name: link.name })
+    : `requested to download ${link.name}`;
 }
 
-export function formatShareRequestAnnouncement(entry: QueuedShareRequest): string {
-  const actionText = formatShareRequestActionText(entry);
-  return `Share request from ${entry.request.deviceLabel}: ${actionText}. Use Accept or Decline in the share request banner.`;
+export function formatShareRequestAnnouncement(
+  entry: QueuedShareRequest,
+  t?: ShareRequestTranslateFn
+): string {
+  const actionText = formatShareRequestActionText(entry, t);
+  return t
+    ? t('app.shareRequestAnnounce', { device: entry.request.deviceLabel, action: actionText })
+    : `Share request from ${entry.request.deviceLabel}: ${actionText}. Use Accept or Decline in the share request banner.`;
 }

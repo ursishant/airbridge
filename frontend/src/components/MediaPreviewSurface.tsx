@@ -798,7 +798,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
           </div>
           <div>
             <h4 className="font-display text-base font-bold text-white truncate">{fileName}</h4>
-            <p className="font-mono text-xs text-zinc-400 mt-1">Streaming directly over local Wi-Fi</p>
+            <p className="font-mono text-xs text-zinc-400 mt-1">{t('filePreview.streamingOverWifi')}</p>
           </div>
           <audio
             key={`audio:${retryNonce}`}

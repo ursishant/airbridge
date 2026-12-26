@@ -257,13 +257,13 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
               parentPrefix={parentPrefix || undefined}
               variant="list"
               testIdPrefix="folder-inline-rename"
-              fallbackError="Failed to rename file"
+              fallbackError={t('folderBrowser.renameFailed')}
               onRenamed={handleRenamed}
               onError={onRenameError}
               onCancel={onCancelRename}
             />
             <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-              <span>{isEncrypted ? 'Encrypted' : typeLabel}</span>
+              <span>{isEncrypted ? t('fileTransfer.encryptedLabel') : typeLabel}</span>
               <span>·</span>
               <span>{formatByteCount(entry.size)}</span>
             </span>
@@ -302,7 +302,7 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
                 <>
                   <span>{formatByteCount(entry.size)}</span>
                   <span>·</span>
-                  <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
+                  <span style={{ color: 'var(--success)', fontWeight: 600 }}>{t('fileTransfer.encryptedLabel')}</span>
                 </>
               ) : (
                 <>
@@ -315,7 +315,7 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
                 <>
                   <span>·</span>
                   <span style={{ color: 'var(--success)' }}>
-                    Down {formatDurationMs(timing.durationMs)}
+                    {t('fileTransfer.timingDown')} {formatDurationMs(timing.durationMs)}
                     {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
                   </span>
                 </>
@@ -508,7 +508,12 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
       const timer = window.setTimeout(() => {
         hasSearchedRef.current = false;
         setSearchStatusMessage(
-          `Search cleared. Showing all ${folder.files.length} ${folder.files.length === 1 ? 'file' : 'files'} in ${folder.name}`
+          folder.files.length === 1
+            ? t('folderBrowser.searchClearedOne', { folder: folder.name })
+            : t('folderBrowser.searchClearedMany', {
+                count: folder.files.length,
+                folder: folder.name,
+              })
         );
       }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
       return () => window.clearTimeout(timer);
@@ -517,16 +522,26 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     hasSearchedRef.current = true;
     const timer = window.setTimeout(() => {
       if (filteredEntries.length === 0) {
-        setSearchStatusMessage(`No matching files in ${folder.name} for "${trimmedQuery}"`);
+        setSearchStatusMessage(
+          t('folderBrowser.searchNoMatches', {
+            folder: folder.name,
+            query: trimmedQuery,
+          })
+        );
       } else {
         setSearchStatusMessage(
-          `${filteredEntries.length} matching ${filteredEntries.length === 1 ? 'file' : 'files'} in ${folder.name}`
+          filteredEntries.length === 1
+            ? t('folderBrowser.searchMatchesOne', { folder: folder.name })
+            : t('folderBrowser.searchMatchesMany', {
+                count: filteredEntries.length,
+                folder: folder.name,
+              })
         );
       }
     }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
 
     return () => window.clearTimeout(timer);
-  }, [trimmedQuery, filteredEntries.length, folder.files.length, folder.name]);
+  }, [trimmedQuery, filteredEntries.length, folder.files.length, folder.name, t]);
 
   const handleStartRename = useCallback((entryName: string) => {
     setRenamingEntry(entryName);
@@ -566,10 +581,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           ),
         };
       });
-      showToast?.(`Renamed to ${updatedLeaf}`);
+      showToast?.(t('fileTransfer.renamedTo', { name: updatedLeaf }));
       onRefreshVault?.();
     },
-    [folder.name, onUpdateFolder, showToast, onRefreshVault]
+    [folder.name, onUpdateFolder, showToast, onRefreshVault, t]
   );
 
   return (
@@ -685,10 +700,13 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
             <Search className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
           </div>
           <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-            No matching files
+            {t('folderBrowser.noMatchingFilesTitle')}
           </p>
           <p className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
-            No files in {folder.name} match &ldquo;{trimmedQuery}&rdquo;.
+            {t('folderBrowser.noMatchingFilesDesc', {
+              folder: folder.name,
+              query: trimmedQuery,
+            })}
           </p>
           <button
             type="button"

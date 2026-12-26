@@ -112,7 +112,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       })
       .catch((err) => {
         if (cancelled || err?.name === 'AbortError') return;
-        setTextError(err?.message || 'Unable to load preview');
+        setTextError(err?.message || t('shareDownload.previewLoadError'));
       })
       .finally(() => {
         if (!cancelled) setTextLoading(false);
@@ -122,7 +122,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
       cancelled = true;
       controller.abort();
     };
-  }, [codeRetryNonce, filePath, fileSize, kind]);
+  }, [codeRetryNonce, filePath, fileSize, kind, t]);
 
   const handleRetryCode = () => {
     setTextError(null);

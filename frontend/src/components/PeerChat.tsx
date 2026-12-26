@@ -1467,7 +1467,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setInputText('Hello from ' + deviceName);
+                        setInputText(t('chat.starterHelloMessage', { name: deviceName }));
                         composerInputRef.current?.focus();
                       }}
                       className="ab-btn ab-btn-ghost h-8 px-3 text-xs rounded-full"

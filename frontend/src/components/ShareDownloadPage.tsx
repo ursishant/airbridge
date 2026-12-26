@@ -2705,7 +2705,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                   {item.name}
                                 </div>
                                 <div className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                                  {item.isDirectory && item.fileCount !== null ? `${item.fileCount} items · ` : ''}
+                                  {item.isDirectory && item.fileCount !== null
+                                    ? t('shareDownload.folderItemsPrefix', { count: item.fileCount })
+                                    : ''}
                                   {formatByteCount(item.size)}
                                 </div>
                               </div>

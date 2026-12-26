@@ -20,7 +20,9 @@ const ANNOUNCE_DELAY_MS = 50;
 export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t } = useTranslation();
   const [politeMessage, setPoliteMessage] = useState('');
+  const [politeLang, setPoliteLang] = useState<string | undefined>(undefined);
   const [assertiveMessage, setAssertiveMessage] = useState('');
+  const [assertiveLang, setAssertiveLang] = useState<string | undefined>(undefined);
 
   const politeTimerRef = useRef<number | null>(null);
   const assertiveTimerRef = useRef<number | null>(null);
@@ -36,44 +38,49 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
-  const announce = useCallback((message: string, politeness: AnnouncePoliteness = 'polite') => {
-    const trimmed = message.trim();
-    if (!trimmed) return;
+  const announce = useCallback(
+    (message: string, politeness: AnnouncePoliteness = 'polite', lang?: string) => {
+      const trimmed = message.trim();
+      if (!trimmed) return;
 
-    if (politeness === 'assertive') {
-      if (assertiveTimerRef.current !== null) {
-        window.clearTimeout(assertiveTimerRef.current);
+      if (politeness === 'assertive') {
+        if (assertiveTimerRef.current !== null) {
+          window.clearTimeout(assertiveTimerRef.current);
+        }
+        // Clear first and re-insert after a short delay so identical consecutive
+        // messages trigger a fresh DOM mutation for VoiceOver, NVDA, and JAWS.
+        setAssertiveMessage('');
+        setAssertiveLang(lang);
+        assertiveTimerRef.current = window.setTimeout(() => {
+          setAssertiveMessage(trimmed);
+          assertiveTimerRef.current = null;
+        }, ANNOUNCE_DELAY_MS);
+        return;
       }
-      // Clear first and re-insert after a short delay so identical consecutive
-      // messages trigger a fresh DOM mutation for VoiceOver, NVDA, and JAWS.
-      setAssertiveMessage('');
-      assertiveTimerRef.current = window.setTimeout(() => {
-        setAssertiveMessage(trimmed);
-        assertiveTimerRef.current = null;
-      }, ANNOUNCE_DELAY_MS);
-      return;
-    }
 
-    if (politeTimerRef.current !== null) {
-      window.clearTimeout(politeTimerRef.current);
-    }
-    setPoliteMessage('');
-    politeTimerRef.current = window.setTimeout(() => {
-      setPoliteMessage(trimmed);
-      politeTimerRef.current = null;
-    }, ANNOUNCE_DELAY_MS);
-  }, []);
+      if (politeTimerRef.current !== null) {
+        window.clearTimeout(politeTimerRef.current);
+      }
+      setPoliteMessage('');
+      setPoliteLang(lang);
+      politeTimerRef.current = window.setTimeout(() => {
+        setPoliteMessage(trimmed);
+        politeTimerRef.current = null;
+      }, ANNOUNCE_DELAY_MS);
+    },
+    []
+  );
 
   const announcePolite = useCallback(
-    (message: string) => {
-      announce(message, 'polite');
+    (message: string, lang?: string) => {
+      announce(message, 'polite', lang);
     },
     [announce]
   );
 
   const announceAssertive = useCallback(
-    (message: string) => {
-      announce(message, 'assertive');
+    (message: string, lang?: string) => {
+      announce(message, 'assertive', lang);
     },
     [announce]
   );
@@ -158,6 +165,7 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
         role="status"
         aria-live="polite"
         aria-atomic="true"
+        lang={politeLang}
         className="sr-only"
         data-testid="live-announcer-polite"
       >
@@ -167,6 +175,7 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
         role="alert"
         aria-live="assertive"
         aria-atomic="true"
+        lang={assertiveLang}
         className="sr-only"
         data-testid="live-announcer-assertive"
       >

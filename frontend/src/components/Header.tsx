@@ -326,12 +326,12 @@ export const Header: React.FC<HeaderProps> = ({
       const res = await copyImageToClipboard(latestClipboard.imageUrl, latestClipboard.imageId, isHost);
       if (res.ok) {
         setCopiedClip(true);
-        onShowToast?.('Image copied to clipboard', 'success');
+        onShowToast?.(t('clipboard.imageCopied'), 'success');
         setTimeout(() => setCopiedClip(false), 1800);
       } else if (res.method === 'unsupported') {
-        onShowToast?.('Use Download on HTTP or open HTTPS to copy images', 'warning');
+        onShowToast?.(t('clipboard.copyImageHttpWarning'), 'warning');
       } else {
-        onShowToast?.('Failed to copy image', 'error');
+        onShowToast?.(t('clipboard.copyImageFailed'), 'error');
       }
       return;
     }
@@ -680,7 +680,7 @@ export const Header: React.FC<HeaderProps> = ({
                           <Upload className="w-2 h-2 absolute" aria-hidden="true" />
                         </div>
                         <span className="font-medium truncate max-w-[180px] sm:max-w-[300px]">
-                          {transferFileName || 'Sending files...'}
+                          {transferFileName || t('header.sendingFiles')}
                         </span>
                       </div>
 
@@ -1147,7 +1147,7 @@ export const Header: React.FC<HeaderProps> = ({
                                   }}
                                 >
                                   <LazyBoundary
-                                    label="Loading pairing QR code..."
+                                    labelKey="header.loadingPairingQr"
                                     data-testid="quick-qr-lazy-status"
                                     visualFallback={
                                       <div
@@ -1256,11 +1256,13 @@ export const Header: React.FC<HeaderProps> = ({
                               <>
                                 <img
                                   src={getClipboardImageSrc(latestClipboard.imageUrl)}
-                                  alt={latestClipboard.filename || 'Clipboard image'}
+                                  alt={latestClipboard.filename || t('clipboard.imageFallbackName')}
                                   className="w-7 h-7 rounded-md object-cover border border-black/10 dark:border-white/10 shrink-0"
                                 />
                                 <span className="text-xs font-mono truncate">
-                                  Image: {latestClipboard.filename || 'clipboard.png'}
+                                  {t('header.clipboardImageLabel', {
+                                    name: latestClipboard.filename || 'clipboard.png',
+                                  })}
                                 </span>
                               </>
                             ) : (

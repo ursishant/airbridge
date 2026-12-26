@@ -668,4 +668,156 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(liveRegionSrc.includes('lang?: string'));
     assert.ok(liveRegionSrc.includes('lang={lang}'));
   });
+
+  it('prevents hardcoded English literals in announcePolite, announceAssertive, and LazyBoundary label across frontend/src', () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const srcRoot = path.resolve(testDir, '../src');
+
+    const collectSourceFiles = (dir: string): string[] => {
+      const results: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          results.push(...collectSourceFiles(fullPath));
+        } else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) {
+          results.push(fullPath);
+        }
+      }
+      return results;
+    };
+
+    const violations: string[] = [];
+
+    for (const filePath of collectSourceFiles(srcRoot)) {
+      const content = fs.readFileSync(filePath, 'utf8');
+      const relPath = path.relative(srcRoot, filePath);
+
+      // 1. Disallow raw string or template literals as the first argument to announcePolite / announceAssertive
+      const announceRe = /\bannounce(?:Polite|Assertive)\s*\(\s*(['"`])/g;
+      let match: RegExpExecArray | null;
+      while ((match = announceRe.exec(content)) !== null) {
+        const line = content.slice(0, match.index).split('\n').length;
+        const snippet = content.slice(match.index, match.index + 80).replace(/\s+/g, ' ');
+        violations.push(`${relPath}:${line} -> ${snippet}`);
+      }
+
+      // 2. Disallow raw string literal label="..." on <LazyBoundary>
+      const lazyBoundaryLabelRe = /<LazyBoundary\b[^>]*\blabel\s*=\s*(["'])([^"']*)\1/g;
+      while ((match = lazyBoundaryLabelRe.exec(content)) !== null) {
+        const line = content.slice(0, match.index).split('\n').length;
+        violations.push(`${relPath}:${line} -> <LazyBoundary label=${match[1]}${match[2]}${match[1]}>`);
+      }
+    }
+
+    assert.deepEqual(
+      violations,
+      [],
+      `Found hardcoded English literals in announce calls or LazyBoundary labels:\n${violations.join('\n')}`
+    );
+  });
+
+  it('enforces LazyBoundary labelKey, LiveAnnouncer lang propagation, and localized extracted copy across all 8 locales', async () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const srcRoot = path.resolve(testDir, '../src');
+
+    // Verify LazyBoundary accepts typed labelKey and Header uses it
+    const lazyBoundarySrc = fs.readFileSync(path.join(srcRoot, 'components/LazyBoundary.tsx'), 'utf8');
+    assert.ok(lazyBoundarySrc.includes('labelKey: TranslationKey'));
+    assert.ok(lazyBoundarySrc.includes('useTranslation()'));
+
+    const headerSrc = fs.readFileSync(path.join(srcRoot, 'components/Header.tsx'), 'utf8');
+    assert.ok(headerSrc.includes('labelKey="header.loadingPairingQr"'));
+
+    // Verify LiveAnnouncer, useAnnouncer, and useStatusAnnouncement support optional lang
+    const useAnnouncerSrc = fs.readFileSync(path.join(srcRoot, 'hooks/useAnnouncer.ts'), 'utf8');
+    assert.ok(useAnnouncerSrc.includes('lang?: string'));
+
+    const liveAnnouncerSrc = fs.readFileSync(path.join(srcRoot, 'components/LiveAnnouncer.tsx'), 'utf8');
+    assert.ok(liveAnnouncerSrc.includes('lang={politeLang}'));
+    assert.ok(liveAnnouncerSrc.includes('lang={assertiveLang}'));
+
+    const useStatusAnnouncementSrc = fs.readFileSync(
+      path.join(srcRoot, 'hooks/useStatusAnnouncement.ts'),
+      'utf8'
+    );
+    assert.ok(useStatusAnnouncementSrc.includes('lang?: string'));
+
+    // Verify RoomDashboardApp passes getFallbackLang for unmapped server fallbacks
+    const roomDashboardSrc = fs.readFileSync(path.join(srcRoot, 'RoomDashboardApp.tsx'), 'utf8');
+    assert.ok(roomDashboardSrc.includes('getFallbackLang('));
+
+    // Regression guard: ensure previously hardcoded English strings do not reappear in the 9 target components
+    const forbiddenSnippets: Array<[string, string]> = [
+      ['RoomDashboardApp.tsx', 'Offline — Reconnecting'],
+      ['RoomDashboardApp.tsx', 'Disconnected from AirBridge'],
+      ['RoomDashboardApp.tsx', 'Unable to connect'],
+      ['RoomDashboardApp.tsx', '(Code {code})'],
+      ['FileTransfer.tsx', 'Failed to decrypt file.'],
+      ['FileTransfer.tsx', 'HTTPS required on mobile'],
+      ['FileTransfer.tsx', 'Loading folder browser'],
+      ['FolderBrowser.tsx', 'No files match your search'],
+      ['FolderBrowser.tsx', 'Clear Search'],
+      ['Header.tsx', 'Loading pairing QR code...'],
+      ['Header.tsx', 'Image copied to clipboard'],
+      ['PeerChat.tsx', 'Hello from'],
+      ['VaultItemActionBar.tsx', 'Decrypt & Save'],
+      ['FilePreviewModal.tsx', 'Failed to load file preview.'],
+      ['MediaPreviewSurface.tsx', 'Streaming over Wi-Fi'],
+      ['ShareDownloadPage.tsx', 'Folder · '],
+    ];
+    for (const [relFile, snippet] of forbiddenSnippets) {
+      const fullPath = relFile === 'RoomDashboardApp.tsx'
+        ? path.join(srcRoot, relFile)
+        : path.join(srcRoot, 'components', relFile);
+      const src = fs.readFileSync(fullPath, 'utf8');
+      assert.equal(
+        src.includes(snippet),
+        false,
+        `${relFile} must not contain hardcoded English string "${snippet}"`
+      );
+    }
+
+    // Verify extracted keys resolve across all 8 locales with proper interpolation
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+
+    const sampleKeys: readonly TranslationKey[] = [
+      'header.loadingPairingQr',
+      'header.clipboardImageLabel',
+      'header.sendingFiles',
+      'chat.starterHelloMessage',
+      'fileTransfer.decryptAndSave',
+      'filePreview.streamingOverWifi',
+      'shareDownload.previewLoadError',
+      'shareDownload.folderItemsPrefix',
+      'folderBrowser.noMatchingFilesTitle',
+      'app.offlineBanner',
+      'app.kickedTitle',
+      'app.kickedDesc',
+    ];
+
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of sampleKeys) {
+        const value = translate(locale, key);
+        assert.ok(value.trim().length > 0, `${locale}.${key} must be non-empty`);
+        assert.notEqual(value, key, `${locale}.${key} must resolve to localized copy`);
+      }
+
+      assert.ok(
+        translate(locale, 'app.codeLabel', { code: 1006 }).includes('1006'),
+        `${locale}: app.codeLabel must interpolate {code}`
+      );
+      assert.ok(
+        translate(locale, 'folderBrowser.searchMatchesMany', { count: 3, folder: 'Docs' }).includes('Docs'),
+        `${locale}: folderBrowser.searchMatchesMany must interpolate {folder}`
+      );
+      assert.ok(
+        translate(locale, 'fileTransfer.pendingCount', { count: 2 }).includes('2'),
+        `${locale}: fileTransfer.pendingCount must interpolate {count}`
+      );
+      assert.ok(
+        translate(locale, 'fileTransfer.itemsCount', { count: 4 }).includes('4'),
+        `${locale}: fileTransfer.itemsCount must interpolate {count}`
+      );
+    }
+  });
 });
