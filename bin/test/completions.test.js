@@ -237,6 +237,7 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
     const enumGroups = [
       ['15m', '1h', '24h', '3d', '7d'],
       ['darwin', 'win32', 'linux'],
+      ['ls', 'inspect', 'revoke'],
       ['list', 'add', 'remove', 'default'],
       ['install', 'uninstall', 'port'],
       ['on', 'off', 'status'],

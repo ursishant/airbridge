@@ -1,7 +1,11 @@
 'use strict';
 
 const os = require('node:os');
-const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
+const {
+  buildAuthHeaders,
+  parseJsonResponse,
+  decorateForbiddenError,
+} = require('./httpHelpers');
 
 const MAX_CLIPBOARD_BYTES = 256 * 1024;
 
@@ -84,8 +88,79 @@ async function fetchClipboardHistory(options) {
   };
 }
 
+async function deleteClipboardEntry(options) {
+  const {
+    baseUrl,
+    id,
+    pin = null,
+    hostToken = null,
+    fetchImpl = fetch,
+  } = options;
+
+  if (typeof id !== 'string' || !id.trim()) {
+    throw new Error('Clipboard entry ID is required.');
+  }
+
+  const extraHeaders = {
+    Accept: 'application/json',
+  };
+  if (hostToken) {
+    extraHeaders['X-AirBridge-Host-Token'] = hostToken;
+  }
+  const headers = buildAuthHeaders(pin, extraHeaders);
+
+  const response = await fetchImpl(
+    `${baseUrl}/api/clipboard/${encodeURIComponent(id.trim())}`,
+    {
+      method: 'DELETE',
+      headers,
+    },
+  );
+
+  try {
+    return await parseJsonResponse(response, 'Clipboard delete failed');
+  } catch (err) {
+    throw decorateForbiddenError(err);
+  }
+}
+
+async function clearClipboardHistory(options) {
+  const {
+    baseUrl,
+    includePinned = false,
+    pin = null,
+    hostToken = null,
+    fetchImpl = fetch,
+  } = options;
+
+  const extraHeaders = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (hostToken) {
+    extraHeaders['X-AirBridge-Host-Token'] = hostToken;
+  }
+  const headers = buildAuthHeaders(pin, extraHeaders);
+
+  const response = await fetchImpl(`${baseUrl}/api/clipboard/clear`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      includePinned: Boolean(includePinned),
+    }),
+  });
+
+  try {
+    return await parseJsonResponse(response, 'Clipboard clear failed');
+  } catch (err) {
+    throw decorateForbiddenError(err);
+  }
+}
+
 module.exports = {
   readStdinText,
   pushClipboardText,
   fetchClipboardHistory,
+  deleteClipboardEntry,
+  clearClipboardHistory,
 };

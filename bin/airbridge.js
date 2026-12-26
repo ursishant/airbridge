@@ -66,6 +66,44 @@ function buildProfileOptions(io, env) {
   };
 }
 
+function formatShareLinkTarget(link) {
+  if (!link || typeof link !== 'object') return '-';
+  if (link.mode === 'receive') {
+    return link.dropFolder || link.path || link.name || '(drop folder)';
+  }
+  if (link.isBundle && Array.isArray(link.items) && link.items.length > 0) {
+    const label = link.name || link.path || link.items[0].relPath || 'bundle';
+    return `${label} (${link.items.length} items)`;
+  }
+  return link.path || link.name || '-';
+}
+
+function formatShareLinkExpiry(link) {
+  if (!link || typeof link !== 'object') return '-';
+  if (link.expiresAt) {
+    const parsedDate = new Date(link.expiresAt);
+    if (!Number.isNaN(parsedDate.getTime())) {
+      return parsedDate.toISOString();
+    }
+  }
+  return link.expiresIn || '-';
+}
+
+function formatShareLinkUsage(link) {
+  if (!link || typeof link !== 'object') return '0';
+  const count =
+    link.mode === 'receive'
+      ? Number(link.uploadCount) || 0
+      : Number(link.downloadCount) || 0;
+  const max =
+    typeof link.maxDownloads === 'number'
+      ? link.maxDownloads
+      : link.singleUse
+        ? 1
+        : null;
+  return max !== null ? `${count}/${max}` : String(count);
+}
+
 function formatTable(headers, rows) {
   const widths = headers.map((h, colIdx) => {
     let max = h.length;
@@ -1267,6 +1305,711 @@ async function runCli(argv, io = {}) {
       return 0;
     }
 
+    if (parsed.command === 'rm') {
+      const { deleteVaultFile, bulkDeleteVaultFiles } = require('./lib/files');
+      const {
+        ensureNonTtyConfirmationAllowed,
+        confirmDestructiveAction,
+      } = require('./lib/confirm');
+
+      if (parsed.all) {
+        ensureNonTtyConfirmationAllowed({
+          yes: parsed.yes,
+          stdin,
+          stderr,
+          json: parsed.json,
+          actionDescription: 'deleting all vault files',
+          requireNonTtyYes: true,
+        });
+
+        const { listRemoteFiles } = require('./lib/receive');
+        const { target, serverState } = await connectCommandTarget(
+          parsed,
+          profileOptions,
+          { projectRoot, env, io, stdin, stderr, httpsAgent },
+        );
+
+        const { files } = await listRemoteFiles({
+          baseUrl: target.baseUrl,
+          pin: target.pin,
+          fetchImpl: effectiveFetchImpl,
+        });
+
+        const rememberedHost = maybeRememberTarget(
+          parsed,
+          target,
+          serverState,
+          profileOptions,
+        );
+
+        if (files.length === 0) {
+          if (parsed.json) {
+            stdout.write(
+              `${JSON.stringify(
+                {
+                  success: true,
+                  deletedCount: 0,
+                  deleted: [],
+                  errors: [],
+                  serverStarted: serverState.started,
+                  ...(rememberedHost ? { rememberedHost } : {}),
+                },
+                null,
+                2,
+              )}\n`,
+            );
+          } else {
+            if (serverState.started) {
+              stdout.write(
+                `Started local AirBridge server at ${target.baseUrl}\n`,
+              );
+            }
+            stdout.write(`No shared files found at ${target.baseUrl}.\n`);
+            if (rememberedHost) {
+              stdout.write(
+                `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+              );
+            }
+          }
+          return 0;
+        }
+
+        const confirmed = await confirmDestructiveAction({
+          promptText: `Delete all ${files.length} shared item(s) from ${target.baseUrl}?`,
+          actionDescription: 'deleting all vault files',
+          yes: parsed.yes,
+          stdin,
+          stderr,
+          json: parsed.json,
+          promptLineImpl: io.promptLineImpl || undefined,
+          requireNonTtyYes: true,
+        });
+        if (!confirmed) {
+          stderr.write('Aborted.\n');
+          return 1;
+        }
+
+        const result = await bulkDeleteVaultFiles({
+          baseUrl: target.baseUrl,
+          filenames: files.map((item) => item.name),
+          pin: target.pin,
+          fetchImpl: effectiveFetchImpl,
+        });
+
+        if (parsed.json) {
+          stdout.write(
+            `${JSON.stringify(
+              {
+                ...result,
+                serverStarted: serverState.started,
+                ...(rememberedHost ? { rememberedHost } : {}),
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } else {
+          if (serverState.started) {
+            stdout.write(
+              `Started local AirBridge server at ${target.baseUrl}\n`,
+            );
+          }
+          if (result.deleted.length > 0) {
+            stdout.write(
+              `Deleted ${result.deleted.length} item(s) from ${target.baseUrl}:\n`,
+            );
+            for (const name of result.deleted) {
+              stdout.write(`  - ${name}\n`);
+            }
+          }
+          for (const item of result.errors) {
+            const hint = /^forbidden$/i.test(String(item.error || ''))
+              ? ' (requires host access or matching device ownership)'
+              : '';
+            stderr.write(
+              `Failed to delete ${item.filename}: ${item.error}${hint}\n`,
+            );
+          }
+          if (rememberedHost) {
+            stdout.write(
+              `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+            );
+          }
+        }
+
+        if (parsed.notify && result.errors.length === 0) {
+          const { sendDesktopNotification } = require('./lib/notify');
+          await sendDesktopNotification(
+            'AirBridge',
+            `Deleted ${result.deleted.length} vault item(s).`,
+          );
+        }
+        return result.errors.length > 0 ? 1 : 0;
+      }
+
+      if (parsed.paths.length > 1) {
+        const confirmed = await confirmDestructiveAction({
+          promptText: `Delete ${parsed.paths.length} shared item(s) from AirBridge?`,
+          actionDescription: 'deleting multiple vault files',
+          yes: parsed.yes,
+          stdin,
+          stderr,
+          json: parsed.json,
+          promptLineImpl: io.promptLineImpl || undefined,
+          requireNonTtyYes: false,
+        });
+        if (!confirmed) {
+          stderr.write('Aborted.\n');
+          return 1;
+        }
+
+        const { target, serverState } = await connectCommandTarget(
+          parsed,
+          profileOptions,
+          { projectRoot, env, io, stdin, stderr, httpsAgent },
+        );
+
+        const result = await bulkDeleteVaultFiles({
+          baseUrl: target.baseUrl,
+          filenames: parsed.paths,
+          pin: target.pin,
+          fetchImpl: effectiveFetchImpl,
+        });
+
+        const rememberedHost = maybeRememberTarget(
+          parsed,
+          target,
+          serverState,
+          profileOptions,
+        );
+
+        if (parsed.json) {
+          stdout.write(
+            `${JSON.stringify(
+              {
+                ...result,
+                serverStarted: serverState.started,
+                ...(rememberedHost ? { rememberedHost } : {}),
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } else {
+          if (serverState.started) {
+            stdout.write(
+              `Started local AirBridge server at ${target.baseUrl}\n`,
+            );
+          }
+          if (result.deleted.length > 0) {
+            stdout.write(
+              `Deleted ${result.deleted.length} item(s) from ${target.baseUrl}:\n`,
+            );
+            for (const name of result.deleted) {
+              stdout.write(`  - ${name}\n`);
+            }
+          }
+          for (const item of result.errors) {
+            const hint = /^forbidden$/i.test(String(item.error || ''))
+              ? ' (requires host access or matching device ownership)'
+              : '';
+            stderr.write(
+              `Failed to delete ${item.filename}: ${item.error}${hint}\n`,
+            );
+          }
+          if (rememberedHost) {
+            stdout.write(
+              `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+            );
+          }
+        }
+
+        if (parsed.notify && result.errors.length === 0) {
+          const { sendDesktopNotification } = require('./lib/notify');
+          await sendDesktopNotification(
+            'AirBridge',
+            `Deleted ${result.deleted.length} vault item(s).`,
+          );
+        }
+        return result.errors.length > 0 ? 1 : 0;
+      }
+
+      const targetFilename = parsed.paths[0];
+      const { target, serverState } = await connectCommandTarget(
+        parsed,
+        profileOptions,
+        { projectRoot, env, io, stdin, stderr, httpsAgent },
+      );
+
+      const result = await deleteVaultFile({
+        baseUrl: target.baseUrl,
+        filename: targetFilename,
+        pin: target.pin,
+        fetchImpl: effectiveFetchImpl,
+      });
+
+      const deletedName = (result && result.filename) || targetFilename;
+      const rememberedHost = maybeRememberTarget(
+        parsed,
+        target,
+        serverState,
+        profileOptions,
+      );
+
+      if (parsed.json) {
+        stdout.write(
+          `${JSON.stringify(
+            {
+              success: true,
+              filename: deletedName,
+              serverStarted: serverState.started,
+              ...(rememberedHost ? { rememberedHost } : {}),
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      } else {
+        if (serverState.started) {
+          stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
+        }
+        stdout.write(`Deleted ${deletedName}\n`);
+        if (rememberedHost) {
+          stdout.write(
+            `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+          );
+        }
+      }
+
+      if (parsed.notify) {
+        const { sendDesktopNotification } = require('./lib/notify');
+        await sendDesktopNotification('AirBridge', `Deleted ${deletedName}.`);
+      }
+      return 0;
+    }
+
+    if (parsed.command === 'links') {
+      const {
+        listShareLinks,
+        inspectShareLink,
+        revokeShareLink,
+      } = require('./lib/shareLinks');
+      const {
+        ensureNonTtyConfirmationAllowed,
+        confirmDestructiveAction,
+      } = require('./lib/confirm');
+      const action = parsed.linksAction || 'ls';
+
+      if (action === 'ls') {
+        const { target, serverState } = await connectCommandTarget(
+          parsed,
+          profileOptions,
+          { projectRoot, env, io, stdin, stderr, httpsAgent },
+        );
+
+        const { links } = await listShareLinks({
+          baseUrl: target.baseUrl,
+          pin: target.pin,
+          fetchImpl: effectiveFetchImpl,
+        });
+
+        const rememberedHost = maybeRememberTarget(
+          parsed,
+          target,
+          serverState,
+          profileOptions,
+        );
+
+        if (parsed.json) {
+          stdout.write(
+            `${JSON.stringify(
+              {
+                links,
+                serverStarted: serverState.started,
+                ...(rememberedHost ? { rememberedHost } : {}),
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } else {
+          if (serverState.started) {
+            stdout.write(
+              `Started local AirBridge server at ${target.baseUrl}\n`,
+            );
+          }
+          if (links.length === 0) {
+            stdout.write(`No active share links at ${target.baseUrl}.\n`);
+          } else {
+            const rows = links.map((link) => [
+              link.id || '-',
+              link.mode || 'send',
+              formatShareLinkTarget(link),
+              formatShareLinkExpiry(link),
+              formatShareLinkUsage(link),
+            ]);
+            stdout.write(
+              `${formatTable(['ID', 'MODE', 'PATH', 'EXPIRES', 'DOWNLOADS'], rows)}\n`,
+            );
+          }
+          if (rememberedHost) {
+            stdout.write(
+              `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+            );
+          }
+        }
+        return 0;
+      }
+
+      if (action === 'inspect') {
+        const linkId = parsed.paths[0];
+        const { target, serverState } = await connectCommandTarget(
+          parsed,
+          profileOptions,
+          { projectRoot, env, io, stdin, stderr, httpsAgent },
+        );
+
+        const link = await inspectShareLink({
+          baseUrl: target.baseUrl,
+          id: linkId,
+          pin: target.pin,
+          fetchImpl: effectiveFetchImpl,
+        });
+
+        const rememberedHost = maybeRememberTarget(
+          parsed,
+          target,
+          serverState,
+          profileOptions,
+        );
+
+        if (parsed.json) {
+          stdout.write(
+            `${JSON.stringify(
+              {
+                ...link,
+                serverStarted: serverState.started,
+                ...(rememberedHost ? { rememberedHost } : {}),
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } else {
+          if (serverState.started) {
+            stdout.write(
+              `Started local AirBridge server at ${target.baseUrl}\n`,
+            );
+          }
+          stdout.write(`Share link: ${link.id}\n`);
+          stdout.write(`  Mode:       ${link.mode || 'send'}\n`);
+          stdout.write(`  Target:     ${formatShareLinkTarget(link)}\n`);
+          if (link.sharePath) {
+            stdout.write(`  Share Path: ${link.sharePath}\n`);
+          }
+          stdout.write(`  Expires:    ${formatShareLinkExpiry(link)}\n`);
+          stdout.write(
+            `  ${link.mode === 'receive' ? 'Uploads:   ' : 'Downloads: '} ${formatShareLinkUsage(link)}\n`,
+          );
+          stdout.write(
+            `  PIN:        ${link.requirePin ? link.pin || 'required' : 'none'}\n`,
+          );
+          if (Array.isArray(link.pendingRequests)) {
+            stdout.write(`  Pending:    ${link.pendingRequests.length}\n`);
+          }
+          if (rememberedHost) {
+            stdout.write(
+              `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+            );
+          }
+        }
+        return 0;
+      }
+
+      if (action === 'revoke') {
+        if (parsed.all) {
+          ensureNonTtyConfirmationAllowed({
+            yes: parsed.yes,
+            stdin,
+            stderr,
+            json: parsed.json,
+            actionDescription: 'revoking all active share links',
+            requireNonTtyYes: true,
+          });
+
+          const { target, serverState } = await connectCommandTarget(
+            parsed,
+            profileOptions,
+            { projectRoot, env, io, stdin, stderr, httpsAgent },
+          );
+
+          const { links } = await listShareLinks({
+            baseUrl: target.baseUrl,
+            pin: target.pin,
+            fetchImpl: effectiveFetchImpl,
+          });
+
+          const rememberedHost = maybeRememberTarget(
+            parsed,
+            target,
+            serverState,
+            profileOptions,
+          );
+
+          if (links.length === 0) {
+            if (parsed.json) {
+              stdout.write(
+                `${JSON.stringify(
+                  {
+                    success: true,
+                    revokedCount: 0,
+                    revoked: [],
+                    errors: [],
+                    serverStarted: serverState.started,
+                    ...(rememberedHost ? { rememberedHost } : {}),
+                  },
+                  null,
+                  2,
+                )}\n`,
+              );
+            } else {
+              if (serverState.started) {
+                stdout.write(
+                  `Started local AirBridge server at ${target.baseUrl}\n`,
+                );
+              }
+              stdout.write(
+                `No active share links to revoke at ${target.baseUrl}.\n`,
+              );
+              if (rememberedHost) {
+                stdout.write(
+                  `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+                );
+              }
+            }
+            return 0;
+          }
+
+          const confirmed = await confirmDestructiveAction({
+            promptText: `Revoke all ${links.length} active share link(s) on ${target.baseUrl}?`,
+            actionDescription: 'revoking all active share links',
+            yes: parsed.yes,
+            stdin,
+            stderr,
+            json: parsed.json,
+            promptLineImpl: io.promptLineImpl || undefined,
+            requireNonTtyYes: true,
+          });
+          if (!confirmed) {
+            stderr.write('Aborted.\n');
+            return 1;
+          }
+
+          const revoked = [];
+          const errors = [];
+          for (const link of links) {
+            try {
+              const res = await revokeShareLink({
+                baseUrl: target.baseUrl,
+                id: link.id,
+                pin: target.pin,
+                fetchImpl: effectiveFetchImpl,
+              });
+              revoked.push((res && res.id) || link.id);
+            } catch (err) {
+              errors.push({
+                id: link.id,
+                error: err && err.message ? err.message : String(err),
+              });
+            }
+          }
+
+          if (parsed.json) {
+            stdout.write(
+              `${JSON.stringify(
+                {
+                  success: errors.length === 0,
+                  revokedCount: revoked.length,
+                  revoked,
+                  errors,
+                  serverStarted: serverState.started,
+                  ...(rememberedHost ? { rememberedHost } : {}),
+                },
+                null,
+                2,
+              )}\n`,
+            );
+          } else {
+            if (serverState.started) {
+              stdout.write(
+                `Started local AirBridge server at ${target.baseUrl}\n`,
+              );
+            }
+            if (revoked.length > 0) {
+              stdout.write(
+                `Revoked ${revoked.length} share link(s) on ${target.baseUrl}:\n`,
+              );
+              for (const id of revoked) {
+                stdout.write(`  - ${id}\n`);
+              }
+            }
+            for (const item of errors) {
+              stderr.write(
+                `Failed to revoke share link ${item.id}: ${item.error}\n`,
+              );
+            }
+            if (rememberedHost) {
+              stdout.write(
+                `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+              );
+            }
+          }
+          return errors.length > 0 ? 1 : 0;
+        }
+
+        if (parsed.paths.length > 1) {
+          const confirmed = await confirmDestructiveAction({
+            promptText: `Revoke ${parsed.paths.length} share link(s)?`,
+            actionDescription: 'revoking multiple share links',
+            yes: parsed.yes,
+            stdin,
+            stderr,
+            json: parsed.json,
+            promptLineImpl: io.promptLineImpl || undefined,
+            requireNonTtyYes: false,
+          });
+          if (!confirmed) {
+            stderr.write('Aborted.\n');
+            return 1;
+          }
+
+          const { target, serverState } = await connectCommandTarget(
+            parsed,
+            profileOptions,
+            { projectRoot, env, io, stdin, stderr, httpsAgent },
+          );
+
+          const revoked = [];
+          const errors = [];
+          for (const id of parsed.paths) {
+            try {
+              const res = await revokeShareLink({
+                baseUrl: target.baseUrl,
+                id,
+                pin: target.pin,
+                fetchImpl: effectiveFetchImpl,
+              });
+              revoked.push((res && res.id) || id);
+            } catch (err) {
+              errors.push({
+                id,
+                error: err && err.message ? err.message : String(err),
+              });
+            }
+          }
+
+          const rememberedHost = maybeRememberTarget(
+            parsed,
+            target,
+            serverState,
+            profileOptions,
+          );
+
+          if (parsed.json) {
+            stdout.write(
+              `${JSON.stringify(
+                {
+                  success: errors.length === 0,
+                  revokedCount: revoked.length,
+                  revoked,
+                  errors,
+                  serverStarted: serverState.started,
+                  ...(rememberedHost ? { rememberedHost } : {}),
+                },
+                null,
+                2,
+              )}\n`,
+            );
+          } else {
+            if (serverState.started) {
+              stdout.write(
+                `Started local AirBridge server at ${target.baseUrl}\n`,
+              );
+            }
+            if (revoked.length > 0) {
+              stdout.write(
+                `Revoked ${revoked.length} share link(s) on ${target.baseUrl}:\n`,
+              );
+              for (const id of revoked) {
+                stdout.write(`  - ${id}\n`);
+              }
+            }
+            for (const item of errors) {
+              stderr.write(
+                `Failed to revoke share link ${item.id}: ${item.error}\n`,
+              );
+            }
+            if (rememberedHost) {
+              stdout.write(
+                `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+              );
+            }
+          }
+          return errors.length > 0 ? 1 : 0;
+        }
+
+        const linkId = parsed.paths[0];
+        const { target, serverState } = await connectCommandTarget(
+          parsed,
+          profileOptions,
+          { projectRoot, env, io, stdin, stderr, httpsAgent },
+        );
+
+        const result = await revokeShareLink({
+          baseUrl: target.baseUrl,
+          id: linkId,
+          pin: target.pin,
+          fetchImpl: effectiveFetchImpl,
+        });
+
+        const revokedId = (result && result.id) || linkId;
+        const rememberedHost = maybeRememberTarget(
+          parsed,
+          target,
+          serverState,
+          profileOptions,
+        );
+
+        if (parsed.json) {
+          stdout.write(
+            `${JSON.stringify(
+              {
+                success: true,
+                id: revokedId,
+                serverStarted: serverState.started,
+                ...(rememberedHost ? { rememberedHost } : {}),
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } else {
+          if (serverState.started) {
+            stdout.write(
+              `Started local AirBridge server at ${target.baseUrl}\n`,
+            );
+          }
+          stdout.write(`Revoked share link ${revokedId}\n`);
+          if (rememberedHost) {
+            stdout.write(
+              `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+            );
+          }
+        }
+        return 0;
+      }
+    }
+
     if (parsed.command === 'get') {
       const { downloadTargets, parseShareLinkUrl } = require('./lib/receive');
       const { createProgressReporter, formatBytes } = require('./lib/progress');
@@ -1693,8 +2436,204 @@ async function runCli(argv, io = {}) {
         readStdinText,
         pushClipboardText,
         fetchClipboardHistory,
+        deleteClipboardEntry,
+        clearClipboardHistory,
       } = require('./lib/clipboard');
       const target = resolveCommandTarget(parsed, profileOptions);
+
+      if (parsed.deleteId !== null) {
+        const { isLoopbackHost } = require('./lib/serverControl');
+        const { readHostRuntimeToken } = require('./lib/stage');
+        const serverState = await ensureTargetServerRunning(target, parsed, {
+          projectRoot,
+          env,
+          profileOptions,
+          io,
+          stdin,
+          stderr,
+          httpsAgent,
+        });
+
+        const hostToken = isLoopbackHost(target.host)
+          ? readHostRuntimeToken(target.port, env, {
+              appDataDir: io.appDataDir || undefined,
+              homeDir: io.homeDir || undefined,
+              platform: io.platform || undefined,
+            })
+          : null;
+
+        const result = await deleteClipboardEntry({
+          baseUrl: target.baseUrl,
+          id: parsed.deleteId,
+          pin: target.pin,
+          hostToken,
+          fetchImpl: effectiveFetchImpl,
+        });
+
+        const deletedId = (result && result.id) || parsed.deleteId;
+        const rememberedHost = maybeRememberTarget(
+          parsed,
+          target,
+          serverState,
+          profileOptions,
+        );
+
+        if (parsed.json) {
+          stdout.write(
+            `${JSON.stringify(
+              {
+                success: true,
+                id: deletedId,
+                serverStarted: serverState.started,
+                ...(rememberedHost ? { rememberedHost } : {}),
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } else {
+          if (serverState.started) {
+            stdout.write(
+              `Started local AirBridge server at ${target.baseUrl}\n`,
+            );
+          }
+          stdout.write(`Deleted clipboard entry ${deletedId}\n`);
+          if (rememberedHost) {
+            stdout.write(
+              `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+            );
+          }
+        }
+
+        if (parsed.notify) {
+          const { sendDesktopNotification } = require('./lib/notify');
+          await sendDesktopNotification(
+            'AirBridge',
+            `Deleted clipboard entry ${deletedId}.`,
+          );
+        }
+        return 0;
+      }
+
+      if (parsed.clear) {
+        const { isLoopbackHost } = require('./lib/serverControl');
+        const { readHostRuntimeToken } = require('./lib/stage');
+        const {
+          ensureNonTtyConfirmationAllowed,
+          confirmDestructiveAction,
+        } = require('./lib/confirm');
+        ensureNonTtyConfirmationAllowed({
+          yes: parsed.yes,
+          stdin,
+          stderr,
+          json: parsed.json,
+          actionDescription: 'clearing clipboard history',
+          requireNonTtyYes: true,
+        });
+
+        const clearScope = parsed.includePinned
+          ? 'all clipboard history (including pinned entries)'
+          : 'unpinned clipboard history';
+        const confirmed = await confirmDestructiveAction({
+          promptText: `Clear ${clearScope} on ${target.baseUrl}?`,
+          actionDescription: 'clearing clipboard history',
+          yes: parsed.yes,
+          stdin,
+          stderr,
+          json: parsed.json,
+          promptLineImpl: io.promptLineImpl || undefined,
+          requireNonTtyYes: true,
+        });
+        if (!confirmed) {
+          stderr.write('Aborted.\n');
+          return 1;
+        }
+
+        const serverState = await ensureTargetServerRunning(target, parsed, {
+          projectRoot,
+          env,
+          profileOptions,
+          io,
+          stdin,
+          stderr,
+          httpsAgent,
+        });
+
+        const hostToken = isLoopbackHost(target.host)
+          ? readHostRuntimeToken(target.port, env, {
+              appDataDir: io.appDataDir || undefined,
+              homeDir: io.homeDir || undefined,
+              platform: io.platform || undefined,
+            })
+          : null;
+
+        const result = await clearClipboardHistory({
+          baseUrl: target.baseUrl,
+          includePinned: parsed.includePinned,
+          pin: target.pin,
+          hostToken,
+          fetchImpl: effectiveFetchImpl,
+        });
+
+        const preservedPinned = Boolean(
+          result && result.preservedPinned !== undefined
+            ? result.preservedPinned
+            : !parsed.includePinned,
+        );
+        const rememberedHost = maybeRememberTarget(
+          parsed,
+          target,
+          serverState,
+          profileOptions,
+        );
+
+        if (parsed.json) {
+          stdout.write(
+            `${JSON.stringify(
+              {
+                success: true,
+                includePinned: parsed.includePinned,
+                preservedPinned,
+                serverStarted: serverState.started,
+                ...(rememberedHost ? { rememberedHost } : {}),
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } else {
+          if (serverState.started) {
+            stdout.write(
+              `Started local AirBridge server at ${target.baseUrl}\n`,
+            );
+          }
+          if (parsed.includePinned) {
+            stdout.write(
+              'Cleared all clipboard history (including pinned entries).\n',
+            );
+          } else if (preservedPinned) {
+            stdout.write(
+              'Cleared clipboard history (pinned items preserved).\n',
+            );
+          } else {
+            stdout.write('Cleared clipboard history.\n');
+          }
+          if (rememberedHost) {
+            stdout.write(
+              `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+            );
+          }
+        }
+
+        if (parsed.notify) {
+          const { sendDesktopNotification } = require('./lib/notify');
+          await sendDesktopNotification(
+            'AirBridge',
+            'Cleared synced clipboard history.',
+          );
+        }
+        return 0;
+      }
 
       if (parsed.get) {
         const serverState = await ensureTargetServerRunning(target, parsed, {
@@ -2131,6 +3070,9 @@ async function runCli(argv, io = {}) {
         }
         if (shareLink) {
           stdout.write(`\nShare link: ${shareLink.shareUrl}\n`);
+          if (shareLink.id) {
+            stdout.write(`Share ID:   ${shareLink.id}\n`);
+          }
           if (shareLink.expiresIn) {
             stdout.write(`Expires in: ${shareLink.expiresIn}\n`);
           }

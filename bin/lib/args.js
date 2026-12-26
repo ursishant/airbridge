@@ -49,6 +49,19 @@ const CLI_SPEC = Object.freeze({
       positionalType: 'remote',
     }),
     Object.freeze({
+      name: 'rm',
+      aliases: Object.freeze(['delete']),
+      description: 'Delete shared vault files or folders',
+      positionalType: 'remote',
+    }),
+    Object.freeze({
+      name: 'links',
+      aliases: Object.freeze([]),
+      description: 'List, inspect, or revoke active share links',
+      positionalType: 'enum',
+      values: Object.freeze(['ls', 'inspect', 'revoke']),
+    }),
+    Object.freeze({
       name: 'watch',
       aliases: Object.freeze(['receive']),
       description: 'Watch for incoming shared files and download them',
@@ -188,7 +201,8 @@ const CLI_SPEC = Object.freeze({
       flags: Object.freeze(['--all']),
       valueType: 'boolean',
       repeatable: false,
-      description: 'Download all shared files/folders (with "get")',
+      description:
+        'Target all shared files/folders (with "get"/"rm") or all active links (with "links revoke")',
     }),
     Object.freeze({
       flags: Object.freeze(['--overwrite']),
@@ -390,7 +404,29 @@ const CLI_SPEC = Object.freeze({
       flags: Object.freeze(['--clear']),
       valueType: 'boolean',
       repeatable: false,
-      description: 'Clear the default saved host (with "hosts default")',
+      description:
+        'Clear clipboard history (with "clipboard") or default saved host (with "hosts default")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--include-pinned']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Include pinned entries when clearing clipboard history (with "clipboard --clear")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--delete']),
+      valueType: 'string',
+      valueHint: '<id>',
+      repeatable: false,
+      description: 'Delete a single clipboard entry by ID (with "clipboard")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['-y', '--yes']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Skip interactive confirmation prompts for destructive cleanup commands',
     }),
     Object.freeze({
       flags: Object.freeze(['--host']),
@@ -861,6 +897,14 @@ const VALUE_OPTION_HANDLERS = new Map([
       },
     },
   ],
+  [
+    '--delete',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.deleteId = requireTrimmedValue(value, flagName);
+      },
+    },
+  ],
 ]);
 
 function tryParseValueOption(argv, index, parsed, cliFlags) {
@@ -906,6 +950,9 @@ function getHelpText() {
     '  airbridge ls [options]',
     '  airbridge get|pull [options] <remote-path|share-url...>',
     '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
+    '  airbridge rm|delete [options] <remote-path...>',
+    '  airbridge rm|delete --all [--yes] [options]',
+    '  airbridge links <ls|inspect|revoke> [options]',
     '  airbridge watch|receive [--out <dir>] [options]',
     '  airbridge peers|devices [options]',
     '  airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
@@ -913,6 +960,8 @@ function getHelpText() {
     '  airbridge -t <text|-> [options]',
     '  airbridge clipboard <text|-> [options]',
     '  airbridge clipboard [--get] [options]',
+    '  airbridge clipboard --delete <id> [options]',
+    '  airbridge clipboard --clear [--include-pinned] [--yes] [options]',
     '  airbridge paste [options]',
     '  airbridge start [options]',
     '  airbridge stop [options]',
@@ -931,7 +980,7 @@ function getHelpText() {
     '  -o, --out <dir|->           Output directory for "get"/"watch" (use "-" with "get" for stdout)',
     '  --stdout                    Write downloaded bytes directly to stdout (same as -o -)',
     '  --zip                       Download folder or --all as a ZIP archive',
-    '  --all                       Download all shared files/folders (with "get")',
+    '  --all                       Target all shared files/folders (with "get"/"rm") or all links (with "links revoke")',
     '  --overwrite                 Overwrite existing local files when downloading',
     '  --rename                    Save colliding downloads as "name (1).ext" instead of failing',
     '  --resume                    Resume partially uploaded large files or partially downloaded files when possible',
@@ -962,7 +1011,10 @@ function getHelpText() {
     '  --remember-as <alias>       Save the remote host profile under an explicit alias after success',
     '  --hostname <name>           Optional mDNS/LAN hostname when saving a host profile',
     '  --default                   Mark a saved host as the default target (with "hosts add")',
-    '  --clear                     Clear the default saved host (with "hosts default")',
+    '  --clear                     Clear clipboard history (with "clipboard") or default saved host (with "hosts default")',
+    '  --include-pinned            Include pinned entries when clearing clipboard history (with "clipboard --clear")',
+    '  --delete <id>               Delete a single clipboard entry by ID (with "clipboard")',
+    '  -y, --yes                   Skip interactive confirmation prompts for destructive cleanup commands',
     '  --host <host>               AirBridge server host (default: AIRBRIDGE_HOST or 127.0.0.1)',
     '  -p, --port <port>           AirBridge server port (default: AIRBRIDGE_PORT, PORT, or 5050)',
     '  --url <url>                 Full AirBridge server base URL (overrides --host/--port)',
@@ -1047,10 +1099,15 @@ function parseArgs(argv, env = process.env) {
     autostartAction: null,
     completionShell: null,
     hostsAction: null,
+    linksAction: null,
     paths: [],
     text: null,
     readStdin: false,
     get: false,
+    deleteId: null,
+    includePinned: false,
+    clear: false,
+    yes: false,
     out: null,
     stdout: false,
     zip: false,
@@ -1236,6 +1293,17 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--clear') {
       parsed.clearDefault = true;
+      parsed.clear = true;
+      continue;
+    }
+
+    if (arg === '--include-pinned') {
+      parsed.includePinned = true;
+      continue;
+    }
+
+    if (arg === '-y' || arg === '--yes') {
+      parsed.yes = true;
       continue;
     }
 
@@ -1374,9 +1442,31 @@ function parseArgs(argv, env = process.env) {
       continue;
     }
 
+    if (parsed.command === 'links' && parsed.linksAction === null) {
+      const normalized = String(arg).trim().toLowerCase();
+      const actionMap = {
+        ls: 'ls',
+        list: 'ls',
+        inspect: 'inspect',
+        get: 'inspect',
+        revoke: 'revoke',
+        rm: 'revoke',
+        delete: 'revoke',
+      };
+      if (!Object.prototype.hasOwnProperty.call(actionMap, normalized)) {
+        throw new Error(
+          `Invalid links action "${arg}". Expected one of: ls, inspect, revoke.`,
+        );
+      }
+      parsed.linksAction = actionMap[normalized];
+      continue;
+    }
+
     if (
       parsed.command === 'clipboard' &&
       !parsed.get &&
+      !parsed.clear &&
+      parsed.deleteId === null &&
       parsed.text === null &&
       !parsed.readStdin
     ) {
@@ -1425,8 +1515,91 @@ function parseArgs(argv, env = process.env) {
     }
   }
 
+  if (parsed.command === 'rm' && !parsed.help && !parsed.version) {
+    if (parsed.all && parsed.paths.length > 0) {
+      throw new Error('Cannot combine --all with explicit file paths.');
+    }
+    if (!parsed.all && parsed.paths.length === 0) {
+      throw new Error(
+        'At least one remote file or folder path is required for "rm" (or pass --all).',
+      );
+    }
+  }
+
+  if (parsed.command === 'links' && !parsed.help && !parsed.version) {
+    if (!parsed.linksAction) {
+      parsed.linksAction = 'ls';
+    }
+    if (parsed.linksAction === 'ls') {
+      if (parsed.all) {
+        throw new Error('Cannot use --all with "links ls".');
+      }
+      if (parsed.paths.length > 0) {
+        throw new Error(
+          `Unexpected argument "${parsed.paths[0]}" for "links ls".`,
+        );
+      }
+    } else if (parsed.linksAction === 'inspect') {
+      if (parsed.all) {
+        throw new Error('Cannot use --all with "links inspect".');
+      }
+      if (parsed.paths.length === 0) {
+        throw new Error(
+          'Share link ID is required for "links inspect". Example: airbridge links inspect <id>',
+        );
+      }
+      if (parsed.paths.length > 1) {
+        throw new Error(
+          `Unexpected argument "${parsed.paths[1]}" for "links inspect".`,
+        );
+      }
+    } else if (parsed.linksAction === 'revoke') {
+      if (parsed.all && parsed.paths.length > 0) {
+        throw new Error('Cannot combine --all with explicit share link IDs.');
+      }
+      if (!parsed.all && parsed.paths.length === 0) {
+        throw new Error(
+          'At least one share link ID is required for "links revoke" (or pass --all).',
+        );
+      }
+    }
+  }
+
+  if (parsed.includePinned && parsed.command !== 'clipboard') {
+    throw new Error(
+      '--include-pinned is only supported with "clipboard --clear".',
+    );
+  }
+
+  if (parsed.deleteId !== null && parsed.command !== 'clipboard') {
+    throw new Error('--delete is only supported with "clipboard".');
+  }
+
   if (parsed.command === 'clipboard') {
+    const hasClipboardCleanup = Boolean(
+      parsed.clear || parsed.deleteId !== null,
+    );
+    if (parsed.clear && parsed.deleteId !== null) {
+      throw new Error('Cannot combine --clear with --delete.');
+    }
+    if (parsed.includePinned && !parsed.clear) {
+      throw new Error(
+        '--include-pinned can only be used with "clipboard --clear".',
+      );
+    }
     if (
+      hasClipboardCleanup &&
+      (parsed.get ||
+        parsed.text !== null ||
+        parsed.readStdin ||
+        parsed.paths.length > 0)
+    ) {
+      throw new Error(
+        'Cannot combine clipboard cleanup (--clear/--delete) with clipboard read or text input.',
+      );
+    }
+    if (
+      !hasClipboardCleanup &&
       !parsed.get &&
       parsed.text === null &&
       !parsed.readStdin &&

@@ -94,8 +94,22 @@ async function parseJsonResponse(response, fallbackMessage) {
   return null;
 }
 
+function decorateForbiddenError(err) {
+  if (!err || err.statusCode !== 403) {
+    return err;
+  }
+  const msg = typeof err.message === 'string' ? err.message : String(err);
+  if (/host access|device ownership/i.test(msg)) {
+    return err;
+  }
+  const trimmed = msg.replace(/\.+$/, '');
+  err.message = `${trimmed}. This action requires host access (run from the AirBridge host machine) or matching device ownership.`;
+  return err;
+}
+
 module.exports = {
   buildAuthHeaders,
   parseErrorResponse,
   parseJsonResponse,
+  decorateForbiddenError,
 };
