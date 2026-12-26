@@ -1413,6 +1413,9 @@ export function createTransferManager(deps: TransferManagerDeps = {}): TransferM
           }
           updateJob(id, { canPause: false, hasCheckpoint: false });
         } else {
+          if (!state.downloadCheckpoint && downloadOptions.checkpoint) {
+            state.downloadCheckpoint = downloadOptions.checkpoint;
+          }
           updateJob(id, { canPause: true });
         }
       },

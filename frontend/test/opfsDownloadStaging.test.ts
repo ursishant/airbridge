@@ -818,4 +818,459 @@ describe('OPFS staging for resumable Service Worker downloads', () => {
     await waitFor(() => !opfs.files.has('airbridge-stage-cancelme.part'));
     assert.equal(checkpoint.opfsFileName, undefined);
   });
+
+  it('throws OpfsExportError, deletes OPFS file, and clears checkpoint when SW export fails after staging completes', async () => {
+    const fileSize = 8 * 1024 * 1024;
+    const payload = makePatternBytes(fileSize, 61);
+    const opfs = createMockOpfsEnv({ quota: 256 * 1024 * 1024, usage: 0 });
+    setupBrowserEnv({ storage: opfs.storage });
+
+    // Controller starts present so executeOpfsServiceWorkerDownload enters OPFS staging,
+    // then postMessage throws during export after all ranges finish.
+    let exportPostCount = 0;
+    (globalThis.navigator as any).serviceWorker = {
+      controller: {
+        postMessage() {
+          exportPostCount += 1;
+          throw new Error('SW export channel disconnected');
+        },
+      },
+    };
+
+    const checkpoint = downloadMod.createDownloadCheckpoint(fileSize);
+    await assert.rejects(
+      () =>
+        opfsMod.executeOpfsServiceWorkerDownload(
+          'broken-export.bin',
+          fileSize,
+          'application/octet-stream',
+          checkpoint,
+          undefined,
+          undefined,
+          undefined,
+          new downloadMod.AsyncSemaphore(2),
+          async (onRange) => {
+            await onRange({ start: 0 }, [payload], fileSize);
+            checkpoint.completedRanges.add(0);
+            checkpoint.loadedBytes = fileSize;
+            return null;
+          },
+          (msg, expected, actual) => new downloadMod.DownloadChecksumError(msg, expected, actual),
+          () => false,
+          () => downloadMod.clearDownloadCheckpoint(checkpoint),
+          () => () => {},
+          async () => ''
+        ),
+      (err: unknown) => {
+        assert.equal(opfsMod.isOpfsExportError(err), true);
+        assert.ok(err instanceof opfsMod.OpfsExportError);
+        assert.match(err.message, /SW export channel disconnected/);
+        return true;
+      }
+    );
+
+    assert.equal(exportPostCount, 1);
+    assert.equal(opfs.files.size, 0, 'OPFS staging file must be deleted on OpfsExportError');
+    assert.equal(opfs.removedFiles.length, 1);
+    assert.equal(checkpoint.completedRanges.size, 0, 'Checkpoint ranges must be cleared on OpfsExportError');
+    assert.equal(checkpoint.opfsFileName, undefined, 'Checkpoint opfsFileName must be cleared on OpfsExportError');
+    assert.equal(checkpoint.mode, null);
+  });
+
+  it('catches OpfsExportError in downloadFileSafely, skips direct SW streaming, and falls back to parallel Blob download on Desktop', async () => {
+    const fileSize = 64 * 1024 * 1024;
+    const payload = makePatternBytes(fileSize, 83);
+    const expectedSha = sha256Hex(payload);
+    const opfs = createMockOpfsEnv({ quota: 512 * 1024 * 1024, usage: 0 });
+    setupBrowserEnv({ storage: opfs.storage });
+
+    let swRegisterAttempts = 0;
+    (globalThis.navigator as any).serviceWorker = {
+      controller: {
+        postMessage() {
+          swRegisterAttempts += 1;
+          throw new Error('SW export channel unavailable');
+        },
+      },
+    };
+
+    const canPauseEvents: boolean[] = [];
+    globalThis.fetch = (async (input: any, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String(input?.url || '');
+      if (url.includes('/api/office/download-token')) {
+        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+      }
+      const headers = new Headers(init?.headers);
+      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.get('Range') || '')!;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      return new Response(payload.subarray(start, end + 1), {
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'X-Content-SHA256': expectedSha,
+        },
+      });
+    }) as typeof fetch;
+
+    const checkpoint = downloadMod.createDownloadCheckpoint(fileSize);
+    const result = await downloadMod.downloadFileSafely(
+      '/api/files/desktop-export-fallback.bin',
+      'desktop-export-fallback.bin',
+      fileSize,
+      undefined,
+      undefined,
+      {
+        checkpoint,
+        deferBlobRevocation: true,
+        onCanPauseChange: (canPause) => canPauseEvents.push(canPause),
+      }
+    );
+
+    assert.equal(result.ok, true);
+    assert.equal(result.status, 'saved');
+    assert.equal(result.mode, 'parallel');
+    assert.ok(result.blobUrl, 'Expected parallel Blob fallback to produce a blobUrl');
+    assert.equal(swRegisterAttempts, 1, 'Direct SW streaming must be skipped after OpfsExportError');
+    assert.equal(opfs.files.size, 0, 'OPFS staging file must be deleted before fallback');
+    assert.equal(opfs.removedFiles.length, 1);
+    assert.equal(canPauseEvents.includes(false), false, 'Must not disable pause for skipped direct SW');
+    if (result.blobUrl) {
+      globalThis.URL.revokeObjectURL(result.blobUrl);
+    }
+  });
+
+  it('catches OpfsExportError on Mobile above MOBILE_MAX_BLOB_SIZE, skips direct SW, and falls back to native download', async () => {
+    const fileSize = 132 * 1024 * 1024; // > 128 MiB MOBILE_MAX_BLOB_SIZE
+    const opfsFiles = new Set<string>();
+    const removedOpfsFiles: string[] = [];
+
+    let opfsWriteCount = 0;
+    // Lightweight OPFS mock that avoids allocating 132 MiB in RAM during the unit test
+    const lightweightStorage = {
+      async estimate() {
+        return { quota: 1024 * 1024 * 1024, usage: 0 };
+      },
+      async getDirectory() {
+        return {
+          async getDirectoryHandle() {
+            return {
+              async getFileHandle(name: string, opts?: { create?: boolean }) {
+                if (opts?.create) opfsFiles.add(name);
+                return {
+                  name,
+                  async createWritable() {
+                    return {
+                      async write() {
+                        opfsWriteCount += 1;
+                      },
+                      async close() {},
+                      async abort() {},
+                    };
+                  },
+                  async getFile() {
+                    return new Blob([new Uint8Array(16)]);
+                  },
+                };
+              },
+              async removeEntry(name: string) {
+                opfsFiles.delete(name);
+                removedOpfsFiles.push(name);
+              },
+            };
+          },
+        };
+      },
+    };
+
+    setupBrowserEnv({
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+      storage: lightweightStorage as any,
+    });
+
+    let swRegisterAttempts = 0;
+    (globalThis.navigator as any).serviceWorker = {
+      controller: {
+        postMessage() {
+          swRegisterAttempts += 1;
+          throw new Error('SW export unavailable on mobile');
+        },
+      },
+    };
+
+    const nativeClicks: Array<{ href: string; download: string }> = [];
+    const origCreateElement = (globalThis as any).document.createElement;
+    (globalThis as any).document.createElement = (tag: string) => {
+      const el = origCreateElement(tag);
+      if (tag === 'a') {
+        el.click = () => {
+          nativeClicks.push({ href: el.href, download: el.download });
+        };
+      }
+      return el;
+    };
+
+    const reusableChunk = new Uint8Array(16 * 1024 * 1024);
+    globalThis.fetch = (async (input: any, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String(input?.url || '');
+      if (url.includes('/api/office/download-token')) {
+        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+      }
+      const headers = new Headers(init?.headers);
+      const match = /^bytes=(\d+)-(\d+)$/.exec(headers.get('Range') || '')!;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      const len = end - start + 1;
+      return new Response(len === reusableChunk.byteLength ? reusableChunk : reusableChunk.subarray(0, len), {
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+        },
+      });
+    }) as typeof fetch;
+
+    const checkpoint = downloadMod.createDownloadCheckpoint(fileSize);
+    const result = await downloadMod.downloadFileSafely(
+      '/api/files/large-mobile-video.mp4',
+      'large-mobile-video.mp4',
+      fileSize,
+      undefined,
+      undefined,
+      {
+        mobileTurboParallel: true,
+        checkpoint,
+      }
+    );
+
+    assert.equal(result.ok, true);
+    assert.equal(result.status, 'started_native');
+    assert.equal(result.mode, 'native');
+    assert.ok(opfsWriteCount > 0, 'Expected OPFS range writes to complete before SW export failed');
+    assert.equal(swRegisterAttempts, 1, 'Direct SW streaming must be skipped after OpfsExportError');
+    assert.equal(opfsFiles.size, 0, 'OPFS staging file must be deleted on OpfsExportError');
+    assert.equal(removedOpfsFiles.length, 1);
+    assert.equal(checkpoint.completedRanges.size, 0);
+    assert.equal(nativeClicks.length, 1, 'Expected native browser download fallback to trigger');
+    assert.equal(nativeClicks[0].download, 'large-mobile-video.mp4');
+  });
+
+  it('does not trap TransferTray in an OPFS Resume loop when parallel fallback fails mid-download and is resumed', async () => {
+    const fileSize = 8 * 1024 * 1024; // Mobile Turbo OPFS -> parallel Blob fallback
+    const payload = makePatternBytes(fileSize, 91);
+    const expectedSha = sha256Hex(payload);
+    const opfs = createMockOpfsEnv({ quota: 256 * 1024 * 1024, usage: 0 });
+    setupBrowserEnv({
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+      storage: opfs.storage,
+    });
+
+    let swExportAttempts = 0;
+    (globalThis.navigator as any).serviceWorker = {
+      controller: {
+        postMessage() {
+          swExportAttempts += 1;
+          throw new Error('SW export broken');
+        },
+      },
+    };
+
+    let phase: 'opfs' | 'parallel-fail' | 'parallel-resume' = 'opfs';
+    let parallelRange0Served = false;
+    const resumeRequestedRanges: string[] = [];
+
+    globalThis.fetch = (async (input: any, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String(input?.url || '');
+      if (url.includes('/api/office/download-token')) {
+        return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+      }
+      const headers = new Headers(init?.headers);
+      const rangeHdr = headers.get('Range') || '';
+      const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHdr)!;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+
+      if (phase === 'opfs' && swExportAttempts > 0) {
+        phase = 'parallel-fail';
+      }
+      if (phase === 'parallel-fail') {
+        if (start === 0 && !parallelRange0Served) {
+          parallelRange0Served = true;
+          return new Response(payload.subarray(start, end + 1), {
+            status: 206,
+            headers: {
+              'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+              'X-Content-SHA256': expectedSha,
+            },
+          });
+        }
+        throw new TypeError('Simulated transient network drop during fallback');
+      }
+      if (phase === 'parallel-resume') {
+        resumeRequestedRanges.push(rangeHdr);
+      }
+      return new Response(payload.subarray(start, end + 1), {
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'X-Content-SHA256': expectedSha,
+        },
+      });
+    }) as typeof fetch;
+
+    const manager = managerMod.createTransferManager({
+      downloadFn: downloadMod.downloadFileSafely,
+      blobUrlTtlMs: 10,
+    });
+
+    try {
+      const id = manager.enqueueDownload({
+        path: '/api/files/no-loop.mp4',
+        filename: 'no-loop.mp4',
+        fileSize,
+        mobileTurboParallel: true,
+      });
+
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.status === 'failed');
+      const failedJob = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+      assert.equal(swExportAttempts, 1, 'SW export must only have been attempted once');
+      assert.equal(opfs.files.size, 0, 'Broken OPFS staging file must already be deleted');
+      assert.equal(failedJob.hasCheckpoint, true, 'Healthy parallel fallback checkpoint should be preserved');
+      assert.equal(failedJob.canPause, true);
+
+      // Resuming must continue the healthy parallel Blob tier without re-entering OPFS/SW
+      phase = 'parallel-resume';
+      manager.resumeTransfer(id);
+      await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.status === 'completed');
+
+      assert.equal(swExportAttempts, 1, 'Resume must not re-enter broken OPFS SW export');
+      assert.equal(opfs.files.size, 0);
+      assert.equal(
+        resumeRequestedRanges.some((r) => r.startsWith('bytes=0-')),
+        false,
+        `Range 0 should be skipped when resuming parallel fallback; got ${JSON.stringify(resumeRequestedRanges)}`
+      );
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  it('restores onCanPauseChange(true) when direct SW fallback fails and enters checkpointed parallel download on Desktop and Mobile', async () => {
+    const cases: Array<{
+      label: string;
+      fileSize: number;
+      mobile: boolean;
+      userAgent: string;
+      platform: string;
+      maxTouchPoints: number;
+    }> = [
+      {
+        label: 'Desktop',
+        fileSize: 64 * 1024 * 1024,
+        mobile: false,
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:134.0) Gecko/20100101 Firefox/134.0',
+        platform: 'MacIntel',
+        maxTouchPoints: 0,
+      },
+      {
+        label: 'Mobile',
+        fileSize: 8 * 1024 * 1024,
+        mobile: true,
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+      },
+    ];
+
+    for (const tc of cases) {
+      // OPFS fails before the first range (SecurityError in getDirectory) -> falls back to direct SW
+      // -> direct SW fails (controller.postMessage throws) -> falls through to checkpointed downloadFileParallel
+      const failingOpfs = createMockOpfsEnv({ quota: 512 * 1024 * 1024, usage: 0, rejectGetDirectory: true });
+      setupBrowserEnv({
+        userAgent: tc.userAgent,
+        platform: tc.platform,
+        maxTouchPoints: tc.maxTouchPoints,
+        storage: failingOpfs.storage,
+      });
+
+      (globalThis.navigator as any).serviceWorker = {
+        controller: {
+          postMessage() {
+            throw new Error('Direct SW stream unavailable');
+          },
+        },
+      };
+
+      let releaseParallelFetch!: () => void;
+      const parallelFetchGate = new Promise<void>((resolve) => {
+        releaseParallelFetch = resolve;
+      });
+      let parallelFetchStarted = false;
+      const canPauseSequence: boolean[] = [];
+
+      const reusableChunk = new Uint8Array(8 * 1024 * 1024);
+      globalThis.fetch = (async (input: any, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : String(input?.url || '');
+        if (url.includes('/api/office/download-token')) {
+          return new Response(JSON.stringify({ token: 'tok', expiresInMs: 120000 }), { status: 200 });
+        }
+        parallelFetchStarted = true;
+        await parallelFetchGate;
+        const headers = new Headers(init?.headers);
+        const match = /^bytes=(\d+)-(\d+)$/.exec(headers.get('Range') || '')!;
+        const start = Number(match[1]);
+        const end = Number(match[2]);
+        const len = end - start + 1;
+        return new Response(len === reusableChunk.byteLength ? reusableChunk : reusableChunk.subarray(0, len), {
+          status: 206,
+          headers: {
+            'Content-Range': `bytes ${start}-${end}/${tc.fileSize}`,
+          },
+        });
+      }) as typeof fetch;
+
+      const manager = managerMod.createTransferManager({
+        blobUrlTtlMs: 10,
+        downloadFn: (path, filename, size, onProgress, onComplete, options) =>
+          downloadMod.downloadFileSafely(path, filename, size, onProgress, onComplete, {
+            ...options,
+            onCanPauseChange: (canPause) => {
+              canPauseSequence.push(canPause);
+              options?.onCanPauseChange?.(canPause);
+            },
+          }),
+      });
+
+      try {
+        const id = manager.enqueueDownload({
+          path: `/api/files/pause-restore-${tc.label.toLowerCase()}.bin`,
+          filename: `pause-restore-${tc.label.toLowerCase()}.bin`,
+          fileSize: tc.fileSize,
+          mobileTurboParallel: tc.mobile,
+        });
+
+        await waitFor(() => parallelFetchStarted);
+        const activeJob = manager.getSnapshot().jobs.find((j) => j.id === id)!;
+        assert.equal(
+          activeJob.canPause,
+          true,
+          `${tc.label}: job.canPause must be restored to true when falling through to checkpointed downloadFileParallel`
+        );
+        assert.deepEqual(
+          canPauseSequence,
+          [false, true],
+          `${tc.label}: expected onCanPauseChange sequence [false (direct SW), true (parallel Blob)]`
+        );
+
+        releaseParallelFetch();
+        await waitFor(() => manager.getSnapshot().jobs.find((j) => j.id === id)?.status === 'completed');
+      } finally {
+        releaseParallelFetch();
+        manager.destroy();
+      }
+    }
+  });
 });
