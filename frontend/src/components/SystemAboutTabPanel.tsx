@@ -27,12 +27,16 @@ export interface SystemAboutTabPanelProps {
   updateStatusSummary: string;
   lastCheckedLabel: string;
   isUpdateReady: boolean;
+  isStandaloneUpdate: boolean;
+  updateCooldownSeconds: number;
+  isApplyingUpdateRestart: boolean;
   updateCheckError: string;
   onToggleAutostart: (nextEnabled: boolean) => void;
   onStartStopConfirm: () => void;
   onCancelStopConfirm: () => void;
   onConfirmStopServer: () => void;
   onCheckForUpdates: () => void;
+  onApplyUpdateRestart: () => void;
 }
 
 export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
@@ -54,12 +58,16 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
   updateStatusSummary,
   lastCheckedLabel,
   isUpdateReady,
+  isStandaloneUpdate,
+  updateCooldownSeconds,
+  isApplyingUpdateRestart,
   updateCheckError,
   onToggleAutostart,
   onStartStopConfirm,
   onCancelStopConfirm,
   onConfirmStopServer,
   onCheckForUpdates,
+  onApplyUpdateRestart,
 }) => {
   const { t } = useTranslation();
   const stopServerButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -82,7 +90,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
     >
       {/* Server & Startup Card */}
       <section className="ab-card rounded-2xl p-4 border border-black/[0.08] dark:border-white/[0.07] space-y-3">
-        <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
+        <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-tertiary)] dark:text-zinc-400">
           {t('networkSettings.serverStartupTitle')}
         </h4>
 
@@ -92,7 +100,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
             <div className="text-sm font-medium text-[#0F1115] dark:text-white leading-tight">
               {t('networkSettings.launchAtStartup')}
             </div>
-            <p className="text-xs text-[#64748B] dark:text-zinc-400 mt-0.5 leading-snug">
+            <p className="text-xs text-[var(--text-tertiary)] dark:text-zinc-400 mt-0.5 leading-snug">
               {t('networkSettings.launchAtStartupDesc')}
             </p>
           </div>
@@ -114,7 +122,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
             <div className="text-sm font-medium text-[#0F1115] dark:text-white leading-tight">
               {t('networkSettings.hostServerTitle')}
             </div>
-            <p className="text-xs text-[#64748B] dark:text-zinc-400 mt-0.5 leading-snug font-mono">
+            <p className="text-xs text-[var(--text-tertiary)] dark:text-zinc-400 mt-0.5 leading-snug font-mono">
               {netActiveRuntime?.httpsPort
                 ? t('networkSettings.runningWithHttps', {
                     httpPort: netActiveRuntime.httpPort,
@@ -167,7 +175,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
         data-testid="about-updates-card"
         className="ab-card rounded-2xl p-4 border border-black/[0.08] dark:border-white/[0.07] space-y-3"
       >
-        <h4 className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-zinc-400">
+        <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-tertiary)] dark:text-zinc-400">
           {t('aboutUpdates.title')}
         </h4>
 
@@ -194,7 +202,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
               {updateStatusSummary}
             </p>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
-              <span className="text-xs text-[#64748B] dark:text-zinc-400">
+              <span className="text-xs text-[var(--text-tertiary)] dark:text-zinc-400">
                 {lastCheckedLabel}
               </span>
               <a
@@ -202,7 +210,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="about-updates-release-notes"
-                className="inline-flex items-center min-h-[24px] text-xs font-medium text-[#0071E3] dark:text-[#38BDF8] hover:underline"
+                className="inline-flex items-center min-h-[24px] text-xs font-medium text-[var(--accent)] dark:text-[#38BDF8] hover:underline"
               >
                 {t('aboutUpdates.viewReleaseNotes')}
               </a>
@@ -213,7 +221,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
             type="button"
             data-testid="about-updates-check-btn"
             onClick={onCheckForUpdates}
-            disabled={updateStatusBusy}
+            disabled={updateStatusBusy || updateCooldownSeconds > 0 || isApplyingUpdateRestart}
             className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[32px] rounded-full border border-black/[0.12] dark:border-white/[0.14] bg-black/[0.03] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-[#0F1115] dark:text-white text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             <RefreshCw
@@ -227,6 +235,18 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
             </span>
           </button>
         </div>
+
+        <LiveStatusRegion
+          politeness="polite"
+          active={updateCooldownSeconds > 0}
+          data-testid="about-updates-cooldown"
+        >
+          {updateCooldownSeconds > 0 && (
+            <p className="text-xs text-[#475569] dark:text-zinc-300">
+              {t('aboutUpdates.cooldownNotice', { seconds: updateCooldownSeconds })}
+            </p>
+          )}
+        </LiveStatusRegion>
 
         <LiveStatusRegion
           politeness="assertive"
@@ -251,7 +271,7 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
                 className="w-4 h-4 text-[#B45309] dark:text-amber-400 shrink-0 mt-0.5"
                 aria-hidden="true"
               />
-              <div className="min-w-0 text-xs text-[#92400E] dark:text-amber-200 leading-relaxed">
+              <div className="min-w-0 flex-1 text-xs text-[#92400E] dark:text-amber-200 leading-relaxed">
                 <p className="font-semibold text-[#78350F] dark:text-amber-300">
                   {readyVersionTag
                     ? t('aboutUpdates.readyCalloutTitle', { version: readyVersionTag })
@@ -267,6 +287,27 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
                   </code>{' '}
                   {t('aboutUpdates.readyCalloutBodyAfter')}
                 </p>
+                {isStandaloneUpdate && (
+                  <div className="mt-2.5">
+                    <button
+                      type="button"
+                      data-testid="about-updates-restart-btn"
+                      onClick={onApplyUpdateRestart}
+                      disabled={isApplyingUpdateRestart || isStoppingServer || isRestartingServer}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[32px] rounded-full bg-[#92400E] hover:bg-[#78350F] text-white dark:bg-amber-400 dark:hover:bg-amber-300 dark:text-zinc-950 text-xs font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${isApplyingUpdateRestart ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {isApplyingUpdateRestart
+                          ? t('aboutUpdates.restartingToApply')
+                          : t('aboutUpdates.restartToApply')}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

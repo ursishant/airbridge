@@ -26,10 +26,15 @@ import {
   translateOfficeStatus,
   translateShareError,
   getFallbackLang,
+  getDeferredEnglishLang,
 } from '../src/i18n/locale.ts';
 import type { SupportedLocale, TranslationCatalog, TranslationKey } from '../src/i18n/types.ts';
 import type { UseTabListOptions } from '../src/hooks/useTabList.ts';
 import { formatExternalOpenLinkLabel } from '../src/utils/urlLinks.ts';
+import {
+  formatShareRequestActionText,
+  formatShareRequestAnnouncement,
+} from '../src/utils/shareApprovalQueue.ts';
 
 describe('i18n core locale resolution & typed catalogs', () => {
   it('ships all 8 core locales with matching metadata', () => {
@@ -733,8 +738,8 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(useAnnouncerSrc.includes('lang?: string'));
 
     const liveAnnouncerSrc = fs.readFileSync(path.join(srcRoot, 'components/LiveAnnouncer.tsx'), 'utf8');
-    assert.ok(liveAnnouncerSrc.includes('lang={politeLang}'));
-    assert.ok(liveAnnouncerSrc.includes('lang={assertiveLang}'));
+    assert.ok(liveAnnouncerSrc.includes('lang={politeEntry.lang}'));
+    assert.ok(liveAnnouncerSrc.includes('lang={assertiveEntry.lang}'));
 
     const useStatusAnnouncementSrc = fs.readFileSync(
       path.join(srcRoot, 'hooks/useStatusAnnouncement.ts'),
@@ -785,7 +790,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
       'header.clipboardImageLabel',
       'header.sendingFiles',
       'chat.starterHelloMessage',
-      'fileTransfer.decryptAndSave',
+      'vaultItem.decryptAndSave',
       'filePreview.streamingOverWifi',
       'shareDownload.previewLoadError',
       'shareDownload.folderItemsPrefix',
@@ -807,8 +812,8 @@ describe('i18n core locale resolution & typed catalogs', () => {
         `${locale}: app.codeLabel must interpolate {code}`
       );
       assert.ok(
-        translate(locale, 'folderBrowser.searchMatchesMany', { count: 3, folder: 'Docs' }).includes('Docs'),
-        `${locale}: folderBrowser.searchMatchesMany must interpolate {folder}`
+        translate(locale, 'folderBrowser.searchMatchesPlural', { count: 3, folder: 'Docs' }).includes('Docs'),
+        `${locale}: folderBrowser.searchMatchesPlural must interpolate {folder}`
       );
       assert.ok(
         translate(locale, 'fileTransfer.pendingCount', { count: 2 }).includes('2'),
@@ -819,5 +824,187 @@ describe('i18n core locale resolution & typed catalogs', () => {
         `${locale}: fileTransfer.itemsCount must interpolate {count}`
       );
     }
+  });
+
+  it('localizes all Tier 1 live regions and controls across all 8 locales and preserves H58 lang tagging', async () => {
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+
+    const tier1Keys: TranslationKey[] = [
+      'app.roomCapacityReached',
+      'app.roomCapacityReachedFallback',
+      'app.connectionRequestAnnouncement',
+      'app.shareRequestDownloadAction',
+      'app.shareRequestUploadAction',
+      'app.shareRequestUploadWithSummaryAction',
+      'app.shareRequestAnnouncement',
+      'app.connectionRequestTitle',
+      'app.connectionRequestVerifiedPin',
+      'app.approve',
+      'app.deny',
+      'app.shareRequestTitle',
+      'app.installBannerTitle',
+      'app.installBannerSubtitle',
+      'app.installAction',
+      'folderBrowser.searchClearedSingle',
+      'folderBrowser.searchClearedPlural',
+      'folderBrowser.searchNoMatches',
+      'folderBrowser.searchMatchesSingle',
+      'folderBrowser.searchMatchesPlural',
+      'fileTransfer.filterAll',
+      'fileTransfer.filterFolders',
+      'fileTransfer.filterMedia',
+      'fileTransfer.filterDocs',
+      'fileTransfer.deleteFolderTitle',
+      'fileTransfer.deleteFileTitle',
+      'fileTransfer.deleteFolderMessage',
+      'fileTransfer.deleteFileMessage',
+      'fileTransfer.deleteFolderConfirm',
+      'fileTransfer.deleteFileConfirm',
+      'fileTransfer.deleteBulkTitleSingle',
+      'fileTransfer.deleteBulkTitlePlural',
+      'fileTransfer.deleteBulkMessage',
+      'fileTransfer.deleteBulkItemName',
+      'fileTransfer.deleting',
+      'fileTransfer.deleteBulkConfirm',
+      'fileTransfer.unlockAndSaveTitle',
+      'fileTransfer.changeHostSaveFolderTitle',
+      'vaultItem.decryptAndSave',
+      'vaultItem.decryptAndSaveTitle',
+      'header.sendingFiles',
+      'header.loadingPairingQr',
+      'header.clipboardImageAlt',
+      'header.clipboardImageLabel',
+    ];
+
+    const sampleParams = {
+      currentCount: 10,
+      maxParticipants: 10,
+      detail: 'Retry',
+      name: 'Alice iPhone',
+      ip: '192.168.1.42',
+      summary: '3 files',
+      device: 'Guest Phone',
+      action: 'requested to download report.pdf',
+      count: 3,
+      folder: 'ProjectDocs',
+      query: 'budget',
+      filename: 'clip.png',
+    };
+
+    const sampleShareEntry = {
+      link: {
+        id: 'link-1',
+        token: 'tok',
+        sharePath: '/s/tok',
+        mode: 'send' as const,
+        path: 'Q4-Report.pdf',
+        items: [],
+        isBundle: false,
+        dropFolder: null,
+        name: 'Q4-Report.pdf',
+        isDirectory: false,
+        size: 1024,
+        fileCount: null,
+        createdAt: 1000,
+        expiresAt: 20000,
+        expiresIn: '1h',
+        requirePin: false,
+        pin: null,
+        singleUse: false,
+        autoAccept: false,
+        downloadCount: 0,
+        uploadCount: 0,
+        pendingRequests: [],
+        revoked: false,
+      },
+      request: {
+        id: 'req-1',
+        deviceLabel: 'Guest Laptop',
+        action: 'download' as const,
+        itemIndex: null,
+        summary: '',
+        status: 'pending',
+        createdAt: 1000,
+        expiresAt: 60000,
+      },
+    };
+
+    for (const locale of SUPPORTED_LOCALES) {
+      // H58 helper: omit lang in English, emit lang="en" in all 7 non-English locales
+      assert.equal(
+        getDeferredEnglishLang(locale),
+        locale === 'en' ? undefined : 'en',
+        `getDeferredEnglishLang(${locale}) must ${locale === 'en' ? 'omit lang' : 'return "en"'}`
+      );
+
+      for (const key of tier1Keys) {
+        const rendered = translate(locale, key, sampleParams);
+        assert.ok(rendered.trim().length > 0, `${locale}.${key} must be non-empty`);
+        assert.notEqual(rendered, key, `${locale}.${key} must resolve from catalog`);
+        assert.ok(!/\{[a-zA-Z0-9_]+\}/.test(rendered), `${locale}.${key} has unresolved placeholder: ${rendered}`);
+      }
+
+      // Verify shareApprovalQueue localization integration
+      const tForLocale = (key: TranslationKey, params?: Record<string, string | number>) =>
+        translate(locale, key, params);
+      const actionText = formatShareRequestActionText(sampleShareEntry, tForLocale);
+      const announcement = formatShareRequestAnnouncement(sampleShareEntry, tForLocale);
+      assert.ok(actionText.includes('Q4-Report.pdf'), `${locale}: share action must include link name`);
+      assert.ok(announcement.includes('Guest Laptop'), `${locale}: share announcement must include device`);
+      if (locale !== 'en') {
+        assert.notEqual(
+          translate(locale, 'fileTransfer.filterAll', { count: 4 }),
+          translate('en', 'fileTransfer.filterAll', { count: 4 }),
+          `${locale}: filterAll should be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'vaultItem.decryptAndSave'),
+          translate('en', 'vaultItem.decryptAndSave'),
+          `${locale}: decryptAndSave should be localized`
+        );
+      }
+    }
+
+    // Verify LiveAnnouncer, Header toast container, DeferredEnglishText, and core components
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const readSrc = (rel: string) => fs.readFileSync(path.resolve(testDir, rel), 'utf8');
+
+    const liveAnnouncerSrc = readSrc('../src/components/LiveAnnouncer.tsx');
+    assert.ok(liveAnnouncerSrc.includes('lang={politeEntry.lang}'));
+    assert.ok(liveAnnouncerSrc.includes('lang={assertiveEntry.lang}'));
+
+    const headerSrc = readSrc('../src/components/Header.tsx');
+    assert.ok(headerSrc.includes('lang={toast.lang}'));
+    assert.ok(headerSrc.includes("t('header.sendingFiles')"));
+    assert.ok(headerSrc.includes('labelKey="header.loadingPairingQr"'));
+
+    const deferredHelperSrc = readSrc('../src/components/DeferredEnglishText.tsx');
+    assert.ok(deferredHelperSrc.includes('getDeferredEnglishLang(locale)'));
+    assert.ok(deferredHelperSrc.includes('H58_DEFERRED_EN'));
+
+    const roomSrc = readSrc('../src/RoomDashboardApp.tsx');
+    assert.ok(roomSrc.includes("t('app.roomCapacityReached'"));
+    assert.ok(roomSrc.includes("t('app.connectionRequestAnnouncement'"));
+    assert.ok(roomSrc.includes('announce(toast.message, politeness, toast.lang)'));
+    assert.ok(roomSrc.includes('DeferredEnglishText'));
+
+    const folderSrc = readSrc('../src/components/FolderBrowser.tsx');
+    assert.ok(folderSrc.includes("folderBrowser.searchClearedSingle"));
+    assert.ok(folderSrc.includes("folderBrowser.searchNoMatches"));
+    assert.ok(folderSrc.includes('DeferredEnglishText'));
+
+    const fileTransferSrc = readSrc('../src/components/FileTransfer.tsx');
+    assert.ok(fileTransferSrc.includes("t('fileTransfer.filterAll'"));
+    assert.ok(fileTransferSrc.includes("t('fileTransfer.deleteFolderTitle')"));
+    assert.ok(fileTransferSrc.includes('DeferredEnglishText'));
+
+    const vaultActionSrc = readSrc('../src/components/VaultItemActionBar.tsx');
+    assert.ok(vaultActionSrc.includes("t('vaultItem.decryptAndSave')"));
+    assert.ok(vaultActionSrc.includes("t('vaultItem.decryptAndSaveTitle')"));
+
+    assert.ok(readSrc('../src/components/PeerChat.tsx').includes("t('chat.starterHelloMessage'"));
+    assert.ok(readSrc('../src/components/FilePreviewModal.tsx').includes('codeErrorLang'));
+    assert.ok(readSrc('../src/components/MediaPreviewSurface.tsx').includes("t('filePreview.streamingOverWifi')"));
+    assert.ok(readSrc('../src/components/ShareDownloadPage.tsx').includes("t('shareDownload.folderItemsPrefix'"));
   });
 });

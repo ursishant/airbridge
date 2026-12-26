@@ -108,6 +108,7 @@ import {
   translatePreflightError,
   getFallbackLang,
 } from './i18n/index.ts';
+import { DeferredEnglishText } from './components/DeferredEnglishText';
 import {
   scanDataTransferItems,
   extractFilesFromList,
@@ -420,7 +421,7 @@ const RoomDashboardContent: React.FC = () => {
   } = useWebSocket({
     onToast: (toast) => {
       const politeness = toast.type === 'error' || toast.type === 'warning' ? 'assertive' : 'polite';
-      announce(toast.message, politeness);
+      announce(toast.message, politeness, toast.lang);
     },
     onChatMessage: (message) => {
       if (message.fromId === myDeviceIdRef.current) return;
@@ -570,6 +571,7 @@ const RoomDashboardContent: React.FC = () => {
 
   // Global Drag & Drop + Targeted Peer State
   const [isGlobalDragging, setIsGlobalDragging] = useState(false);
+  const [isChatDraggingFiles, setIsChatDraggingFiles] = useState(false);
   const [lastUploadSummary, setLastUploadSummary] = useState<{
     label: string;
     totalBytes: number;
@@ -797,6 +799,28 @@ const RoomDashboardContent: React.FC = () => {
     [chatMessages, unreadByChannel, outboxMessages, myDeviceId]
   );
 
+  const handleCopyLatestClip = useCallback(async (copiedTextMsg: string) => {
+    const latest = clipboardItems[0];
+    if (!latest) return;
+    if (latest.kind === 'image' && latest.imageUrl) {
+      const res = await copyImageToClipboard(latest.imageUrl, latest.imageId, Boolean(serverInfo?.isHost));
+      if (res.ok) {
+        setCopiedLatestClip(true);
+        showToast(t('clipboard.imageCopied'));
+        setTimeout(() => setCopiedLatestClip(false), 1600);
+      } else if (res.method === 'unsupported') {
+        showToast(t('app.openClipboardTabHttp'), 'warning');
+      }
+      return;
+    }
+    const ok = await copyToClipboard(latest.text);
+    if (ok) {
+      setCopiedLatestClip(true);
+      showToast(copiedTextMsg);
+      setTimeout(() => setCopiedLatestClip(false), 1600);
+    }
+  }, [clipboardItems, serverInfo?.isHost, showToast, t]);
+
   const handleSelectChatChannel = useCallback((channelId: string) => {
     setActiveChatChannelId(channelId);
     activeChatChannelIdRef.current = channelId;
@@ -938,7 +962,7 @@ const RoomDashboardContent: React.FC = () => {
 
     const handleDragLeave = (e: DragEvent) => {
       e.preventDefault();
-      dragCounter--;
+      dragCounter = Math.max(0, dragCounter - 1);
       if (dragCounter === 0) {
         setIsGlobalDragging(false);
       }
@@ -951,6 +975,7 @@ const RoomDashboardContent: React.FC = () => {
     const clearGlobalDragging = () => {
       dragCounter = 0;
       setIsGlobalDragging(false);
+      setIsChatDraggingFiles(false);
     };
 
     const handleDrop = async (e: DragEvent) => {
@@ -970,18 +995,23 @@ const RoomDashboardContent: React.FC = () => {
       }
     };
 
-    window.addEventListener('dragenter', handleDragEnter);
-    window.addEventListener('dragleave', handleDragLeave);
-    window.addEventListener('dragover', handleDragOver);
-    window.addEventListener('drop', clearGlobalDragging, true);
-    window.addEventListener('drop', handleDrop);
+    const listeners: Array<[keyof WindowEventMap, EventListener, boolean?]> = [
+      ['dragenter', handleDragEnter as EventListener],
+      ['dragleave', handleDragLeave as EventListener],
+      ['dragover', handleDragOver as EventListener],
+      ['drop', clearGlobalDragging, true],
+      ['drop', handleDrop as unknown as EventListener],
+      ['dragend', clearGlobalDragging],
+      ['blur', clearGlobalDragging],
+    ];
+    for (const [eventName, handler, capture] of listeners) {
+      window.addEventListener(eventName, handler, capture);
+    }
 
     return () => {
-      window.removeEventListener('dragenter', handleDragEnter);
-      window.removeEventListener('dragleave', handleDragLeave);
-      window.removeEventListener('dragover', handleDragOver);
-      window.removeEventListener('drop', clearGlobalDragging, true);
-      window.removeEventListener('drop', handleDrop);
+      for (const [eventName, handler, capture] of listeners) {
+        window.removeEventListener(eventName, handler, capture);
+      }
     };
   }, [handleGlobalUpload, showToast, t]);
 
@@ -1009,10 +1039,10 @@ const RoomDashboardContent: React.FC = () => {
       return;
     }
     const isServerFallback = Boolean(roomFullInfo.message);
-    const summary = t('app.roomFullAnnounce', {
-      current: roomFullInfo.currentCount,
-      max: roomFullInfo.maxParticipants,
-      detail: roomFullInfo.message || t('app.roomFullAnnounceDefault'),
+    const summary = t('app.roomCapacityReached', {
+      currentCount: roomFullInfo.currentCount,
+      maxParticipants: roomFullInfo.maxParticipants,
+      detail: roomFullInfo.message || t('app.roomCapacityReachedFallback'),
     });
     if (lastAnnouncedRoomFullRef.current !== summary) {
       lastAnnouncedRoomFullRef.current = summary;
@@ -1032,7 +1062,7 @@ const RoomDashboardContent: React.FC = () => {
       if (!announcedApprovalIdsRef.current.has(req.id)) {
         announcedApprovalIdsRef.current.add(req.id);
         announceAssertive(
-          t('app.connectionRequestAnnounce', { name: req.name, ip: req.ip })
+          t('app.connectionRequestAnnouncement', { name: req.name, ip: req.ip })
         );
       }
     }
@@ -1501,16 +1531,16 @@ const RoomDashboardContent: React.FC = () => {
     >
       <SkipLink />
 
-      {/* Full-Screen Drag & Drop Portal */}
-      {isGlobalDragging && (
+      {/* Non-Occluding Drag & Drop Frame */}
+      {isGlobalDragging && !isChatDraggingFiles && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center p-6">
+            <div className="fixed inset-0 z-50 pointer-events-none flex items-end justify-center pb-6 px-4">
               <InlineLoadingShell title={t('fileTransfer.dragOverlayTitle')} />
             </div>
           }
         >
-          <DragDropPortal isDragging={isGlobalDragging} targetCount={selectedTargetIds.length} />
+          <DragDropPortal isDragging targetCount={selectedTargetIds.length} />
         </Suspense>
       )}
 
@@ -1693,7 +1723,11 @@ const RoomDashboardContent: React.FC = () => {
             title={connectionState === 'offline' ? t('common.offline') : t('common.reconnecting')}
             description={
               <>
-                {lastCloseEvent?.reason || t('app.offlineBanner')}
+                {lastCloseEvent?.reason ? (
+                  <DeferredEnglishText>{lastCloseEvent.reason}</DeferredEnglishText>
+                ) : (
+                  t('app.offlineBanner')
+                )}
                 {lastCloseEvent?.code ? ` ${t('app.codeLabel', { code: lastCloseEvent.code })}` : ''}
                 {connectionState === 'reconnecting' && reconnectAttempt > 0 ? ` · #${reconnectAttempt}` : ''}
               </>
@@ -1726,7 +1760,7 @@ const RoomDashboardContent: React.FC = () => {
                     </h2>
                     <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
                       <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>{firstReq.name}</span>
-                      {' '}{t('app.verifiedPinMeta', { ip: firstReq.ip })}
+                      {' '}{t('app.connectionRequestVerifiedPin', { ip: firstReq.ip })}
                     </p>
                   </div>
                 </div>
@@ -1747,7 +1781,7 @@ const RoomDashboardContent: React.FC = () => {
                     className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
                   >
                     {isApprovingReq ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />}
-                    <span>{t('officeSecurity.approve')}</span>
+                    <span>{t('app.approve')}</span>
                   </button>
                   <button
                     type="button"
@@ -1764,7 +1798,7 @@ const RoomDashboardContent: React.FC = () => {
                     className="ab-btn ab-btn-danger text-xs h-8 px-3"
                   >
                     <UserX className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{t('officeSecurity.deny')}</span>
+                    <span>{t('app.deny')}</span>
                   </button>
                 </div>
               </m.div>
@@ -1846,12 +1880,12 @@ const RoomDashboardContent: React.FC = () => {
                 <Download className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <h2 className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>{t('app.installAirBridge')}</h2>
-                <p className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>{t('app.addToHomeScreen')}</p>
+                <h2 className="font-display text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>{t('app.installBannerTitle')}</h2>
+                <p className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>{t('app.installBannerSubtitle')}</p>
               </div>
             </div>
             <button onClick={handleInstallPwa} className="ab-btn ab-btn-success text-xs h-8 px-3 shrink-0">
-              {t('app.installButton')}
+              {t('app.installAction')}
             </button>
           </div>
         )}
@@ -1924,6 +1958,7 @@ const RoomDashboardContent: React.FC = () => {
                 onClearStagedItems={clearStagedItems}
                 onSendStaged={handleSendStaged}
                 isSendingStaged={isSendingStaged}
+                isGlobalDragging={isGlobalDragging}
               />
             )}
 
@@ -1950,26 +1985,7 @@ const RoomDashboardContent: React.FC = () => {
                   {clipboardItems[0] && (
                     <button
                       type="button"
-                      onClick={async () => {
-                        const latest = clipboardItems[0];
-                        if (latest.kind === 'image' && latest.imageUrl) {
-                          const res = await copyImageToClipboard(latest.imageUrl, latest.imageId, Boolean(serverInfo?.isHost));
-                          if (res.ok) {
-                            setCopiedLatestClip(true);
-                            showToast(t('clipboard.imageCopied'));
-                            setTimeout(() => setCopiedLatestClip(false), 1600);
-                          } else if (res.method === 'unsupported') {
-                            showToast(t('app.openClipboardTabHttp'), 'warning');
-                          }
-                          return;
-                        }
-                        const ok = await copyToClipboard(latest.text);
-                        if (ok) {
-                          setCopiedLatestClip(true);
-                          showToast(t('app.copiedLatestClip'));
-                          setTimeout(() => setCopiedLatestClip(false), 1600);
-                        }
-                      }}
+                      onClick={() => handleCopyLatestClip(t('app.copiedLatestClip'))}
                       className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border sm:hidden"
                       style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                     >
@@ -2080,26 +2096,7 @@ const RoomDashboardContent: React.FC = () => {
                   {clipboardItems[0] && (
                     <button
                       type="button"
-                      onClick={async () => {
-                        const latest = clipboardItems[0];
-                        if (latest.kind === 'image' && latest.imageUrl) {
-                          const res = await copyImageToClipboard(latest.imageUrl, latest.imageId, Boolean(serverInfo?.isHost));
-                          if (res.ok) {
-                            setCopiedLatestClip(true);
-                            showToast(t('clipboard.imageCopied'));
-                            setTimeout(() => setCopiedLatestClip(false), 1600);
-                          } else if (res.method === 'unsupported') {
-                            showToast(t('app.openClipboardTabHttp'), 'warning');
-                          }
-                          return;
-                        }
-                        const ok = await copyToClipboard(latest.text);
-                        if (ok) {
-                          setCopiedLatestClip(true);
-                          showToast(t('clipboard.copied'));
-                          setTimeout(() => setCopiedLatestClip(false), 1600);
-                        }
-                      }}
+                      onClick={() => handleCopyLatestClip(t('clipboard.copied'))}
                       className="hidden sm:inline-flex ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0"
                       title={t('app.copyLatestClipboardTitle', {
                         from: resolveClipboardSenderName(clipboardItems[0], {
@@ -2225,6 +2222,7 @@ const RoomDashboardContent: React.FC = () => {
                 activeChannelId={activeChatChannelId}
                 onSelectChannel={handleSelectChatChannel}
                 unreadByChannel={unreadByChannel}
+                onDraggingFilesChange={setIsChatDraggingFiles}
                 chatDensity={uiPrefs.chatDensity || 'comfortable'}
                 showTimestamps={uiPrefs.showChatTimestamps !== false}
                 sendWithCtrlEnter={Boolean(uiPrefs.sendWithCtrlEnter)}

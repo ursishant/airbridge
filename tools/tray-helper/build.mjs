@@ -19,6 +19,12 @@ export const TRAY_TARGETS = {
     binName: 'airbridge-tray',
     source: path.join(__dirname, 'macos', 'airbridge-tray.m'),
   },
+  'linux-arm64': {
+    os: 'linux',
+    arch: 'arm64',
+    binName: 'airbridge-tray',
+    source: path.join(__dirname, 'linux', 'airbridge-tray.c'),
+  },
   'linux-x64': {
     os: 'linux',
     arch: 'x64',
@@ -53,7 +59,7 @@ export function resolveDefaultTarget(
     return 'windows-x64';
   }
   if (platform === 'linux') {
-    return 'linux-x64';
+    return arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
   }
   return '';
 }
@@ -77,6 +83,7 @@ export function buildTrayHelper({ target, outPath }) {
         '-O2',
         '-Wall',
         '-Wextra',
+        '-Werror',
         '-arch',
         spec.arch,
         '-framework',
@@ -99,6 +106,7 @@ export function buildTrayHelper({ target, outPath }) {
         '-O2',
         '-Wall',
         '-Wextra',
+        '-Werror',
         '-o',
         finalOut,
         spec.source,
@@ -119,6 +127,7 @@ export function buildTrayHelper({ target, outPath }) {
         '-O2',
         '-Wall',
         '-Wextra',
+        '-Werror',
         '-mwindows',
         '-o',
         finalOut,
@@ -137,6 +146,8 @@ export function buildTrayHelper({ target, outPath }) {
     [
       '/nologo',
       '/O2',
+      '/W4',
+      '/WX',
       `/Fe:${finalOut}`,
       spec.source,
       'shell32.lib',
@@ -164,7 +175,7 @@ function parseCliArgs(argv) {
       options.out = path.resolve(argv[++i]);
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node tools/tray-helper/build.mjs [--target <macos-arm64|macos-x64|linux-x64|windows-x64>] [--out <path>]',
+        'Usage: node tools/tray-helper/build.mjs [--target <macos-arm64|macos-x64|linux-arm64|linux-x64|windows-x64>] [--out <path>]',
       );
       process.exit(0);
     } else {

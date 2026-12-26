@@ -27,7 +27,9 @@ import type { TransferJob } from '../utils/transferManager';
 import { useActiveDownloadForKey } from '../hooks/useTransferManager';
 import { formatByteCount, formatDurationMs } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
+import type { ShowToastOptions, ToastInfo } from '../hooks/useWebSocket';
+import { DeferredEnglishText } from './DeferredEnglishText';
 import {
   shouldRefreshFolderForFileDeleted,
   shouldRefreshFolderForFilesArrived,
@@ -55,7 +57,7 @@ interface FolderBrowserProps {
   onDecryptFile: (target: { path: string; name: string; size?: number }) => void;
   onShareFile?: (target: ShareLinkTarget) => void;
   activeLinkPaths?: Set<string>;
-  showToast?: (msg: string) => void;
+  showToast?: (msg: string, type?: ToastInfo['type'], options?: ShowToastOptions) => void;
   onRefreshVault?: () => void;
 }
 
@@ -263,7 +265,11 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
               onCancel={onCancelRename}
             />
             <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-              <span>{isEncrypted ? t('fileTransfer.encryptedLabel') : typeLabel}</span>
+              {isEncrypted ? (
+                <span>{t('fileTransfer.encryptedLabel')}</span>
+              ) : (
+                <DeferredEnglishText>{typeLabel}</DeferredEnglishText>
+              )}
               <span>·</span>
               <span>{formatByteCount(entry.size)}</span>
             </span>
@@ -306,7 +312,7 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
                 </>
               ) : (
                 <>
-                  <span>{typeLabel}</span>
+                  <DeferredEnglishText>{typeLabel}</DeferredEnglishText>
                   <span>·</span>
                   <span>{formatByteCount(entry.size)}</span>
                 </>
@@ -365,7 +371,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   showToast,
   onRefreshVault,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const deferredEnLang = getDeferredEnglishLang(locale);
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
   const [renamingEntry, setRenamingEntry] = useState<string | null>(null);
   const [searchStatusMessage, setSearchStatusMessage] = useState('');
@@ -508,12 +515,12 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
       const timer = window.setTimeout(() => {
         hasSearchedRef.current = false;
         setSearchStatusMessage(
-          folder.files.length === 1
-            ? t('folderBrowser.searchClearedOne', { folder: folder.name })
-            : t('folderBrowser.searchClearedMany', {
-                count: folder.files.length,
-                folder: folder.name,
-              })
+          t(
+            folder.files.length === 1
+              ? 'folderBrowser.searchClearedSingle'
+              : 'folderBrowser.searchClearedPlural',
+            { count: folder.files.length, folder: folder.name }
+          )
         );
       }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
       return () => window.clearTimeout(timer);
@@ -523,19 +530,16 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     const timer = window.setTimeout(() => {
       if (filteredEntries.length === 0) {
         setSearchStatusMessage(
-          t('folderBrowser.searchNoMatches', {
-            folder: folder.name,
-            query: trimmedQuery,
-          })
+          t('folderBrowser.searchNoMatches', { folder: folder.name, query: trimmedQuery })
         );
       } else {
         setSearchStatusMessage(
-          filteredEntries.length === 1
-            ? t('folderBrowser.searchMatchesOne', { folder: folder.name })
-            : t('folderBrowser.searchMatchesMany', {
-                count: filteredEntries.length,
-                folder: folder.name,
-              })
+          t(
+            filteredEntries.length === 1
+              ? 'folderBrowser.searchMatchesSingle'
+              : 'folderBrowser.searchMatchesPlural',
+            { count: filteredEntries.length, folder: folder.name }
+          )
         );
       }
     }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
@@ -553,9 +557,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
 
   const handleRenameError = useCallback(
     (msg: string) => {
-      showToast?.(msg);
+      /* H58_DEFERRED_EN */
+      showToast?.(msg, 'error', { lang: deferredEnLang });
     },
-    [showToast]
+    [showToast, deferredEnLang]
   );
 
   const handleEntryRenamed = useCallback(

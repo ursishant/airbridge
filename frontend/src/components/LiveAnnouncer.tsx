@@ -19,10 +19,8 @@ const ANNOUNCE_DELAY_MS = 50;
 
 export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t } = useTranslation();
-  const [politeMessage, setPoliteMessage] = useState('');
-  const [politeLang, setPoliteLang] = useState<string | undefined>(undefined);
-  const [assertiveMessage, setAssertiveMessage] = useState('');
-  const [assertiveLang, setAssertiveLang] = useState<string | undefined>(undefined);
+  const [politeEntry, setPoliteEntry] = useState<{ text: string; lang?: string }>({ text: '' });
+  const [assertiveEntry, setAssertiveEntry] = useState<{ text: string; lang?: string }>({ text: '' });
 
   const politeTimerRef = useRef<number | null>(null);
   const assertiveTimerRef = useRef<number | null>(null);
@@ -49,10 +47,9 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         // Clear first and re-insert after a short delay so identical consecutive
         // messages trigger a fresh DOM mutation for VoiceOver, NVDA, and JAWS.
-        setAssertiveMessage('');
-        setAssertiveLang(lang);
+        setAssertiveEntry({ text: '' });
         assertiveTimerRef.current = window.setTimeout(() => {
-          setAssertiveMessage(trimmed);
+          setAssertiveEntry({ text: trimmed, lang });
           assertiveTimerRef.current = null;
         }, ANNOUNCE_DELAY_MS);
         return;
@@ -61,10 +58,9 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
       if (politeTimerRef.current !== null) {
         window.clearTimeout(politeTimerRef.current);
       }
-      setPoliteMessage('');
-      setPoliteLang(lang);
+      setPoliteEntry({ text: '' });
       politeTimerRef.current = window.setTimeout(() => {
-        setPoliteMessage(trimmed);
+        setPoliteEntry({ text: trimmed, lang });
         politeTimerRef.current = null;
       }, ANNOUNCE_DELAY_MS);
     },
@@ -165,21 +161,21 @@ export const LiveAnnouncerProvider: React.FC<{ children: React.ReactNode }> = ({
         role="status"
         aria-live="polite"
         aria-atomic="true"
-        lang={politeLang}
+        lang={politeEntry.lang}
         className="sr-only"
         data-testid="live-announcer-polite"
       >
-        {politeMessage}
+        {politeEntry.text}
       </div>
       <div
         role="alert"
         aria-live="assertive"
         aria-atomic="true"
-        lang={assertiveLang}
+        lang={assertiveEntry.lang}
         className="sr-only"
         data-testid="live-announcer-assertive"
       >
-        {assertiveMessage}
+        {assertiveEntry.text}
       </div>
     </LiveAnnouncerContext>
   );

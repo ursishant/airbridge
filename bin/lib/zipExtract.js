@@ -996,7 +996,7 @@ async function extractZipStream(options) {
       downloaded.push(record);
       extractedByPath.set(rawName, { localPath, createdFile });
       if (typeof onEntry === 'function') {
-        onEntry({ ...record, count: downloaded.length });
+        await onEntry({ ...record, count: downloaded.length });
       }
     }
 

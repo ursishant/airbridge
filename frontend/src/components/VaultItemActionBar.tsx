@@ -131,9 +131,9 @@ const VaultItemActionBarComponent: React.FC<VaultItemActionBarProps> = ({
     ) : null;
 
   const decryptIdleLabel =
-    layout === 'folder' ? t('encryptedMenu.decryptDownload') : t('fileTransfer.decryptAndSave');
+    layout === 'folder' ? t('encryptedMenu.decryptDownload') : t('vaultItem.decryptAndSave');
   const decryptTitle =
-    layout === 'folder' ? t('encryptedMenu.decryptDownload') : t('fileTransfer.decryptAndSaveTitle');
+    layout === 'folder' ? t('encryptedMenu.decryptDownload') : t('vaultItem.decryptAndSaveTitle');
 
   const primaryButton = isEncrypted ? (
     onDecrypt ? (

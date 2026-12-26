@@ -68,6 +68,7 @@ const {
 } = require('./lib/trayController');
 const { openBrowserUrl } = require('./lib/openBrowserUrl');
 const autostart = require('../bin/lib/autostart');
+const { migrateLegacyMacLaunchAgent } = autostart;
 const {
   BOOT_HOST_SECRET,
   DEVICE_TOKEN_COOKIE,
@@ -80,6 +81,7 @@ const {
   resolveWsRequestAuth,
   setAllowedOriginPorts,
   isAllowedBrowserOrigin,
+  getPublicUrl,
   createRequireOfficeAuth,
   isDownloadTokenAllowedRoute,
   verifySessionToken,
@@ -2609,21 +2611,6 @@ const sharedInfoOptions = {
 
 const buildServerInfo = createServerInfoBuilder(sharedInfoOptions);
 
-// Wire modular routes
-app.use(
-  '/api',
-  createInfoRouter({
-    ...sharedInfoOptions,
-    getWsClientCount: () => wss.clients.size,
-    maxWsClients: MAX_WS_CLIENTS,
-    stateStore,
-    getHostBattery,
-    getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
-    getUpdateStatus: () => autoUpdater.getStatus(),
-    checkForUpdates: () => autoUpdater.checkForUpdates(),
-  }),
-);
-
 let writtenRuntimeTokenPort = null;
 const serverCliFlags = parseServerCliFlags(process.argv.slice(2), process.env);
 
@@ -2722,6 +2709,22 @@ const serverLifecycle = createServerLifecycleManager({
     }
   },
 });
+
+// Wire modular routes
+app.use(
+  '/api',
+  createInfoRouter({
+    ...sharedInfoOptions,
+    getWsClientCount: () => wss.clients.size,
+    maxWsClients: MAX_WS_CLIENTS,
+    stateStore,
+    getHostBattery,
+    getDiskSpaceInfo: () => filesRouter.getDiskSpaceInfo(),
+    getUpdateStatus: () => autoUpdater.getStatus(),
+    checkForUpdates: () => autoUpdater.checkForUpdates(),
+    serverLifecycle,
+  }),
+);
 
 app.use(
   '/api',
@@ -4004,11 +4007,15 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
         }
       }
 
+      const publicUrl = getPublicUrl();
       const primaryUrl = `http://${net.primaryIp}:${PORT}`;
       const mdnsUrl = localHostname ? `http://${localHostname}:${PORT}` : null;
       const localUrl = `http://localhost:${PORT}`;
       const defaultUrl =
-        net.primaryIp && net.primaryIp !== '127.0.0.1' ? primaryUrl : localUrl;
+        publicUrl ||
+        (net.primaryIp && net.primaryIp !== '127.0.0.1'
+          ? primaryUrl
+          : localUrl);
       const hostPlatform = isWindows ? 'Windows' : isMac ? 'macOS' : 'Linux';
 
       console.log(
@@ -4020,7 +4027,12 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
       console.log(
         '============================================================',
       );
-      console.log(`\n  Default (LAN IP):        ${defaultUrl}`);
+      if (publicUrl) {
+        console.log(`\n  Public URL:              ${publicUrl}`);
+        console.log(`  Container/LAN IP:        ${primaryUrl}`);
+      } else {
+        console.log(`\n  Default (LAN IP):        ${defaultUrl}`);
+      }
       console.log(`  Localhost (${hostPlatform}): ${localUrl}`);
       if (mdnsUrl) {
         console.log(`  Stable .local URL:       ${mdnsUrl}`);
@@ -4033,6 +4045,10 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
       console.log(
         '\n============================================================\n',
       );
+
+      if (isMac) {
+        void migrateLegacyMacLaunchAgent().catch(() => {});
+      }
 
       trayController.start();
 

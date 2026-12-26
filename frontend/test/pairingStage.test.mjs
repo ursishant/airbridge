@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import AxeBuilder from '@axe-core/playwright';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { waitForActiveLiveRegion } from './liveRegionHelpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FRONTEND_DIR = path.resolve(__dirname, '..');
@@ -298,7 +299,7 @@ try {
     null,
     { timeout: 1000 }
   );
-  await page.getByTestId('first-run-code-rotated-notice').waitFor({ state: 'visible', timeout: 1000 });
+  await waitForActiveLiveRegion(page.getByTestId('first-run-code-rotated-notice'), { timeout: 1000 });
 
   // Switch back to Scan QR tab and dispatch pairing_credential_consumed for QR ticket -> rotates ticket within 1s
   await page.getByRole('tab', { name: 'Scan QR' }).click();
@@ -316,7 +317,7 @@ try {
     );
   });
   await ticketRotationResponse;
-  await page.getByTestId('first-run-ticket-rotated-notice').waitFor({ state: 'visible', timeout: 1000 });
+  await waitForActiveLiveRegion(page.getByTestId('first-run-ticket-rotated-notice'), { timeout: 1000 });
   assert.ok(ticketSeq > ticketSeqBefore, 'Expected QR ticket to rotate after pairing_credential_consumed event');
 
   // 1b. Test FirstRunPairingStage on HTTP-only host (no tlsFingerprint) in both light and dark themes:
@@ -420,7 +421,7 @@ try {
     null,
     { timeout: 1000 }
   );
-  await page.getByTestId('pairing-modal-code-rotated-notice').waitFor({ state: 'visible', timeout: 1000 });
+  await waitForActiveLiveRegion(page.getByTestId('pairing-modal-code-rotated-notice'), { timeout: 1000 });
   await page.getByRole('button', { name: /Connection trouble\? Run diagnostics/i }).click();
   const modalEvents = await page.evaluate(() => window.__pairingEvents);
   assert.deepEqual(modalEvents, ['modal-diagnostics']);

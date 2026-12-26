@@ -91,35 +91,38 @@ export function countPendingShareRequests(links: ShareLinkRecord[], nowMs?: numb
   return collectPendingShareRequests(links, nowMs).length;
 }
 
-type ShareRequestTranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
+type ShareTranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
 
 export function formatShareRequestActionText(
   entry: QueuedShareRequest,
-  t?: ShareRequestTranslateFn
+  t?: ShareTranslateFn
 ): string {
   const { link, request } = entry;
   if (request.action === 'upload') {
     const summary = request.summary?.trim();
     if (summary && summary.toLowerCase() !== 'upload request') {
       return t
-        ? t('app.shareRequestUploadWithSummary', { summary, name: link.name })
+        ? t('app.shareRequestUploadWithSummaryAction', { summary, name: link.name })
         : `requested to upload (${summary}) to ${link.name}`;
     }
     return t
-      ? t('app.shareRequestUpload', { name: link.name })
+      ? t('app.shareRequestUploadAction', { name: link.name })
       : `requested to upload to ${link.name}`;
   }
   return t
-    ? t('app.shareRequestDownload', { name: link.name })
+    ? t('app.shareRequestDownloadAction', { name: link.name })
     : `requested to download ${link.name}`;
 }
 
 export function formatShareRequestAnnouncement(
   entry: QueuedShareRequest,
-  t?: ShareRequestTranslateFn
+  t?: ShareTranslateFn
 ): string {
   const actionText = formatShareRequestActionText(entry, t);
   return t
-    ? t('app.shareRequestAnnounce', { device: entry.request.deviceLabel, action: actionText })
+    ? t('app.shareRequestAnnouncement', {
+        device: entry.request.deviceLabel,
+        action: actionText,
+      })
     : `Share request from ${entry.request.deviceLabel}: ${actionText}. Use Accept or Decline in the share request banner.`;
 }
