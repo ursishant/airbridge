@@ -21,6 +21,7 @@ const MAX_METADATA_BYTES = 64 * 1024;
 const ABENC2_DEFAULT_CHUNK_SIZE = 1024 * 1024; // 1 MiB plaintext per AEAD frame
 const ABENC2_MIN_CHUNK_SIZE = 1024;
 const ABENC2_MAX_CHUNK_SIZE = 64 * 1024 * 1024;
+const ABENC2_DEFAULT_FRAME_CACHE_MAX_ENTRIES = 8;
 const STREAM_CHUNK_BYTES = 64 * 1024;
 
 function isEncryptedPayloadFilename(filename) {
@@ -124,6 +125,99 @@ function encryptAbenc2Frame(
     : Buffer.concat([encrypted, authTag]);
 }
 
+function mergeConsumedRange(ranges, start, end) {
+  if (end <= start) return ranges;
+  const merged = [];
+  let inserted = false;
+  let curStart = start;
+  let curEnd = end;
+
+  for (let i = 0; i < ranges.length; i += 1) {
+    const [rStart, rEnd] = ranges[i];
+    if (rEnd < curStart) {
+      merged.push([rStart, rEnd]);
+    } else if (curEnd < rStart) {
+      if (!inserted) {
+        merged.push([curStart, curEnd]);
+        inserted = true;
+      }
+      merged.push([rStart, rEnd]);
+    } else {
+      curStart = Math.min(curStart, rStart);
+      curEnd = Math.max(curEnd, rEnd);
+    }
+  }
+  if (!inserted) {
+    merged.push([curStart, curEnd]);
+  }
+  return merged;
+}
+
+function isFrameFullyConsumed(ranges, frameLen) {
+  return ranges.length === 1 && ranges[0][0] === 0 && ranges[0][1] >= frameLen;
+}
+
+function updateFrameCacheConsumption(
+  frameCache,
+  frameIdx,
+  cipherBytes,
+  sliceStart,
+  sliceEnd,
+) {
+  if (sliceStart === 0 && sliceEnd === cipherBytes.length) {
+    frameCache.entries.delete(frameIdx);
+    return;
+  }
+  if (frameCache.maxEntries <= 0) {
+    return;
+  }
+
+  const existing = frameCache.entries.get(frameIdx);
+  const consumed = mergeConsumedRange(
+    existing ? existing.consumed : [],
+    sliceStart,
+    sliceEnd,
+  );
+
+  if (isFrameFullyConsumed(consumed, cipherBytes.length)) {
+    frameCache.entries.delete(frameIdx);
+    return;
+  }
+
+  if (existing) {
+    existing.consumed = consumed;
+    return;
+  }
+
+  while (frameCache.entries.size >= frameCache.maxEntries) {
+    const oldestKey = frameCache.entries.keys().next().value;
+    frameCache.entries.delete(oldestKey);
+  }
+  frameCache.entries.set(frameIdx, { cipherBytes, consumed });
+}
+
+async function readAndEncryptAbenc2Frame(fileHandle, session, frameIdx) {
+  const plainStart = frameIdx * session.plaintextChunkSize;
+  const plainEnd = Math.min(
+    session.plainFileSize,
+    plainStart + session.plaintextChunkSize,
+  );
+  const plainLen = Math.max(0, plainEnd - plainStart);
+  const plainBuf =
+    plainLen > 0
+      ? await readExact(fileHandle, plainLen, plainStart)
+      : Buffer.alloc(0);
+  const isFinal = frameIdx === session.numDataChunks - 1;
+  return encryptAbenc2Frame(
+    session.key,
+    session.baseNonce,
+    session.header,
+    frameIdx + 1,
+    isFinal,
+    plainBuf,
+  );
+}
+
 /**
  * Initializes a lightweight ABENC2 encryption session (fresh salt + base nonce,
  * derived 256-bit key, and authenticated metadata Frame 0) without reading file contents.
@@ -136,6 +230,7 @@ async function createAbenc2EncryptionSession(options) {
     plainFileSize = 0,
     passphrase,
     plaintextChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
+    maxCachedFrames = ABENC2_DEFAULT_FRAME_CACHE_MAX_ENTRIES,
   } = options || {};
 
   if (typeof passphrase !== 'string' || !passphrase) {
@@ -144,6 +239,10 @@ async function createAbenc2EncryptionSession(options) {
 
   const chunkSize = validateAbenc2ChunkSize(plaintextChunkSize);
   const normalizedPlainSize = Math.max(0, Number(plainFileSize) || 0);
+  const normalizedMaxCachedFrames =
+    Number.isInteger(maxCachedFrames) && maxCachedFrames >= 0
+      ? maxCachedFrames
+      : ABENC2_DEFAULT_FRAME_CACHE_MAX_ENTRIES;
   const salt = crypto.randomBytes(SALT_BYTES);
   const baseNonce = crypto.randomBytes(IV_BYTES);
 
@@ -180,6 +279,19 @@ async function createAbenc2EncryptionSession(options) {
     prefixBytes.length + normalizedPlainSize + numDataChunks * GCM_TAG_BYTES;
   const encryptedName = appendEncryptedExtension(name);
 
+  const frameCache = {
+    maxEntries: normalizedMaxCachedFrames,
+    entries: new Map(),
+    inFlight: new Map(),
+    generation: 0,
+  };
+
+  function clearCache() {
+    frameCache.generation += 1;
+    frameCache.entries.clear();
+    frameCache.inFlight.clear();
+  }
+
   return {
     header,
     prefixBytes,
@@ -191,6 +303,8 @@ async function createAbenc2EncryptionSession(options) {
     numDataChunks,
     encryptedName,
     key,
+    frameCache,
+    clearCache,
   };
 }
 
@@ -224,30 +338,60 @@ async function encryptAbenc2FileRange(fileHandle, session, start, end) {
       session.numDataChunks - 1,
       Math.floor((dataEnd - 1) / session.encryptedFrameSize),
     );
+    const frameCache =
+      session.frameCache && session.frameCache.maxEntries > 0
+        ? session.frameCache
+        : null;
 
     for (let frameIdx = firstFrame; frameIdx <= lastFrame; frameIdx += 1) {
-      const plainStart = frameIdx * session.plaintextChunkSize;
-      const plainEnd = Math.min(
-        session.plainFileSize,
-        plainStart + session.plaintextChunkSize,
-      );
-      const plainLen = Math.max(0, plainEnd - plainStart);
-      const plainBuf =
-        plainLen > 0
-          ? await readExact(fileHandle, plainLen, plainStart)
-          : Buffer.alloc(0);
-      const isFinal = frameIdx === session.numDataChunks - 1;
-      const cipherBytes = encryptAbenc2Frame(
-        session.key,
-        session.baseNonce,
-        session.header,
-        frameIdx + 1,
-        isFinal,
-        plainBuf,
-      );
+      let cipherBytes;
+      let cacheGeneration = 0;
+
+      if (frameCache) {
+        cacheGeneration = frameCache.generation;
+        const cached = frameCache.entries.get(frameIdx);
+        if (cached) {
+          cipherBytes = cached.cipherBytes;
+        } else {
+          let inFlightPromise = frameCache.inFlight.get(frameIdx);
+          if (!inFlightPromise) {
+            inFlightPromise = readAndEncryptAbenc2Frame(
+              fileHandle,
+              session,
+              frameIdx,
+            );
+            frameCache.inFlight.set(frameIdx, inFlightPromise);
+          }
+          try {
+            cipherBytes = await inFlightPromise;
+          } finally {
+            if (frameCache.inFlight.get(frameIdx) === inFlightPromise) {
+              frameCache.inFlight.delete(frameIdx);
+            }
+          }
+        }
+      } else {
+        cipherBytes = await readAndEncryptAbenc2Frame(
+          fileHandle,
+          session,
+          frameIdx,
+        );
+      }
+
       const frameGlobalStart = frameIdx * session.encryptedFrameSize;
       const sliceStart = Math.max(0, dataStart - frameGlobalStart);
       const sliceEnd = Math.min(cipherBytes.length, dataEnd - frameGlobalStart);
+
+      if (frameCache && frameCache.generation === cacheGeneration) {
+        updateFrameCacheConsumption(
+          frameCache,
+          frameIdx,
+          cipherBytes,
+          sliceStart,
+          sliceEnd,
+        );
+      }
+
       parts.push(
         sliceStart === 0 && sliceEnd === cipherBytes.length
           ? cipherBytes
@@ -976,6 +1120,7 @@ module.exports = {
   ABENC2_DEFAULT_CHUNK_SIZE,
   ABENC2_MIN_CHUNK_SIZE,
   ABENC2_MAX_CHUNK_SIZE,
+  ABENC2_DEFAULT_FRAME_CACHE_MAX_ENTRIES,
   GCM_TAG_BYTES,
   PBKDF2_ITERATIONS,
   MAX_METADATA_BYTES,

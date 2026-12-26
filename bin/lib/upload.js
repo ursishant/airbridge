@@ -780,6 +780,9 @@ async function encryptFileToBlob(fullPath, options) {
       filename: session.encryptedName,
     };
   } finally {
+    if (session && typeof session.clearCache === 'function') {
+      session.clearCache();
+    }
     if (fh) {
       await fh.close().catch(() => {});
     }
@@ -1202,6 +1205,12 @@ async function uploadFileParallel(options) {
     }
     throw err;
   } finally {
+    if (
+      encryptionSession &&
+      typeof encryptionSession.clearCache === 'function'
+    ) {
+      encryptionSession.clearCache();
+    }
     if (signal) {
       signal.removeEventListener('abort', onExternalAbort);
     }
