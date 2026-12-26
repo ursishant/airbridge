@@ -46,7 +46,7 @@ import { LinkifiedText } from './LinkifiedText';
 import { ExternalOpenLink } from './ExternalOpenLink';
 import { copyToClipboard, extractFilesFromClipboardData } from '../utils/clipboard';
 import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import { extractFirstSafeUrl } from '../utils/urlLinks';
 import { useTabList } from '../hooks/useTabList';
 import { useFocusTransition } from '../hooks/useFocusTransition';
@@ -253,6 +253,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   );
   const [editingOutboxText, setEditingOutboxText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [isDeferredStarterDraft, setIsDeferredStarterDraft] = useState(false);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const [uncontrolledChannelId, setUncontrolledChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const [dismissedChannelIds, setDismissedChannelIds] = useState<Set<string>>(() => new Set());
@@ -1468,6 +1469,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                       type="button"
                       onClick={() => {
                         setInputText('Hello from ' + deviceName);
+                        setIsDeferredStarterDraft(true);
                         composerInputRef.current?.focus();
                       }}
                       className="ab-btn ab-btn-ghost h-8 px-3 text-xs rounded-full"
@@ -1710,7 +1712,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                     <button
                                       type="button"
                                       onClick={openPreview}
-                                      className={`block w-full text-start overflow-hidden bg-black/5 dark:bg-black/20 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                      className="block w-full text-start overflow-hidden bg-black/5 dark:bg-black/20 ab-focus-inset"
                                       aria-label={`${t('common.preview')}: ${att.name}`}
                                     >
                                       <img
@@ -1919,7 +1921,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                 className={`apple-press min-w-6 min-h-6 p-1 inline-flex items-center justify-center shrink-0 rounded transition-opacity ${
                                   isCopied
                                     ? 'opacity-100'
-                                    : 'opacity-65 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100'
+                                    : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100'
                                 }`}
                                 style={{ color: isCopied ? 'var(--status-success-text)' : 'var(--text-tertiary)' }}
                                 title={t('common.copy')}
@@ -2298,8 +2300,19 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               ref={composerInputRef}
               id={composerInputId}
               rows={1}
+              lang={
+                isDeferredStarterDraft && inputText.startsWith('Hello from ')
+                  ? /* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)
+                  : undefined
+              }
               value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setInputText(next);
+                if (isDeferredStarterDraft && !next.startsWith('Hello from ')) {
+                  setIsDeferredStarterDraft(false);
+                }
+              }}
               onPaste={(e) => {
                 const pastedFiles = extractFilesFromClipboardData(e.clipboardData);
                 if (pastedFiles.length > 0) {

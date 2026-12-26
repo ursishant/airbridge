@@ -394,6 +394,123 @@ async function testLanguagePickerAndEscapeFocus(browser, baseUrl) {
   }
 }
 
+async function testCustomizeStudioFocusRings(browser, baseUrl) {
+  console.log('Testing Customization Studio search input and SwitchRow focus rings (light & dark)...');
+  for (const theme of ['light', 'dark']) {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      reducedMotion: 'reduce',
+      locale: 'en-US',
+    });
+    try {
+      const page = await context.newPage();
+      await page.addInitScript(() => {
+        localStorage.removeItem('airbridge_ui_prefs');
+      });
+      await page.goto(`${baseUrl}/dynamic-island-keyboard.html?theme=${theme}`);
+      await page.waitForSelector('header button[aria-expanded]', { timeout: 5000 });
+
+      await page.locator('header button[aria-expanded]').first().click();
+      await page.getByRole('tab', { name: 'Customize' }).click();
+
+      const languageFieldset = page.locator('fieldset', { has: page.locator('legend', { hasText: 'Language' }) });
+      await languageFieldset.waitFor({ state: 'visible', timeout: 5000 });
+
+      // 1. Tab from checked language radio directly into the settings search input
+      await languageFieldset.locator('input[type="radio"]:checked').focus();
+      await page.keyboard.press('Tab');
+      await page.evaluate(async () => {
+        const el = document.activeElement;
+        if (el && typeof el.getAnimations === 'function') {
+          await Promise.all(el.getAnimations().map((anim) => anim.finished.catch(() => {})));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+
+      const searchFocusStyle = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el) return null;
+        const style = window.getComputedStyle(el);
+        return {
+          tag: el.tagName,
+          type: el.getAttribute('type'),
+          outlineStyle: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+          outlineOffset: style.outlineOffset,
+          boxShadow: style.boxShadow,
+        };
+      });
+
+      assert.ok(searchFocusStyle, `[${theme}] Search input must be focused`);
+      assert.equal(searchFocusStyle.tag, 'INPUT', `[${theme}] Tab after language radio group must focus search input`);
+      assert.equal(searchFocusStyle.type, 'text', `[${theme}] Search control must be text input`);
+      assert.equal(searchFocusStyle.outlineStyle, 'solid', `[${theme}] Search input must show solid focus outline`);
+      assert.equal(searchFocusStyle.outlineWidth, '2px', `[${theme}] Search input must show 2px focus outline`);
+      assert.equal(searchFocusStyle.outlineOffset, '2px', `[${theme}] Search input must show 2px outline offset`);
+      assert.notEqual(
+        searchFocusStyle.boxShadow,
+        'none',
+        `[${theme}] Search input must keep two-color focus offset box-shadow`
+      );
+
+      await maybeScreenshot(page, `customize-search-focus-${theme}.png`);
+
+      // 2. Tab forward from the search input into the overflow-hidden section card's first SwitchRow button
+      const firstSwitch = page.locator('button[role="switch"]').first();
+      await firstSwitch.waitFor({ state: 'visible', timeout: 5000 });
+
+      let reachedSwitch = false;
+      for (let i = 0; i < 20; i++) {
+        await page.keyboard.press('Tab');
+        reachedSwitch = await page.evaluate(() => document.activeElement?.getAttribute('role') === 'switch');
+        if (reachedSwitch) break;
+      }
+      assert.equal(reachedSwitch, true, `[${theme}] Keyboard Tab must reach SwitchRow button`);
+      await page.evaluate(async () => {
+        const el = document.activeElement;
+        if (el && typeof el.getAnimations === 'function') {
+          await Promise.all(el.getAnimations().map((anim) => anim.finished.catch(() => {})));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+
+      const switchFocusStyle = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el) return null;
+        const style = window.getComputedStyle(el);
+        return {
+          role: el.getAttribute('role'),
+          hasInsetClass: el.classList.contains('ab-focus-inset'),
+          outlineStyle: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+          outlineOffset: style.outlineOffset,
+          boxShadow: style.boxShadow,
+        };
+      });
+
+      assert.ok(switchFocusStyle, `[${theme}] SwitchRow button must be focused`);
+      assert.equal(switchFocusStyle.role, 'switch');
+      assert.equal(switchFocusStyle.hasInsetClass, true, `[${theme}] SwitchRow must apply ab-focus-inset`);
+      assert.equal(switchFocusStyle.outlineStyle, 'solid', `[${theme}] SwitchRow must show solid focus outline`);
+      assert.equal(switchFocusStyle.outlineWidth, '2px', `[${theme}] SwitchRow must show 2px focus outline`);
+      assert.equal(
+        switchFocusStyle.outlineOffset,
+        '-2px',
+        `[${theme}] SwitchRow must use inset -2px outline-offset inside overflow-hidden card`
+      );
+      assert.ok(
+        switchFocusStyle.boxShadow.includes('inset'),
+        `[${theme}] SwitchRow must render inset two-color box-shadow, got: ${switchFocusStyle.boxShadow}`
+      );
+
+      await maybeScreenshot(page, `customize-switchrow-focus-${theme}.png`);
+    } finally {
+      await context.close();
+    }
+  }
+  console.log('  [PASS] Customization Studio search input and SwitchRow focus rings (light & dark)');
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -443,6 +560,7 @@ async function main() {
 
   try {
     await testLanguagePickerAndEscapeFocus(browser, baseUrl);
+    await testCustomizeStudioFocusRings(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();

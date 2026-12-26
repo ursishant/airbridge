@@ -10,6 +10,7 @@ const MAC_LAUNCH_AGENT_LABEL = 'com.airbridge.server';
 const LINUX_SYSTEMD_UNIT_NAME = 'airbridge.service';
 const LINUX_DESKTOP_ENTRY_NAME = 'airbridge.desktop';
 const WINDOWS_STARTUP_SCRIPT_NAME = 'AirBridge.vbs';
+const LEGACY_MAC_KEEP_ALIVE_RE = /([ \t]*)<key>KeepAlive<\/key>\s*<true\s*\/>/;
 
 function escapeXml(value) {
   return String(value)
@@ -184,7 +185,10 @@ function buildMacLaunchAgentPlist(target) {
     '  <key>RunAtLoad</key>',
     '  <true/>',
     '  <key>KeepAlive</key>',
-    '  <true/>',
+    '  <dict>',
+    '    <key>SuccessfulExit</key>',
+    '    <false/>',
+    '  </dict>',
     '  <key>StandardOutPath</key>',
     `  <string>${escapeXml(target.logPath)}</string>`,
     '  <key>StandardErrorPath</key>',
@@ -472,6 +476,76 @@ async function disableAutostart(options = {}) {
   };
 }
 
+function hasLegacyMacKeepAlive(plistContent) {
+  if (typeof plistContent !== 'string' || plistContent.length === 0) {
+    return false;
+  }
+  return LEGACY_MAC_KEEP_ALIVE_RE.test(plistContent);
+}
+
+function rewriteLegacyMacKeepAlive(plistContent) {
+  if (!hasLegacyMacKeepAlive(plistContent)) {
+    return plistContent;
+  }
+  return plistContent.replace(LEGACY_MAC_KEEP_ALIVE_RE, (_match, indent) => {
+    const pad = typeof indent === 'string' && indent.length > 0 ? indent : '  ';
+    return [
+      `${pad}<key>KeepAlive</key>`,
+      `${pad}<dict>`,
+      `${pad}  <key>SuccessfulExit</key>`,
+      `${pad}  <false/>`,
+      `${pad}</dict>`,
+    ].join('\n');
+  });
+}
+
+async function migrateLegacyMacLaunchAgent(options = {}) {
+  const platform = options.platform || process.platform;
+  if (platform !== 'darwin') {
+    return { migrated: false, reloaded: false, path: null };
+  }
+
+  const target = resolveAutostartTarget({ ...options, platform: 'darwin' });
+  if (!(await pathExists(target.targetPath))) {
+    return { migrated: false, reloaded: false, path: target.targetPath };
+  }
+
+  let currentContent;
+  try {
+    currentContent = await fs.promises.readFile(target.targetPath, 'utf8');
+  } catch {
+    return { migrated: false, reloaded: false, path: target.targetPath };
+  }
+
+  if (!hasLegacyMacKeepAlive(currentContent)) {
+    return { migrated: false, reloaded: false, path: target.targetPath };
+  }
+
+  const updatedContent = rewriteLegacyMacKeepAlive(currentContent);
+  await fs.promises.writeFile(target.targetPath, updatedContent, 'utf8');
+
+  const execFileImpl = options.execFileImpl || execFile;
+  const shouldRunOsCommands =
+    target.platform === process.platform ||
+    typeof options.execFileImpl === 'function';
+
+  let reloaded = false;
+  if (shouldRunOsCommands) {
+    try {
+      await runExecFile(execFileImpl, 'launchctl', [
+        'unload',
+        target.targetPath,
+      ]);
+    } catch {}
+    try {
+      await runExecFile(execFileImpl, 'launchctl', ['load', target.targetPath]);
+      reloaded = true;
+    } catch {}
+  }
+
+  return { migrated: true, reloaded, path: target.targetPath };
+}
+
 async function getAutostartStatus(options = {}) {
   const platform = options.platform || process.platform;
   if (!SUPPORTED_PLATFORMS.has(platform)) {
@@ -488,6 +562,11 @@ async function getAutostartStatus(options = {}) {
 
   if (target.platform === 'darwin' || target.platform === 'win32') {
     const enabled = await pathExists(target.targetPath);
+    if (target.platform === 'darwin' && enabled) {
+      try {
+        await migrateLegacyMacLaunchAgent(options);
+      } catch {}
+    }
     return {
       enabled,
       supported: true,
@@ -538,6 +617,9 @@ module.exports = {
   removeIfExists,
   resolveAutostartTarget,
   buildMacLaunchAgentPlist,
+  hasLegacyMacKeepAlive,
+  rewriteLegacyMacKeepAlive,
+  migrateLegacyMacLaunchAgent,
   buildWindowsStartupVbs,
   buildLinuxSystemdUnit,
   buildLinuxAutostartDesktop,
