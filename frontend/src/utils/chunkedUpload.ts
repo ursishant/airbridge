@@ -18,6 +18,10 @@ import {
   type Abenc2EncryptionSession,
 } from './e2ee';
 import {
+  encryptFileAesGcmInWorkerPool,
+  getE2eeWorkerPoolConcurrency,
+} from './e2eeWorkerPool';
+import {
   getBrowserLanguages,
   getSavedLanguagePreference,
   resolveLocale,
@@ -536,14 +540,20 @@ async function prepareItemForUpload(
     throw createAbortError();
   }
 
-  const encryptionSemaphore = options?.encryptionSemaphore ?? getSharedEncryptionSemaphore();
-  await encryptionSemaphore.acquire(signal);
-  try {
+  const useCustomEncrypt = typeof e2ee.encryptFile === 'function';
+  const defaultSemaphore = getSharedEncryptionSemaphore();
+  const customSemaphore =
+    options?.encryptionSemaphore && options.encryptionSemaphore !== defaultSemaphore
+      ? options.encryptionSemaphore
+      : null;
+
+  const runEncryption = async (): Promise<TraversedFile> => {
     if (signal?.aborted) {
       throw createAbortError();
     }
-    const encryptFn = e2ee.encryptFile ?? encryptFileAesGcm;
-    const encryptedFile = await encryptFn(item.file, e2ee.passphrase);
+    const encryptedFile = useCustomEncrypt
+      ? await e2ee.encryptFile!(item.file, e2ee.passphrase)
+      : await encryptFileAesGcmInWorkerPool(item.file, e2ee.passphrase, { signal });
     if (signal?.aborted) {
       throw createAbortError();
     }
@@ -558,9 +568,83 @@ async function prepareItemForUpload(
       options?.preparedFilesCache?.set(cacheKey, prepared);
     }
     return prepared;
-  } finally {
-    encryptionSemaphore.release();
+  };
+
+  // Preserve custom semaphore throttling for custom encryptFile overrides or explicit caller semaphores.
+  // Default ABENC2 small-file encryption is bounded directly by the E2EE Web Worker pool.
+  const semaphoreToAcquire = useCustomEncrypt
+    ? (options?.encryptionSemaphore ?? defaultSemaphore)
+    : customSemaphore;
+
+  if (!semaphoreToAcquire) {
+    return runEncryption();
   }
+
+  await semaphoreToAcquire.acquire(signal);
+  try {
+    return await runEncryption();
+  } finally {
+    semaphoreToAcquire.release();
+  }
+}
+
+export async function prepareBatchItemsForUpload(
+  batch: TraversedFile[],
+  options?: UploadOptions,
+  onItemEncrypting?: (item: TraversedFile) => void
+): Promise<TraversedFile[]> {
+  if (batch.length === 0) {
+    return [];
+  }
+  const signal = options?.signal;
+  if (batch.length === 1) {
+    const item = batch[0];
+    if (!isEncryptedPayloadFilename(item.file.name)) {
+      onItemEncrypting?.(item);
+    }
+    return [await prepareItemForUpload(item, options)];
+  }
+
+  const results = new Array<TraversedFile>(batch.length);
+  const concurrency = Math.min(batch.length, getE2eeWorkerPoolConcurrency());
+  let nextIndex = 0;
+  let firstError: unknown = null;
+
+  const worker = async (): Promise<void> => {
+    while (firstError === null) {
+      if (signal?.aborted) {
+        firstError = createAbortError();
+        return;
+      }
+      const idx = nextIndex++;
+      if (idx >= batch.length) {
+        return;
+      }
+      const item = batch[idx];
+      if (!isEncryptedPayloadFilename(item.file.name)) {
+        onItemEncrypting?.(item);
+      }
+      try {
+        results[idx] = await prepareItemForUpload(item, options);
+      } catch (err) {
+        if (firstError === null) {
+          firstError = err;
+        }
+        return;
+      }
+    }
+  };
+
+  const workers: Promise<void>[] = [];
+  for (let i = 0; i < concurrency; i++) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
+
+  if (firstError !== null) {
+    throw firstError;
+  }
+  return results;
 }
 
 function appendUploadOptions(formData: FormData, options?: UploadOptions) {
@@ -1552,14 +1636,9 @@ export async function uploadFilesSmartly(
               if (batch.some((item) => !isEncryptedPayloadFilename(item.file.name))) {
                 updateProgress(key, 0, `Encrypting ${displayName}...`, largeFiles.length + id + 1);
               }
-              const nextBatch: TraversedFile[] = [];
-              for (const item of batch) {
-                if (!isEncryptedPayloadFilename(item.file.name)) {
-                  emitFileProgress(item, 'encrypting', 0, 0);
-                }
-                nextBatch.push(await prepareItemForUpload(item, uploadOptions));
-              }
-              preparedBatch = nextBatch;
+              preparedBatch = await prepareBatchItemsForUpload(batch, uploadOptions, (item) => {
+                emitFileProgress(item, 'encrypting', 0, 0);
+              });
               actualBatchSize = preparedBatch.reduce((acc, curr) => acc + (curr.file.size || 0), 0);
               if (actualBatchSize !== plannedBatchSize) {
                 totalBytesAll += actualBatchSize - plannedBatchSize;
@@ -1704,7 +1783,11 @@ export async function uploadFilesSmartly(
         }
       };
 
-      const workerCount = Math.min(MAX_CONCURRENT_BATCHES, batches.length);
+      const maxBatchWorkers =
+        options?.e2ee && !options.e2ee.encryptFile
+          ? Math.max(MAX_CONCURRENT_BATCHES, getE2eeWorkerPoolConcurrency())
+          : MAX_CONCURRENT_BATCHES;
+      const workerCount = Math.min(maxBatchWorkers, batches.length);
       const workers: Promise<void>[] = [];
       for (let w = 0; w < workerCount; w++) {
         workers.push(batchWorker());
