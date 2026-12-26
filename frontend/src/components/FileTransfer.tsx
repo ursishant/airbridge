@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import type { VaultAsyncStatus, VaultFileItem } from '../hooks/useVaultFiles';
 import { AsyncStateNotice } from './AsyncStateNotice';
 import { requestHostAction } from '../utils/hostActions';
@@ -33,8 +34,8 @@ import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
 import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
-import { VaultInlineRenameForm } from './VaultInlineRenameForm';
-import { VaultItemActionBar } from './VaultItemActionBar';
+import { VaultInlineRenameForm, type VaultInlineRenameFormProps } from './VaultInlineRenameForm';
+import { VaultItemActionBar, type VaultItemActionBarProps } from './VaultItemActionBar';
 import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
 import {
   indexVaultFiles,
@@ -184,7 +185,7 @@ const VaultArchiveDownloadButton = React.memo<VaultArchiveDownloadButtonProps>((
 });
 VaultArchiveDownloadButton.displayName = 'VaultArchiveDownloadButton';
 
-interface VaultTableRowProps {
+interface VaultItemBaseProps {
   entry: VaultRowEntry;
   isSelected: boolean;
   isEditing: boolean;
@@ -195,8 +196,8 @@ interface VaultTableRowProps {
   timing?: TransferTimingRecord;
   activeLinkPaths?: ReadonlySet<string> | null;
   encryptedMenuCloseSignal: number;
-  canRevealInFileManager: boolean;
-  revealTitle: string;
+  canRevealInFileManager?: boolean;
+  revealTitle?: string;
   onToggleSelect: (filename: string) => void;
   onStartRename: (filename: string) => void;
   onCancelRename: () => void;
@@ -206,39 +207,44 @@ interface VaultTableRowProps {
   onDecrypt: (target: { path: string; name: string; size?: number }) => void;
   onDownload: (url: string, filename: string, fileSize?: number, trackingKey?: string) => void;
   onShare: (target: ShareLinkTarget) => void;
-  onReveal: (filename?: string) => void;
+  onReveal?: (filename?: string) => void;
   onDelete: (target: { name: string; isDirectory?: boolean }) => void;
   showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning', options?: ShowToastOptions) => void;
 }
 
-const VaultTableRow = React.memo<VaultTableRowProps>(({
-  entry,
-  isSelected,
-  isEditing,
-  isOpeningFolder,
-  isDecrypting,
-  decryptStage,
-  decryptProgress,
-  timing,
-  activeLinkPaths,
-  encryptedMenuCloseSignal,
-  canRevealInFileManager,
-  revealTitle,
-  onToggleSelect,
-  onStartRename,
-  onCancelRename,
-  onRenamed,
-  onOpenFolder,
-  onPreview,
-  onDecrypt,
-  onDownload,
-  onShare,
-  onReveal,
-  onDelete,
-  showToast,
-}) => {
-  const { t } = useTranslation();
-  const { file, classification, isDirectory, isEncrypted, canPreview, downloadKey } = entry;
+interface UseVaultItemBindingsOptions {
+  variant: VaultInlineRenameFormProps['variant'];
+  layout: VaultItemActionBarProps['layout'];
+}
+
+function useVaultItemBindings(
+  {
+    entry,
+    isEditing,
+    isOpeningFolder,
+    isDecrypting,
+    decryptStage,
+    decryptProgress,
+    activeLinkPaths,
+    encryptedMenuCloseSignal,
+    canRevealInFileManager,
+    revealTitle,
+    onToggleSelect,
+    onStartRename,
+    onCancelRename,
+    onRenamed,
+    onOpenFolder,
+    onPreview,
+    onDecrypt,
+    onDownload,
+    onShare,
+    onReveal,
+    onDelete,
+    showToast,
+  }: VaultItemBaseProps,
+  { variant, layout }: UseVaultItemBindingsOptions
+) {
+  const { file, isDirectory, isEncrypted, canPreview, downloadKey } = entry;
   const activeDownload = useActiveDownloadForKey(downloadKey);
   const isThisDownloading = Boolean(activeDownload);
 
@@ -255,6 +261,13 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
       onRenamed(file.name, updatedName);
     },
     [onRenamed, file.name]
+  );
+
+  const handleRenameError = useCallback(
+    (msg: string) => {
+      showToast(msg, 'error');
+    },
+    [showToast]
   );
 
   const handleOpenFolder = useCallback(() => {
@@ -288,12 +301,89 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
   }, [onShare, file.name, file.size, isDirectory, file.fileCount]);
 
   const handleReveal = useCallback(() => {
-    onReveal(file.name);
+    onReveal?.(file.name);
   }, [onReveal, file.name]);
 
   const handleDelete = useCallback(() => {
     onDelete({ name: file.name, isDirectory: file.isDirectory });
   }, [onDelete, file.name, file.isDirectory]);
+
+  const renameFormProps: VaultInlineRenameFormProps = {
+    targetPath: file.name,
+    initialName: file.name,
+    isDirectory,
+    variant,
+    testIdPrefix: 'inline-rename',
+    fallbackError: 'Failed to rename item',
+    onRenamed: handleRenamed,
+    onError: handleRenameError,
+    onCancel: onCancelRename,
+  };
+
+  const actionBarProps: VaultItemActionBarProps = {
+    layout,
+    itemName: file.name,
+    shareRelPath: file.name,
+    isDirectory,
+    isEncrypted,
+    canPreview,
+    isEditing,
+    isOpeningFolder,
+    isDownloading: isThisDownloading,
+    activeDownload,
+    isDecrypting,
+    decryptStage,
+    decryptProgress,
+    activeLinkPaths,
+    encryptedMenuCloseSignal,
+    revealTitle,
+    onRename: handleStartRename,
+    onOpenFolder: handleOpenFolder,
+    onPreview: handlePreview,
+    onDecrypt: handleDecrypt,
+    onDownload: handleDownload,
+    onDownloadEncrypted: handleDownloadEncrypted,
+    onShare: handleShare,
+    onReveal: canRevealInFileManager && onReveal ? handleReveal : undefined,
+    onDelete: handleDelete,
+  };
+
+  return {
+    activeDownload,
+    isThisDownloading,
+    handleToggleSelect,
+    handleOpenFolder,
+    handlePreview,
+    renameFormProps,
+    actionBarProps,
+  };
+}
+
+interface VaultTableRowProps extends VaultItemBaseProps {
+  canRevealInFileManager: boolean;
+  revealTitle: string;
+  onReveal: (filename?: string) => void;
+}
+
+const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
+  const {
+    entry,
+    isSelected,
+    isEditing,
+    isDecrypting,
+    decryptStage,
+    decryptProgress,
+    timing,
+  } = props;
+  const { t } = useTranslation();
+  const { file, classification, isDirectory, isEncrypted, canPreview } = entry;
+  const {
+    handleToggleSelect,
+    handleOpenFolder,
+    handlePreview,
+    renameFormProps,
+    actionBarProps,
+  } = useVaultItemBindings(props, { variant: 'list', layout: 'list' });
 
   return (
     <div
@@ -338,17 +428,7 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
 
           {isEditing ? (
             <div className="min-w-0 flex-1 space-y-1">
-              <VaultInlineRenameForm
-                targetPath={file.name}
-                initialName={file.name}
-                isDirectory={isDirectory}
-                variant="list"
-                testIdPrefix="inline-rename"
-                fallbackError="Failed to rename item"
-                onRenamed={handleRenamed}
-                onError={(msg) => showToast(msg, 'error')}
-                onCancel={onCancelRename}
-              />
+              <VaultInlineRenameForm {...renameFormProps} />
               <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
                 <DeferredEnglishText>{isEncrypted ? 'Encrypted' : classification.label}</DeferredEnglishText>
                 <span>·</span>
@@ -411,33 +491,7 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
           )}
         </div>
 
-        <VaultItemActionBar
-          layout="list"
-          itemName={file.name}
-          shareRelPath={file.name}
-          isDirectory={isDirectory}
-          isEncrypted={isEncrypted}
-          canPreview={canPreview}
-          isEditing={isEditing}
-          isOpeningFolder={isOpeningFolder}
-          isDownloading={isThisDownloading}
-          activeDownload={activeDownload}
-          isDecrypting={isDecrypting}
-          decryptStage={decryptStage}
-          decryptProgress={decryptProgress}
-          activeLinkPaths={activeLinkPaths}
-          encryptedMenuCloseSignal={encryptedMenuCloseSignal}
-          revealTitle={revealTitle}
-          onRename={handleStartRename}
-          onOpenFolder={handleOpenFolder}
-          onPreview={handlePreview}
-          onDecrypt={handleDecrypt}
-          onDownload={handleDownload}
-          onDownloadEncrypted={handleDownloadEncrypted}
-          onShare={handleShare}
-          onReveal={canRevealInFileManager ? handleReveal : undefined}
-          onDelete={handleDelete}
-        />
+        <VaultItemActionBar {...actionBarProps} />
       </div>
 
       {isDecrypting && (
@@ -456,29 +510,9 @@ const VaultTableRow = React.memo<VaultTableRowProps>(({
 });
 VaultTableRow.displayName = 'VaultTableRow';
 
-interface VaultGridCardProps {
-  entry: VaultRowEntry;
-  isSelected: boolean;
-  isEditing: boolean;
-  isOpeningFolder: boolean;
-  isDecrypting: boolean;
-  decryptStage: VaultDecryptStage;
-  decryptProgress: VaultDecryptProgressState | null;
+interface VaultGridCardProps extends VaultItemBaseProps {
   useRawFallback: boolean;
   isBrokenImage: boolean;
-  timing?: TransferTimingRecord;
-  activeLinkPaths?: ReadonlySet<string> | null;
-  encryptedMenuCloseSignal: number;
-  onToggleSelect: (filename: string) => void;
-  onStartRename: (filename: string) => void;
-  onCancelRename: () => void;
-  onRenamed: (originalName: string, updatedName: string) => void;
-  onOpenFolder: (file: VaultFileItem) => void;
-  onPreview: (file: VaultFileItem) => void;
-  onDecrypt: (target: { path: string; name: string; size?: number }) => void;
-  onDownload: (url: string, filename: string, fileSize?: number, trackingKey?: string) => void;
-  onShare: (target: ShareLinkTarget) => void;
-  onDelete: (target: { name: string; isDirectory?: boolean }) => void;
   onGridImageError: (
     gridImageKey: string,
     useRawFallback: boolean,
@@ -486,35 +520,18 @@ interface VaultGridCardProps {
     fileSize: number,
     isDirectory: boolean
   ) => void;
-  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning', options?: ShowToastOptions) => void;
 }
 
-const VaultGridCard = React.memo<VaultGridCardProps>(({
-  entry,
-  isSelected,
-  isEditing,
-  isOpeningFolder,
-  isDecrypting,
-  decryptStage,
-  decryptProgress,
-  useRawFallback,
-  isBrokenImage,
-  timing,
-  activeLinkPaths,
-  encryptedMenuCloseSignal,
-  onToggleSelect,
-  onStartRename,
-  onCancelRename,
-  onRenamed,
-  onOpenFolder,
-  onPreview,
-  onDecrypt,
-  onDownload,
-  onShare,
-  onDelete,
-  onGridImageError,
-  showToast,
-}) => {
+const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
+  const {
+    entry,
+    isSelected,
+    isEditing,
+    useRawFallback,
+    isBrokenImage,
+    timing,
+    onGridImageError,
+  } = props;
   const { t } = useTranslation();
   const {
     file,
@@ -522,13 +539,17 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
     isDirectory,
     isEncrypted,
     canPreview,
-    downloadKey,
     gridImageKey,
     canRequestThumbnail,
   } = entry;
 
-  const activeDownload = useActiveDownloadForKey(downloadKey);
-  const isThisDownloading = Boolean(activeDownload);
+  const {
+    handleToggleSelect,
+    handleOpenFolder,
+    handlePreview,
+    renameFormProps,
+    actionBarProps,
+  } = useVaultItemBindings(props, { variant: 'grid', layout: 'grid' });
   const previewKind = getPreviewKind(file.name);
   const isVideoFile = !isDirectory && !isEncrypted && previewKind === 'video';
   const isAudioFile = !isDirectory && !isEncrypted && previewKind === 'audio';
@@ -544,55 +565,6 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
     const rawPath = file.path.replace(/\/api\/files(?:-ranged)?\//, '/api/files-raw/');
     return `${appendAuthQueryParams(serverUrl(rawPath))}#t=0.5`;
   }, [file.path, isVideoFile]);
-
-  const handleToggleSelect = useCallback(() => {
-    onToggleSelect(file.name);
-  }, [onToggleSelect, file.name]);
-
-  const handleStartRename = useCallback(() => {
-    onStartRename(file.name);
-  }, [onStartRename, file.name]);
-
-  const handleRenamed = useCallback(
-    (updatedName: string) => {
-      onRenamed(file.name, updatedName);
-    },
-    [onRenamed, file.name]
-  );
-
-  const handleOpenFolder = useCallback(() => {
-    onOpenFolder(file);
-  }, [onOpenFolder, file]);
-
-  const handlePreview = useCallback(() => {
-    onPreview(file);
-  }, [onPreview, file]);
-
-  const handleDecrypt = useCallback(() => {
-    onDecrypt({ path: file.path, name: file.name, size: file.size });
-  }, [onDecrypt, file.path, file.name, file.size]);
-
-  const handleDownload = useCallback(() => {
-    onDownload(file.path, downloadKey, file.size);
-  }, [onDownload, file.path, downloadKey, file.size]);
-
-  const handleDownloadEncrypted = useCallback(() => {
-    onDownload(file.path, file.name, file.size);
-  }, [onDownload, file.path, file.name, file.size]);
-
-  const handleShare = useCallback(() => {
-    onShare({
-      relPath: file.name,
-      name: file.name,
-      size: file.size,
-      isDirectory,
-      fileCount: file.fileCount,
-    });
-  }, [onShare, file.name, file.size, isDirectory, file.fileCount]);
-
-  const handleDelete = useCallback(() => {
-    onDelete({ name: file.name, isDirectory: file.isDirectory });
-  }, [onDelete, file.name, file.isDirectory]);
 
   const handleImageError = useCallback(() => {
     onGridImageError(gridImageKey, useRawFallback, file.name, file.size, isDirectory);
@@ -730,17 +702,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
 
         <div className="min-w-0 flex-1">
           {isEditing ? (
-            <VaultInlineRenameForm
-              targetPath={file.name}
-              initialName={file.name}
-              isDirectory={isDirectory}
-              variant="grid"
-              testIdPrefix="inline-rename"
-              fallbackError="Failed to rename item"
-              onRenamed={handleRenamed}
-              onError={(msg) => showToast(msg, 'error')}
-              onCancel={onCancelRename}
-            />
+            <VaultInlineRenameForm {...renameFormProps} />
           ) : (
             <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }} title={file.name}>
               {file.name}
@@ -768,31 +730,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>(({
         </div>
       </div>
 
-      <VaultItemActionBar
-        layout="grid"
-        itemName={file.name}
-        shareRelPath={file.name}
-        isDirectory={isDirectory}
-        isEncrypted={isEncrypted}
-        canPreview={canPreview}
-        isEditing={isEditing}
-        isOpeningFolder={isOpeningFolder}
-        isDownloading={isThisDownloading}
-        activeDownload={activeDownload}
-        isDecrypting={isDecrypting}
-        decryptStage={decryptStage}
-        decryptProgress={decryptProgress}
-        activeLinkPaths={activeLinkPaths}
-        encryptedMenuCloseSignal={encryptedMenuCloseSignal}
-        onRename={handleStartRename}
-        onOpenFolder={handleOpenFolder}
-        onPreview={handlePreview}
-        onDecrypt={handleDecrypt}
-        onDownload={handleDownload}
-        onDownloadEncrypted={handleDownloadEncrypted}
-        onShare={handleShare}
-        onDelete={handleDelete}
-      />
+      <VaultItemActionBar {...actionBarProps} />
     </div>
   );
 });
@@ -901,6 +839,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [showSnippetModal, setShowSnippetModal] = useState(false);
   const [isVaultMenuOpen, setIsVaultMenuOpen] = useState(false);
   const vaultMenuRef = useRef<HTMLDivElement | null>(null);
+  const vaultMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const { scheduleFocus } = useFocusTransition();
   const canCreateSnippet = Boolean(serverInfo?.isHost) || roomSettings?.allowUploads !== false;
 
   useEffect(() => {
@@ -912,7 +852,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
         setIsVaultMenuOpen(false);
+        scheduleFocus(() => vaultMenuTriggerRef.current);
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -921,7 +864,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isVaultMenuOpen]);
+  }, [isVaultMenuOpen, scheduleFocus]);
 
   const openSingleShareModal = useCallback((item: ShareLinkTarget) => {
     setShareModalConfig({ mode: 'send', items: [item] });
@@ -1179,6 +1122,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const canRevealInFileManager = Boolean(
     serverInfo?.isHost && (isMac || isWindows || serverInfo?.isWindows)
   );
+  const revealTitle =
+    isWindows || serverInfo?.isWindows
+      ? t('fileTransfer.revealInExplorer')
+      : t('fileTransfer.revealInFinder');
 
   const handleOpenInFinder = useCallback(async (filename?: string) => {
     const isWin = isWindows || serverInfo?.isWindows || serverInfo?.platform === 'win32';
@@ -1571,6 +1518,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {/* Compact Options Popover for secondary controls (Finder, Receive Link, Auto-Save, Collisions) */}
           <div ref={vaultMenuRef} className="relative">
             <button
+              ref={vaultMenuTriggerRef}
               type="button"
               onClick={() => setIsVaultMenuOpen((prev) => !prev)}
               aria-expanded={isVaultMenuOpen}
@@ -1990,10 +1938,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {filteredEntries.map((entry) => {
             const { file, downloadKey } = entry;
             const isThisDecrypting = isDecrypting && decryptTarget?.path === file.path;
-            const revealTitle =
-              isWindows || serverInfo?.isWindows
-                ? t('fileTransfer.revealInExplorer')
-                : t('fileTransfer.revealInFinder');
 
             return (
               <VaultTableRow

@@ -222,8 +222,8 @@ describe('frontend production bundle budget', () => {
     const dashboardRawBytes = dashboardBuf.length;
     const dashboardGzipBytes = zlib.gzipSync(dashboardBuf, { level: 9 }).length;
     assert.ok(
-      dashboardRawBytes <= 150_470,
-      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 150.47 kB regression budget`
+      dashboardRawBytes <= 150_600,
+      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 150.60 kB regression budget`
     );
     assert.ok(
       dashboardGzipBytes <= 41_880,

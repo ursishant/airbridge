@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createAbortError, isAbortError } from '../utils/abortError';
 import {
   buildHttpsSwitchUrl,
   decryptBufferAesGcm,
@@ -81,28 +82,10 @@ const WEB_CRYPTO_REQUIRED_ERROR = 'Private decryption requires a secure HTTPS co
 const DEFAULT_EMPTY_PASSPHRASE_ERROR = 'Enter the passphrase to unlock this file.';
 const DEFAULT_FALLBACK_DECRYPT_ERROR = 'Decryption failed';
 
-function createAbortError(): Error {
-  if (typeof DOMException !== 'undefined') {
-    return new DOMException('Aborted', 'AbortError');
-  }
-  const err = new Error('Aborted');
-  err.name = 'AbortError';
-  return err;
-}
-
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
-    throw createAbortError();
+    throw createAbortError('Aborted');
   }
-}
-
-function isAbortError(err: unknown): boolean {
-  return Boolean(
-    err &&
-      typeof err === 'object' &&
-      'name' in err &&
-      (err as { name?: string }).name === 'AbortError'
-  );
 }
 
 function getNowMs(): number {

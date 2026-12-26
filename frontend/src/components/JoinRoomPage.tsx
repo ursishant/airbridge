@@ -82,11 +82,22 @@ export const JoinRoomPage: React.FC = () => {
   const pollGenerationRef = useRef(0);
   const isWatchingApprovalRef = useRef(false);
   const activeDeviceIdRef = useRef('');
-  const { scheduleFocus } = useFocusTransition();
+  const pendingFirstDigitFocusRef = useRef(false);
 
   const code = digits.join('');
   const inputsDisabled = submitting || pendingApproval;
   const submitDisabled = inputsDisabled || code.length !== DIGIT_COUNT;
+
+  useFocusTransition({
+    transitionKey: inputsDisabled,
+    resolveTarget: (disabled, wasDisabled) => {
+      if (wasDisabled && !disabled && pendingFirstDigitFocusRef.current) {
+        pendingFirstDigitFocusRef.current = false;
+        return inputRefs.current[0];
+      }
+      return null;
+    },
+  });
 
   const stopApprovalWatch = useCallback(() => {
     isWatchingApprovalRef.current = false;
@@ -139,16 +150,16 @@ export const JoinRoomPage: React.FC = () => {
 
       if (isDenied || isExpired) {
         stopApprovalWatch();
+        pendingFirstDigitFocusRef.current = true;
         setSubmitting(false);
         setPendingApproval(false);
         setDigits(Array<string>(DIGIT_COUNT).fill(''));
         setStatusMessage(isDenied ? t('joinRoom.accessDenied') : t('joinRoom.requestExpired'));
         setStatusIsFallback(false);
         setStatusTone('error');
-        scheduleFocus(() => inputRefs.current[0]);
       }
     },
-    [scheduleFocus, stopApprovalWatch, t]
+    [stopApprovalWatch, t]
   );
 
   const checkApprovalStatusOnce = useCallback(
@@ -219,14 +230,14 @@ export const JoinRoomPage: React.FC = () => {
 
   const handleCancelWaiting = useCallback(() => {
     stopApprovalWatch();
+    pendingFirstDigitFocusRef.current = true;
     setSubmitting(false);
     setPendingApproval(false);
     setDigits(Array<string>(DIGIT_COUNT).fill(''));
     setStatusMessage('');
     setStatusIsFallback(false);
     setStatusTone('neutral');
-    scheduleFocus(() => inputRefs.current[0]);
-  }, [scheduleFocus, stopApprovalWatch]);
+  }, [stopApprovalWatch]);
 
   const fillFromString = useCallback((raw: string, startIndex: number) => {
     const cleaned = String(raw || '').replace(/[^0-9]/g, '');
@@ -369,6 +380,7 @@ export const JoinRoomPage: React.FC = () => {
           return;
         }
 
+        pendingFirstDigitFocusRef.current = true;
         setSubmitting(false);
         const resolvedError = translateOfficeError(
           locale,
@@ -386,16 +398,15 @@ export const JoinRoomPage: React.FC = () => {
         setStatusIsFallback(resolvedError.isFallback);
         setStatusTone('error');
         setDigits(Array<string>(DIGIT_COUNT).fill(''));
-        scheduleFocus(() => inputRefs.current[0]);
       } catch {
+        pendingFirstDigitFocusRef.current = true;
         setSubmitting(false);
         setStatusMessage(t('joinRoom.networkError'));
         setStatusIsFallback(false);
         setStatusTone('error');
-        scheduleFocus(() => inputRefs.current[0]);
       }
     },
-    [locale, pendingApproval, scheduleFocus, startApprovalWatch, submitting, t]
+    [locale, pendingApproval, startApprovalWatch, submitting, t]
   );
 
   const handleSubmit = useCallback(

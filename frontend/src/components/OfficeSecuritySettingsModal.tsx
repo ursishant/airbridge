@@ -38,10 +38,10 @@ import {
   probeTargetOriginReachable,
   resolveRestartTarget,
 } from '../utils/serverLifecycleTransition';
+import { isAbortError } from '../utils/abortError';
 import {
   createInitialSecurityAuditState,
   getAuditLogViewState,
-  isAbortError,
   securityAuditReducer,
   toggleExpandedAuditId,
 } from '../utils/securityAuditHelpers';
@@ -517,7 +517,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     } catch (err) {
       if (
         controller.signal.aborted ||
-        (err instanceof DOMException && err.name === 'AbortError') ||
+        isAbortError(err) ||
         networkRequestIdRef.current !== requestId
       ) {
         return;
