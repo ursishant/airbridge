@@ -2818,6 +2818,7 @@ app.use(
   '/api/share',
   createShareLinksPublicRouter({
     getUploadsDir,
+    CHUNKS_TEMP_DIR,
     stateStore,
     serveScopedFile: filesRouter.serveScopedFile,
     streamScopedFolderZip: filesRouter.streamScopedFolderZip,

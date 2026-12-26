@@ -15,6 +15,9 @@ const {
 const { collectArchiveEntriesAsync } = require('../lib/fastZip');
 const { mapWithConcurrency } = require('../lib/concurrency');
 const {
+  CHUNKS_TEMP_DIR: DEFAULT_CHUNKS_TEMP_DIR,
+} = require('../lib/chunkReaper');
+const {
   isHostRequest,
   getNormalizedRemoteAddress,
   getClientDeviceId,
@@ -1090,6 +1093,7 @@ function createShareLinksManagementRouter({
 function createShareLinksPublicRouter({
   UPLOADS_DIR,
   getUploadsDir,
+  CHUNKS_TEMP_DIR = DEFAULT_CHUNKS_TEMP_DIR,
   stateStore = null,
   serveScopedFile,
   streamScopedFolderZip,
@@ -1103,6 +1107,16 @@ function createShareLinksPublicRouter({
   const router = express.Router();
   const resolveUploadsDir =
     typeof getUploadsDir === 'function' ? getUploadsDir : () => UPLOADS_DIR;
+  const safeChunksDir = path.resolve(
+    CHUNKS_TEMP_DIR || DEFAULT_CHUNKS_TEMP_DIR,
+  );
+  const GUEST_CHUNK_FILE_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
+  const GUEST_CHUNK_SESSION_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
+  const GUEST_MAX_CHUNK_BYTES = 16 * 1024 * 1024;
+  const GUEST_MAX_CHUNKS_PER_FILE = 100000;
+  const guestChunkTransfers = new Map();
+  const guestChunkSessions = new Map();
+  const guestChunkAssemblyLocks = new Map();
   const NO_STORE_CACHE_CONTROL = 'no-store, no-cache, must-revalidate, private';
 
   function setNoStoreHeaders(res) {
@@ -2959,6 +2973,1050 @@ function createShareLinksPublicRouter({
       });
     },
   );
+
+  // --- Scoped Resumable Chunked Guest Upload Endpoints ---
+  async function ensureGuestChunksDir() {
+    await fs.promises.mkdir(safeChunksDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') {
+      try {
+        const stat = await fs.promises.lstat(safeChunksDir);
+        if ((stat.mode & 0o777) !== 0o700) {
+          await fs.promises.chmod(safeChunksDir, 0o700);
+        }
+      } catch {}
+    }
+  }
+
+  function getGuestChunkPrefix(linkId, fileId) {
+    const linkHash = crypto
+      .createHash('sha256')
+      .update(String(linkId))
+      .digest('hex')
+      .slice(0, 12);
+    return `share_${linkHash}_${fileId}_c`;
+  }
+
+  function getGuestChunkPath(linkId, fileId, chunkIndex) {
+    return path.join(
+      safeChunksDir,
+      `${getGuestChunkPrefix(linkId, fileId)}${chunkIndex}.tmp`,
+    );
+  }
+
+  async function scanGuestReceivedChunks(linkId, fileId) {
+    const prefix = getGuestChunkPrefix(linkId, fileId);
+    let entries;
+    try {
+      entries = await fs.promises.readdir(safeChunksDir);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return [];
+      throw err;
+    }
+    const indices = [];
+    for (const name of entries) {
+      if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
+      const idxStr = name.slice(prefix.length, -4);
+      if (!/^\d+$/.test(idxStr)) continue;
+      const idx = Number.parseInt(idxStr, 10);
+      if (Number.isInteger(idx) && idx >= 0) {
+        indices.push(idx);
+      }
+    }
+    indices.sort((a, b) => a - b);
+    return indices;
+  }
+
+  async function removeGuestChunksFromDisk(linkId, fileId) {
+    const prefix = getGuestChunkPrefix(linkId, fileId);
+    let entries;
+    try {
+      entries = await fs.promises.readdir(safeChunksDir);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return 0;
+      throw err;
+    }
+    let removed = 0;
+    await Promise.all(
+      entries.map(async (name) => {
+        if (!name.startsWith(prefix) || !name.endsWith('.tmp')) return;
+        const fullPath = path.resolve(safeChunksDir, name);
+        if (!fullPath.startsWith(safeChunksDir + path.sep)) return;
+        try {
+          await fs.promises.unlink(fullPath);
+          removed += 1;
+        } catch {}
+      }),
+    );
+    return removed;
+  }
+
+  function emitShareReceiveConsumed(link) {
+    emitShareLinksChanged({
+      type: 'share_links_updated',
+      action: 'consumed',
+      id: link.id,
+      path: link.relPath,
+      uploadCount: link.uploadCount,
+    });
+    const uploadLimit =
+      typeof link.maxDownloads === 'number'
+        ? link.maxDownloads
+        : link.singleUse
+          ? 1
+          : null;
+    if (uploadLimit !== null && link.uploadCount >= uploadLimit) {
+      notifyShareLinkSubscribers(
+        link.id,
+        {
+          status: 'exhausted',
+          mode: 'receive',
+          uploadCount: link.uploadCount,
+          maxDownloads: uploadLimit,
+        },
+        { close: true },
+      );
+    } else if (uploadLimit !== null) {
+      notifyShareLinkSubscribers(link.id, {
+        status: 'updated',
+        uploadCount: link.uploadCount,
+        maxDownloads: uploadLimit,
+      });
+    }
+  }
+
+  const guestChunkStorage = multer.diskStorage({
+    destination: async (_req, _file, cb) => {
+      try {
+        await ensureGuestChunksDir();
+        return cb(null, safeChunksDir);
+      } catch (err) {
+        return cb(err);
+      }
+    },
+    filename: (_req, _file, cb) => {
+      const rand = crypto.randomBytes(8).toString('hex');
+      return cb(null, `share_incoming_${Date.now()}_${rand}.tmp`);
+    },
+  });
+
+  const guestChunkUpload = multer({
+    storage: guestChunkStorage,
+    limits: {
+      fieldSize: 1024 * 1024,
+      files: 1,
+      fileSize: GUEST_MAX_CHUNK_BYTES,
+    },
+  });
+
+  async function validateGuestChunkTarget(
+    dropDir,
+    ROOT,
+    rawRel,
+    verifiedDirs,
+    req,
+  ) {
+    const rawStr = String(rawRel || '')
+      .replace(/\\/g, '/')
+      .trim();
+    const rawSegments = rawStr.split('/');
+    if (
+      !rawStr ||
+      rawStr.includes('\0') ||
+      rawStr.startsWith('/') ||
+      /^[a-zA-Z]:/.test(rawStr) ||
+      rawSegments.some((seg) => seg === '..')
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Access denied: Invalid upload path',
+      };
+    }
+
+    if (hasHiddenPathSegment(rawStr)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Access denied: hidden dot-prefixed paths are not allowed',
+      };
+    }
+
+    const target = resolveUploadTarget(dropDir, rawStr);
+    if (hasHiddenPathSegment(target.cleanRel)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Access denied: hidden dot-prefixed paths are not allowed',
+      };
+    }
+
+    const resolvedTargetDir = path.resolve(target.targetDir);
+    const resolvedTargetFile = path.resolve(resolvedTargetDir, target.fileName);
+    if (
+      (resolvedTargetDir !== dropDir &&
+        !resolvedTargetDir.startsWith(dropDir + path.sep)) ||
+      !resolvedTargetFile.startsWith(dropDir + path.sep) ||
+      !resolvedTargetFile.startsWith(ROOT + path.sep)
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Access denied: Invalid upload path',
+      };
+    }
+
+    if (
+      !(await isSafeVaultPathAsync(ROOT, resolvedTargetFile, {
+        verifiedDirs,
+      }))
+    ) {
+      recordSecurityEvent('symlink_blocked', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: `Receive-via-Link chunk upload blocked symlink: ${rawStr.slice(0, 80)}`,
+      });
+      return {
+        ok: false,
+        status: 403,
+        error: 'Access denied: symbolic links are not allowed',
+      };
+    }
+
+    return {
+      ok: true,
+      rawStr,
+      targetDir: resolvedTargetDir,
+      fileName: target.fileName,
+      cleanRel: target.cleanRel,
+    };
+  }
+
+  async function assembleGuestChunkedFile({
+    link,
+    ROOT,
+    dropDir,
+    transfer,
+    verifiedDirs,
+    req,
+  }) {
+    await fs.promises.mkdir(transfer.targetDir, { recursive: true });
+
+    let finalName = transfer.fileName;
+    const relKey = transfer.cleanRel.toLowerCase();
+    if (link.uploadedNames.has(relKey)) {
+      const ext = path.extname(finalName);
+      const base = path.basename(finalName, ext);
+      finalName = `${base}_${Date.now()}_${crypto.randomBytes(2).toString('hex')}${ext}`;
+    }
+
+    const finalPath = path.resolve(transfer.targetDir, finalName);
+    const assemblingPath = path.resolve(
+      transfer.targetDir,
+      `.ab_assembling_${crypto.randomBytes(6).toString('hex')}.tmp`,
+    );
+
+    let totalWritten = 0;
+    try {
+      const outStream = fs.createWriteStream(assemblingPath, { flags: 'wx' });
+      try {
+        for (let i = 0; i < transfer.totalChunks; i++) {
+          const chunkPath = getGuestChunkPath(link.id, transfer.fileId, i);
+          const stat = await fs.promises.stat(chunkPath);
+          if (stat.size > 0) {
+            await new Promise((resolve, reject) => {
+              const rs = fs.createReadStream(chunkPath);
+              rs.on('error', reject);
+              outStream.once('error', reject);
+              rs.on('end', () => {
+                outStream.removeListener('error', reject);
+                resolve();
+              });
+              rs.pipe(outStream, { end: false });
+            });
+            totalWritten += stat.size;
+          }
+        }
+        await new Promise((resolve, reject) => {
+          outStream.once('error', reject);
+          outStream.end(resolve);
+        });
+      } catch (streamErr) {
+        outStream.destroy();
+        throw streamErr;
+      }
+
+      if (totalWritten !== transfer.fileSize) {
+        throw Object.assign(
+          new Error('Assembled file size does not match declared file size'),
+          { status: 400 },
+        );
+      }
+
+      await fs.promises.rename(assemblingPath, finalPath);
+    } catch (err) {
+      await fs.promises.unlink(assemblingPath).catch(() => {});
+      await fs.promises.unlink(finalPath).catch(() => {});
+      throw err;
+    }
+
+    const realRoot = await resolveVaultRealRootAsync(ROOT).catch(() => null);
+    const canonical = await canonicalizeVaultPathAsync(ROOT, finalPath, {
+      realRoot,
+      verifiedDirs,
+    });
+    if (!canonical.ok) {
+      await fs.promises.unlink(finalPath).catch(() => {});
+      throw Object.assign(
+        new Error('Forbidden: symbolic links are not allowed'),
+        { status: 403 },
+      );
+    }
+
+    const relFromUploads =
+      canonical.relFromUploads ||
+      path.relative(ROOT, finalPath).replace(/\\/g, '/');
+    if (hasHiddenPathSegment(relFromUploads)) {
+      await fs.promises.unlink(finalPath).catch(() => {});
+      throw Object.assign(
+        new Error('Forbidden: hidden dot-prefixed paths are not allowed'),
+        { status: 403 },
+      );
+    }
+
+    const addedKey =
+      `${path.relative(dropDir, transfer.targetDir).replace(/\\/g, '/')}/${finalName}`.toLowerCase();
+    link.uploadedNames.add(addedKey);
+
+    await removeGuestChunksFromDisk(link.id, transfer.fileId);
+
+    const uploadedFile = {
+      name: finalName,
+      originalName: transfer.fileName,
+      relativePath: relFromUploads,
+      folder: link.dropFolder,
+      size: totalWritten,
+      mimetype: transfer.mimetype || 'application/octet-stream',
+      path: `/api/files/${relFromUploads.split('/').map(encodeURIComponent).join('/')}`,
+      uploadedAt: Date.now(),
+      targeted: false,
+    };
+
+    if (typeof invalidateCache === 'function') {
+      invalidateCache([link.dropFolder]);
+    }
+
+    const senderLabel =
+      req.body && typeof req.body.sender === 'string' && req.body.sender.trim()
+        ? req.body.sender.trim().slice(0, 60)
+        : `Guest (${parseDeviceLabelFromUserAgent(req.headers['user-agent'])})`;
+
+    if (typeof broadcastFilesUploaded === 'function') {
+      broadcastFilesUploaded([uploadedFile], senderLabel, null);
+    }
+
+    return uploadedFile;
+  }
+
+  // Upload a single guest chunk into private CHUNKS_TEMP_DIR; assemble into dropFolder once all chunks arrive
+  router.post('/:token/upload-chunk', async (req, res) => {
+    const link = resolveShareLinkOrRespond(req, res);
+    if (!link) return;
+
+    if (link.mode !== 'receive' || !link.dropFolder) {
+      return res
+        .status(400)
+        .json({ error: 'This share link does not accept uploads' });
+    }
+
+    const { allowUploads, requireReceiveReview } =
+      getRoomUploadControls(stateStore);
+    if (!allowUploads) {
+      return res
+        .status(403)
+        .json({ error: 'File uploads are disabled by the room host' });
+    }
+
+    const clientIp = getNormalizedRemoteAddress(req);
+    if (!verifySharePinOrRespond(req, res, link, clientIp)) {
+      return;
+    }
+
+    const contentLength =
+      parseInt(req.headers['content-length'] || '0', 10) || 0;
+    if (
+      typeof hasSufficientDiskSpace === 'function' &&
+      !(await hasSufficientDiskSpace(contentLength))
+    ) {
+      return res
+        .status(507)
+        .json({ error: 'Insufficient disk space on host storage' });
+    }
+
+    const ROOT = path.resolve(resolveUploadsDir());
+    const dropDir = path.resolve(ROOT, link.dropFolder);
+    const verifiedDirs = new Set();
+    if (
+      !dropDir.startsWith(ROOT + path.sep) ||
+      !(await isSafeVaultPathAsync(ROOT, dropDir, { verifiedDirs }))
+    ) {
+      return res.status(403).json({ error: 'Forbidden: invalid drop folder' });
+    }
+
+    let reqAborted = false;
+    const markAborted = () => {
+      reqAborted = true;
+    };
+    req.once('aborted', markAborted);
+
+    await new Promise((resolve) => {
+      guestChunkUpload.single('chunk')(req, res, async (err) => {
+        const unlinkIncoming = async () => {
+          if (req.file && req.file.path) {
+            await fs.promises.unlink(req.file.path).catch(() => {});
+          }
+        };
+
+        try {
+          if (
+            reqAborted ||
+            req.aborted ||
+            (req.destroyed && !req.complete) ||
+            (res.destroyed && !res.writableEnded)
+          ) {
+            await unlinkIncoming();
+            if (!res.writableEnded && !res.destroyed) {
+              res.status(499).json({ error: 'Chunk upload canceled' });
+            }
+            return resolve();
+          }
+
+          if (err) {
+            await unlinkIncoming();
+            const status =
+              err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : 400);
+            res
+              .status(status)
+              .json({ error: err.message || 'Chunk upload failed' });
+            return resolve();
+          }
+
+          const body = req.body || {};
+          const fileId =
+            typeof body.fileId === 'string' ? body.fileId.trim() : '';
+          const relativePath =
+            typeof body.relativePath === 'string' ? body.relativePath : '';
+          const chunkIndex = Number(body.chunkIndex);
+          const totalChunks = Number(body.totalChunks);
+          const chunkSize = Number(body.chunkSize);
+          const fileSize = Number(body.fileSize);
+          const sessionId =
+            typeof body.sessionId === 'string' && body.sessionId.trim()
+              ? body.sessionId.trim()
+              : null;
+          const finalizeSession =
+            body.finalizeSession === true || body.finalizeSession === 'true';
+
+          if (
+            !GUEST_CHUNK_FILE_ID_RE.test(fileId) ||
+            !relativePath ||
+            !Number.isInteger(chunkIndex) ||
+            !Number.isInteger(totalChunks) ||
+            !Number.isInteger(fileSize) ||
+            totalChunks < 1 ||
+            totalChunks > GUEST_MAX_CHUNKS_PER_FILE ||
+            chunkIndex < 0 ||
+            chunkIndex >= totalChunks ||
+            fileSize < 0 ||
+            (fileSize > 0 &&
+              (!Number.isInteger(chunkSize) ||
+                chunkSize < 1 ||
+                chunkSize > GUEST_MAX_CHUNK_BYTES)) ||
+            (sessionId !== null && !GUEST_CHUNK_SESSION_ID_RE.test(sessionId))
+          ) {
+            await unlinkIncoming();
+            res.status(400).json({ error: 'Invalid chunk upload parameters' });
+            return resolve();
+          }
+
+          if (!req.file || !req.file.path) {
+            res.status(400).json({ error: 'Missing chunk payload' });
+            return resolve();
+          }
+
+          const expectedChunkBytes =
+            fileSize === 0
+              ? 0
+              : chunkIndex === totalChunks - 1
+                ? fileSize - chunkIndex * chunkSize
+                : chunkSize;
+          if (expectedChunkBytes < 0 || req.file.size !== expectedChunkBytes) {
+            await unlinkIncoming();
+            res.status(400).json({
+              error: 'Uploaded chunk size does not match expected byte range',
+            });
+            return resolve();
+          }
+
+          if (
+            link.singleUse &&
+            sessionId &&
+            link.activeChunkSessionId &&
+            link.activeChunkSessionId !== sessionId
+          ) {
+            await unlinkIncoming();
+            res.status(409).json({
+              error:
+                'Another upload session is already in progress on this link',
+            });
+            return resolve();
+          }
+          if (link.singleUse && sessionId && !link.activeChunkSessionId) {
+            link.activeChunkSessionId = sessionId;
+          }
+
+          const requireApproval = !link.autoAccept || requireReceiveReview;
+          let approvalClaim = null;
+          if (requireApproval) {
+            const approvalToken = extractShareApproval(req);
+            const claimResult = claimShareUploadApproval(
+              link,
+              approvalToken,
+              clientIp,
+              {
+                requireHostApproval: requireReceiveReview,
+                resumableChunkSession: true,
+              },
+            );
+            if (!claimResult.ok) {
+              await unlinkIncoming();
+              res.status(403).json({
+                error:
+                  claimResult.error ||
+                  'Host approval required before uploading',
+                requireApproval: true,
+              });
+              return resolve();
+            }
+            const fileMatch = claimResult.registerOrVerifyFile(
+              fileId,
+              relativePath,
+              fileSize,
+            );
+            if (!fileMatch.ok) {
+              await unlinkIncoming();
+              res.status(403).json({ error: fileMatch.error });
+              return resolve();
+            }
+            approvalClaim = claimResult;
+          }
+
+          const targetCheck = await validateGuestChunkTarget(
+            dropDir,
+            ROOT,
+            relativePath,
+            verifiedDirs,
+            req,
+          );
+          if (!targetCheck.ok) {
+            await unlinkIncoming();
+            if (approvalClaim) approvalClaim.releaseFile(fileId);
+            res.status(targetCheck.status).json({ error: targetCheck.error });
+            return resolve();
+          }
+
+          const transferKey = `${link.id}:${fileId}`;
+          let transfer = guestChunkTransfers.get(transferKey);
+          if (transfer && transfer.aborted) {
+            await unlinkIncoming();
+            res.status(409).json({
+              error: 'Upload was canceled',
+              aborted: true,
+            });
+            return resolve();
+          }
+          if (transfer && transfer.completed) {
+            await unlinkIncoming();
+            res.status(200).json({
+              success: true,
+              completed: true,
+              fileId,
+              chunkIndex,
+              totalChunks: transfer.totalChunks,
+              receivedChunks: Array.from(
+                { length: transfer.totalChunks },
+                (_, i) => i,
+              ),
+              uploadedCount: 1,
+              file: transfer.uploadedFile
+                ? {
+                    name: transfer.uploadedFile.name,
+                    originalName: transfer.uploadedFile.originalName,
+                    size: transfer.uploadedFile.size,
+                  }
+                : undefined,
+            });
+            return resolve();
+          }
+
+          if (!transfer) {
+            if (
+              typeof hasSufficientDiskSpace === 'function' &&
+              !(await hasSufficientDiskSpace(fileSize))
+            ) {
+              await unlinkIncoming();
+              if (approvalClaim) approvalClaim.releaseFile(fileId);
+              res
+                .status(507)
+                .json({ error: 'Insufficient disk space on host storage' });
+              return resolve();
+            }
+            const existingOnDisk = await scanGuestReceivedChunks(
+              link.id,
+              fileId,
+            );
+            transfer = {
+              linkId: link.id,
+              fileId,
+              sessionId,
+              rawRel: targetCheck.rawStr,
+              targetDir: targetCheck.targetDir,
+              fileName: targetCheck.fileName,
+              cleanRel: targetCheck.cleanRel,
+              mimetype:
+                typeof body.mimetype === 'string' && body.mimetype
+                  ? body.mimetype
+                  : req.file.mimetype || 'application/octet-stream',
+              fileSize,
+              chunkSize: fileSize === 0 ? 0 : chunkSize,
+              totalChunks,
+              receivedChunks: new Set(existingOnDisk),
+              completed: false,
+              aborted: false,
+              uploadedFile: null,
+              updatedAt: Date.now(),
+            };
+            guestChunkTransfers.set(transferKey, transfer);
+          } else if (
+            transfer.cleanRel !== targetCheck.cleanRel ||
+            transfer.fileSize !== fileSize ||
+            transfer.totalChunks !== totalChunks
+          ) {
+            await unlinkIncoming();
+            res.status(400).json({
+              error: 'Chunk metadata does not match existing transfer',
+            });
+            return resolve();
+          }
+
+          const destChunkPath = getGuestChunkPath(link.id, fileId, chunkIndex);
+          await fs.promises.rename(req.file.path, destChunkPath);
+          transfer.receivedChunks.add(chunkIndex);
+          transfer.updatedAt = Date.now();
+
+          const sortedReceived = [...transfer.receivedChunks].sort(
+            (a, b) => a - b,
+          );
+
+          if (transfer.receivedChunks.size < transfer.totalChunks) {
+            res.status(200).json({
+              success: true,
+              completed: false,
+              fileId,
+              chunkIndex,
+              totalChunks: transfer.totalChunks,
+              receivedChunks: sortedReceived,
+            });
+            return resolve();
+          }
+
+          // All chunks received — assemble under a single-flight lock per transfer
+          let assemblyPromise = guestChunkAssemblyLocks.get(transferKey);
+          if (!assemblyPromise) {
+            assemblyPromise = (async () => {
+              if (
+                typeof hasSufficientDiskSpace === 'function' &&
+                !(await hasSufficientDiskSpace(transfer.fileSize))
+              ) {
+                throw Object.assign(
+                  new Error('Insufficient disk space on host storage'),
+                  { status: 507 },
+                );
+              }
+              const uploadedFile = await assembleGuestChunkedFile({
+                link,
+                ROOT,
+                dropDir,
+                transfer,
+                verifiedDirs,
+                req,
+              });
+              transfer.completed = true;
+              transfer.uploadedFile = uploadedFile;
+              transfer.updatedAt = Date.now();
+
+              if (approvalClaim) {
+                const completeCheck = approvalClaim.markFileCompleted(
+                  fileId,
+                  uploadedFile.size,
+                );
+                if (!completeCheck.ok) {
+                  throw Object.assign(new Error(completeCheck.error), {
+                    status: 403,
+                  });
+                }
+              }
+
+              if (sessionId) {
+                const sessionKey = `${link.id}:${sessionId}`;
+                const session = guestChunkSessions.get(sessionKey) || {
+                  uploadedCount: 0,
+                  completed: false,
+                  createdAt: Date.now(),
+                };
+                session.uploadedCount += 1;
+                guestChunkSessions.set(sessionKey, session);
+              }
+
+              if (!sessionId || finalizeSession) {
+                if (!consumeShareUpload(link)) {
+                  const assembledPath = path.resolve(
+                    ROOT,
+                    uploadedFile.relativePath,
+                  );
+                  await fs.promises.unlink(assembledPath).catch(() => {});
+                  throw Object.assign(
+                    new Error(
+                      link.maxDownloads === 1
+                        ? 'This single-use receive link has already been used'
+                        : 'This receive link has reached its upload limit',
+                    ),
+                    {
+                      status: 410,
+                      exhausted: true,
+                    },
+                  );
+                }
+                if (approvalClaim) {
+                  approvalClaim.consume();
+                }
+                if (sessionId) {
+                  const sessionKey = `${link.id}:${sessionId}`;
+                  const session = guestChunkSessions.get(sessionKey);
+                  if (session) session.completed = true;
+                  if (link.activeChunkSessionId === sessionId) {
+                    link.activeChunkSessionId = null;
+                  }
+                }
+                emitShareReceiveConsumed(link);
+              }
+
+              return uploadedFile;
+            })().finally(() => {
+              guestChunkAssemblyLocks.delete(transferKey);
+            });
+            guestChunkAssemblyLocks.set(transferKey, assemblyPromise);
+          }
+
+          let uploadedFile;
+          try {
+            uploadedFile = await assemblyPromise;
+          } catch (asmErr) {
+            if (asmErr && asmErr.exhausted) {
+              res.status(410).json({
+                error: asmErr.message,
+                status: 'exhausted',
+                mode: 'receive',
+              });
+              return resolve();
+            }
+            const status = asmErr && asmErr.status ? asmErr.status : 500;
+            res.status(status).json({
+              error:
+                (asmErr && asmErr.message) ||
+                'Failed to assemble uploaded file',
+            });
+            return resolve();
+          }
+
+          res.status(201).json({
+            success: true,
+            completed: true,
+            fileId,
+            chunkIndex,
+            totalChunks: transfer.totalChunks,
+            receivedChunks: sortedReceived,
+            uploadedCount: 1,
+            file: {
+              name: uploadedFile.name,
+              originalName: uploadedFile.originalName,
+              size: uploadedFile.size,
+            },
+          });
+          return resolve();
+        } catch (unexpectedErr) {
+          await unlinkIncoming();
+          if (!res.writableEnded && !res.destroyed) {
+            res.status(500).json({
+              error:
+                (unexpectedErr && unexpectedErr.message) ||
+                'Chunk upload failed',
+            });
+          }
+          return resolve();
+        }
+      });
+    });
+  });
+
+  // Query confirmed chunk indices for a resumable guest upload
+  router.get('/:token/upload-chunk/:fileId/status', async (req, res) => {
+    const link = resolveShareLinkOrRespond(req, res);
+    if (!link) return;
+
+    if (link.mode !== 'receive' || !link.dropFolder) {
+      return res
+        .status(400)
+        .json({ error: 'This share link does not accept uploads' });
+    }
+
+    const { allowUploads } = getRoomUploadControls(stateStore);
+    if (!allowUploads) {
+      return res
+        .status(403)
+        .json({ error: 'File uploads are disabled by the room host' });
+    }
+
+    const clientIp = getNormalizedRemoteAddress(req);
+    if (!verifySharePinOrRespond(req, res, link, clientIp)) {
+      return;
+    }
+
+    const fileId = String(req.params.fileId || '').trim();
+    if (!GUEST_CHUNK_FILE_ID_RE.test(fileId)) {
+      return res.status(400).json({ error: 'Invalid fileId' });
+    }
+
+    const transferKey = `${link.id}:${fileId}`;
+    const transfer = guestChunkTransfers.get(transferKey);
+    const diskChunks = await scanGuestReceivedChunks(link.id, fileId);
+    const merged = new Set(diskChunks);
+    if (transfer && transfer.receivedChunks instanceof Set) {
+      for (const idx of transfer.receivedChunks) {
+        merged.add(idx);
+      }
+    }
+    const receivedChunks = transfer?.completed
+      ? Array.from({ length: transfer.totalChunks }, (_, i) => i)
+      : [...merged].sort((a, b) => a - b);
+
+    return res.json({
+      fileId,
+      receivedChunks,
+      totalChunks: transfer ? transfer.totalChunks : 0,
+      chunkSize: transfer ? transfer.chunkSize : 0,
+      fileSize: transfer ? transfer.fileSize : null,
+      completed: Boolean(transfer && transfer.completed),
+      aborted: Boolean(transfer && transfer.aborted),
+    });
+  });
+
+  async function handleGuestChunkAbort(req, res, rawFileIds, sessionId) {
+    const link = resolveShareLinkOrRespond(req, res);
+    if (!link) return;
+
+    if (link.mode !== 'receive' || !link.dropFolder) {
+      return res
+        .status(400)
+        .json({ error: 'This share link does not accept uploads' });
+    }
+
+    const clientIp = getNormalizedRemoteAddress(req);
+    if (!verifySharePinOrRespond(req, res, link, clientIp)) {
+      return;
+    }
+
+    const fileIds = [];
+    for (const rawId of rawFileIds) {
+      const cleaned = String(rawId || '').trim();
+      if (!GUEST_CHUNK_FILE_ID_RE.test(cleaned)) {
+        return res.status(400).json({ error: 'Invalid fileId' });
+      }
+      fileIds.push(cleaned);
+    }
+
+    const approvalToken = extractShareApproval(req);
+    const { requireReceiveReview } = getRoomUploadControls(stateStore);
+    const approvalClaim = approvalToken
+      ? claimShareUploadApproval(link, approvalToken, clientIp, {
+          requireHostApproval: requireReceiveReview,
+          resumableChunkSession: true,
+        })
+      : null;
+
+    const abortedFileIds = [];
+    let removedChunks = 0;
+
+    for (const fileId of fileIds) {
+      const transferKey = `${link.id}:${fileId}`;
+      const existing = guestChunkTransfers.get(transferKey);
+      if (existing && existing.completed) {
+        continue;
+      }
+      if (existing) {
+        existing.aborted = true;
+        existing.receivedChunks.clear();
+        existing.updatedAt = Date.now();
+      } else {
+        guestChunkTransfers.set(transferKey, {
+          linkId: link.id,
+          fileId,
+          completed: false,
+          aborted: true,
+          receivedChunks: new Set(),
+          totalChunks: 0,
+          chunkSize: 0,
+          fileSize: null,
+          updatedAt: Date.now(),
+        });
+      }
+      removedChunks += await removeGuestChunksFromDisk(link.id, fileId);
+      if (approvalClaim && approvalClaim.ok) {
+        approvalClaim.releaseFile(fileId);
+      }
+      abortedFileIds.push(fileId);
+    }
+
+    if (
+      sessionId &&
+      GUEST_CHUNK_SESSION_ID_RE.test(sessionId) &&
+      link.activeChunkSessionId === sessionId
+    ) {
+      link.activeChunkSessionId = null;
+    }
+
+    return res.json({
+      success: true,
+      abortedFileIds,
+      removedChunks,
+    });
+  }
+
+  router.post('/:token/upload-chunk/abort', async (req, res) => {
+    const body = req.body || {};
+    const rawIds = Array.isArray(body.fileIds)
+      ? body.fileIds
+      : typeof body.fileId === 'string' && body.fileId.trim()
+        ? [body.fileId]
+        : [];
+    const sessionId =
+      typeof body.sessionId === 'string' ? body.sessionId.trim() : null;
+    return handleGuestChunkAbort(req, res, rawIds, sessionId);
+  });
+
+  router.delete('/:token/upload-chunk/:fileId', async (req, res) => {
+    const sessionId =
+      typeof req.query?.sessionId === 'string'
+        ? req.query.sessionId.trim()
+        : null;
+    return handleGuestChunkAbort(req, res, [req.params.fileId], sessionId);
+  });
+
+  // Finalize a multi-file resumable guest upload session (consumes single-use link & approval token once all files finish)
+  router.post('/:token/upload-chunk/complete', async (req, res) => {
+    const link = resolveShareLinkOrRespond(req, res);
+    if (!link) return;
+
+    if (link.mode !== 'receive' || !link.dropFolder) {
+      return res
+        .status(400)
+        .json({ error: 'This share link does not accept uploads' });
+    }
+
+    const { allowUploads, requireReceiveReview } =
+      getRoomUploadControls(stateStore);
+    if (!allowUploads) {
+      return res
+        .status(403)
+        .json({ error: 'File uploads are disabled by the room host' });
+    }
+
+    const clientIp = getNormalizedRemoteAddress(req);
+    if (!verifySharePinOrRespond(req, res, link, clientIp)) {
+      return;
+    }
+
+    const body = req.body || {};
+    const sessionId =
+      typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+    if (!GUEST_CHUNK_SESSION_ID_RE.test(sessionId)) {
+      return res.status(400).json({ error: 'Invalid sessionId' });
+    }
+
+    const sessionKey = `${link.id}:${sessionId}`;
+    const session = guestChunkSessions.get(sessionKey);
+    if (session && session.completed) {
+      return res.json({
+        success: true,
+        uploadedCount: session.uploadedCount,
+      });
+    }
+
+    const requireApproval = !link.autoAccept || requireReceiveReview;
+    let approvalClaim = null;
+    if (requireApproval) {
+      const approvalToken = extractShareApproval(req);
+      const claimResult = claimShareUploadApproval(
+        link,
+        approvalToken,
+        clientIp,
+        {
+          requireHostApproval: requireReceiveReview,
+          resumableChunkSession: true,
+        },
+      );
+      if (!claimResult.ok) {
+        return res.status(403).json({
+          error: claimResult.error || 'Host approval required before uploading',
+          requireApproval: true,
+        });
+      }
+      if (!claimResult.isManifestSatisfied()) {
+        return res.status(403).json({
+          error: 'Uploaded files do not match the approved manifest',
+        });
+      }
+      approvalClaim = claimResult;
+    }
+
+    if (!consumeShareUpload(link)) {
+      if (approvalClaim) approvalClaim.consume();
+      return res.status(410).json({
+        error:
+          link.maxDownloads === 1
+            ? 'This single-use receive link has already been used'
+            : 'This receive link has reached its upload limit',
+        status: 'exhausted',
+        mode: 'receive',
+      });
+    }
+
+    if (approvalClaim) {
+      approvalClaim.consume();
+    }
+
+    if (session) {
+      session.completed = true;
+    }
+    if (link.activeChunkSessionId === sessionId) {
+      link.activeChunkSessionId = null;
+    }
+
+    emitShareReceiveConsumed(link);
+
+    return res.json({
+      success: true,
+      uploadedCount: session ? session.uploadedCount : 0,
+    });
+  });
 
   return router;
 }

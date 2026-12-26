@@ -434,4 +434,169 @@ describe('guestShareUpload staging, progress, and XHR abort', () => {
     assert.equal(startedRequests, 1, 'remaining batches must not start after cancel');
     assert.equal(outcome.status, 'aborted');
   });
+
+  it('selects mobile-safe 2 MB to 8 MB chunk sizes in getGuestChunkSize', () => {
+    assert.equal(guestMod.getGuestChunkSize(20 * 1024 * 1024), 2 * 1024 * 1024);
+    assert.equal(guestMod.getGuestChunkSize(64 * 1024 * 1024), 4 * 1024 * 1024);
+    assert.equal(guestMod.getGuestChunkSize(256 * 1024 * 1024), 8 * 1024 * 1024);
+  });
+
+  it('splits large files into chunks, retries transient errors, pauses with preserved progress, and resumes from server status', async () => {
+    const originalFetch = globalThis.fetch;
+    const uploadedChunks: Array<{ fileId: string; chunkIndex: number }> = [];
+    let failChunkIndexOnce = 1;
+    let forceOfflineOnChunk2 = true;
+    let completeCalled = false;
+
+    class ChunkMockXHR {
+      status = 0;
+      responseText = '';
+      upload = { onprogress: null as ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader() {}
+      send(body: FormData) {
+        const fileId = String(body.get('fileId'));
+        const chunkIndex = Number(body.get('chunkIndex'));
+        const totalChunks = Number(body.get('totalChunks'));
+
+        // Simulate transient error once on chunk 1 (should auto-retry and succeed)
+        if (chunkIndex === 1 && failChunkIndexOnce > 0) {
+          failChunkIndexOnce -= 1;
+          this.onerror?.();
+          return;
+        }
+
+        // Simulate prolonged disconnect on chunk 2 (exhausts retries -> pauses)
+        if (chunkIndex === 2 && forceOfflineOnChunk2) {
+          this.onerror?.();
+          return;
+        }
+
+        uploadedChunks.push({ fileId, chunkIndex });
+        this.status = chunkIndex === totalChunks - 1 ? 201 : 200;
+        this.responseText = JSON.stringify({
+          success: true,
+          completed: chunkIndex === totalChunks - 1,
+          receivedChunks: uploadedChunks.filter((c) => c.fileId === fileId).map((c) => c.chunkIndex),
+        });
+        this.onload?.();
+      }
+      abort() {
+        this.onabort?.();
+      }
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = ChunkMockXHR;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const urlStr = String(input);
+      if (urlStr.endsWith('/status')) {
+        return new Response(
+          JSON.stringify({
+            completed: false,
+            aborted: false,
+            receivedChunks: [0, 1],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.endsWith('/complete')) {
+        completeCalled = true;
+        return new Response(JSON.stringify({ success: true, uploadedCount: 2 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const items = [makeItem('IMG_4021.MOV', 1024), makeItem('IMG_4022.MOV', 4096)];
+
+      // First run: file 0 completes (1 chunk), file 1 uploads chunks 0 & 1 (with 1 auto-retry), then pauses on chunk 2
+      const firstHandle = guestMod.uploadGuestFilesResumable({
+        uploadUrl: '/api/share/tok/upload',
+        chunkBaseUrl: '/api/share/tok/upload-chunk',
+        items,
+        sessionId: 'gsess_resume_unit_1',
+        largeFileThreshold: 2048,
+        chunkSizeOverride: 1024,
+        maxChunkRetries: 1,
+        retryBaseDelayMs: 1,
+      });
+      const firstOutcome = await firstHandle.promise;
+      assert.equal(firstOutcome.status, 'error');
+      assert.equal(firstOutcome.resumable, true);
+      assert.equal(firstOutcome.uploadedCount, 1);
+      assert.ok(firstOutcome.itemProgress);
+      assert.equal(firstOutcome.itemProgress[0].status, 'completed');
+      assert.equal(firstOutcome.itemProgress[1].status, 'paused');
+      assert.equal(firstOutcome.itemProgress[1].loadedBytes, 2048);
+      assert.equal(firstOutcome.itemProgress[1].percent, 50);
+
+      // Reconnect and resume from preserved itemProgress
+      forceOfflineOnChunk2 = false;
+      const beforeResumeCount = uploadedChunks.length;
+      const resumeHandle = guestMod.uploadGuestFilesResumable({
+        uploadUrl: '/api/share/tok/upload',
+        chunkBaseUrl: '/api/share/tok/upload-chunk',
+        items,
+        sessionId: 'gsess_resume_unit_1',
+        initialItemProgress: firstOutcome.itemProgress,
+        largeFileThreshold: 2048,
+        chunkSizeOverride: 1024,
+        maxChunkRetries: 1,
+        retryBaseDelayMs: 1,
+      });
+      const resumeOutcome = await resumeHandle.promise;
+      assert.deepEqual(resumeOutcome, { status: 'ok', uploadedCount: 2 });
+      assert.equal(completeCalled, true);
+
+      // Only chunks 2 and 3 of file 1 should have been sent on resume (no re-uploading file 0 or chunks 0 & 1)
+      const resumedChunks = uploadedChunks.slice(beforeResumeCount);
+      assert.deepEqual(
+        resumedChunks.map((c) => c.chunkIndex),
+        [2, 3]
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('sends uncompleted fileIds and auth headers to the scoped abort endpoint', async () => {
+    const originalFetch = globalThis.fetch;
+    let capturedUrl = '';
+    let capturedBody: Record<string, unknown> = {};
+    let capturedHeaders: Record<string, string> = {};
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = String(input);
+      capturedHeaders = (init?.headers || {}) as Record<string, string>;
+      capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      await guestMod.abortGuestChunkedUpload({
+        chunkBaseUrl: '/api/share/tok-abort/upload-chunk',
+        fileIds: ['gf_partial_123456'],
+        sessionId: 'gsess_abort_1234',
+        accessToken: 'acc-9',
+        approvalToken: 'appr-9',
+      });
+      assert.equal(capturedUrl, '/api/share/tok-abort/upload-chunk/abort');
+      assert.equal(capturedHeaders['x-airbridge-share-access'], 'acc-9');
+      assert.equal(capturedHeaders['x-airbridge-share-approval'], 'appr-9');
+      assert.deepEqual(capturedBody, {
+        fileIds: ['gf_partial_123456'],
+        sessionId: 'gsess_abort_1234',
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

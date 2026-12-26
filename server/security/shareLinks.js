@@ -1377,8 +1377,13 @@ function claimShareUploadApproval(
   link,
   approvalToken,
   clientIp,
-  { requireHostApproval = false } = {},
+  { requireHostApproval = false, resumableChunkSession = false } = {},
 ) {
+  if (resumableChunkSession) {
+    return claimShareChunkUploadApproval(link, approvalToken, clientIp, {
+      requireHostApproval,
+    });
+  }
   if (!link || !(link.pendingRequests instanceof Map)) {
     return { ok: false, error: 'Host approval required before uploading' };
   }
@@ -1505,6 +1510,184 @@ function claimShareUploadApproval(
       if (!reqRec.consumedAt) {
         reqRec.inUse = false;
       }
+    },
+  };
+}
+
+/**
+ * Verifies an upload approval token for resumable chunked guest uploads.
+ * Unlike single-request `claimShareUploadApproval`, this tracks per-file manifest
+ * slots across multiple chunk requests and reconnects while strictly enforcing
+ * the approved file paths, file count, and totalSize budget.
+ */
+function claimShareChunkUploadApproval(
+  link,
+  approvalToken,
+  clientIp,
+  { requireHostApproval = false } = {},
+) {
+  if (!link || !(link.pendingRequests instanceof Map)) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+
+  const payload = parseAndVerifyShareApprovalToken(
+    approvalToken,
+    link.id,
+    clientIp,
+    'upload',
+    null,
+    { requireHostApproval },
+  );
+  if (!payload || typeof payload.requestId !== 'string' || !payload.requestId) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+  if (typeof payload.manifestDigest !== 'string' || !payload.manifestDigest) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+
+  const now = Date.now();
+  prunePendingRequestsForLink(link, now);
+
+  const reqRec = link.pendingRequests.get(payload.requestId);
+  if (!reqRec) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+  if (reqRec.status !== 'approved' || reqRec.action !== 'upload') {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+  if (requireHostApproval && !reqRec.approvedByHost) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+  if (
+    !reqRec.uploadManifest ||
+    reqRec.uploadManifest.digest !== payload.manifestDigest
+  ) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+  if (
+    typeof reqRec.grantExpiresAt === 'number' &&
+    now > reqRec.grantExpiresAt
+  ) {
+    return { ok: false, error: 'Host approval required before uploading' };
+  }
+  if (reqRec.consumedAt) {
+    return { ok: false, error: 'Upload approval token has already been used' };
+  }
+  if (reqRec.inUse && !reqRec.chunkSession) {
+    return { ok: false, error: 'Upload approval token has already been used' };
+  }
+
+  const manifest = reqRec.uploadManifest;
+  if (!reqRec.chunkSession) {
+    const remainingCounts = new Map();
+    for (const relPath of manifest.files) {
+      remainingCounts.set(relPath, (remainingCounts.get(relPath) || 0) + 1);
+    }
+    reqRec.chunkSession = {
+      remainingCounts,
+      registeredFiles: new Map(), // fileId -> { normalizedPath, declaredSize, completed }
+      totalRegisteredBytes: 0,
+      completedFiles: 0,
+      completedBytes: 0,
+    };
+  }
+  const session = reqRec.chunkSession;
+
+  return {
+    ok: true,
+    requestId: reqRec.id,
+    manifest,
+    registerOrVerifyFile(fileId, rawRelPath, fileSize) {
+      const normalized = normalizeManifestRelativePath(rawRelPath);
+      if (!normalized) {
+        return {
+          ok: false,
+          error: 'Uploaded file path does not match the approved manifest',
+        };
+      }
+      const existing = session.registeredFiles.get(fileId);
+      if (existing) {
+        if (
+          existing.normalizedPath !== normalized ||
+          existing.declaredSize !== fileSize
+        ) {
+          return {
+            ok: false,
+            error:
+              'Uploaded file metadata does not match the approved manifest',
+          };
+        }
+        return { ok: true, normalizedPath: normalized };
+      }
+
+      const remaining = session.remainingCounts.get(normalized) || 0;
+      if (remaining <= 0) {
+        return {
+          ok: false,
+          error: 'Uploaded file is not in the approved manifest',
+        };
+      }
+      if (session.totalRegisteredBytes + fileSize > manifest.totalSize) {
+        return {
+          ok: false,
+          error: 'Uploaded payload exceeds the approved manifest size',
+        };
+      }
+      session.remainingCounts.set(normalized, remaining - 1);
+      session.totalRegisteredBytes += fileSize;
+      session.registeredFiles.set(fileId, {
+        normalizedPath: normalized,
+        declaredSize: fileSize,
+        completed: false,
+      });
+      return { ok: true, normalizedPath: normalized };
+    },
+    markFileCompleted(fileId, actualSize) {
+      const entry = session.registeredFiles.get(fileId);
+      if (!entry) {
+        return {
+          ok: false,
+          error: 'Uploaded file is not registered in the approved manifest',
+        };
+      }
+      if (entry.completed) {
+        return { ok: true };
+      }
+      if (actualSize !== entry.declaredSize) {
+        return {
+          ok: false,
+          error: 'Uploaded file size does not match the approved manifest',
+        };
+      }
+      entry.completed = true;
+      session.completedFiles += 1;
+      session.completedBytes += actualSize;
+      return { ok: true };
+    },
+    releaseFile(fileId) {
+      const entry = session.registeredFiles.get(fileId);
+      if (!entry || entry.completed) return;
+      session.registeredFiles.delete(fileId);
+      session.remainingCounts.set(
+        entry.normalizedPath,
+        (session.remainingCounts.get(entry.normalizedPath) || 0) + 1,
+      );
+      session.totalRegisteredBytes = Math.max(
+        0,
+        session.totalRegisteredBytes - entry.declaredSize,
+      );
+    },
+    isManifestSatisfied() {
+      return (
+        session.completedFiles === manifest.fileCount &&
+        session.completedBytes === manifest.totalSize
+      );
+    },
+    consume() {
+      if (!reqRec.consumedAt) {
+        reqRec.consumedAt = Date.now();
+      }
+      reqRec.inUse = false;
     },
   };
 }
