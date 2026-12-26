@@ -20,6 +20,7 @@ const DEFAULT_FEEDBACK_DURATION_MS = 6000;
 
 const ACTION_FAILURE_MESSAGES = {
   open_dashboard: 'Failed to open AirBridge',
+  open_save_folder: 'Failed to open save folder',
   copy_lan_url: 'Failed to copy LAN URL',
   copy_room_pin: 'Failed to copy Room PIN',
   toggle_autostart: 'Failed to update Launch at Startup',
@@ -208,6 +209,12 @@ function buildTrayMenuModel({
   const connectedCount = Number.isInteger(info?.connectedCount)
     ? Math.max(0, info.connectedCount)
     : 0;
+  const activeTransferCount = Number.isInteger(info?.activeTransferCount)
+    ? Math.max(0, info.activeTransferCount)
+    : 0;
+  const pendingApprovalCount = Number.isInteger(info?.pendingApprovalCount)
+    ? Math.max(0, info.pendingApprovalCount)
+    : 0;
   const officeSecurityEnabled = Boolean(info?.officeSecurity?.enabled);
   const roomPin =
     typeof info?.officeSecurity?.pin === 'string' &&
@@ -224,6 +231,22 @@ function buildTrayMenuModel({
   }
 
   const peerLabel = connectedCount === 1 ? '1 peer' : `${connectedCount} peers`;
+  const tooltipParts = [lanUrl, peerLabel];
+  if (activeTransferCount > 0) {
+    tooltipParts.push(
+      activeTransferCount === 1
+        ? '1 active transfer'
+        : `${activeTransferCount} active transfers`,
+    );
+  }
+  if (pendingApprovalCount > 0) {
+    tooltipParts.push(
+      pendingApprovalCount === 1
+        ? '1 pending approval'
+        : `${pendingApprovalCount} pending approvals`,
+    );
+  }
+
   const statusLabel = restarting
     ? 'AirBridge Restarting...'
     : normalizedFeedback
@@ -235,7 +258,7 @@ function buildTrayMenuModel({
     ? 'AirBridge — Restarting...'
     : normalizedFeedback
       ? `AirBridge — ${normalizedFeedback}`
-      : `AirBridge — Running (${lanUrl}, ${peerLabel})`;
+      : `AirBridge — Running (${tooltipParts.join(', ')})`;
 
   const items = [
     { type: 'item', id: 'status_header', label: statusLabel, enabled: false },
@@ -256,18 +279,43 @@ function buildTrayMenuModel({
     });
   }
 
-  items.push(
-    {
+  items.push({
+    type: 'item',
+    id: 'peers_info',
+    label: `Connected Peers: ${connectedCount}`,
+    enabled: false,
+  });
+
+  if (activeTransferCount > 0) {
+    items.push({
       type: 'item',
-      id: 'peers_info',
-      label: `Connected Peers: ${connectedCount}`,
+      id: 'active_transfers_info',
+      label: `Active Transfers: ${activeTransferCount}`,
       enabled: false,
-    },
+    });
+  }
+
+  if (pendingApprovalCount > 0) {
+    items.push({
+      type: 'item',
+      id: 'pending_approvals_info',
+      label: `Pending Approvals: ${pendingApprovalCount}`,
+      enabled: false,
+    });
+  }
+
+  items.push(
     { type: 'separator' },
     {
       type: 'item',
       id: 'open_dashboard',
       label: 'Open AirBridge',
+      enabled: true,
+    },
+    {
+      type: 'item',
+      id: 'open_save_folder',
+      label: 'Open Save Folder',
       enabled: true,
     },
     {
@@ -521,6 +569,7 @@ function createTrayController(options = {}) {
     readHostTokenImpl = readHostRuntimeToken,
     writeClipboardImpl = defaultWriteClipboard,
     openUrlImpl = defaultOpenUrl,
+    openSaveFolderImpl = null,
     logger = console,
   } = options;
 
@@ -819,6 +868,50 @@ function createTrayController(options = {}) {
           platform,
           execFile: execFileImpl,
         });
+        return;
+      }
+
+      if (actionId === 'open_save_folder') {
+        if (typeof openSaveFolderImpl === 'function') {
+          const openRes = await openSaveFolderImpl();
+          if (openRes === false || (openRes && openRes.ok === false)) {
+            warnActionFailure(
+              actionId,
+              'open_save_folder_failed',
+              sanitizeLogDetail(openRes?.error, [
+                token,
+                lastInfo?.officeSecurity?.pin,
+              ]),
+            );
+            setFeedback(ACTION_FAILURE_MESSAGES.open_save_folder);
+            return;
+          }
+          clearFeedback({ push: true });
+          return;
+        }
+        token = readTokenForPort(port);
+        if (!token) {
+          warnActionFailure(actionId, 'missing_host_token');
+          setFeedback('Host auth token unavailable');
+          return;
+        }
+        const openRes = await requestLocalApi({
+          port,
+          method: 'POST',
+          pathname: '/api/open-in-finder',
+          token,
+          body: {},
+        });
+        if (!openRes || !openRes.ok) {
+          warnActionFailure(
+            actionId,
+            'api_error',
+            `status=${openRes?.status || 0}`,
+          );
+          setFeedback(ACTION_FAILURE_MESSAGES.open_save_folder);
+          return;
+        }
+        clearFeedback({ push: true });
         return;
       }
 

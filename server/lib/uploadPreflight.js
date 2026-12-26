@@ -217,10 +217,21 @@ function createUploadPreflightManager(options = {}) {
     Number.isInteger(options.maxSessions) && options.maxSessions > 0
       ? options.maxSessions
       : DEFAULT_MAX_SESSIONS;
+  const onPendingChange =
+    typeof options.onPendingChange === 'function'
+      ? options.onPendingChange
+      : null;
 
   const sessionsById = new Map();
   const sessionsByToken = new Map();
   const waitersBySessionId = new Map();
+
+  function notifyPendingChange() {
+    if (!onPendingChange) return;
+    try {
+      onPendingChange();
+    } catch {}
+  }
 
   function notifyWaiters(session) {
     const waiters = waitersBySessionId.get(session.sessionId);
@@ -239,6 +250,7 @@ function createUploadPreflightManager(options = {}) {
       session.status = 'expired';
       session.resolvedAt = now;
       notifyWaiters(session);
+      notifyPendingChange();
     } else if (session.status === 'approved' && now >= session.expiresAt) {
       session.status = 'expired';
       if (session.transferToken) {
@@ -606,6 +618,7 @@ function createUploadPreflightManager(options = {}) {
       expiresAt: now + effectivePendingTimeoutMs,
     };
     sessionsById.set(sessionId, session);
+    notifyPendingChange();
 
     const expiryTimer = setTimeout(() => {
       refreshExpiry(session);
@@ -717,6 +730,7 @@ function createUploadPreflightManager(options = {}) {
       session.status = 'declined';
       session.resolvedAt = now;
       notifyWaiters(session);
+      notifyPendingChange();
       return {
         ok: true,
         status: 'declined',
@@ -770,6 +784,7 @@ function createUploadPreflightManager(options = {}) {
     session.expiresAt = now + approvedTtlMs;
     sessionsByToken.set(transferToken, session);
     notifyWaiters(session);
+    notifyPendingChange();
 
     return {
       ok: true,
@@ -935,6 +950,17 @@ function createUploadPreflightManager(options = {}) {
     };
   }
 
+  function getPendingCount(now = Date.now()) {
+    let count = 0;
+    for (const session of sessionsById.values()) {
+      refreshExpiry(session, now);
+      if (session.status === 'pending') {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   function dispose() {
     clearInterval(cleanupInterval);
     for (const session of sessionsById.values()) {
@@ -950,6 +976,7 @@ function createUploadPreflightManager(options = {}) {
     previewPreflightSession,
     resolvePreflightSession,
     getSessionStatus,
+    getPendingCount,
     verifyTransferToken,
     resolveApprovedUploadFile,
     dispose,

@@ -22,6 +22,8 @@ const {
   readHostRuntimeToken,
   removeHostRuntimeToken,
 } = require('../security/hostRuntimeToken');
+const { openPathInSystemFileManager } = require('../lib/systemFileManager');
+const { createUploadPreflightManager } = require('../lib/uploadPreflight');
 
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-tray-test-'));
 
@@ -222,6 +224,95 @@ describe('buildTrayMenuModel', () => {
     const statusHeader = model.items.find((i) => i.id === 'status_header');
     assert.match(statusHeader.label, /Failed to copy Room PIN/);
     assert.equal(statusHeader.label.includes('991122'), false);
+  });
+
+  it('includes Open Save Folder after Open AirBridge and conditionally shows transfer and approval status rows', () => {
+    const idleModel = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 2,
+        activeTransferCount: 0,
+        pendingApprovalCount: 0,
+      },
+    });
+    const idleIds = idleModel.items.map((item) => item.id).filter(Boolean);
+    const dashboardIdx = idleIds.indexOf('open_dashboard');
+    const saveFolderIdx = idleIds.indexOf('open_save_folder');
+    assert.ok(dashboardIdx >= 0);
+    assert.equal(saveFolderIdx, dashboardIdx + 1);
+    const saveFolderItem = idleModel.items.find(
+      (item) => item.id === 'open_save_folder',
+    );
+    assert.equal(saveFolderItem.label, 'Open Save Folder');
+    assert.equal(saveFolderItem.enabled, true);
+    assert.equal(idleIds.includes('active_transfers_info'), false);
+    assert.equal(idleIds.includes('pending_approvals_info'), false);
+    assert.equal(
+      idleModel.tooltip,
+      'AirBridge — Running (http://192.168.1.42:5050, 2 peers)',
+    );
+
+    const singularModel = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        activeTransferCount: 1,
+        pendingApprovalCount: 1,
+        officeSecurity: { enabled: true, pin: '739204' },
+      },
+    });
+    const activeRow = singularModel.items.find(
+      (item) => item.id === 'active_transfers_info',
+    );
+    const approvalRow = singularModel.items.find(
+      (item) => item.id === 'pending_approvals_info',
+    );
+    assert.deepEqual(activeRow, {
+      type: 'item',
+      id: 'active_transfers_info',
+      label: 'Active Transfers: 1',
+      enabled: false,
+    });
+    assert.deepEqual(approvalRow, {
+      type: 'item',
+      id: 'pending_approvals_info',
+      label: 'Pending Approvals: 1',
+      enabled: false,
+    });
+    assert.equal(
+      singularModel.tooltip,
+      'AirBridge — Running (http://192.168.1.42:5050, 1 peer, 1 active transfer, 1 pending approval)',
+    );
+    assert.equal(singularModel.tooltip.includes('739204'), false);
+    for (const item of singularModel.items) {
+      assert.equal((item.label || '').includes('739204'), false);
+    }
+
+    const pluralModel = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 3,
+        activeTransferCount: 4,
+        pendingApprovalCount: 2,
+      },
+    });
+    assert.equal(
+      pluralModel.items.find((item) => item.id === 'active_transfers_info')
+        .label,
+      'Active Transfers: 4',
+    );
+    assert.equal(
+      pluralModel.items.find((item) => item.id === 'pending_approvals_info')
+        .label,
+      'Pending Approvals: 2',
+    );
+    assert.equal(
+      pluralModel.tooltip,
+      'AirBridge — Running (http://192.168.1.42:5050, 3 peers, 4 active transfers, 2 pending approvals)',
+    );
   });
 });
 
@@ -1268,6 +1359,313 @@ describe('createTrayController event-driven in-process updates and coalescing', 
     } finally {
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe('open_save_folder tray action and shared systemFileManager', () => {
+  it('handles open_save_folder in-process via openSaveFolderImpl and reports failures cleanly', async () => {
+    const fakeProc = createFakeTrayProcess();
+    const warnings = [];
+    const secretPin = '518293';
+    let mode = 'ok';
+    let openCalls = 0;
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      pollIntervalMs: 0,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        officeSecurity: { enabled: true, pin: secretPin },
+      }),
+      openSaveFolderImpl: async () => {
+        openCalls += 1;
+        if (mode === 'ok') {
+          return { ok: true, opened: 'AirBridge', platform: 'macos' };
+        }
+        if (mode === 'fail') {
+          return {
+            ok: false,
+            error: `Directory missing (${secretPin})`,
+            platform: 'macos',
+          };
+        }
+        throw new Error(`Unmounted volume (${secretPin})`);
+      },
+      logger: { warn: (msg) => warnings.push(msg) },
+    });
+
+    const getLastUpdate = () => {
+      const updates = fakeProc.receivedCommands.filter(
+        (cmd) => cmd.type === 'update',
+      );
+      return updates[updates.length - 1];
+    };
+
+    try {
+      assert.equal(controller.start().started, true);
+      await controller.refresh();
+
+      mode = 'fail';
+      await controller.handleAction('open_save_folder');
+      assert.equal(openCalls, 1);
+      assert.match(getLastUpdate().tooltip, /Failed to open save folder/);
+      assert.ok(
+        warnings.some(
+          (w) =>
+            w.includes('open_save_folder') &&
+            w.includes('open_save_folder_failed'),
+        ),
+      );
+
+      mode = 'throw';
+      await controller.handleAction('open_save_folder');
+      assert.equal(openCalls, 2);
+      assert.match(getLastUpdate().tooltip, /Failed to open save folder/);
+
+      mode = 'ok';
+      await controller.handleAction('open_save_folder');
+      assert.equal(openCalls, 3);
+      assert.match(getLastUpdate().tooltip, /Running/);
+
+      for (const w of warnings) {
+        assert.equal(w.includes(secretPin), false);
+      }
+    } finally {
+      controller.stop();
+    }
+  });
+
+  it('handles open_save_folder out-of-process via POST /api/open-in-finder with host token and error feedback', async () => {
+    const fakeProc = createFakeTrayProcess();
+    const warnings = [];
+    const apiRequests = [];
+    let currentToken = null;
+    let apiStatus = 200;
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      appDataDir: path.join(TMP_ROOT, 'open-folder-oop'),
+      platform: 'linux',
+      env: { DISPLAY: ':0' },
+      argv: [],
+      pollIntervalMs: 0,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      readHostTokenImpl: () => (currentToken ? { token: currentToken } : null),
+      requestLocalApi: async (req) => {
+        apiRequests.push(req);
+        if (req.pathname === '/api/info') {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              port: 5050,
+              url: 'http://192.168.1.42:5050',
+              connectedCount: 0,
+            },
+          };
+        }
+        if (req.pathname === '/api/open-in-finder' && req.method === 'POST') {
+          return {
+            ok: apiStatus >= 200 && apiStatus < 300,
+            status: apiStatus,
+            data:
+              apiStatus === 200
+                ? { success: true, opened: 'AirBridge', platform: 'linux' }
+                : { error: 'Failed to reveal file' },
+          };
+        }
+        return { ok: false, status: 404, data: null };
+      },
+      logger: { warn: (msg) => warnings.push(msg) },
+    });
+
+    const getLastUpdate = () => {
+      const updates = fakeProc.receivedCommands.filter(
+        (cmd) => cmd.type === 'update',
+      );
+      return updates[updates.length - 1];
+    };
+
+    try {
+      assert.equal(controller.start().started, true);
+      await controller.refresh();
+
+      // Missing host token
+      await controller.handleAction('open_save_folder');
+      assert.match(getLastUpdate().tooltip, /Host auth token unavailable/);
+      assert.ok(
+        warnings.some(
+          (w) =>
+            w.includes('open_save_folder') && w.includes('missing_host_token'),
+        ),
+      );
+
+      // Non-2xx API failure
+      currentToken = 'host-token-open-folder';
+      apiStatus = 500;
+      await controller.handleAction('open_save_folder');
+      assert.match(getLastUpdate().tooltip, /Failed to open save folder/);
+      const failedReq = apiRequests.find(
+        (r) => r.pathname === '/api/open-in-finder',
+      );
+      assert.deepEqual(failedReq, {
+        port: 5050,
+        method: 'POST',
+        pathname: '/api/open-in-finder',
+        token: 'host-token-open-folder',
+        body: {},
+      });
+
+      // 200 OK clears feedback
+      apiStatus = 200;
+      await controller.handleAction('open_save_folder');
+      assert.match(getLastUpdate().tooltip, /Running/);
+    } finally {
+      controller.stop();
+    }
+  });
+
+  it('openPathInSystemFileManager runs OS-specific commands and handles missing directories', async () => {
+    const tempDir = path.join(TMP_ROOT, 'save-folder-dir');
+    fs.mkdirSync(tempDir, { recursive: true });
+    const tempFile = path.join(tempDir, 'sample.txt');
+    fs.writeFileSync(tempFile, 'hello', 'utf8');
+
+    const calls = [];
+    const mockExec =
+      (errToReturn = null) =>
+      (cmd, args, cb) => {
+        calls.push({ cmd, args });
+        cb(errToReturn);
+      };
+
+    // Windows treats exit code 1 as success
+    const winErr1 = Object.assign(new Error('explorer exit 1'), { code: 1 });
+    const winDirRes = await openPathInSystemFileManager(tempDir, {
+      isDirectory: true,
+      platform: 'win32',
+      execFile: mockExec(winErr1),
+    });
+    assert.deepEqual(winDirRes, {
+      ok: true,
+      opened: 'save-folder-dir',
+      platform: 'windows',
+    });
+    assert.deepEqual(calls[0], { cmd: 'explorer.exe', args: [tempDir] });
+
+    const winFileRes = await openPathInSystemFileManager(tempFile, {
+      isDirectory: false,
+      platform: 'win32',
+      execFile: mockExec(null),
+    });
+    assert.equal(winFileRes.ok, true);
+    assert.deepEqual(calls[1], {
+      cmd: 'explorer.exe',
+      args: [`/select,${tempFile}`],
+    });
+
+    // macOS directory & file
+    const macRes = await openPathInSystemFileManager(tempFile, {
+      isDirectory: false,
+      platform: 'darwin',
+      execFile: mockExec(null),
+    });
+    assert.deepEqual(macRes, {
+      ok: true,
+      opened: 'sample.txt',
+      platform: 'macos',
+    });
+    assert.deepEqual(calls[2], { cmd: 'open', args: ['-R', tempFile] });
+
+    // Linux opens parent dir for files
+    const linuxRes = await openPathInSystemFileManager(tempFile, {
+      isDirectory: false,
+      platform: 'linux',
+      execFile: mockExec(null),
+    });
+    assert.deepEqual(linuxRes, {
+      ok: true,
+      opened: 'sample.txt',
+      platform: 'linux',
+    });
+    assert.deepEqual(calls[3], { cmd: 'xdg-open', args: [tempDir] });
+
+    // Missing / deleted directory fails cleanly without calling execFile
+    const missingDir = path.join(TMP_ROOT, 'deleted-save-folder');
+    let invokedOnMissing = false;
+    const missingRes = await openPathInSystemFileManager(missingDir, {
+      isDirectory: true,
+      platform: 'linux',
+      execFile: () => {
+        invokedOnMissing = true;
+      },
+    });
+    assert.equal(missingRes.ok, false);
+    assert.equal(invokedOnMissing, false);
+  });
+
+  it('uploadPreflightManager.getPendingCount tracks unexpired pending sessions and fires onPendingChange', async () => {
+    const saveDir = path.join(TMP_ROOT, 'preflight-pending-count');
+    fs.mkdirSync(saveDir, { recursive: true });
+    let pendingChangeEvents = 0;
+
+    const manager = createUploadPreflightManager({
+      pendingTimeoutMs: 5000,
+      onPendingChange: () => {
+        pendingChangeEvents += 1;
+      },
+    });
+
+    try {
+      assert.equal(manager.getPendingCount(), 0);
+
+      const created = await manager.createPreflightSession({
+        files: [{ name: 'doc.pdf', size: 128 }],
+        sender: 'Peer Phone',
+        deviceId: 'dev-1',
+        clientIp: '192.168.1.50',
+        isHost: false,
+        destinationDir: saveDir,
+        requireReceiveReview: true,
+      });
+      assert.equal(created.ok, true);
+      assert.equal(created.status, 'pending');
+      assert.equal(manager.getPendingCount(), 1);
+      assert.equal(pendingChangeEvents, 1);
+
+      // Expired timestamp returns 0 and transitions session to expired
+      const futureCount = manager.getPendingCount(created.expiresAt + 10);
+      assert.equal(futureCount, 0);
+      assert.equal(pendingChangeEvents, 2);
+
+      // Second session resolved explicitly decrements pending count
+      const second = await manager.createPreflightSession({
+        files: [{ name: 'photo.jpg', size: 256 }],
+        sender: 'Peer Tablet',
+        deviceId: 'dev-2',
+        clientIp: '192.168.1.51',
+        isHost: false,
+        destinationDir: saveDir,
+        requireReceiveReview: true,
+      });
+      assert.equal(manager.getPendingCount(), 1);
+      const resolved = await manager.resolvePreflightSession({
+        sessionId: second.sessionId,
+        approved: false,
+      });
+      assert.equal(resolved.ok, true);
+      assert.equal(manager.getPendingCount(), 0);
+    } finally {
+      manager.dispose();
     }
   });
 });

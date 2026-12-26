@@ -67,6 +67,7 @@ const {
   parseServerCliFlags,
 } = require('./lib/trayController');
 const { openBrowserUrl } = require('./lib/openBrowserUrl');
+const { openPathInSystemFileManager } = require('./lib/systemFileManager');
 const autostart = require('../bin/lib/autostart');
 const { migrateLegacyMacLaunchAgent } = autostart;
 const {
@@ -223,7 +224,12 @@ const storageManager = createStorageManager({
   stateStore,
 });
 const getUploadsDir = () => storageManager.getUploadsDir();
-const uploadPreflightManager = createUploadPreflightManager();
+let trayController = null;
+const uploadPreflightManager = createUploadPreflightManager({
+  onPendingChange: () => {
+    trayController?.scheduleRefresh();
+  },
+});
 setDeviceIdentitySecret(stateStore.getDeviceIdentitySecret());
 bindDeviceRegistryStateStore(stateStore);
 
@@ -2620,11 +2626,24 @@ function getTrayStateSnapshot() {
   const httpPort = activeHttpPort;
   const httpsPort = activeHttpsPort;
   const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  const activeTransferCount =
+    typeof filesRouter?.getActiveUploadCount === 'function'
+      ? Math.max(0, filesRouter.getActiveUploadCount())
+      : 0;
+  const pendingDeviceApprovals = Array.isArray(state.pendingApprovalRequests)
+    ? state.pendingApprovalRequests.length
+    : 0;
+  const pendingPreflightApprovals =
+    typeof uploadPreflightManager?.getPendingCount === 'function'
+      ? Math.max(0, uploadPreflightManager.getPendingCount())
+      : 0;
   return {
     port: httpPort,
     url: `http://${net.primaryIp}:${httpPort}`,
     httpsUrl: httpsPort ? `https://${net.primaryIp}:${httpsPort}` : undefined,
     connectedCount: getUniqueDevices().length,
+    activeTransferCount,
+    pendingApprovalCount: pendingDeviceApprovals + pendingPreflightApprovals,
     officeSecurity: {
       enabled: isSecEnabled,
       pin: isSecEnabled ? state.officeSecurity?.pin : undefined,
@@ -2632,7 +2651,7 @@ function getTrayStateSnapshot() {
   };
 }
 
-const trayController = createTrayController({
+trayController = createTrayController({
   getPort: () => activeHttpPort,
   appDataDir: stateStore.appDataDir,
   env: process.env,
@@ -2640,6 +2659,14 @@ const trayController = createTrayController({
   getStateSnapshot: getTrayStateSnapshot,
   getAutostartStatus: () => autostart.getAutostartStatus(),
   getHostToken: () => BOOT_HOST_SECRET,
+  openSaveFolderImpl: () =>
+    openPathInSystemFileManager(storageManager.getUploadsDir(), {
+      isDirectory: true,
+    }),
+});
+
+storageManager.onChange(() => {
+  trayController.scheduleRefresh();
 });
 
 const serverLifecycle = createServerLifecycleManager({
@@ -2760,6 +2787,9 @@ app.use(
     onOfficeSecurityUpdated: () => {
       trayController.scheduleRefresh();
     },
+    onApprovalUpdated: () => {
+      trayController.scheduleRefresh();
+    },
   }),
 );
 
@@ -2806,6 +2836,9 @@ const filesRouter = createFilesRouter({
   isLinux,
   stateStore,
   bandwidthLimiter: transferBandwidthLimiter,
+  onTransferActivityChange: () => {
+    trayController.scheduleRefresh();
+  },
 });
 
 // Broadcast share-link lifecycle updates over the authenticated room WebSocket

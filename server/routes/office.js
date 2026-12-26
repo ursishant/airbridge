@@ -64,6 +64,7 @@ function createOfficeRouter(options) {
     broadcastDevicesList,
     onRoomSettingsUpdated,
     onOfficeSecurityUpdated,
+    onApprovalUpdated,
     maxSseClientsTotal = MAX_SSE_CLIENTS_TOTAL,
     maxSseClientsPerIp = MAX_SSE_CLIENTS_PER_IP,
     sseHeartbeatIntervalMs = SSE_HEARTBEAT_INTERVAL_MS,
@@ -74,6 +75,13 @@ function createOfficeRouter(options) {
   const peerSseClientsByDeviceId = new Map();
   const sseClientCountByIp = new Map();
   let totalSseClients = 0;
+
+  function notifyApprovalUpdated() {
+    if (typeof onApprovalUpdated !== 'function') return;
+    try {
+      onApprovalUpdated();
+    } catch {}
+  }
 
   const verifyPinLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -424,6 +432,7 @@ function createOfficeRouter(options) {
             sessionId,
           });
           lastApprovalBroadcastByDeviceId.set(deviceId, now);
+          notifyApprovalUpdated();
         } else {
           const lastBroadcastAt = lastApprovalBroadcastByDeviceId.has(deviceId)
             ? lastApprovalBroadcastByDeviceId.get(deviceId)
@@ -1050,6 +1059,7 @@ function createOfficeRouter(options) {
       deviceId,
       approved: Boolean(approved),
     });
+    notifyApprovalUpdated();
 
     res.json({ success: true, approved: Boolean(approved), deviceId });
   });
@@ -1228,11 +1238,15 @@ function createOfficeRouter(options) {
     );
     setSessionApproval(deviceId, null, false);
     revokeDeviceSessions(deviceId);
+    const prevPendingCount = (state.pendingApprovalRequests || []).length;
     state.pendingApprovalRequests = (
       state.pendingApprovalRequests || []
     ).filter((r) => r.id !== deviceId);
     lastApprovalBroadcastByDeviceId.delete(deviceId);
     await stateStore.save();
+    if (state.pendingApprovalRequests.length !== prevPendingCount) {
+      notifyApprovalUpdated();
+    }
     recordSecurityEvent('device_kicked', {
       detail: `Host removed device ${deviceId.slice(0, 24)}`,
     });

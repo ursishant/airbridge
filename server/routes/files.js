@@ -25,6 +25,7 @@ const {
   getPreflightRequester,
   verifyUploadPreflightRequest,
 } = require('../lib/uploadPreflight');
+const { openPathInSystemFileManager } = require('../lib/systemFileManager');
 const {
   isSafeVaultPathAsync,
   resolveVaultRealRootAsync,
@@ -150,6 +151,7 @@ function createFilesRouter(options) {
     downloadGrantTtlMs,
     downloadResumeLeaseTtlMs,
     bandwidthLimiter = null,
+    onTransferActivityChange = null,
   } = options;
 
   const grantTtlMs = resolvePositiveInt(
@@ -182,6 +184,30 @@ function createFilesRouter(options) {
   const storedZipPlanCache = new Map();
   const inflightStoredZipPlans = new Map();
   const thumbnailService = createThumbnailService({ isMac, isWindows });
+
+  let inFlightDirectUploads = 0;
+
+  function notifyTransferActivityChanged() {
+    if (typeof onTransferActivityChange !== 'function') return;
+    try {
+      onTransferActivityChange();
+    } catch {}
+  }
+
+  function trackActiveUploadMiddleware(req, res, next) {
+    inFlightDirectUploads += 1;
+    notifyTransferActivityChanged();
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      inFlightDirectUploads = Math.max(0, inFlightDirectUploads - 1);
+      notifyTransferActivityChanged();
+    };
+    res.on('finish', release);
+    res.on('close', release);
+    next();
+  }
 
   function pruneExpiredStoredZipPlans(now = Date.now()) {
     for (const [k, entry] of storedZipPlanCache.entries()) {
@@ -1364,6 +1390,7 @@ function createFilesRouter(options) {
     '/upload',
     checkUploadAllowedMiddleware,
     checkDiskQuotaMiddleware,
+    trackActiveUploadMiddleware,
     upload.array('files'),
     async (req, res) => {
       if (!Array.isArray(req.files) || req.files.length === 0) {
@@ -1721,6 +1748,24 @@ function createFilesRouter(options) {
   );
 
   const activeTransfers = new Map();
+  const baseActiveTransfersSet = activeTransfers.set.bind(activeTransfers);
+  const baseActiveTransfersDelete =
+    activeTransfers.delete.bind(activeTransfers);
+  activeTransfers.set = (key, value) => {
+    const prevSize = activeTransfers.size;
+    const result = baseActiveTransfersSet(key, value);
+    if (activeTransfers.size !== prevSize) {
+      notifyTransferActivityChanged();
+    }
+    return result;
+  };
+  activeTransfers.delete = (key) => {
+    const deleted = baseActiveTransfersDelete(key);
+    if (deleted) {
+      notifyTransferActivityChanged();
+    }
+    return deleted;
+  };
   // Single-flight map for concurrent first chunks of the same fileId
   const inflightTransferInits = new Map();
   // A lost response must not turn a retry into a new, incomplete transfer.
@@ -3541,6 +3586,7 @@ function createFilesRouter(options) {
     '/upload-snap',
     checkUploadAllowedMiddleware,
     checkDiskQuotaMiddleware,
+    trackActiveUploadMiddleware,
     upload.single('file'),
     async (req, res) => {
       try {
@@ -5908,48 +5954,21 @@ function createFilesRouter(options) {
   router.post('/files/delete', handleDeleteFileRequest);
 
   // System File Manager Reveal
-  function openPathInSystemFileManager(targetPath, isDirectory, res) {
-    if (isWindows) {
-      const explorerArgs = isDirectory
-        ? [targetPath]
-        : [`/select,${targetPath}`];
-      execFile('explorer.exe', explorerArgs, (err) => {
-        if (err && err.code !== 1) {
-          return res
-            .status(500)
-            .json({ error: 'Failed to reveal in File Explorer' });
-        }
-        res.json({
-          success: true,
-          opened: path.basename(targetPath),
-          platform: 'windows',
-        });
-      });
-    } else if (isMac) {
-      const openArgs = isDirectory ? [targetPath] : ['-R', targetPath];
-      execFile('open', openArgs, (err) => {
-        if (err) {
-          return res.status(500).json({ error: 'Failed to reveal in Finder' });
-        }
-        res.json({
-          success: true,
-          opened: path.basename(targetPath),
-          platform: 'macos',
-        });
-      });
-    } else {
-      const dirToOpen = isDirectory ? targetPath : path.dirname(targetPath);
-      execFile('xdg-open', [dirToOpen], (err) => {
-        if (err) {
-          return res.status(500).json({ error: 'Failed to reveal file' });
-        }
-        res.json({
-          success: true,
-          opened: path.basename(targetPath),
-          platform: 'linux',
-        });
-      });
+  const revealPlatform = isWindows ? 'win32' : isMac ? 'darwin' : 'linux';
+
+  async function revealTargetInSystemFileManager(targetPath, isDirectory, res) {
+    const result = await openPathInSystemFileManager(targetPath, {
+      isDirectory,
+      platform: revealPlatform,
+    });
+    if (!result.ok) {
+      return res.status(500).json({ error: result.error });
     }
+    return res.json({
+      success: true,
+      opened: result.opened,
+      platform: result.platform,
+    });
   }
 
   const handleRevealInFileManager = async (req, res) => {
@@ -5966,7 +5985,7 @@ function createFilesRouter(options) {
         : '';
 
     if (!rawFilename) {
-      return openPathInSystemFileManager(ROOT, true, res);
+      return revealTargetInSystemFileManager(ROOT, true, res);
     }
 
     if (rawFilename.includes('..') || path.isAbsolute(rawFilename)) {
@@ -5983,7 +6002,7 @@ function createFilesRouter(options) {
       if (!resolved.ok) {
         return res.status(resolved.status).json({ error: resolved.error });
       }
-      return openPathInSystemFileManager(
+      return revealTargetInSystemFileManager(
         resolved.fullPath,
         resolved.stat.isDirectory(),
         res,
@@ -6349,6 +6368,8 @@ function createFilesRouter(options) {
   router.getDiskSpaceInfo = getDiskSpaceInfo;
   router.getCachedDiskSpaceInfo = getCachedDiskSpaceInfo;
   router.hasSufficientDiskSpace = hasSufficientDiskSpace;
+  router.getActiveUploadCount = () =>
+    inFlightDirectUploads + activeTransfers.size;
   router.invalidateCache = invalidateCache;
   router.parseTargetedOptions = parseTargetedOptions;
   router.flushDigestCache = () => digestCache.flush();
