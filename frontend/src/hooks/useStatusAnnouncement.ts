@@ -9,7 +9,8 @@ import { useAnnouncer, type AnnouncePoliteness } from './useAnnouncer';
  */
 export function useStatusAnnouncement(
   message: string | null | undefined,
-  politeness: AnnouncePoliteness = 'polite'
+  politeness: AnnouncePoliteness = 'polite',
+  lang?: string
 ): void {
   const { announce } = useAnnouncer();
   const lastAnnouncedRef = useRef('');
@@ -21,12 +22,12 @@ export function useStatusAnnouncement(
       return;
     }
 
-    const key = `${politeness}:${trimmed}`;
+    const key = `${politeness}:${lang ?? ''}:${trimmed}`;
     if (lastAnnouncedRef.current === key) {
       return;
     }
 
     lastAnnouncedRef.current = key;
-    announce(trimmed, politeness);
-  }, [message, politeness, announce]);
+    announce(trimmed, politeness, lang);
+  }, [message, politeness, lang, announce]);
 }

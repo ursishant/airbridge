@@ -16,6 +16,8 @@ const {
   enableAutostart,
   disableAutostart,
   getAutostartStatus,
+  hasLegacyMacKeepAlive,
+  migrateLegacyMacLaunchAgent,
 } = require('../lib/autostart');
 
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-autostart-'));
@@ -54,6 +56,11 @@ describe('cross-platform autostart module', () => {
     assert.match(plist, /com\.airbridge\.server/);
     assert.match(plist, /<key>AUTO_OPEN<\/key>/);
     assert.match(plist, /<string>--hidden<\/string>/);
+    assert.match(
+      plist,
+      /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>\s*<\/dict>/,
+    );
+    assert.doesNotMatch(plist, /<key>KeepAlive<\/key>\s*<true\s*\/>/);
     assert.doesNotMatch(plist, /<key>PORT<\/key>/);
     assert.doesNotMatch(plist, /5050/);
 
@@ -69,6 +76,74 @@ describe('cross-platform autostart module', () => {
     assert.equal(disabled.removed, true);
     assert.equal(fs.existsSync(enabled.path), false);
     assert.ok(calls.some((c) => c[0] === 'launchctl' && c[1] === 'load'));
+  });
+
+  it('detects, rewrites, and reloads legacy macOS LaunchAgent plists with unconditional KeepAlive true', async () => {
+    const homeDir = path.join(TMP_ROOT, 'macos-legacy-home');
+    const launchAgentsDir = path.join(homeDir, 'Library', 'LaunchAgents');
+    const plistPath = path.join(launchAgentsDir, 'com.airbridge.server.plist');
+    fs.mkdirSync(launchAgentsDir, { recursive: true });
+
+    const legacyPlist = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+      '<plist version="1.0">',
+      '<dict>',
+      '  <key>Label</key>',
+      '  <string>com.airbridge.server</string>',
+      '  <key>ProgramArguments</key>',
+      '  <array>',
+      '    <string>/custom/bin/node</string>',
+      '    <string>/custom/airbridge/server/index.js</string>',
+      '    <string>--hidden</string>',
+      '  </array>',
+      '  <key>RunAtLoad</key>',
+      '  <true/>',
+      '  <key>KeepAlive</key>',
+      '  <true/>',
+      '</dict>',
+      '</plist>',
+      '',
+    ].join('\n');
+    fs.writeFileSync(plistPath, legacyPlist, 'utf8');
+
+    assert.equal(hasLegacyMacKeepAlive(legacyPlist), true);
+
+    const calls = [];
+    const execFileImpl = (cmd, args, _opts, cb) => {
+      calls.push([cmd, ...args]);
+      cb(null, '', '');
+    };
+
+    const status = await getAutostartStatus({
+      platform: 'darwin',
+      homeDir,
+      execFileImpl,
+    });
+    assert.equal(status.enabled, true);
+
+    const migratedPlist = fs.readFileSync(plistPath, 'utf8');
+    assert.equal(hasLegacyMacKeepAlive(migratedPlist), false);
+    assert.match(
+      migratedPlist,
+      /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>\s*<\/dict>/,
+    );
+    assert.match(migratedPlist, /\/custom\/bin\/node/);
+    assert.deepEqual(calls, [
+      ['launchctl', 'unload', plistPath],
+      ['launchctl', 'load', plistPath],
+    ]);
+
+    // Subsequent migration check is a no-op and does not reload launchd again.
+    calls.length = 0;
+    const secondRun = await migrateLegacyMacLaunchAgent({
+      platform: 'darwin',
+      homeDir,
+      execFileImpl,
+    });
+    assert.equal(secondRun.migrated, false);
+    assert.equal(secondRun.reloaded, false);
+    assert.equal(calls.length, 0);
   });
 
   it('installs, reports, and removes Windows Startup VBS without hardcoding PORT=5050', async () => {

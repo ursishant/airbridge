@@ -81,6 +81,10 @@ describe('autoUpdater helpers', () => {
       'AirBridge-v1.2.3-macos-x64.tar.xz',
     );
     assert.equal(
+      resolvePlatformAssetName('1.2.3', 'linux', 'arm64'),
+      'AirBridge-v1.2.3-linux-arm64.tar.xz',
+    );
+    assert.equal(
       resolvePlatformAssetName('1.2.3', 'linux', 'x64'),
       'AirBridge-v1.2.3-linux-x64.tar.xz',
     );

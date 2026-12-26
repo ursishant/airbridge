@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import { chromium } from 'playwright';
 import AxeBuilder from '@axe-core/playwright';
+import { waitForActiveLiveRegion } from './liveRegionHelpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, '..');
@@ -2353,7 +2354,7 @@ async function testFileTransferSaveFolderError(browser, baseUrl) {
     await folderInput.fill('/tmp/invalid-vault-dir');
     await page.getByRole('button', { name: 'Save Folder' }).click();
 
-    await errorEl.waitFor({ state: 'visible' });
+    await waitForActiveLiveRegion(errorEl);
     assert.equal(await errorEl.evaluate((el) => el.classList.contains('sr-only')), false);
     assert.equal((await errorEl.textContent())?.trim(), 'Directory does not exist or is not writable');
     assert.equal(await folderInput.getAttribute('aria-invalid'), 'true');
@@ -3013,7 +3014,7 @@ async function testPairingQrLiveRegions(browser, baseUrl) {
 
     // Release first ticket fetch as 500 error
     releaseFirst();
-    await page.locator(errorSelector).waitFor({ state: 'visible' });
+    await waitForActiveLiveRegion(page.locator(errorSelector));
     assert.match((await page.locator(errorSelector).textContent()) || '', /Unable to generate QR ticket/);
     await maybeScreenshot(page, 'a11y-pairing-qr-error.png');
     await runAxeAudit(page, 'DevicePairingQR (ticket error)');
@@ -3152,7 +3153,7 @@ async function testIncomingTransferModalError(browser, baseUrl) {
     assert.equal(((await errorEl.textContent()) || '').trim(), '');
 
     await page.getByRole('button', { name: /Accept/i }).click();
-    await errorEl.waitFor({ state: 'visible' });
+    await waitForActiveLiveRegion(errorEl);
     assert.equal(await errorEl.evaluate((el) => el.classList.contains('sr-only')), false);
     assert.match((await errorEl.textContent()) || '', /Destination folder is read-only/);
     await maybeScreenshot(page, 'a11y-incoming-transfer-error.png');
@@ -3170,8 +3171,17 @@ async function testDecryptionProgressBar(browser, baseUrl) {
   try {
     const page = await context.newPage();
 
-    // Intercept streamed encrypted download in-page so we can pause mid-stream at 50%
+    // Intercept streamed encrypted download in-page so we can pause mid-stream at 50%.
+    // Also stub window.showSaveFilePicker because headless Chromium auto-rejects the
+    // native save dialog with AbortError, which would intentionally cancel submit.
     await page.addInitScript(() => {
+      window.showSaveFilePicker = async () => ({
+        createWritable: async () => ({
+          write: async () => {},
+          close: async () => {},
+          abort: async () => {},
+        }),
+      });
       const originalFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
         const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
@@ -3271,7 +3281,7 @@ async function testDecryptionProgressBar(browser, baseUrl) {
 
     // Finish stream -> invalid ciphertext triggers persistent alert error
     await page.evaluate(() => window.__finishEncryptedStream?.());
-    await page.locator(errorSelector).waitFor({ state: 'visible' });
+    await waitForActiveLiveRegion(page.locator(errorSelector));
     assert.equal(await page.locator(errorSelector).evaluate((el) => el.classList.contains('sr-only')), false);
     await runAxeAudit(page, 'ShareDownloadPage (decryption error)');
 

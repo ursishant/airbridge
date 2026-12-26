@@ -211,13 +211,23 @@ function verifyPeerCertificateFingerprint(peerCert, expectedFingerprint) {
   return null;
 }
 
+const DEFAULT_AGENT_KEEP_ALIVE = true;
+const DEFAULT_AGENT_KEEP_ALIVE_MSECS = 1000;
+const DEFAULT_AGENT_MAX_SOCKETS = 16;
+const DEFAULT_AGENT_MAX_FREE_SOCKETS = 8;
+const DEFAULT_AGENT_IDLE_SOCKET_TIMEOUT_MS = 30000;
+
 class AirBridgeTlsAgent extends https.Agent {
   constructor(options = {}) {
     const { expectedFingerprint = null, ...agentOptions } = options;
     super({
-      keepAlive: false,
-      ...(expectedFingerprint ? { maxCachedSessions: 0 } : {}),
+      keepAlive: DEFAULT_AGENT_KEEP_ALIVE,
+      keepAliveMsecs: DEFAULT_AGENT_KEEP_ALIVE_MSECS,
+      maxSockets: DEFAULT_AGENT_MAX_SOCKETS,
+      maxFreeSockets: DEFAULT_AGENT_MAX_FREE_SOCKETS,
+      timeout: DEFAULT_AGENT_IDLE_SOCKET_TIMEOUT_MS,
       ...agentOptions,
+      ...(expectedFingerprint ? { maxCachedSessions: 0 } : {}),
     });
     this.expectedFingerprint = expectedFingerprint;
   }
@@ -827,6 +837,7 @@ function createTlsClient(options = {}) {
       fetchImpl: null,
       wsTlsOptions: null,
       insecureWarning: null,
+      destroy() {},
     };
   }
 
@@ -891,6 +902,9 @@ function createTlsClient(options = {}) {
     fetchImpl,
     wsTlsOptions,
     insecureWarning: isInsecure ? INSECURE_WARNING_MESSAGE : null,
+    destroy() {
+      httpsAgent.destroy();
+    },
   };
 }
 

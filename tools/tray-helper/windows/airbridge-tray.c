@@ -294,13 +294,40 @@ static HICON create_airbridge_icon(void) {
   return icon ? icon : LoadIconW(NULL, IDI_APPLICATION);
 }
 
+static const char *resolve_snapshot_action(const TrayState *snapshot, UINT cmd) {
+  if (!snapshot || cmd < CMD_BASE_ID) {
+    return NULL;
+  }
+  int item_count = snapshot->item_count;
+  if (item_count < 0) item_count = 0;
+  if (item_count > MAX_MENU_ITEMS) item_count = MAX_MENU_ITEMS;
+
+  int idx = (int)(cmd - CMD_BASE_ID);
+  if (idx < 0 || idx >= item_count) {
+    return NULL;
+  }
+  const TrayItem *item = &snapshot->items[idx];
+  if (item->is_separator || !item->enabled || !item->id[0]) {
+    return NULL;
+  }
+  return item->id;
+}
+
 static void show_context_menu(HWND hwnd) {
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
 
+  TrayState snapshot;
   EnterCriticalSection(&g_lock);
-  for (int i = 0; i < g_state.item_count; i++) {
-    TrayItem *item = &g_state.items[i];
+  snapshot = g_state;
+  LeaveCriticalSection(&g_lock);
+
+  int item_count = snapshot.item_count;
+  if (item_count < 0) item_count = 0;
+  if (item_count > MAX_MENU_ITEMS) item_count = MAX_MENU_ITEMS;
+
+  for (int i = 0; i < item_count; i++) {
+    const TrayItem *item = &snapshot.items[i];
     if (item->is_separator) {
       AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
       continue;
@@ -312,7 +339,6 @@ static void show_context_menu(HWND hwnd) {
     if (item->is_checkbox && item->checked) flags |= MF_CHECKED;
     AppendMenuW(menu, flags, (UINT_PTR)(CMD_BASE_ID + i), wlabel);
   }
-  LeaveCriticalSection(&g_lock);
 
   POINT pt;
   GetCursorPos(&pt);
@@ -327,17 +353,9 @@ static void show_context_menu(HWND hwnd) {
   DestroyMenu(menu);
   PostMessageW(hwnd, WM_NULL, 0, 0);
 
-  if (cmd >= CMD_BASE_ID) {
-    int idx = (int)(cmd - CMD_BASE_ID);
-    char action_id[MAX_ID_LEN] = {0};
-    EnterCriticalSection(&g_lock);
-    if (idx >= 0 && idx < g_state.item_count && g_state.items[idx].enabled) {
-      strncpy(action_id, g_state.items[idx].id, sizeof(action_id) - 1);
-    }
-    LeaveCriticalSection(&g_lock);
-    if (action_id[0]) {
-      emit_action(action_id);
-    }
+  const char *action_id = resolve_snapshot_action(&snapshot, cmd);
+  if (action_id) {
+    emit_action(action_id);
   }
 }
 

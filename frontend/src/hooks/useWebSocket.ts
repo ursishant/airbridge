@@ -102,11 +102,13 @@ export interface ToastInfo {
   message: string;
   type: 'info' | 'success' | 'error' | 'warning';
   id?: number;
+  lang?: string;
   actionLabel?: string;
   onAction?: () => void;
 }
 
 export interface ShowToastOptions {
+  lang?: string;
   actionLabel?: string;
   onAction?: () => void;
   durationMs?: number;
@@ -884,6 +886,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         message: msg,
         type: detectedType,
         id: toastId,
+        ...(options?.lang ? { lang: options.lang } : {}),
         ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
         ...(options?.onAction
           ? {
