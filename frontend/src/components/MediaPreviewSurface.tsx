@@ -15,7 +15,9 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { AsyncStateNotice } from './AsyncStateNotice';
+import { DeferredEnglishText } from './DeferredEnglishText';
 import { ScrollableRegion } from './ScrollableRegion';
+import { isAbortError } from '../utils/abortError';
 import { appendRetryNonce, preflightPreviewUrl } from '../utils/previewPreflight';
 import type { PreviewKind } from '../utils/filePreview';
 import { useTranslation } from '../i18n';
@@ -30,6 +32,7 @@ export interface MediaPreviewSurfaceProps {
   onDownload: () => void;
   codeLoading?: boolean;
   codeError?: string | null;
+  codeErrorLang?: string;
   codeContent?: string | null;
   onRetryCode?: () => void;
 }
@@ -427,19 +430,19 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       <div className="w-full max-w-2xl shrink-0 rounded-2xl bg-[#16161A]/95 border border-white/10 px-3.5 py-2.5 space-y-2 shadow-xl">
         {/* Interactive timeline scrubber */}
         <div className="relative h-4 flex items-center group">
-          <div className="relative w-full h-1.5 rounded-full bg-white/15 overflow-hidden pointer-events-none">
+          <div className="relative w-full h-1.5 rounded-full bg-white/40 overflow-hidden pointer-events-none">
             <div
               className="absolute left-0 top-0 h-full rounded-full bg-white/25 transition-[width] duration-150"
               style={{ width: `${bufferedPct}%` }}
             />
             <div
               className="absolute left-0 top-0 h-full rounded-full"
-              style={{ width: `${playedPct}%`, background: 'var(--accent)' }}
+              style={{ width: `${playedPct}%`, background: '#60A5FA' }}
             />
           </div>
           <span
             className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full shadow-md transition-transform group-hover:scale-125"
-            style={{ left: `${playedPct}%`, background: 'var(--accent)' }}
+            style={{ left: `${playedPct}%`, background: '#60A5FA' }}
             aria-hidden="true"
           />
           <input
@@ -540,7 +543,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
               title={t('filePreview.loop')}
               className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
                 loop
-                  ? 'bg-white/15 text-[var(--accent)]'
+                  ? 'bg-white/15 text-[#60A5FA]'
                   : 'text-zinc-300 hover:text-white hover:bg-white/10'
               }`}
             >
@@ -588,6 +591,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
   onDownload,
   codeLoading = false,
   codeError = null,
+  codeErrorLang,
   codeContent = null,
   onRetryCode,
 }) => {
@@ -641,7 +645,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
         }
       })
       .catch((err) => {
-        if (cancelled || (err instanceof Error && err.name === 'AbortError')) return;
+        if (cancelled || isAbortError(err)) return;
         setPdfPreflightPassed(false);
         setMediaStatus('error');
         setMediaError(err instanceof Error && err.message ? err.message : t('filePreview.loadError'));
@@ -692,6 +696,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
               title={t('filePreview.loadError')}
               description={t('filePreview.mediaUnavailableHint')}
               detail={codeError}
+              detailLang={codeErrorLang}
               onRetry={onRetryCode}
               secondaryAction={downloadAction}
               className="w-full max-w-md"
@@ -732,7 +737,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
           data-testid="preview-loading-overlay"
           className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[#0C0C0E]/85 backdrop-blur-sm text-zinc-200"
         >
-          <Loader2 className="w-6 h-6 animate-spin" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+          <Loader2 className="w-6 h-6 animate-spin" style={{ color: '#60A5FA' }} aria-hidden="true" />
           <span className="text-xs font-medium">{t('filePreview.loadingMedia')}</span>
         </div>
       )}
@@ -744,7 +749,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
             onClick={onToggleZoom}
             aria-pressed={zoomed}
             aria-label={zoomed ? `${t('filePreview.zoomOut')} ${fileName}` : `${t('filePreview.zoomIn')} ${fileName}`}
-            className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-inset ${
+            className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] focus-visible:ring-inset ${
               zoomed ? 'm-auto shrink-0 cursor-zoom-out' : 'w-full h-full cursor-zoom-in'
             }`}
           >
@@ -798,7 +803,9 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
           </div>
           <div>
             <h4 className="font-display text-base font-bold text-white truncate">{fileName}</h4>
-            <p className="font-mono text-xs text-zinc-400 mt-1">Streaming directly over local Wi-Fi</p>
+            <DeferredEnglishText as="p" className="font-mono text-xs text-zinc-400 mt-1">
+              Streaming directly over local Wi-Fi
+            </DeferredEnglishText>
           </div>
           <audio
             key={`audio:${retryNonce}`}

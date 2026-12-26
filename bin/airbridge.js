@@ -280,6 +280,7 @@ async function runCli(argv, io = {}) {
     return 0;
   }
 
+  let tlsClient = null;
   try {
     if (parsed.command === 'completions') {
       const { generateCompletionScript } = require('./lib/completions');
@@ -437,8 +438,6 @@ async function runCli(argv, io = {}) {
       }
       return 0;
     }
-
-    let tlsClient = null;
     if (parsed.caCert || parsed.fingerprint || parsed.insecure) {
       const { createTlsClient } = require('./lib/tlsClient');
       tlsClient = createTlsClient({
@@ -1836,6 +1835,12 @@ async function runCli(argv, io = {}) {
         );
       }
 
+      if (isStdinMode && parsed.resume) {
+        throw new Error(
+          'Cannot use --resume with piped stdin uploads (stdin has no stable file identity or seekable byte offsets). Save stdin to a regular file first, or omit --resume.',
+        );
+      }
+
       if (
         !isStdinMode &&
         (!Array.isArray(parsed.paths) || parsed.paths.length === 0)
@@ -1903,6 +1908,7 @@ async function runCli(argv, io = {}) {
             const hostToken =
               !io.disableLocalStage &&
               !parsed.throttleBytesPerSec &&
+              !parsed.resume &&
               isLoopbackHost(target.host)
                 ? readHostRuntimeToken(target.port, env)
                 : null;
@@ -1959,6 +1965,16 @@ async function runCli(argv, io = {}) {
                 smallBatchMaxBytes: io.smallBatchMaxBytes,
                 maxInflightSmallBatches: io.maxInflightSmallBatches,
                 highWaterMark: io.highWaterMark,
+                resume: parsed.resume,
+                ...(io.maxChunkRetries !== undefined
+                  ? { maxChunkRetries: io.maxChunkRetries }
+                  : {}),
+                ...(io.retryBaseDelayMs !== undefined
+                  ? { retryBaseDelayMs: io.retryBaseDelayMs }
+                  : {}),
+                ...(io.retryMaxDelayMs !== undefined
+                  ? { retryMaxDelayMs: io.retryMaxDelayMs }
+                  : {}),
               });
               skippedHidden = Array.isArray(response && response.skippedHidden)
                 ? response.skippedHidden
@@ -1966,6 +1982,19 @@ async function runCli(argv, io = {}) {
             }
           }
         });
+      } catch (err) {
+        if (err && err.resumablePaused && !parsed.json) {
+          const pathArgs = Array.isArray(parsed.paths)
+            ? parsed.paths.join(' ')
+            : '';
+          const resumeHint = pathArgs
+            ? `airbridge send --resume ${pathArgs}`
+            : 'airbridge send --resume <file>';
+          stderr.write(
+            `Partial upload paused on server. Re-run with "${resumeHint}" to continue.\n`,
+          );
+        }
+        throw err;
       } finally {
         progress.finish();
       }
@@ -2042,8 +2071,9 @@ async function runCli(argv, io = {}) {
           `${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${target.baseUrl}:\n`,
         );
         for (const file of uploaded) {
+          const suffix = file.resumed ? ', resumed' : '';
           stdout.write(
-            `  - ${file.relativePath || file.name} (${formatBytes(file.size)})\n`,
+            `  - ${file.relativePath || file.name} (${formatBytes(file.size)}${suffix})\n`,
           );
         }
         if (skippedHidden.length > 0) {
@@ -2095,6 +2125,10 @@ async function runCli(argv, io = {}) {
       await sendDesktopNotification('AirBridge Error', message);
     }
     return 1;
+  } finally {
+    if (tlsClient && typeof tlsClient.destroy === 'function') {
+      tlsClient.destroy();
+    }
   }
 }
 

@@ -1095,4 +1095,379 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       (globalThis as any).document = originalDoc;
     }
   });
+
+  it('streams ABENC2 plaintext directly to a pre-acquired fileHandle without re-invoking showSaveFilePicker and aborts on tampering', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 2 + 333);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 19) & 0xff;
+    const originalFile = new File([payload], 'backup.tar.gz', { type: 'application/gzip' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'pre-handle-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const originalWindow = (globalThis as any).window;
+    let pickerCalls = 0;
+    (globalThis as any).window = {
+      async showSaveFilePicker() {
+        pickerCalls++;
+        throw new Error('showSaveFilePicker must not be called when fileHandle is pre-acquired');
+      },
+    };
+
+    const writtenChunks: Uint8Array[] = [];
+    let createWritableCalls = 0;
+    let closed = false;
+    let aborted = false;
+
+    const mockHandle = {
+      async createWritable() {
+        createWritableCalls++;
+        return {
+          async write(chunk: Uint8Array) {
+            writtenChunks.push(chunk.slice());
+          },
+          async close() {
+            closed = true;
+          },
+          async abort() {
+            aborted = true;
+          },
+        };
+      },
+    } as unknown as FileSystemFileHandle;
+
+    try {
+      const harness = createHarness();
+      const okRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-pre-handle-ok',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'pre-handle-pass',
+          fileHandle: mockHandle,
+          fetchCiphertext: async () =>
+            new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(okRes.status, 'success');
+      if (okRes.status === 'success') {
+        assert.equal(okRes.deliveryMode, 'direct_disk');
+        assert.equal(okRes.totalBytes, payload.byteLength);
+        assert.equal(okRes.decrypted.bytes.byteLength, 0);
+        assert.equal(okRes.blobUrl, '');
+      }
+      assert.equal(pickerCalls, 0);
+      assert.equal(createWritableCalls, 1);
+      assert.equal(closed, true);
+      assert.equal(aborted, false);
+      assert.equal(createdAnchors.length, 0);
+
+      const merged = new Uint8Array(writtenChunks.reduce((sum, c) => sum + c.byteLength, 0));
+      let off = 0;
+      for (const c of writtenChunks) {
+        merged.set(c, off);
+        off += c.byteLength;
+      }
+      assert.deepEqual(merged, payload);
+
+      // Tampered mid-stream chunk must abort the writable stream and never close it
+      writtenChunks.length = 0;
+      closed = false;
+      aborted = false;
+      const tampered = encryptedBytes.slice();
+      tampered[tampered.byteLength - 4] ^= 0xff;
+
+      const failRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-pre-handle-tamper',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: tampered.byteLength,
+          passphrase: 'pre-handle-pass',
+          fileHandle: mockHandle,
+          fetchCiphertext: async () =>
+            new Response(tampered, {
+              status: 200,
+              headers: { 'content-length': String(tampered.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(failRes.status, 'error');
+      assert.equal(closed, false);
+      assert.equal(aborted, true);
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = originalWindow;
+      }
+    }
+  });
+
+  it('does not call createWritable on a pre-acquired fileHandle when ABENC2 passphrase is wrong', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize + 128);
+    for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
+    const originalFile = new File([payload], 'secret-doc.pdf', { type: 'application/pdf' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'right-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    let createWritableCalls = 0;
+    const mockHandle = {
+      async createWritable() {
+        createWritableCalls++;
+        throw new Error('createWritable must not be called when passphrase fails');
+      },
+    } as unknown as FileSystemFileHandle;
+
+    const harness = createHarness();
+    const res = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'abenc2-wrong-pass-pre-handle',
+        fallbackName: encryptedFile.name,
+        fallbackTotalBytes: encryptedBytes.byteLength,
+        passphrase: 'wrong-pass',
+        fileHandle: mockHandle,
+        fetchCiphertext: async () =>
+          new Response(encryptedBytes, {
+            status: 200,
+            headers: { 'content-length': String(encryptedBytes.byteLength) },
+          }),
+      },
+      harness.callbacks
+    );
+
+    assert.equal(res.status, 'error');
+    assert.equal(createWritableCalls, 0, 'createWritable must not be called before Frame 0 auth succeeds');
+    assert.equal(harness.passphraseCleared, 0);
+    assert.equal(createdAnchors.length, 0);
+  });
+
+  it('acquireSaveFileHandle distinguishes acquired, aborted, fallback, and unavailable outcomes', async () => {
+    const originalWindow = (globalThis as any).window;
+    try {
+      // 1. Unavailable
+      (globalThis as any).window = {};
+      assert.deepEqual(await hookMod.acquireSaveFileHandle('report.pdf'), {
+        status: 'unavailable',
+        handle: null,
+      });
+
+      // 2. Acquired
+      const fakeHandle = { kind: 'file' } as unknown as FileSystemFileHandle;
+      let capturedName = '';
+      (globalThis as any).window = {
+        async showSaveFilePicker(opts?: { suggestedName?: string }) {
+          capturedName = opts?.suggestedName || '';
+          return fakeHandle;
+        },
+      };
+      const acquired = await hookMod.acquireSaveFileHandle('report.pdf');
+      assert.equal(acquired.status, 'acquired');
+      assert.equal(acquired.handle, fakeHandle);
+      assert.equal(capturedName, 'report.pdf');
+
+      // 3. Aborted by user
+      (globalThis as any).window = {
+        async showSaveFilePicker() {
+          const err = new Error('The user aborted a request.');
+          err.name = 'AbortError';
+          throw err;
+        },
+      };
+      assert.deepEqual(await hookMod.acquireSaveFileHandle('report.pdf'), {
+        status: 'aborted',
+        handle: null,
+      });
+
+      // 4. Non-abort error -> fallback
+      (globalThis as any).window = {
+        async showSaveFilePicker() {
+          const err = new Error('Not allowed');
+          err.name = 'NotAllowedError';
+          throw err;
+        },
+      };
+      assert.deepEqual(await hookMod.acquireSaveFileHandle('report.pdf'), {
+        status: 'fallback',
+        handle: null,
+      });
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = originalWindow;
+      }
+    }
+  });
+
+  it('writes legacy ABENC1 payload to a pre-acquired fileHandle only after passphrase succeeds', async () => {
+    const plaintext = new TextEncoder().encode('Legacy ABENC1 direct disk payload');
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const header = new Uint8Array(34);
+    header.set(new TextEncoder().encode('ABENC1'), 0);
+    header.set(salt, 6);
+    header.set(iv, 22);
+    const metaBytes = new TextEncoder().encode(JSON.stringify({ name: 'legacy.txt', mimeType: 'text/plain' }));
+    const frame = new Uint8Array(4 + metaBytes.length + plaintext.length);
+    new DataView(frame.buffer).setUint32(0, metaBytes.length, false);
+    frame.set(metaBytes, 4);
+    frame.set(plaintext, 4 + metaBytes.length);
+    const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode('v1-pass'), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt']
+    );
+    const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: header, tagLength: 128 }, key, frame);
+    const encryptedBytes = new Uint8Array(34 + cipherBuf.byteLength);
+    encryptedBytes.set(header, 0);
+    encryptedBytes.set(new Uint8Array(cipherBuf), 34);
+
+    const writtenChunks: Uint8Array[] = [];
+    let createWritableCalls = 0;
+    let closed = false;
+    const mockHandle = {
+      async createWritable() {
+        createWritableCalls++;
+        return {
+          async write(chunk: Uint8Array) {
+            writtenChunks.push(chunk.slice());
+          },
+          async close() {
+            closed = true;
+          },
+          async abort() {},
+        };
+      },
+    } as unknown as FileSystemFileHandle;
+
+    const harness = createHarness();
+    // Wrong passphrase must fail before createWritable()
+    const badRes = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'abenc1-pre-handle',
+        fallbackName: 'legacy.txt.abenc',
+        fallbackTotalBytes: encryptedBytes.byteLength,
+        passphrase: 'wrong',
+        fileHandle: mockHandle,
+        fetchCiphertext: async () => new Response(encryptedBytes),
+      },
+      harness.callbacks
+    );
+    assert.equal(badRes.status, 'error');
+    assert.equal(createWritableCalls, 0);
+
+    // Correct passphrase reuses cached ABENC1 ciphertext and writes to pre-acquired handle
+    const okRes = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'abenc1-pre-handle',
+        fallbackName: 'legacy.txt.abenc',
+        fallbackTotalBytes: encryptedBytes.byteLength,
+        passphrase: 'v1-pass',
+        fileHandle: mockHandle,
+        fetchCiphertext: async () => new Response(encryptedBytes),
+      },
+      harness.callbacks
+    );
+    assert.equal(okRes.status, 'success');
+    if (okRes.status === 'success') {
+      assert.equal(okRes.deliveryMode, 'direct_disk');
+      assert.equal(okRes.totalBytes, plaintext.byteLength);
+    }
+    assert.equal(createWritableCalls, 1);
+    assert.equal(closed, true);
+    assert.equal(writtenChunks.length, 1);
+    assert.deepEqual(writtenChunks[0], plaintext);
+    assert.equal(createdAnchors.length, 0);
+  });
+
+  it('acquireSaveHandleInGesture invokes showSaveFilePicker before fetchCiphertext and aborts on cancel', async () => {
+    const events: string[] = [];
+    const mockHandle = {
+      async createWritable() {
+        return {
+          async write() {},
+          async close() {},
+          async abort() {},
+        };
+      },
+    } as unknown as FileSystemFileHandle;
+
+    let pickerShouldAbort = true;
+    let suggestedNameSeen = '';
+    const originalWindow = (globalThis as any).window;
+    (globalThis as any).window = {
+      ...(originalWindow || {}),
+      showSaveFilePicker: async (opts?: { suggestedName?: string }) => {
+        suggestedNameSeen = opts?.suggestedName ?? '';
+        events.push('picker');
+        if (pickerShouldAbort) {
+          const err = new Error('User cancelled');
+          err.name = 'AbortError';
+          throw err;
+        }
+        return mockHandle;
+      },
+    };
+
+    try {
+      const harness = createHarness();
+      const aborted = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'gesture-opt-abort',
+          fallbackName: 'report.pdf.abenc',
+          passphrase: 'secret',
+          acquireSaveHandleInGesture: true,
+          fetchCiphertext: async () => {
+            events.push('fetch');
+            return new Response(new Uint8Array(0));
+          },
+        },
+        harness.callbacks
+      );
+
+      assert.equal(aborted.status, 'aborted');
+      assert.equal(suggestedNameSeen, 'report.pdf');
+      assert.deepEqual(events, ['picker']);
+
+      // When picker succeeds, picker runs before fetchCiphertext
+      pickerShouldAbort = false;
+      events.length = 0;
+      const originalFile = new File([new TextEncoder().encode('hello gesture')], 'report.pdf', {
+        type: 'application/pdf',
+      });
+      const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'secret', 4096);
+      const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+      const ok = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'gesture-opt-ok',
+          fallbackName: 'report.pdf.abenc',
+          passphrase: 'secret',
+          acquireSaveHandleInGesture: true,
+          fetchCiphertext: async () => {
+            events.push('fetch');
+            return new Response(encryptedBytes);
+          },
+        },
+        harness.callbacks
+      );
+
+      assert.equal(ok.status, 'success');
+      if (ok.status === 'success') {
+        assert.equal(ok.deliveryMode, 'direct_disk');
+      }
+      assert.deepEqual(events, ['picker', 'fetch']);
+    } finally {
+      (globalThis as any).window = originalWindow;
+    }
+  });
 });

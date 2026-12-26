@@ -169,7 +169,8 @@ airbridge --help
 |:---|:---|:---:|
 | macOS (Apple Silicon M1+) | [AirBridge-v1.1.0-macos-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz) | 19.1 MB |
 | macOS (Intel x64) | [AirBridge-v1.1.0-macos-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz) | 21.2 MB |
-| Linux (64-bit `.tar.xz`) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | 23.3 MB |
+| Linux (x64 `.tar.xz`) | [AirBridge-v1.1.0-linux-x64.tar.xz](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz) | 23.3 MB |
+| Linux (ARM64 `.tar.xz`) | [AirBridge-v<version>-linux-arm64.tar.xz](https://github.com/ursishant/airbridge/releases/latest) *(releases after v1.1.0)* | ~22 MB |
 | Linux (Debian/Ubuntu `.deb`) | [airbridge_1.1.0_amd64.deb](https://github.com/ursishant/airbridge/releases/download/v1.1.0/airbridge_1.1.0_amd64.deb) | ~24 MB |
 | Windows (64-bit) | [AirBridge-v1.1.0-windows-x64.zip](https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip) | 26.1 MB |
 | SHA-256 Checksums | [SHA256SUMS.txt](https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt) | < 1 KB |
@@ -177,7 +178,7 @@ airbridge --help
 - **Default LAN IP URL**: Opens `http://<LAN-IP>:5050` on launch so phones and laptops on the same Wi-Fi connect immediately.
 - **Built-in SHA-256 Auto-Updater**: Checks `releases/latest` in the background 3 seconds after startup, verifies the archive against `SHA256SUMS.txt` over HTTPS, and installs new version tags automatically (set `AIRBRIDGE_DISABLE_AUTO_UPDATE=1` to disable).
 - **Release Note**: Auto-updates trigger on published version tags. UI commits on `main` after `v1.1.0` are included in the next release tag.
-- **ARM64 Linux (Raspberry Pi / ARM servers)**: Standalone binaries are currently published for `linux-x64`. For ARM64 Linux hosts, use the prebuilt multi-arch Docker image in [Option 3: Docker Compose](#option-3-docker-compose-self-hosted-linux--nas--homelab).
+- **ARM64 Linux (Raspberry Pi / ARM servers)**: Native `linux-arm64` standalone binaries are included in releases after `v1.1.0`; you can also run the prebuilt multi-arch Docker image in [Option 3: Docker Compose](#option-3-docker-compose-self-hosted-linux--nas--homelab).
 - See [downloads/README.md](downloads/README.md) for package manager details, unified CLI examples, unsigned binary first-run notes, and verification commands.
 
 ---
@@ -247,7 +248,7 @@ npm start
 
 ### Option 3: Docker Compose (Self-Hosted Linux / NAS / Homelab)
 
-Run AirBridge in an isolated, non-root container without installing Node.js or cloning the repository. Prebuilt multi-arch images (`linux/amd64` and `linux/arm64`) are published on **GitHub Container Registry** (`ghcr.io/ursishant/airbridge`) and **Docker Hub** (`ursishant/airbridge`), making Docker the supported one-command install path for **ARM64 Linux** hosts (such as Raspberry Pi and ARM NAS devices) as well as x86_64 servers.
+Run AirBridge in an isolated, non-root container without installing Node.js or cloning the repository. Prebuilt multi-arch images (`linux/amd64` and `linux/arm64`) are published on **GitHub Container Registry** (`ghcr.io/ursishant/airbridge`) and **Docker Hub** (`ursishant/airbridge`), making Docker a convenient one-command install path for **ARM64 Linux** hosts (such as Raspberry Pi and ARM NAS devices) as well as x86_64 servers.
 
 #### Quick Start (Prebuilt Multi-Arch Image)
 
@@ -264,6 +265,14 @@ docker compose up -d
 AirBridge listens on `http://<HOST-IP>:5050` (HTTP) and `https://<HOST-IP>:5443` (self-signed HTTPS). Check container health with `docker compose ps`.
 
 > **Image tags & local builds:** `docker-compose.yml` pulls `ghcr.io/ursishant/airbridge:latest` by default (Docker Hub `ursishant/airbridge:latest` and version tags such as `v1.1.0` or `v1.1` are also published on each release). To build locally from a cloned repository instead, comment out `image:` and uncomment `build: .` in `docker-compose.yml`.
+
+When using Docker's default bridge networking, set `AIRBRIDGE_PUBLIC_URL` (and optionally `AIRBRIDGE_ALLOWED_ORIGINS` as a comma-separated list of extra origins, without wildcards) in `docker-compose.yml` so browser origin checks, WebSocket upgrades, pairing QR codes, and self-signed TLS certificate SANs use your host LAN IP instead of the container's bridge IP:
+
+```yaml
+environment:
+  - AIRBRIDGE_PUBLIC_URL=http://192.168.1.50:5050
+  - AIRBRIDGE_ALLOWED_ORIGINS=https://192.168.1.50:5443
+```
 
 #### Persistent Volumes
 
@@ -296,7 +305,16 @@ Docker bridge networking isolates multicast UDP traffic (`5353/udp`) and display
 
 #### Optional: Reverse Proxy
 
-If you run AirBridge behind Nginx, Caddy, or Traefik, uncomment `AIRBRIDGE_TRUST_PROXY=1` (and optionally `DISABLE_HTTPS=1` if your proxy terminates TLS) in `docker-compose.yml`.
+If you run AirBridge behind Nginx, Caddy, or Traefik, set `AIRBRIDGE_PUBLIC_URL` to your external HTTPS origin alongside `AIRBRIDGE_TRUST_PROXY=1` (and `DISABLE_HTTPS=1` if your proxy terminates TLS) in `docker-compose.yml`. You can also set `AIRBRIDGE_ALLOWED_ORIGINS` if you expose additional exact origins:
+
+```yaml
+environment:
+  - AIRBRIDGE_TRUST_PROXY=1
+  - DISABLE_HTTPS=1
+  - AIRBRIDGE_PUBLIC_URL=https://airbridge.example.com
+  # Optional additional exact origins (comma-separated, no wildcards):
+  # - AIRBRIDGE_ALLOWED_ORIGINS=https://files.example.com
+```
 
 ---
 

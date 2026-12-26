@@ -5,6 +5,10 @@ import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import {
+  TRAY_TARGETS,
+  resolveDefaultTarget,
+} from '../tools/tray-helper/build.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -133,6 +137,7 @@ const STANDALONE_RUNTIME_MANIFEST = path.join(
 const REQUIRED_STANDALONE_ARCHIVES = [
   'darwin-arm64.tar.xz',
   'darwin-x64.tar.xz',
+  'linux-arm64.tar.xz',
   'linux-x64.tar.xz',
   'win-x64.zip',
 ];
@@ -176,7 +181,7 @@ function validateStandaloneNodeRuntimeManifest(rawJson) {
   assert.deepEqual(
     Object.keys(manifest.archives).sort(),
     [...REQUIRED_STANDALONE_ARCHIVES].sort(),
-    'Manifest archives must contain only the four required release target keys',
+    'Manifest archives must contain only the five required release target keys',
   );
 
   for (const key of REQUIRED_STANDALONE_ARCHIVES) {
@@ -208,10 +213,10 @@ function validateStandaloneNodeRuntimeManifest(rawJson) {
   return manifest;
 }
 
-test('standalone-node-runtime.json pins a valid Node 20.x.y version and all four release archives', () => {
+test('standalone-node-runtime.json pins a valid Node 20.x.y version and all five release archives', () => {
   const raw = fs.readFileSync(STANDALONE_RUNTIME_MANIFEST, 'utf8');
   const manifest = validateStandaloneNodeRuntimeManifest(raw);
-  assert.equal(Object.keys(manifest.archives).length, 4);
+  assert.equal(Object.keys(manifest.archives).length, 5);
 });
 
 test('standalone-node-runtime manifest validation rejects malformed JSON, wrong Node major versions, missing keys, mismatched filenames, and invalid SHA-256 digests', () => {
@@ -377,4 +382,16 @@ test('build-deb builds a valid .deb package with /usr/bin/airbridge when dpkg-de
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('tray-helper build supports linux-arm64 alongside existing targets', () => {
+  assert.equal(Object.hasOwn(TRAY_TARGETS, 'linux-arm64'), true);
+  assert.equal(TRAY_TARGETS['linux-arm64'].os, 'linux');
+  assert.equal(TRAY_TARGETS['linux-arm64'].arch, 'arm64');
+  assert.equal(TRAY_TARGETS['linux-arm64'].binName, 'airbridge-tray');
+  assert.equal(resolveDefaultTarget('linux', 'arm64'), 'linux-arm64');
+  assert.equal(resolveDefaultTarget('linux', 'x64'), 'linux-x64');
+  assert.equal(resolveDefaultTarget('darwin', 'arm64'), 'macos-arm64');
+  assert.equal(resolveDefaultTarget('darwin', 'x64'), 'macos-x64');
+  assert.equal(resolveDefaultTarget('win32', 'x64'), 'windows-x64');
 });

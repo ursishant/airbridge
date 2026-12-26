@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import { useTheme } from '../hooks/useTheme';
 import {
@@ -35,7 +36,11 @@ interface RedeemCodeResponse {
 }
 
 interface ApprovalStatusResponse {
+  status?: 'approved' | 'pending' | 'denied' | 'expired';
   approved?: boolean;
+  pending?: boolean;
+  denied?: boolean;
+  expired?: boolean;
 }
 
 function inferDeviceName(): string {
@@ -73,13 +78,36 @@ export const JoinRoomPage: React.FC = () => {
 
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const { scheduleFocus } = useFocusTransition();
+  const eventSourceRef = useRef<EventSource | null>(null);
+  const pollGenerationRef = useRef(0);
+  const isWatchingApprovalRef = useRef(false);
+  const activeDeviceIdRef = useRef('');
+  const pendingFirstDigitFocusRef = useRef(false);
 
   const code = digits.join('');
   const inputsDisabled = submitting || pendingApproval;
   const submitDisabled = inputsDisabled || code.length !== DIGIT_COUNT;
 
-  const stopApprovalPoll = useCallback(() => {
+  useFocusTransition({
+    transitionKey: inputsDisabled,
+    resolveTarget: (disabled, wasDisabled) => {
+      if (wasDisabled && !disabled && pendingFirstDigitFocusRef.current) {
+        pendingFirstDigitFocusRef.current = false;
+        return inputRefs.current[0];
+      }
+      return null;
+    },
+  });
+
+  const stopApprovalWatch = useCallback(() => {
+    isWatchingApprovalRef.current = false;
+    pollGenerationRef.current += 1;
+    if (eventSourceRef.current) {
+      try {
+        eventSourceRef.current.close();
+      } catch {}
+      eventSourceRef.current = null;
+    }
     if (pollTimerRef.current !== null) {
       clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -91,24 +119,125 @@ export const JoinRoomPage: React.FC = () => {
     document.title = `AirBridge - ${t('joinRoom.submit')}`;
     return () => {
       document.title = previousTitle;
-      stopApprovalPoll();
     };
-  }, [stopApprovalPoll, t]);
+  }, [t]);
 
-  const startApprovalPoll = useCallback(() => {
-    stopApprovalPoll();
-    pollTimerRef.current = setInterval(() => {
-      void fetch(serverUrl('/api/office/approval-status'), { credentials: 'same-origin' })
+  useEffect(() => {
+    return () => {
+      stopApprovalWatch();
+    };
+  }, [stopApprovalWatch]);
+
+  const handleApprovalResolution = useCallback(
+    (data: ApprovalStatusResponse | null, fromSse: boolean) => {
+      if (!data || !isWatchingApprovalRef.current) return;
+
+      if (data.approved || data.status === 'approved') {
+        stopApprovalWatch();
+        setStatusMessage(t('joinRoom.connected'));
+        setStatusIsFallback(false);
+        setStatusTone('success');
+        window.location.replace('/');
+        return;
+      }
+
+      const isExpired = Boolean(data.expired || data.status === 'expired');
+      const isDenied = Boolean(
+        data.denied ||
+          data.status === 'denied' ||
+          (fromSse && data.approved === false && !isExpired && !data.pending && data.status !== 'pending')
+      );
+
+      if (isDenied || isExpired) {
+        stopApprovalWatch();
+        pendingFirstDigitFocusRef.current = true;
+        setSubmitting(false);
+        setPendingApproval(false);
+        setDigits(Array<string>(DIGIT_COUNT).fill(''));
+        setStatusMessage(isDenied ? t('joinRoom.accessDenied') : t('joinRoom.requestExpired'));
+        setStatusIsFallback(false);
+        setStatusTone('error');
+      }
+    },
+    [stopApprovalWatch, t]
+  );
+
+  const checkApprovalStatusOnce = useCallback(
+    (activeGeneration: number) => {
+      if (!isWatchingApprovalRef.current || activeGeneration !== pollGenerationRef.current) return;
+      const deviceId = getStoredDeviceId() || activeDeviceIdRef.current;
+      const headers: Record<string, string> = {};
+      if (deviceId) {
+        headers['x-airbridge-device-id'] = deviceId;
+      }
+
+      void fetch(serverUrl('/api/office/approval-status'), {
+        credentials: 'same-origin',
+        headers,
+      })
         .then((res) => (res.ok ? (res.json() as Promise<ApprovalStatusResponse>) : null))
         .then((data) => {
-          if (data && data.approved) {
-            stopApprovalPoll();
-            window.location.replace('/');
+          if (!data || !isWatchingApprovalRef.current || activeGeneration !== pollGenerationRef.current) {
+            return;
           }
+          handleApprovalResolution(data, false);
         })
         .catch(() => {});
+    },
+    [handleApprovalResolution]
+  );
+
+  const startApprovalPoll = useCallback(() => {
+    if (!isWatchingApprovalRef.current || pollTimerRef.current !== null) return;
+    const activeGeneration = pollGenerationRef.current;
+    checkApprovalStatusOnce(activeGeneration);
+    pollTimerRef.current = setInterval(() => {
+      checkApprovalStatusOnce(activeGeneration);
     }, APPROVAL_POLL_INTERVAL_MS);
-  }, [stopApprovalPoll]);
+  }, [checkApprovalStatusOnce]);
+
+  const startApprovalWatch = useCallback(() => {
+    stopApprovalWatch();
+    isWatchingApprovalRef.current = true;
+
+    if (typeof EventSource !== 'function') {
+      startApprovalPoll();
+      return;
+    }
+
+    try {
+      const es = new EventSource(serverUrl('/api/office/pairing-events'));
+      eventSourceRef.current = es;
+      es.addEventListener('approval_resolved', (event: MessageEvent<string>) => {
+        if (eventSourceRef.current !== es || !isWatchingApprovalRef.current) return;
+        try {
+          const payload = JSON.parse(event.data || '{}') as ApprovalStatusResponse;
+          handleApprovalResolution(payload, true);
+        } catch {}
+      });
+      es.onerror = () => {
+        if (eventSourceRef.current !== es || !isWatchingApprovalRef.current) return;
+        try {
+          es.close();
+        } catch {}
+        eventSourceRef.current = null;
+        startApprovalPoll();
+      };
+    } catch {
+      startApprovalPoll();
+    }
+  }, [handleApprovalResolution, startApprovalPoll, stopApprovalWatch]);
+
+  const handleCancelWaiting = useCallback(() => {
+    stopApprovalWatch();
+    pendingFirstDigitFocusRef.current = true;
+    setSubmitting(false);
+    setPendingApproval(false);
+    setDigits(Array<string>(DIGIT_COUNT).fill(''));
+    setStatusMessage('');
+    setStatusIsFallback(false);
+    setStatusTone('neutral');
+  }, [stopApprovalWatch]);
 
   const fillFromString = useCallback((raw: string, startIndex: number) => {
     const cleaned = String(raw || '').replace(/[^0-9]/g, '');
@@ -215,6 +344,7 @@ export const JoinRoomPage: React.FC = () => {
         }
 
         if (res.ok && data && data.success) {
+          activeDeviceIdRef.current = data.deviceId || deviceId;
           try {
             if (data.deviceId) {
               localStorage.setItem('airbridge_device_id', data.deviceId);
@@ -239,7 +369,7 @@ export const JoinRoomPage: React.FC = () => {
             setStatusMessage(resolved.text);
             setStatusIsFallback(resolved.isFallback);
             setStatusTone('success');
-            startApprovalPoll();
+            startApprovalWatch();
             return;
           }
 
@@ -250,6 +380,7 @@ export const JoinRoomPage: React.FC = () => {
           return;
         }
 
+        pendingFirstDigitFocusRef.current = true;
         setSubmitting(false);
         const resolvedError = translateOfficeError(
           locale,
@@ -267,16 +398,15 @@ export const JoinRoomPage: React.FC = () => {
         setStatusIsFallback(resolvedError.isFallback);
         setStatusTone('error');
         setDigits(Array<string>(DIGIT_COUNT).fill(''));
-        scheduleFocus(() => inputRefs.current[0]);
       } catch {
+        pendingFirstDigitFocusRef.current = true;
         setSubmitting(false);
         setStatusMessage(t('joinRoom.networkError'));
         setStatusIsFallback(false);
         setStatusTone('error');
-        scheduleFocus(() => inputRefs.current[0]);
       }
     },
-    [locale, pendingApproval, scheduleFocus, startApprovalPoll, submitting, t]
+    [locale, pendingApproval, startApprovalWatch, submitting, t]
   );
 
   const handleSubmit = useCallback(
@@ -383,12 +513,27 @@ export const JoinRoomPage: React.FC = () => {
               politeness={statusTone === 'error' ? 'assertive' : 'polite'}
               active={Boolean(statusMessage)}
               lang={getFallbackLang(locale, statusIsFallback)}
-              className="text-[13px] leading-snug font-medium"
+              className="text-[13px] leading-snug font-medium inline-flex items-center justify-center gap-1.5"
               style={{ color: statusColor }}
             >
-              {statusMessage}
+              {statusTone === 'error' && statusMessage && (
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              )}
+              <span>{statusMessage}</span>
             </LiveStatusRegion>
           </div>
+
+          {pendingApproval && (
+            <button
+              id="join-cancel"
+              data-testid="join-cancel"
+              type="button"
+              onClick={handleCancelWaiting}
+              className="ab-btn ab-btn-ghost ab-target-min w-full h-10 mt-3 rounded-xl text-[13px] font-semibold"
+            >
+              {t('joinRoom.cancelWaiting')}
+            </button>
+          )}
         </form>
 
         <div className="mt-2.5">

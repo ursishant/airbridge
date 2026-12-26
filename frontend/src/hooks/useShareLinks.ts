@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { isAbortError } from '../utils/abortError.ts';
 import { getAuthHeaders } from '../utils/device.ts';
 import { serverUrl } from '../utils/serverUrl.ts';
 import type {
@@ -57,7 +58,7 @@ async function fetchShareLinksList(signal?: AbortSignal): Promise<ShareLinkRecor
     const data = (await res.json()) as { links?: ShareLinkRecord[] };
     return Array.isArray(data.links) ? data.links : null;
   } catch (err: unknown) {
-    if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
+    if (isAbortError(err)) {
       return null;
     }
     return null;

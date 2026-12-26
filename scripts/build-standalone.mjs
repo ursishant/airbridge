@@ -22,6 +22,12 @@ const TARGETS = {
     trayBinName: 'airbridge-tray',
     ext: '.tar.xz',
   },
+  'linux-arm64': {
+    os: 'linux',
+    binName: 'AirBridge-linux-arm64',
+    trayBinName: 'airbridge-tray',
+    ext: '.tar.xz',
+  },
   'linux-x64': {
     os: 'linux',
     binName: 'AirBridge-linux-x64',
@@ -68,7 +74,7 @@ function parseArgs(argv) {
       options.trayBin = path.resolve(argv[++i]);
     } else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node scripts/build-standalone.mjs --target <macos-arm64|macos-x64|linux-x64|windows-x64> [--node-bin <path>] [--out-dir <dir>] [--version <X.Y.Z>] [--esbuild <path>] [--postject <path>] [--tray-bin <path>]',
+        'Usage: node scripts/build-standalone.mjs --target <macos-arm64|macos-x64|linux-arm64|linux-x64|windows-x64> [--node-bin <path>] [--out-dir <dir>] [--version <X.Y.Z>] [--esbuild <path>] [--postject <path>] [--tray-bin <path>]',
       );
       process.exit(0);
     } else {
