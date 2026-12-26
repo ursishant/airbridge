@@ -187,6 +187,7 @@ interface PeerChatProps {
   activeChannelId?: string;
   onSelectChannel?: (channelId: string) => void;
   unreadByChannel?: Record<string, number>;
+  onDraggingFilesChange?: (isDragging: boolean) => void;
   chatDensity?: ChatDensity;
   showTimestamps?: boolean;
   sendWithCtrlEnter?: boolean;
@@ -228,6 +229,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   activeChannelId: controlledChannelId,
   onSelectChannel,
   unreadByChannel = {},
+  onDraggingFilesChange,
   chatDensity = 'comfortable',
   showTimestamps = true,
   sendWithCtrlEnter = false,
@@ -753,12 +755,28 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     fileInputRef.current?.click();
   };
 
+  useEffect(() => {
+    const clearThreadDrag = () => {
+      dragCounterRef.current = 0;
+      setIsDraggingFiles(false);
+      onDraggingFilesChange?.(false);
+    };
+    window.addEventListener('dragend', clearThreadDrag);
+    window.addEventListener('blur', clearThreadDrag);
+    return () => {
+      window.removeEventListener('dragend', clearThreadDrag);
+      window.removeEventListener('blur', clearThreadDrag);
+      onDraggingFilesChange?.(false);
+    };
+  }, [onDraggingFilesChange]);
+
   const handleThreadDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
     if (!e.dataTransfer?.types?.includes('Files')) return;
     e.preventDefault();
     e.stopPropagation();
     dragCounterRef.current += 1;
     setIsDraggingFiles(true);
+    onDraggingFilesChange?.(true);
   };
 
   const handleThreadDragOver = (e: React.DragEvent<HTMLDivElement>) => {
@@ -774,6 +792,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
     if (dragCounterRef.current === 0) {
       setIsDraggingFiles(false);
+      onDraggingFilesChange?.(false);
     }
   };
 
@@ -783,6 +802,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     e.stopPropagation();
     dragCounterRef.current = 0;
     setIsDraggingFiles(false);
+    onDraggingFilesChange?.(false);
     try {
       const scanned = await scanDataTransferItems(e.dataTransfer.items);
       if (scanned.length > 0) {
@@ -1144,6 +1164,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       )}
 
       <div
+        data-testid="peer-chat-dropzone"
         className="ab-card relative overflow-hidden flex flex-col h-[calc(100dvh-185px)] sm:h-[68dvh] min-h-[360px] max-h-[680px]"
         onDragEnter={handleThreadDragEnter}
         onDragOver={handleThreadDragOver}
@@ -1152,6 +1173,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       >
         {isDraggingFiles && (
           <div
+            data-testid="peer-chat-drag-overlay"
             className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 backdrop-blur-xs pointer-events-none"
             style={{
               background: 'color-mix(in srgb, var(--surface) 88%, transparent)',

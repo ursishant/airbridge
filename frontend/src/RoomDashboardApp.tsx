@@ -561,6 +561,7 @@ const RoomDashboardContent: React.FC = () => {
 
   // Global Drag & Drop + Targeted Peer State
   const [isGlobalDragging, setIsGlobalDragging] = useState(false);
+  const [isChatDraggingFiles, setIsChatDraggingFiles] = useState(false);
   const [lastUploadSummary, setLastUploadSummary] = useState<{
     label: string;
     totalBytes: number;
@@ -940,7 +941,7 @@ const RoomDashboardContent: React.FC = () => {
 
     const handleDragLeave = (e: DragEvent) => {
       e.preventDefault();
-      dragCounter--;
+      dragCounter = Math.max(0, dragCounter - 1);
       if (dragCounter === 0) {
         setIsGlobalDragging(false);
       }
@@ -953,6 +954,7 @@ const RoomDashboardContent: React.FC = () => {
     const clearGlobalDragging = () => {
       dragCounter = 0;
       setIsGlobalDragging(false);
+      setIsChatDraggingFiles(false);
     };
 
     const handleDrop = async (e: DragEvent) => {
@@ -975,18 +977,23 @@ const RoomDashboardContent: React.FC = () => {
       }
     };
 
-    window.addEventListener('dragenter', handleDragEnter);
-    window.addEventListener('dragleave', handleDragLeave);
-    window.addEventListener('dragover', handleDragOver);
-    window.addEventListener('drop', clearGlobalDragging, true);
-    window.addEventListener('drop', handleDrop);
+    const listeners: Array<[keyof WindowEventMap, EventListener, boolean?]> = [
+      ['dragenter', handleDragEnter as EventListener],
+      ['dragleave', handleDragLeave as EventListener],
+      ['dragover', handleDragOver as EventListener],
+      ['drop', clearGlobalDragging, true],
+      ['drop', handleDrop as unknown as EventListener],
+      ['dragend', clearGlobalDragging],
+      ['blur', clearGlobalDragging],
+    ];
+    for (const [eventName, handler, capture] of listeners) {
+      window.addEventListener(eventName, handler, capture);
+    }
 
     return () => {
-      window.removeEventListener('dragenter', handleDragEnter);
-      window.removeEventListener('dragleave', handleDragLeave);
-      window.removeEventListener('dragover', handleDragOver);
-      window.removeEventListener('drop', clearGlobalDragging, true);
-      window.removeEventListener('drop', handleDrop);
+      for (const [eventName, handler, capture] of listeners) {
+        window.removeEventListener(eventName, handler, capture);
+      }
     };
   }, [handleGlobalUpload, showDeferredToast]);
 
@@ -1499,16 +1506,16 @@ const RoomDashboardContent: React.FC = () => {
     >
       <SkipLink />
 
-      {/* Full-Screen Drag & Drop Portal */}
-      {isGlobalDragging && (
+      {/* Non-Occluding Drag & Drop Frame */}
+      {isGlobalDragging && !isChatDraggingFiles && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center p-6">
+            <div className="fixed inset-0 z-50 pointer-events-none flex items-end justify-center pb-6 px-4">
               <InlineLoadingShell title={t('fileTransfer.dragOverlayTitle')} />
             </div>
           }
         >
-          <DragDropPortal isDragging={isGlobalDragging} targetCount={selectedTargetIds.length} />
+          <DragDropPortal isDragging targetCount={selectedTargetIds.length} />
         </Suspense>
       )}
 
@@ -1949,6 +1956,7 @@ const RoomDashboardContent: React.FC = () => {
                 onClearStagedItems={clearStagedItems}
                 onSendStaged={handleSendStaged}
                 isSendingStaged={isSendingStaged}
+                isGlobalDragging={isGlobalDragging}
               />
             )}
 
@@ -2215,6 +2223,7 @@ const RoomDashboardContent: React.FC = () => {
                 activeChannelId={activeChatChannelId}
                 onSelectChannel={handleSelectChatChannel}
                 unreadByChannel={unreadByChannel}
+                onDraggingFilesChange={setIsChatDraggingFiles}
                 chatDensity={uiPrefs.chatDensity || 'comfortable'}
                 showTimestamps={uiPrefs.showChatTimestamps !== false}
                 sendWithCtrlEnter={Boolean(uiPrefs.sendWithCtrlEnter)}

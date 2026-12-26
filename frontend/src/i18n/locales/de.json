@@ -292,7 +292,6 @@
   "fileTransfer.selectedCount": "{count} ausgewählt",
   "fileTransfer.uploadDisabled": "Datei-Uploads wurden vom Host deaktiviert.",
   "fileTransfer.dragOverlayTitle": "Zum Senden an AirBridge loslassen",
-  "fileTransfer.dragOverlaySubtitle": "Dateien und Ordner werden direkt über LAN übertragen",
   "folderBrowser.backToVault": "Zurück zum Tresor",
   "folderBrowser.downloadFolder": "Ordner herunterladen (ZIP)",
   "folderBrowser.emptyFolder": "Dieser Ordner ist leer",

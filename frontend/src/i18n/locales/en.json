@@ -292,7 +292,6 @@
   "fileTransfer.selectedCount": "{count} selected",
   "fileTransfer.uploadDisabled": "File uploads are currently disabled by the host.",
   "fileTransfer.dragOverlayTitle": "Drop to beam to AirBridge",
-  "fileTransfer.dragOverlaySubtitle": "Files and nested folders upload directly over LAN",
   "folderBrowser.backToVault": "Back to Vault",
   "folderBrowser.downloadFolder": "Download Folder (ZIP)",
   "folderBrowser.emptyFolder": "This folder is empty",

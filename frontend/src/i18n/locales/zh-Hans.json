@@ -292,7 +292,6 @@
   "fileTransfer.selectedCount": "已选 {count} 项",
   "fileTransfer.uploadDisabled": "主机已禁用文件上传功能。",
   "fileTransfer.dragOverlayTitle": "松开以发送到 AirBridge",
-  "fileTransfer.dragOverlaySubtitle": "文件和嵌套文件夹将直接通过局域网上传",
   "folderBrowser.backToVault": "返回文件库",
   "folderBrowser.downloadFolder": "下载文件夹 (ZIP)",
   "folderBrowser.emptyFolder": "此文件夹为空",
