@@ -829,6 +829,68 @@ describe('native Linux tray helper build and headless smoke test', () => {
       assert.equal(parsed.type, 'unavailable');
     },
   );
+
+  it(
+    'passes C unit tests for shared tray_protocol parse_command and emit_action',
+    { skip: process.platform !== 'linux' },
+    () => {
+      const repoRoot = path.resolve(__dirname, '../..');
+      const commonDir = path.join(repoRoot, 'tools', 'tray-helper', 'common');
+      const protocolSrc = path.join(commonDir, 'tray_protocol.c');
+      const testSrc = path.join(commonDir, 'tray_protocol.test.c');
+      const outBin = path.join(TMP_ROOT, 'tray-protocol-test');
+
+      const hasGcc =
+        spawnSync('gcc', ['--version'], { stdio: 'ignore' }).status === 0;
+      const compiler = hasGcc ? 'gcc' : 'clang';
+
+      const buildRes = spawnSync(
+        compiler,
+        [
+          '-O2',
+          '-Wall',
+          '-Wextra',
+          '-Werror',
+          '-o',
+          outBin,
+          testSrc,
+          protocolSrc,
+        ],
+        { encoding: 'utf8' },
+      );
+      assert.equal(buildRes.status, 0, buildRes.stderr || buildRes.stdout);
+
+      const parseRes = spawnSync(outBin, [], {
+        encoding: 'utf8',
+        timeout: 5000,
+      });
+      assert.equal(parseRes.status, 0, parseRes.stderr || parseRes.stdout);
+
+      const emitRes = spawnSync(outBin, ['--emit'], {
+        encoding: 'utf8',
+        timeout: 5000,
+      });
+      assert.equal(emitRes.status, 0, emitRes.stderr || emitRes.stdout);
+
+      const lines = emitRes.stdout
+        .trim()
+        .split('\n')
+        .filter((line) => line.length > 0);
+      assert.equal(lines.length, 3);
+      assert.deepEqual(JSON.parse(lines[0]), {
+        type: 'ready',
+        backend: 'test',
+      });
+      assert.deepEqual(JSON.parse(lines[1]), {
+        type: 'action',
+        id: 'open_dashboard',
+      });
+      assert.deepEqual(JSON.parse(lines[2]), {
+        type: 'action',
+        id: 'quote"and\\slash',
+      });
+    },
+  );
 });
 
 describe('duplicate instance detection with --hidden', () => {

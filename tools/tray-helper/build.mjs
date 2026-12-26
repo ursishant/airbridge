@@ -1,10 +1,16 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const COMMON_PROTOCOL_SOURCE = path.join(
+  __dirname,
+  'common',
+  'tray_protocol.c',
+);
 
 export const TRAY_TARGETS = {
   'macos-arm64': {
@@ -110,6 +116,7 @@ export function buildTrayHelper({ target, outPath }) {
         '-o',
         finalOut,
         spec.source,
+        COMMON_PROTOCOL_SOURCE,
         '-ldl',
         '-lpthread',
       ],
@@ -132,6 +139,7 @@ export function buildTrayHelper({ target, outPath }) {
         '-o',
         finalOut,
         spec.source,
+        COMMON_PROTOCOL_SOURCE,
         '-lshell32',
         '-luser32',
         '-lgdi32',
@@ -141,24 +149,31 @@ export function buildTrayHelper({ target, outPath }) {
     return finalOut;
   }
 
-  execFileSync(
-    'cl',
-    [
-      '/nologo',
-      '/O2',
-      '/W4',
-      '/WX',
-      `/Fe:${finalOut}`,
-      spec.source,
-      'shell32.lib',
-      'user32.lib',
-      'gdi32.lib',
-      '/link',
-      '/SUBSYSTEM:WINDOWS',
-      '/ENTRY:mainCRTStartup',
-    ],
-    { stdio: 'inherit', cwd: path.dirname(finalOut) },
-  );
+  const resolvedOut = path.resolve(finalOut);
+  const objDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-tray-obj-'));
+  try {
+    execFileSync(
+      'cl',
+      [
+        '/nologo',
+        '/O2',
+        '/W4',
+        '/WX',
+        `/Fe:${resolvedOut}`,
+        spec.source,
+        COMMON_PROTOCOL_SOURCE,
+        'shell32.lib',
+        'user32.lib',
+        'gdi32.lib',
+        '/link',
+        '/SUBSYSTEM:WINDOWS',
+        '/ENTRY:mainCRTStartup',
+      ],
+      { stdio: 'inherit', cwd: objDir },
+    );
+  } finally {
+    fs.rmSync(objDir, { recursive: true, force: true });
+  }
   return finalOut;
 }
 
