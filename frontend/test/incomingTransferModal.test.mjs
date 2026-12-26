@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import { chromium } from 'playwright';
+import { waitForActiveLiveRegion } from './liveRegionHelpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, '..');
@@ -354,7 +355,7 @@ async function run() {
       await page.getByLabel('Session destination folder override').fill('/unwritable-folder');
       await page.keyboard.press('Enter');
       const alert = page.getByRole('alert');
-      await alert.waitFor({ state: 'visible' });
+      await waitForActiveLiveRegion(alert);
       assert.match(await alert.textContent(), /Destination folder is not writable/);
       assert.deepEqual(JSON.parse(await page.getByTestId('responses-json').textContent()), []);
 
