@@ -2,6 +2,7 @@
 
 const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -30,8 +31,17 @@ const {
   encodeRemotePath,
   ensureDirCached,
   downloadUrlToFile,
+  downloadAndDecryptToStdout,
   downloadTargets,
 } = require('../lib/receive');
+const {
+  ABENC_MAGIC,
+  SALT_BYTES,
+  IV_BYTES,
+  PBKDF2_ITERATIONS,
+  encryptBufferAesGcm,
+  decryptAbenc2Stream,
+} = require('../lib/e2ee');
 const { SerializableSha256 } = require('../lib/serializableSha256');
 const { computeCrc32, extractZipStream } = require('../lib/zipExtract');
 const { ZipArchive } = require('../../server/node_modules/archiver');
@@ -3399,5 +3409,454 @@ describe('Batch target metadata endpoint and metadata-bypass behavior', () => {
         `Expected HTTP 400 fallback probe on status ${unsupportedStatus}`,
       );
     }
+  });
+});
+
+function craftLegacyAbenc1Payload({
+  name,
+  mimeType = 'application/octet-stream',
+  bodyBytes,
+  passphrase,
+}) {
+  const salt = crypto.randomBytes(SALT_BYTES);
+  const iv = crypto.randomBytes(IV_BYTES);
+  const header = Buffer.concat([ABENC_MAGIC, salt, iv]);
+  const key = crypto.pbkdf2Sync(
+    Buffer.from(passphrase, 'utf8'),
+    salt,
+    PBKDF2_ITERATIONS,
+    32,
+    'sha256',
+  );
+  const metaBuf = Buffer.from(JSON.stringify({ name, mimeType }), 'utf8');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(metaBuf.length, 0);
+  const plaintext = Buffer.concat([lenBuf, metaBuf, Buffer.from(bodyBytes)]);
+
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(header);
+  const enc = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([header, enc, tag]);
+}
+
+function createChunkedResponse(buf, chunkSizes, headers = {}) {
+  const normalizedHeaders = new Map(
+    Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]),
+  );
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get(name) {
+        return normalizedHeaders.get(String(name).toLowerCase()) || null;
+      },
+    },
+    body: {
+      async *[Symbol.asyncIterator]() {
+        let offset = 0;
+        let idx = 0;
+        while (offset < buf.length) {
+          const size = chunkSizes[idx % chunkSizes.length];
+          idx += 1;
+          const end = Math.min(buf.length, offset + size);
+          yield buf.subarray(offset, end);
+          offset = end;
+        }
+      },
+    },
+  };
+}
+
+describe('ABENC2 streaming stdout decryption', () => {
+  const PASSPHRASE = 'stream-abenc2-test-passphrase';
+
+  it('streams multi-frame ABENC2 directly to stdout with zero temp directories and incremental emission', async () => {
+    const chunkSize = 4096;
+    const plain = crypto.randomBytes(chunkSize * 3 + 777);
+    const { bytes: encrypted } = await encryptBufferAesGcm(plain, PASSPHRASE, {
+      name: 'report.bin',
+      mimeType: 'application/octet-stream',
+      plaintextChunkSize: chunkSize,
+    });
+
+    const originalMkdtemp = fs.promises.mkdtemp;
+    let mkdtempCalls = 0;
+    fs.promises.mkdtemp = async (...args) => {
+      mkdtempCalls += 1;
+      return originalMkdtemp.apply(fs.promises, args);
+    };
+
+    const emittedLengths = [];
+    const chunks = [];
+    let releasedTail = false;
+    let releaseTail = null;
+    const tailGate = new Promise((resolve) => {
+      releaseTail = resolve;
+    });
+
+    const stdout = new Writable({
+      write(chunk, _encoding, callback) {
+        const buf = Buffer.from(chunk);
+        emittedLengths.push(buf.length);
+        chunks.push(buf);
+        if (!releasedTail) {
+          releasedTail = true;
+          releaseTail();
+        }
+        callback();
+      },
+    });
+
+    try {
+      // Split across magic bytes (2 + 4), then deliver enough for header + meta + frame 1 + 1 byte,
+      // and hold the rest until stdout actually receives frame 1.
+      const splitPoint = 4096 + 512;
+      const result = await downloadAndDecryptToStdout({
+        url: 'http://127.0.0.1:5050/api/files/report.bin.abenc',
+        pin: '1234',
+        fallbackName: 'report.bin.abenc',
+        passphrase: PASSPHRASE,
+        stdout,
+        fetchImpl: async (_url, init) => {
+          assert.equal(init.headers['X-AirBridge-Pin'], '1234');
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            body: {
+              async *[Symbol.asyncIterator]() {
+                yield encrypted.subarray(0, 2);
+                yield encrypted.subarray(2, 6);
+                yield encrypted.subarray(6, splitPoint);
+                // Wait until frame 1 has already been decrypted and written to stdout
+                await tailGate;
+                yield encrypted.subarray(splitPoint);
+              },
+            },
+          };
+        },
+      });
+
+      assert.equal(mkdtempCalls, 0);
+      assert.equal(result.name, 'report.bin');
+      assert.equal(result.mimeType, 'application/octet-stream');
+      assert.equal(result.bytesWritten, plain.length);
+      assert.equal(result.decrypted, true);
+      assert.deepEqual(Buffer.concat(chunks), plain);
+      assert.ok(
+        emittedLengths.length >= 2,
+        `Expected incremental frame writes, got ${emittedLengths.length}`,
+      );
+    } finally {
+      fs.promises.mkdtemp = originalMkdtemp;
+    }
+  });
+
+  it('handles exact chunk-size multiples (1x and 2x) and 0-byte ABENC2 payloads', async () => {
+    const chunkSize = 4096;
+    for (const size of [0, chunkSize, chunkSize * 2]) {
+      const plain = crypto.randomBytes(size);
+      const { bytes: encrypted } = await encryptBufferAesGcm(
+        plain,
+        PASSPHRASE,
+        {
+          name: `exact-${size}.bin`,
+          mimeType: 'application/octet-stream',
+          plaintextChunkSize: chunkSize,
+        },
+      );
+
+      const stdout = createCaptureStream();
+      const result = await downloadAndDecryptToStdout({
+        url: `http://127.0.0.1:5050/api/files/exact-${size}.bin.abenc`,
+        fallbackName: `exact-${size}.bin.abenc`,
+        passphrase: PASSPHRASE,
+        stdout,
+        fetchImpl: async () => createChunkedResponse(encrypted, [3, 17, 1024]),
+      });
+
+      assert.equal(result.name, `exact-${size}.bin`);
+      assert.equal(result.bytesWritten, size);
+      assert.equal(result.decrypted, true);
+      assert.deepEqual(stdout.getBuffer(), plain);
+    }
+  });
+
+  it('falls back to temp-file decryption for legacy ABENC1 payloads and cleans up temp dir', async () => {
+    const plain = crypto.randomBytes(12 * 1024 + 33);
+    const abenc1 = craftLegacyAbenc1Payload({
+      name: 'legacy-note.txt',
+      mimeType: 'text/plain',
+      bodyBytes: plain,
+      passphrase: PASSPHRASE,
+    });
+
+    const createdTempDirs = [];
+    const originalMkdtemp = fs.promises.mkdtemp;
+    fs.promises.mkdtemp = async (...args) => {
+      const dir = await originalMkdtemp.apply(fs.promises, args);
+      createdTempDirs.push(dir);
+      return dir;
+    };
+
+    try {
+      const stdout = createCaptureStream();
+      const result = await downloadAndDecryptToStdout({
+        url: 'http://127.0.0.1:5050/api/files/legacy-note.txt.abenc',
+        fallbackName: 'legacy-note.txt.abenc',
+        passphrase: PASSPHRASE,
+        stdout,
+        fetchImpl: async () => createChunkedResponse(abenc1, [2, 4, 2048]),
+      });
+
+      assert.equal(result.name, 'legacy-note.txt');
+      assert.equal(result.mimeType, 'text/plain');
+      assert.equal(result.bytesWritten, plain.length);
+      assert.equal(result.decrypted, true);
+      assert.deepEqual(stdout.getBuffer(), plain);
+      assert.equal(createdTempDirs.length, 1);
+      assert.equal(fs.existsSync(createdTempDirs[0]), false);
+    } finally {
+      fs.promises.mkdtemp = originalMkdtemp;
+    }
+  });
+
+  it('fails on wrong passphrase during metadata Frame 0 before writing any bytes to stdout', async () => {
+    const plain = crypto.randomBytes(10 * 1024);
+    const { bytes: encrypted } = await encryptBufferAesGcm(plain, PASSPHRASE, {
+      name: 'secret.dat',
+      plaintextChunkSize: 4096,
+    });
+
+    const stdout = createCaptureStream();
+    await assert.rejects(
+      () =>
+        downloadAndDecryptToStdout({
+          url: 'http://127.0.0.1:5050/api/files/secret.dat.abenc',
+          fallbackName: 'secret.dat.abenc',
+          passphrase: 'wrong-passphrase',
+          stdout,
+          fetchImpl: async () => createChunkedResponse(encrypted, [1024]),
+        }),
+      /Incorrect passphrase or tampered encrypted file/,
+    );
+    assert.equal(stdout.getBuffer().length, 0);
+  });
+
+  it('rejects mid-stream tampered frames and truncated ABENC2 streams', async () => {
+    const chunkSize = 4096;
+    const plain = crypto.randomBytes(chunkSize * 2 + 500);
+    const { bytes: encrypted } = await encryptBufferAesGcm(plain, PASSPHRASE, {
+      name: 'tamper.bin',
+      plaintextChunkSize: chunkSize,
+    });
+
+    // 1. Mid-stream tamper in frame 2
+    const tampered = Buffer.from(encrypted);
+    tampered[tampered.length - 100] ^= 0xff;
+    await assert.rejects(
+      () =>
+        downloadAndDecryptToStdout({
+          url: 'http://127.0.0.1:5050/api/files/tamper.bin.abenc',
+          fallbackName: 'tamper.bin.abenc',
+          passphrase: PASSPHRASE,
+          stdout: createCaptureStream(),
+          fetchImpl: async () => createChunkedResponse(tampered, [2048]),
+        }),
+      /Incorrect passphrase or tampered encrypted file/,
+    );
+
+    // 2. Truncated mid-frame (cuts off final frame auth tag)
+    const truncatedMid = encrypted.subarray(0, encrypted.length - 5);
+    await assert.rejects(
+      () =>
+        downloadAndDecryptToStdout({
+          url: 'http://127.0.0.1:5050/api/files/tamper.bin.abenc',
+          fallbackName: 'tamper.bin.abenc',
+          passphrase: PASSPHRASE,
+          stdout: createCaptureStream(),
+          fetchImpl: async () => createChunkedResponse(truncatedMid, [2048]),
+        }),
+      /Incorrect passphrase or tampered encrypted file|Invalid or truncated encrypted payload/,
+    );
+
+    // 3. Truncated before 6-byte magic
+    await assert.rejects(
+      () =>
+        downloadAndDecryptToStdout({
+          url: 'http://127.0.0.1:5050/api/files/short.abenc',
+          fallbackName: 'short.abenc',
+          passphrase: PASSPHRASE,
+          stdout: createCaptureStream(),
+          fetchImpl: async () =>
+            createChunkedResponse(encrypted.subarray(0, 4), [2]),
+        }),
+      /Invalid or truncated encrypted payload/,
+    );
+
+    // 4. Truncated inside decryptAbenc2Stream right after metadata frame (0 data bytes)
+    const metaCipherLen = encrypted.readUInt32BE(38);
+    const headerAndMetaOnly = encrypted.subarray(0, 38 + 4 + metaCipherLen);
+    await assert.rejects(
+      () =>
+        decryptAbenc2Stream({
+          source: [headerAndMetaOnly],
+          passphrase: PASSPHRASE,
+          onPlaintextChunk: () => {},
+        }),
+      /Invalid or truncated encrypted payload/,
+    );
+  });
+
+  it('supports AbortSignal cancellation before fetch and mid-stream', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let fetchCalled = false;
+
+    await assert.rejects(
+      () =>
+        downloadAndDecryptToStdout({
+          url: 'http://127.0.0.1:5050/api/files/abort.abenc',
+          fallbackName: 'abort.abenc',
+          passphrase: PASSPHRASE,
+          stdout: createCaptureStream(),
+          signal: preAborted.signal,
+          fetchImpl: async () => {
+            fetchCalled = true;
+            return createFakeResponse(200, Buffer.alloc(0));
+          },
+        }),
+      (err) => err && err.name === 'AbortError',
+    );
+    assert.equal(fetchCalled, false);
+
+    const chunkSize = 4096;
+    const plain = crypto.randomBytes(chunkSize * 3 + 123);
+    const { bytes: encrypted } = await encryptBufferAesGcm(plain, PASSPHRASE, {
+      name: 'abort-mid.bin',
+      plaintextChunkSize: chunkSize,
+    });
+
+    const midAbort = new AbortController();
+    let iteratorReturned = false;
+    const stdout = new Writable({
+      write(_chunk, _encoding, callback) {
+        midAbort.abort();
+        callback();
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        downloadAndDecryptToStdout({
+          url: 'http://127.0.0.1:5050/api/files/abort-mid.bin.abenc',
+          fallbackName: 'abort-mid.bin.abenc',
+          passphrase: PASSPHRASE,
+          stdout,
+          signal: midAbort.signal,
+          fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            body: {
+              async *[Symbol.asyncIterator]() {
+                try {
+                  let offset = 0;
+                  while (offset < encrypted.length) {
+                    yield encrypted.subarray(
+                      offset,
+                      Math.min(encrypted.length, offset + 2048),
+                    );
+                    offset += 2048;
+                  }
+                } finally {
+                  iteratorReturned = true;
+                }
+              },
+            },
+          }),
+        }),
+      (err) => err && err.name === 'AbortError',
+    );
+    assert.equal(iteratorReturned, true);
+  });
+
+  it('paces response chunks with bandwidthLimiter and supports Web ReadableStream and arrayBuffer fallback', async () => {
+    const plain = crypto.randomBytes(9000);
+    const { bytes: encrypted } = await encryptBufferAesGcm(plain, PASSPHRASE, {
+      name: 'paced.bin',
+      plaintextChunkSize: 4096,
+    });
+
+    const consumedSlices = [];
+    const seenSignals = [];
+    const fakeLimiter = {
+      getRate: () => 4096,
+      getSliceSize: () => 1024,
+      async consume(bytes, sig) {
+        consumedSlices.push(bytes);
+        seenSignals.push(sig);
+      },
+    };
+    const ac = new AbortController();
+
+    // 1. Web ReadableStream (Readable.fromWeb path) + bandwidthLimiter
+    const webStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(encrypted.subarray(0, 3000)));
+        controller.enqueue(new Uint8Array(encrypted.subarray(3000)));
+        controller.close();
+      },
+    });
+
+    const webStdout = createCaptureStream();
+    const webResult = await downloadAndDecryptToStdout({
+      url: 'http://127.0.0.1:5050/api/files/paced.bin.abenc',
+      fallbackName: 'paced.bin.abenc',
+      passphrase: PASSPHRASE,
+      stdout: webStdout,
+      bandwidthLimiter: fakeLimiter,
+      signal: ac.signal,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: webStream,
+      }),
+    });
+
+    assert.equal(webResult.bytesWritten, plain.length);
+    assert.deepEqual(webStdout.getBuffer(), plain);
+    assert.equal(
+      consumedSlices.reduce((a, b) => a + b, 0),
+      encrypted.length,
+    );
+    assert.ok(consumedSlices.every((n) => n <= 1024));
+    assert.ok(seenSignals.every((s) => s === ac.signal));
+
+    // 2. response.arrayBuffer() fallback (no response.body)
+    const abStdout = createCaptureStream();
+    const abResult = await downloadAndDecryptToStdout({
+      url: 'http://127.0.0.1:5050/api/files/paced.bin.abenc',
+      fallbackName: 'paced.bin.abenc',
+      passphrase: PASSPHRASE,
+      stdout: abStdout,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: null,
+        async arrayBuffer() {
+          return encrypted.buffer.slice(
+            encrypted.byteOffset,
+            encrypted.byteOffset + encrypted.byteLength,
+          );
+        },
+      }),
+    });
+
+    assert.equal(abResult.bytesWritten, plain.length);
+    assert.deepEqual(abStdout.getBuffer(), plain);
   });
 });

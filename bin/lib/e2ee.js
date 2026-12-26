@@ -494,6 +494,213 @@ async function writeAll(handle, chunk) {
 }
 
 /**
+ * Streams decryption of an ABENC2 payload from an async (or sync) iterable of
+ * byte chunks directly into onPlaintextChunk without temporary disk buffering.
+ * Authenticates metadata Frame 0 before emitting any plaintext bytes, and holds
+ * at least 1 byte past chunkSize + GCM_TAG_BYTES so the final frame (including
+ * 0-byte payloads and exact chunkSize multiples) is authenticated with isFinal=true.
+ */
+async function decryptAbenc2Stream(options) {
+  const {
+    source,
+    passphrase,
+    fallbackName = 'decrypted-file',
+    onPlaintextChunk,
+    signal = null,
+  } = options || {};
+
+  if (typeof passphrase !== 'string' || !passphrase) {
+    throw new Error('Passphrase is required to decrypt');
+  }
+  if (
+    !source ||
+    (typeof source[Symbol.asyncIterator] !== 'function' &&
+      typeof source[Symbol.iterator] !== 'function')
+  ) {
+    throw new Error('source iterable is required to decrypt');
+  }
+  if (typeof onPlaintextChunk !== 'function') {
+    throw new Error('onPlaintextChunk callback is required to decrypt');
+  }
+
+  let pendingChunks = [];
+  let pendingLen = 0;
+
+  const takePending = (count) => {
+    if (count <= 0) return Buffer.alloc(0);
+    if (pendingChunks.length === 1 && pendingChunks[0].length === count) {
+      const only = pendingChunks[0];
+      pendingChunks = [];
+      pendingLen = 0;
+      return only;
+    }
+    const merged =
+      pendingChunks.length === 1
+        ? pendingChunks[0]
+        : Buffer.concat(pendingChunks, pendingLen);
+    if (count >= merged.length) {
+      pendingChunks = [];
+      pendingLen = 0;
+      return merged;
+    }
+    const head = merged.subarray(0, count);
+    const tail = merged.subarray(count);
+    pendingChunks = [tail];
+    pendingLen = tail.length;
+    return head;
+  };
+
+  const peekPrefix = (count) => {
+    if (pendingLen < count) return null;
+    if (pendingChunks[0].length >= count) {
+      return pendingChunks[0].subarray(0, count);
+    }
+    const merged = Buffer.concat(pendingChunks, pendingLen);
+    pendingChunks = [merged];
+    return merged.subarray(0, count);
+  };
+
+  let stage = 'header';
+  let magicChecked = false;
+  let header = null;
+  let salt = null;
+  let baseNonce = null;
+  let metaCipherLen = 0;
+  let encryptedFrameSize = 0;
+  let key = null;
+  let name = '';
+  let mimeType = 'application/octet-stream';
+  let chunkIndex = 1;
+  let bytesWritten = 0;
+
+  for await (const rawChunk of source) {
+    if (signal && signal.aborted) {
+      throw createAbortError('Decryption cancelled.');
+    }
+    const buf = toBuffer(rawChunk);
+    if (buf.length === 0) continue;
+    pendingChunks.push(buf);
+    pendingLen += buf.length;
+
+    if (
+      stage === 'header' &&
+      !magicChecked &&
+      pendingLen >= ABENC2_MAGIC.length
+    ) {
+      const magicPrefix = peekPrefix(ABENC2_MAGIC.length);
+      if (detectAbencFormat(magicPrefix) !== 'ABENC2') {
+        throw new Error('Unsupported encrypted file format');
+      }
+      magicChecked = true;
+    }
+
+    if (stage === 'header' && pendingLen >= ABENC2_HEADER_BYTES + 4) {
+      const headerAndMetaLen = takePending(ABENC2_HEADER_BYTES + 4);
+      header = headerAndMetaLen.subarray(0, ABENC2_HEADER_BYTES);
+      salt = header.subarray(
+        ABENC2_MAGIC.length,
+        ABENC2_MAGIC.length + SALT_BYTES,
+      );
+      baseNonce = header.subarray(
+        ABENC2_MAGIC.length + SALT_BYTES,
+        ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES,
+      );
+      const chunkSize = validateAbenc2ChunkSize(
+        header.readUInt32BE(ABENC2_MAGIC.length + SALT_BYTES + IV_BYTES),
+      );
+      metaCipherLen = headerAndMetaLen.readUInt32BE(ABENC2_HEADER_BYTES);
+      if (
+        metaCipherLen < GCM_TAG_BYTES ||
+        metaCipherLen > MAX_METADATA_BYTES + GCM_TAG_BYTES
+      ) {
+        throw new Error('Corrupted encrypted metadata length');
+      }
+      encryptedFrameSize = chunkSize + GCM_TAG_BYTES;
+      stage = 'meta';
+    }
+
+    if (stage === 'meta' && pendingLen >= metaCipherLen) {
+      const metaCipherBytes = takePending(metaCipherLen);
+      if (signal && signal.aborted) {
+        throw createAbortError('Decryption cancelled.');
+      }
+      key = await deriveAesGcmKey(passphrase, salt);
+      if (signal && signal.aborted) {
+        throw createAbortError('Decryption cancelled.');
+      }
+      const metaPlain = decryptAbenc2Frame(
+        key,
+        baseNonce,
+        header,
+        0,
+        false,
+        metaCipherBytes,
+      );
+      const parsed = parseMetadataJson(metaPlain, fallbackName);
+      name = parsed.name;
+      mimeType = parsed.mimeType;
+      stage = 'data';
+    }
+
+    if (stage === 'data') {
+      // Keep at least 1 byte buffered past a full encrypted frame so we know
+      // whether the frame is non-final (isFinal=false) or final at EOF (isFinal=true).
+      while (pendingLen > encryptedFrameSize) {
+        if (signal && signal.aborted) {
+          throw createAbortError('Decryption cancelled.');
+        }
+        const frameBuf = takePending(encryptedFrameSize);
+        const plainFrame = decryptAbenc2Frame(
+          key,
+          baseNonce,
+          header,
+          chunkIndex,
+          false,
+          frameBuf,
+        );
+        chunkIndex += 1;
+        if (plainFrame.length > 0) {
+          await onPlaintextChunk(plainFrame);
+          bytesWritten += plainFrame.length;
+        }
+      }
+    }
+  }
+
+  if (signal && signal.aborted) {
+    throw createAbortError('Decryption cancelled.');
+  }
+
+  if (stage !== 'data') {
+    throw new Error('Invalid or truncated encrypted payload');
+  }
+
+  if (pendingLen < GCM_TAG_BYTES) {
+    throw new Error('Invalid or truncated encrypted payload');
+  }
+
+  const finalFrame = takePending(pendingLen);
+  const plainFrame = decryptAbenc2Frame(
+    key,
+    baseNonce,
+    header,
+    chunkIndex,
+    true,
+    finalFrame,
+  );
+  if (plainFrame.length > 0) {
+    await onPlaintextChunk(plainFrame);
+    bytesWritten += plainFrame.length;
+  }
+
+  return {
+    name,
+    mimeType,
+    bytesWritten,
+  };
+}
+
+/**
  * Streams decryption of an ABENC1 file on disk into tempOutputPath.
  * Guarantees tempOutputPath is deleted if GCM authentication or framing fails.
  */
@@ -988,6 +1195,7 @@ module.exports = {
   encryptAbenc2FileRange,
   encryptBufferAesGcm,
   createAbenc2StreamEncryptor,
+  decryptAbenc2Stream,
   decryptFileAesGcm,
   promptHiddenInput,
   resolvePassphrase,

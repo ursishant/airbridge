@@ -23,7 +23,10 @@ const { SerializableSha256 } = require('./serializableSha256');
 const { buildAuthHeaders, parseErrorResponse } = require('./httpHelpers');
 const { createAbortError, unlinkQuietly } = require('./transferHelpers');
 const {
+  ABENC_MAGIC,
+  detectAbencFormat,
   isEncryptedPayloadFilename,
+  decryptAbenc2Stream,
   decryptFileAesGcm,
   promptHiddenInput,
   resolvePassphrase,
@@ -1931,6 +1934,67 @@ async function streamFileToWritable(
   }
 }
 
+async function* iterateResponseBodyPaced(
+  response,
+  { bandwidthLimiter = null, signal = null } = {},
+) {
+  const yieldPaced = async function* (buf) {
+    if (!buf || buf.length === 0) return;
+    if (!bandwidthLimiter || bandwidthLimiter.getRate() <= 0) {
+      yield buf;
+      return;
+    }
+
+    let offset = 0;
+    while (offset < buf.length) {
+      if (signal && signal.aborted) {
+        throw createAbortError('Download cancelled.');
+      }
+      const sliceSize =
+        typeof bandwidthLimiter.getSliceSize === 'function'
+          ? bandwidthLimiter.getSliceSize()
+          : 64 * 1024;
+      const end = Math.min(buf.length, offset + sliceSize);
+      const slice =
+        offset === 0 && end === buf.length ? buf : buf.subarray(offset, end);
+      await bandwidthLimiter.consume(slice.length, signal);
+      if (signal && signal.aborted) {
+        throw createAbortError('Download cancelled.');
+      }
+      yield slice;
+      offset = end;
+    }
+  };
+
+  if (!response.body) {
+    if (typeof response.arrayBuffer === 'function') {
+      if (signal && signal.aborted) {
+        throw createAbortError('Download cancelled.');
+      }
+      const buf = Buffer.from(await response.arrayBuffer());
+      if (buf.length > 0) {
+        yield* yieldPaced(buf);
+      }
+    }
+    return;
+  }
+
+  const iterable =
+    typeof response.body.getReader === 'function'
+      ? Readable.fromWeb(response.body)
+      : response.body;
+
+  for await (const chunk of iterable) {
+    if (signal && signal.aborted) {
+      throw createAbortError('Download cancelled.');
+    }
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (buf.length > 0) {
+      yield* yieldPaced(buf);
+    }
+  }
+}
+
 async function downloadAndDecryptToStdout(options) {
   const {
     url,
@@ -1944,48 +2008,163 @@ async function downloadAndDecryptToStdout(options) {
     signal = null,
   } = options;
 
-  const tempDir = await fs.promises.mkdtemp(
-    path.join(os.tmpdir(), 'airbridge-e2ee-'),
-  );
-  const tempEncPath = makeTempPath(tempDir, 'enc-stdout');
-  const tempDecPath = makeTempPath(tempDir, 'dec-stdout');
+  if (signal && signal.aborted) {
+    throw createAbortError('Download cancelled.');
+  }
+
+  const response = await fetchImpl(url, {
+    method: 'GET',
+    headers: buildAuthHeaders(pin, extraHeaders),
+    ...(signal ? { signal } : {}),
+  });
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response, 'Download failed');
+  }
+
+  const iterator = iterateResponseBodyPaced(response, {
+    bandwidthLimiter,
+    signal,
+  })[Symbol.asyncIterator]();
+
+  let iteratorClosed = false;
+  const closeIterator = async () => {
+    if (iteratorClosed) return;
+    iteratorClosed = true;
+    if (typeof iterator.return === 'function') {
+      try {
+        await iterator.return();
+      } catch {
+        // Ignore iterator cleanup failures
+      }
+    }
+  };
 
   try {
-    await downloadUrlToFile({
-      url,
-      destPath: tempEncPath,
-      overwrite: true,
-      resume: false,
-      pin,
-      extraHeaders,
-      fetchImpl,
-      bandwidthLimiter,
-      signal,
-    });
+    const peekChunks = [];
+    let peekLen = 0;
+    let streamDone = false;
 
-    const decrypted = await decryptFileAesGcm({
-      inputPath: tempEncPath,
-      tempOutputPath: tempDecPath,
-      passphrase,
-      fallbackName,
-      signal,
-    });
-
-    await streamFileToWritable(tempDecPath, stdout, signal);
-    return {
-      name: decrypted.name,
-      mimeType: decrypted.mimeType,
-      bytesWritten: decrypted.bytesWritten,
-      decrypted: true,
-    };
-  } finally {
-    await unlinkQuietly(tempEncPath);
-    await unlinkQuietly(tempDecPath);
-    try {
-      await fs.promises.rm(tempDir, { recursive: true, force: true });
-    } catch {
-      // Ignore temp directory cleanup failures
+    while (peekLen < ABENC_MAGIC.length) {
+      if (signal && signal.aborted) {
+        throw createAbortError('Download cancelled.');
+      }
+      const { value, done } = await iterator.next();
+      if (done) {
+        streamDone = true;
+        break;
+      }
+      if (value && value.length > 0) {
+        peekChunks.push(value);
+        peekLen += value.length;
+      }
     }
+
+    const peekedBuf =
+      peekChunks.length === 0
+        ? Buffer.alloc(0)
+        : peekChunks.length === 1
+          ? peekChunks[0]
+          : Buffer.concat(peekChunks, peekLen);
+
+    if (peekedBuf.length < ABENC_MAGIC.length) {
+      throw new Error('Invalid or truncated encrypted payload');
+    }
+
+    const format = detectAbencFormat(peekedBuf);
+    if (!format) {
+      throw new Error('Unsupported encrypted file format');
+    }
+
+    async function* replayAndContinue() {
+      yield peekedBuf;
+      if (streamDone) return;
+      while (true) {
+        const { value, done } = await iterator.next();
+        if (done) break;
+        if (value && value.length > 0) {
+          yield value;
+        }
+      }
+    }
+
+    if (format === 'ABENC2') {
+      const decrypted = await decryptAbenc2Stream({
+        source: replayAndContinue(),
+        passphrase,
+        fallbackName,
+        signal,
+        onPlaintextChunk: async (plainChunk) => {
+          if (signal && signal.aborted) {
+            throw createAbortError('Download cancelled.');
+          }
+          await writeChunkWithBackpressure(stdout, plainChunk);
+        },
+      });
+      return {
+        name: decrypted.name,
+        mimeType: decrypted.mimeType,
+        bytesWritten: decrypted.bytesWritten,
+        decrypted: true,
+      };
+    }
+
+    const tempDir = await fs.promises.mkdtemp(
+      path.join(os.tmpdir(), 'airbridge-e2ee-'),
+    );
+    const tempEncPath = makeTempPath(tempDir, 'enc-stdout');
+    const tempDecPath = makeTempPath(tempDir, 'dec-stdout');
+
+    let encStream = null;
+    try {
+      const opened = await openOutputFileStream(tempEncPath, false, {
+        flags: 'wx',
+        isAppend: false,
+      });
+      encStream = opened.fileStream;
+
+      for await (const chunk of replayAndContinue()) {
+        if (signal && signal.aborted) {
+          throw createAbortError('Download cancelled.');
+        }
+        await writeChunkWithBackpressure(encStream, chunk);
+      }
+
+      await closeOutputFileStream(encStream);
+      encStream = null;
+
+      const decrypted = await decryptFileAesGcm({
+        inputPath: tempEncPath,
+        tempOutputPath: tempDecPath,
+        passphrase,
+        fallbackName,
+        signal,
+      });
+
+      await streamFileToWritable(tempDecPath, stdout, signal);
+      return {
+        name: decrypted.name,
+        mimeType: decrypted.mimeType,
+        bytesWritten: decrypted.bytesWritten,
+        decrypted: true,
+      };
+    } finally {
+      if (encStream) {
+        await cleanupOutputFileStream(encStream, tempEncPath, {
+          createdFile: true,
+          overwrite: true,
+        });
+      }
+      await unlinkQuietly(tempEncPath);
+      await unlinkQuietly(tempDecPath);
+      try {
+        await fs.promises.rm(tempDir, { recursive: true, force: true });
+      } catch {
+        // Ignore temp directory cleanup failures
+      }
+    }
+  } finally {
+    await closeIterator();
   }
 }
 
@@ -3346,6 +3525,7 @@ module.exports = {
   listRemoteFiles,
   statRemoteTargets,
   downloadUrlToFile,
+  downloadAndDecryptToStdout,
   downloadAndMaybeDecryptFile,
   downloadArchiveToDir,
   downloadFolderViaManifest,
