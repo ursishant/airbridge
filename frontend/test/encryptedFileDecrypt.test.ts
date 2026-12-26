@@ -23,6 +23,7 @@ describe('useEncryptedFileDecrypt pipeline', () => {
   let appendedAnchors: MockAnchor[] = [];
   let removedAnchors: MockAnchor[] = [];
   let createdBlobUrls: string[] = [];
+  let createdBlobs: Blob[] = [];
   let revokedBlobUrls: string[] = [];
 
   before(async () => {
@@ -47,6 +48,7 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     appendedAnchors = [];
     removedAnchors = [];
     createdBlobUrls = [];
+    createdBlobs = [];
     revokedBlobUrls = [];
 
     (globalThis as any).document = {
@@ -76,7 +78,10 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       },
     };
 
-    URL.createObjectURL = () => {
+    URL.createObjectURL = (obj: Parameters<typeof URL.createObjectURL>[0]) => {
+      if (obj instanceof Blob) {
+        createdBlobs.push(obj);
+      }
       const url = `blob:mock-${createdBlobUrls.length + 1}`;
       createdBlobUrls.push(url);
       return url;
@@ -854,8 +859,11 @@ describe('useEncryptedFileDecrypt pipeline', () => {
         assert.equal(res.deliveryMode, 'blob');
         assert.equal(res.totalBytes, payload.byteLength);
         assert.equal(res.decrypted.name, 'vault-doc.pdf');
-        assert.deepEqual(res.decrypted.bytes, payload);
+        assert.equal(res.decrypted.bytes.byteLength, 0);
       }
+      assert.equal(createdBlobs.length, 1);
+      assert.equal(createdBlobs[0].type, 'application/pdf');
+      assert.deepEqual(new Uint8Array(await createdBlobs[0].arrayBuffer()), payload);
       assert.equal(createdAnchors.length, 1);
       assert.equal(createdAnchors[0].download, 'vault-doc.pdf');
       assert.equal(createdAnchors[0].clicked, true);
@@ -896,6 +904,77 @@ describe('useEncryptedFileDecrypt pipeline', () => {
         });
       }
     }
+  });
+
+  it('handles zero-byte and single-chunk ABENC2 files in Blob fallback without retaining decrypted bytes', async () => {
+    const chunkSize = 4096;
+    const harness = createHarness();
+
+    // Zero-byte ABENC2 file
+    const emptyFile = new File([], 'empty.txt', { type: 'text/plain' });
+    const encryptedEmpty = await e2eeMod.encryptFileAesGcm(emptyFile, 'edge-pass', chunkSize);
+    const encryptedEmptyBytes = new Uint8Array(await encryptedEmpty.arrayBuffer());
+
+    const emptyRes = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'abenc2-blob-empty',
+        fallbackName: encryptedEmpty.name,
+        fallbackTotalBytes: encryptedEmptyBytes.byteLength,
+        passphrase: 'edge-pass',
+        fetchCiphertext: async () =>
+          new Response(encryptedEmptyBytes, {
+            status: 200,
+            headers: { 'content-length': String(encryptedEmptyBytes.byteLength) },
+          }),
+      },
+      harness.callbacks
+    );
+
+    assert.equal(emptyRes.status, 'success');
+    if (emptyRes.status === 'success') {
+      assert.equal(emptyRes.deliveryMode, 'blob');
+      assert.equal(emptyRes.totalBytes, 0);
+      assert.equal(emptyRes.decrypted.name, 'empty.txt');
+      assert.equal(emptyRes.decrypted.bytes.byteLength, 0);
+    }
+    assert.equal(createdBlobs.length, 1);
+    assert.equal(createdBlobs[0].type, 'text/plain');
+    assert.equal(createdBlobs[0].size, 0);
+
+    // Single-chunk ABENC2 file
+    const singlePayload = new Uint8Array(512);
+    for (let i = 0; i < singlePayload.length; i++) singlePayload[i] = (i * 11) & 0xff;
+    const singleFile = new File([singlePayload], 'single.bin', {
+      type: 'application/octet-stream',
+    });
+    const encryptedSingle = await e2eeMod.encryptFileAesGcm(singleFile, 'edge-pass', chunkSize);
+    const encryptedSingleBytes = new Uint8Array(await encryptedSingle.arrayBuffer());
+
+    const singleRes = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'abenc2-blob-single',
+        fallbackName: encryptedSingle.name,
+        fallbackTotalBytes: encryptedSingleBytes.byteLength,
+        passphrase: 'edge-pass',
+        fetchCiphertext: async () =>
+          new Response(encryptedSingleBytes, {
+            status: 200,
+            headers: { 'content-length': String(encryptedSingleBytes.byteLength) },
+          }),
+      },
+      harness.callbacks
+    );
+
+    assert.equal(singleRes.status, 'success');
+    if (singleRes.status === 'success') {
+      assert.equal(singleRes.deliveryMode, 'blob');
+      assert.equal(singleRes.totalBytes, singlePayload.byteLength);
+      assert.equal(singleRes.decrypted.name, 'single.bin');
+      assert.equal(singleRes.decrypted.bytes.byteLength, 0);
+    }
+    assert.equal(createdBlobs.length, 2);
+    assert.equal(createdBlobs[1].type, 'application/octet-stream');
+    assert.deepEqual(new Uint8Array(await createdBlobs[1].arrayBuffer()), singlePayload);
   });
 
   it('cancels the decrypt stream and returns aborted on AbortError from showSaveFilePicker without fallback delivery', async () => {
@@ -1950,8 +2029,11 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     assert.equal(ciphertextFetchCalls, 1);
     if (okRes.status === 'success') {
       assert.equal(okRes.decrypted.name, 'single-use-secret.bin');
-      assert.deepEqual(okRes.decrypted.bytes, payload);
+      assert.equal(okRes.decrypted.bytes.byteLength, 0);
     }
+    assert.equal(createdBlobs.length, 1);
+    assert.equal(createdBlobs[0].type, 'application/octet-stream');
+    assert.deepEqual(new Uint8Array(await createdBlobs[0].arrayBuffer()), payload);
   });
 
   it('falls through to legacy ABENC1 full-buffer path on DECRYPT_HEADER_UNSUPPORTED and aborts cleanly on DECRYPT_FETCH_ABORT', async () => {

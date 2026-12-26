@@ -484,27 +484,15 @@ export async function executeEncryptedFileDecrypt(
             }
 
             throwIfAborted(signal);
-            const mergedPlain =
-              plainChunks.length === 1
-                ? plainChunks[0]
-                : (() => {
-                    const out = new Uint8Array(totalPlainBytes);
-                    let offset = 0;
-                    for (const chunk of plainChunks) {
-                      out.set(chunk, offset);
-                      offset += chunk.byteLength;
-                    }
-                    return out;
-                  })();
-
             const blobUrl = triggerBlobAnchorDownload(
               plainChunks,
               opened.name,
               opened.mimeType,
               revokeAfterMs
             );
+            plainChunks.length = 0;
             return finishSuccess(
-              { name: opened.name, mimeType: opened.mimeType, bytes: mergedPlain },
+              { name: opened.name, mimeType: opened.mimeType, bytes: new Uint8Array(0) },
               blobUrl,
               totalPlainBytes,
               'blob'
