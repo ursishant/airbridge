@@ -590,9 +590,18 @@ describe('CLI send flags, progress reporter, exclude matcher, and QR unit tests'
 
     // Stdin filename validation
     assert.equal(sanitizeStdinFilename('dump.sql'), 'dump.sql');
+    assert.equal(sanitizeStdinFilename('.env.local'), '.env.local');
     assert.match(sanitizeStdinFilename(null), /^stdin-\d{8}-\d{6}\.bin$/);
     assert.throws(() => sanitizeStdinFilename('../escape.txt'), /Invalid/);
-    assert.throws(() => sanitizeStdinFilename('.hidden'), /Hidden/);
+    assert.throws(() => sanitizeStdinFilename('.ssh'), /Sensitive or internal/);
+    assert.throws(
+      () => sanitizeStdinFilename('.GNUPG'),
+      /Sensitive or internal/,
+    );
+    assert.throws(
+      () => sanitizeStdinFilename('.airbridge_state.json'),
+      /Sensitive or internal/,
+    );
   });
 
   it('resolves qrcode-terminal optionally and falls back cleanly when unavailable', () => {

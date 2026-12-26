@@ -43,7 +43,10 @@ describe('Fast Stored ZIP Streamer', () => {
     const srcDir = path.join(tmpDir, 'payload');
     fs.mkdirSync(path.join(srcDir, 'nested'), { recursive: true });
     fs.writeFileSync(path.join(srcDir, 'empty.txt'), '');
-    fs.writeFileSync(path.join(srcDir, '.hidden'), 'skip me');
+    fs.writeFileSync(path.join(srcDir, '.DS_Store'), 'skip me');
+    fs.writeFileSync(path.join(srcDir, '.airbridge_state.json'), '{}');
+    fs.mkdirSync(path.join(srcDir, '.ssh'), { recursive: true });
+    fs.writeFileSync(path.join(srcDir, '.ssh', 'id_rsa'), 'skip key');
     const bigBuf = Buffer.alloc(2 * 1024 * 1024, 0x4a);
     fs.writeFileSync(path.join(srcDir, 'nested', 'blob.bin'), bigBuf);
 

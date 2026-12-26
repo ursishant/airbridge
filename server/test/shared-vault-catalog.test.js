@@ -919,12 +919,12 @@ describe('Shared Async Vault Catalog & Per-Request Auth Memoization', () => {
       createdPaths.push(oldestFilePath);
       expectedOrderedNames.push({ name: 'bounded_oldest.txt', ts: oldestTs });
 
-      // Seed dotfiles, symlink, and an entry that will fail lstat transiently
-      const hiddenFilePath = path.join(UPLOADS_DIR, '.hidden_catalog_file');
-      fs.writeFileSync(hiddenFilePath, 'secret-dotfile');
+      // Seed blocked internal/sensitive dotfiles, symlink, and an entry that will fail lstat transiently
+      const hiddenFilePath = path.join(UPLOADS_DIR, '.airbridge_catalog_tmp');
+      fs.writeFileSync(hiddenFilePath, 'internal-dotfile');
       createdPaths.push(hiddenFilePath);
 
-      const hiddenDirPath = path.join(UPLOADS_DIR, '.hidden_catalog_dir');
+      const hiddenDirPath = path.join(UPLOADS_DIR, '.ssh');
       fs.mkdirSync(hiddenDirPath, { recursive: true });
       fs.writeFileSync(path.join(hiddenDirPath, 'inside.txt'), 'hidden');
       createdPaths.push(hiddenDirPath);
@@ -1000,14 +1000,14 @@ describe('Shared Async Vault Catalog & Per-Request Auth Memoization', () => {
 
       const names = data.files.map((f) => f.name);
       assert.equal(
-        names.includes('.hidden_catalog_file'),
+        names.includes('.airbridge_catalog_tmp'),
         false,
-        'Dotfile must be skipped',
+        'Internal dotfile must be skipped',
       );
       assert.equal(
-        names.includes('.hidden_catalog_dir'),
+        names.includes('.ssh'),
         false,
-        'Hidden directory must be skipped',
+        'Sensitive hidden directory must be skipped',
       );
       assert.equal(
         names.includes('bounded_symlink.txt'),

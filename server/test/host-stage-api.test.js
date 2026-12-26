@@ -81,8 +81,18 @@ describe('POST /api/host/stage security & local staging', () => {
     );
     fs.writeFileSync(path.join(nestedDir, 'part.bin'), 'nested binary payload');
 
-    const hiddenTopLevel = path.join(sourceRoot, '.env');
-    fs.writeFileSync(hiddenTopLevel, 'SECRET=1');
+    const blockedHiddenTopLevel = path.join(
+      sourceRoot,
+      '.airbridge_state.json',
+    );
+    fs.writeFileSync(blockedHiddenTopLevel, '{}');
+
+    const blockedSshDir = path.join(sourceRoot, '.ssh');
+    fs.mkdirSync(blockedSshDir, { recursive: true });
+    fs.writeFileSync(path.join(blockedSshDir, 'id_rsa'), 'PRIVATE');
+
+    const allowedDotfileTopLevel = path.join(sourceRoot, '.env');
+    fs.writeFileSync(allowedDotfileTopLevel, 'SECRET=1');
 
     const symlinkTarget = path.join(sourceRoot, 'link-to-dataset.csv');
     fs.symlinkSync(singleFile, symlinkTarget);
@@ -177,7 +187,7 @@ describe('POST /api/host/stage security & local staging', () => {
         assert.equal(traversalRes.status, 403, `Expected 403 for ${badPath}`);
       }
 
-      // 7. Rejects top-level symlink and top-level hidden file (403)
+      // 7. Rejects top-level symlink and top-level sensitive/internal hidden paths (403)
       const symlinkRes = await fetch(`${baseUrl}/api/host/stage`, {
         method: 'POST',
         headers: {
@@ -188,15 +198,33 @@ describe('POST /api/host/stage security & local staging', () => {
       });
       assert.equal(symlinkRes.status, 403);
 
-      const hiddenRes = await fetch(`${baseUrl}/api/host/stage`, {
+      for (const blockedPath of [blockedHiddenTopLevel, blockedSshDir]) {
+        const hiddenRes = await fetch(`${baseUrl}/api/host/stage`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({ paths: [blockedPath], includeHidden: true }),
+        });
+        assert.equal(hiddenRes.status, 403);
+      }
+
+      // 7b. Explicit non-blocked dotfile (.env) is accepted without includeHidden
+      const allowedDotRes = await fetch(`${baseUrl}/api/host/stage`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
         },
-        body: JSON.stringify({ paths: [hiddenTopLevel] }),
+        body: JSON.stringify({ paths: [allowedDotfileTopLevel] }),
       });
-      assert.equal(hiddenRes.status, 403);
+      assert.equal(allowedDotRes.status, 200);
+      assert.equal(
+        fs.readFileSync(path.join(uploadsDir, '.env'), 'utf8'),
+        'SECRET=1',
+      );
+      fs.rmSync(path.join(uploadsDir, '.env'), { force: true });
 
       // 8. Rejects vault-boundary overlaps (UPLOADS_DIR itself or its ancestor) (403)
       const vaultSelfRes = await fetch(`${baseUrl}/api/host/stage`, {

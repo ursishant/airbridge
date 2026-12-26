@@ -11,6 +11,7 @@ const {
   resolveUploadTarget,
   getCachedUploadPaths,
   hasHiddenPathSegment,
+  hasBlockedHiddenPathSegment,
 } = require('../lib/uploadPaths');
 const { collectArchiveEntriesAsync } = require('../lib/fastZip');
 const { mapWithConcurrency } = require('../lib/concurrency');
@@ -357,7 +358,7 @@ async function resolveVaultTarget(uploadsDir, rawRelPath, options = {}) {
   ) {
     return { ok: false, status: 403, error: 'Invalid path' };
   }
-  if (hasHiddenPathSegment(normalizedInput)) {
+  if (hasBlockedHiddenPathSegment(normalizedInput)) {
     return { ok: false, status: 403, error: 'Forbidden' };
   }
   const cleanRel = normalizeCanonicalRelPath(
@@ -366,7 +367,7 @@ async function resolveVaultTarget(uploadsDir, rawRelPath, options = {}) {
   if (!cleanRel || cleanRel === '.' || cleanRel.startsWith('..')) {
     return { ok: false, status: 403, error: 'Invalid path' };
   }
-  if (hasHiddenPathSegment(cleanRel)) {
+  if (hasBlockedHiddenPathSegment(cleanRel)) {
     return { ok: false, status: 403, error: 'Forbidden' };
   }
   const fullPath = path.resolve(ROOT, cleanRel);
@@ -406,7 +407,7 @@ async function resolveVaultTarget(uploadsDir, rawRelPath, options = {}) {
     };
   }
   const canonicalRel = canonical.relFromUploads || rel.replace(/\\/g, '/');
-  if (hasHiddenPathSegment(canonicalRel)) {
+  if (hasBlockedHiddenPathSegment(canonicalRel)) {
     return { ok: false, status: 403, error: 'Forbidden' };
   }
   const result = {

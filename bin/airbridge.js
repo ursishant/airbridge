@@ -1964,6 +1964,7 @@ async function runCli(argv, io = {}) {
                   hostToken,
                   recipients: parsed.recipients,
                   excludePatterns,
+                  includeHidden: parsed.includeHidden,
                   sender: parsed.sender || undefined,
                   fetchImpl: effectiveFetchImpl,
                 });
@@ -1974,12 +1975,13 @@ async function runCli(argv, io = {}) {
                   : [];
               } catch (stageErr) {
                 // Fall back to CLI-filtered HTTP upload if the host token is stale
-                // or if an older server does not recognize excludePatterns.
+                // or if an older server does not recognize excludePatterns or includeHidden.
                 if (
                   (stageErr &&
                     stageErr.statusCode === 403 &&
                     /verified host token/i.test(stageErr.message)) ||
-                  (stageErr && stageErr.excludeUnsupported === true)
+                  (stageErr && stageErr.excludeUnsupported === true) ||
+                  (stageErr && stageErr.includeHiddenUnsupported === true)
                 ) {
                   response = null;
                 } else {
@@ -1994,6 +1996,7 @@ async function runCli(argv, io = {}) {
                 inputPaths: parsed.paths,
                 cwd,
                 excludePatterns,
+                includeHidden: parsed.includeHidden,
                 recipients: parsed.recipients,
                 sender: parsed.sender || undefined,
                 pin: target.pin,
@@ -2125,8 +2128,11 @@ async function runCli(argv, io = {}) {
           );
         }
         if (skippedHidden.length > 0) {
+          const hint = parsed.includeHidden
+            ? ''
+            : ' Pass --include-hidden to include them.';
           stdout.write(
-            `Skipped ${skippedHidden.length} hidden dot-prefixed item(s).\n`,
+            `Skipped ${skippedHidden.length} hidden dot-prefixed item(s).${hint}\n`,
           );
         }
         if (shareLink) {

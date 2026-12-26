@@ -305,6 +305,13 @@ const CLI_SPEC = Object.freeze({
       description: 'Read exclude glob patterns from file (repeatable)',
     }),
     Object.freeze({
+      flags: Object.freeze(['--include-hidden']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Include hidden dot-prefixed files and folders during recursive "send" walks',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--qr']),
       valueType: 'boolean',
       repeatable: false,
@@ -949,6 +956,7 @@ function getHelpText() {
     '  --name <filename>           Filename for piped stdin uploads only (use with "send" or "-")',
     '  --exclude <pattern>         Exclude files/folders matching glob pattern (repeatable)',
     '  --exclude-file <path>       Read exclude glob patterns from file (repeatable)',
+    '  --include-hidden            Include hidden dot-prefixed files/folders during recursive "send" walks',
     '  --qr                        Create a share link and print a LAN QR code after sending',
     '  --qr-pin <4-digit-pin>      Protect the --qr share link with a 4-digit PIN',
     '  --qr-expire <15m|1h|24h|3d|7d>',
@@ -1071,6 +1079,7 @@ function parseArgs(argv, env = process.env) {
     name: null,
     exclude: [],
     excludeFiles: [],
+    includeHidden: false,
     qr: false,
     qrPin: null,
     qrExpire: '1h',
@@ -1209,6 +1218,11 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--no-progress') {
       parsed.progress = false;
+      continue;
+    }
+
+    if (arg === '--include-hidden') {
+      parsed.includeHidden = true;
       continue;
     }
 
@@ -1466,6 +1480,10 @@ function parseArgs(argv, env = process.env) {
 
   if (parsed.encrypt && parsed.command && parsed.command !== 'send') {
     throw new Error('--encrypt is only supported with "send".');
+  }
+
+  if (parsed.includeHidden && parsed.command && parsed.command !== 'send') {
+    throw new Error('--include-hidden is only supported with "send".');
   }
 
   if (parsed.decrypt && parsed.keepEncrypted) {

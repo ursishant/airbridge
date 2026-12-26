@@ -102,7 +102,9 @@ function normalizeShareUploadManifest({
 
   const normalizedFiles = [];
   for (const rawName of fileNames) {
-    const cleanRel = normalizeManifestRelativePath(rawName);
+    const cleanRel = normalizeManifestRelativePath(rawName, {
+      allowDotfiles: false,
+    });
     if (!cleanRel) {
       return {
         ok: false,
@@ -1442,7 +1444,9 @@ function claimShareUploadApproval(
     requestId: reqRec.id,
     manifest,
     matchFilePath(rawRelPath) {
-      const normalized = normalizeManifestRelativePath(rawRelPath);
+      const normalized = normalizeManifestRelativePath(rawRelPath, {
+        allowDotfiles: false,
+      });
       if (!normalized) {
         return {
           ok: false,

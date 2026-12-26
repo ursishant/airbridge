@@ -18,7 +18,8 @@ const {
   resolveUploadTarget,
   realpathNativeAsync,
   canonicalizeVaultPathAsync,
-  hasHiddenPathSegment,
+  hasBlockedHiddenPathSegment,
+  isIgnoredVaultEntry,
 } = require('../lib/uploadPaths');
 const { invalidateShareLinksForPaths } = require('../security/shareLinks');
 const { compileExcludeMatcher } = require('../lib/excludePatterns');
@@ -76,6 +77,7 @@ async function walkSourceDirectory(
   runLimited,
   excludeMatcher = null,
   withinRootPrefix = '',
+  includeHidden = false,
 ) {
   if (walkState.aborted) {
     return { items: [], skippedHidden: [] };
@@ -96,7 +98,12 @@ async function walkSourceDirectory(
       if (walkState.aborted) return null;
 
       if (entry.name.startsWith('.')) {
-        return { type: 'hidden', path: `${prefixPosix}/${entry.name}` };
+        if (!includeHidden) {
+          return { type: 'hidden', path: `${prefixPosix}/${entry.name}` };
+        }
+        if (isIgnoredVaultEntry(entry.name)) {
+          return null;
+        }
       }
       if (entry.isSymbolicLink()) {
         return null;
@@ -154,6 +161,7 @@ async function walkSourceDirectory(
             runLimited,
             excludeMatcher,
             relWithinRoot,
+            includeHidden,
           );
           return { type: 'dir', sub };
         }
@@ -259,6 +267,14 @@ function createHostStageRouter(options) {
         .json({ error: `Too many paths (maximum ${MAX_STAGE_INPUT_PATHS})` });
     }
 
+    if (
+      body.includeHidden !== undefined &&
+      typeof body.includeHidden !== 'boolean'
+    ) {
+      return res.status(400).json({ error: 'includeHidden must be a boolean' });
+    }
+    const includeHidden = body.includeHidden === true;
+
     let excludeMatcher;
     try {
       excludeMatcher = compileExcludeMatcher(body.excludePatterns);
@@ -313,9 +329,10 @@ function createHostStageRouter(options) {
           .json({ error: 'Access denied: invalid source path' });
       }
 
-      if (hasHiddenPathSegment(baseName)) {
+      if (hasBlockedHiddenPathSegment(baseName)) {
         return res.status(403).json({
-          error: 'Access denied: hidden dot-prefixed paths are not allowed',
+          error:
+            'Access denied: sensitive or internal hidden paths are not allowed',
         });
       }
 
@@ -469,6 +486,7 @@ function createHostStageRouter(options) {
                 runLimited,
                 excludeMatcher,
                 '',
+                includeHidden,
               );
             } catch (err) {
               return recordInputError(idx, err);
@@ -545,6 +563,7 @@ function createHostStageRouter(options) {
     if (collectedItems.length === 0) {
       return res.status(400).json({
         error: 'No transferable files found in the specified path(s)',
+        ...(includeHidden ? { includeHiddenApplied: true } : {}),
       });
     }
 
@@ -619,12 +638,12 @@ function createHostStageRouter(options) {
           const target = resolveUploadTarget(activeUploadsDir, normalizedRel);
 
           if (
-            hasHiddenPathSegment(normalizedRel) ||
-            hasHiddenPathSegment(target.cleanRel)
+            hasBlockedHiddenPathSegment(normalizedRel) ||
+            hasBlockedHiddenPathSegment(target.cleanRel)
           ) {
             throw Object.assign(
               new Error(
-                'Access denied: hidden dot-prefixed paths are not allowed',
+                'Access denied: sensitive or internal hidden paths are not allowed',
               ),
               { httpStatus: 403 },
             );
@@ -892,6 +911,7 @@ function createHostStageRouter(options) {
       success: true,
       staged: true,
       files: stagedFiles,
+      ...(includeHidden ? { includeHiddenApplied: true } : {}),
       ...(hasExcludePatterns
         ? {
             excludePatternsApplied: true,

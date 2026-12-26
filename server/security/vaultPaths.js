@@ -523,6 +523,58 @@ function replaceAsciiControlChars(value, replacement) {
   return result;
 }
 
+const BLOCKED_HIDDEN_SEGMENTS = new Set(['.ssh', '.gnupg']);
+const INTERNAL_AIRBRIDGE_PREFIX = '.airbridge_';
+
+/**
+ * Returns true if a single path segment is a sensitive or internal hidden
+ * entry that AirBridge must never accept or serve (`.`, `..`, `.ssh`,
+ * `.gnupg` case-insensitively, internal `.airbridge_*` metadata/temp files,
+ * or dot-prefixed `.part` upload staging files).
+ */
+function isBlockedHiddenSegment(segment) {
+  if (typeof segment !== 'string') return false;
+  const trimmed = segment.trim();
+  if (!trimmed || !trimmed.startsWith('.')) return false;
+  if (trimmed === '.' || trimmed === '..') return true;
+  const lower = trimmed.toLowerCase();
+  if (BLOCKED_HIDDEN_SEGMENTS.has(lower)) return true;
+  if (lower.startsWith(INTERNAL_AIRBRIDGE_PREFIX)) return true;
+  if (lower.endsWith('.part')) return true;
+  return false;
+}
+
+/**
+ * Returns true if any normalized path segment is a blocked sensitive or
+ * internal hidden segment (e.g. `.ssh`, `.GNUPG`, `.airbridge_state.json`,
+ * or dot-prefixed `.part` staging files).
+ */
+function hasBlockedHiddenPathSegment(relPath) {
+  if (typeof relPath !== 'string' || !relPath) return false;
+  return relPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean)
+    .some((segment) => isBlockedHiddenSegment(segment));
+}
+
+/**
+ * Returns true for vault entries that should be skipped during catalog scans,
+ * vault watching, ZIP archiving, and `--include-hidden` folder walks:
+ * blocked sensitive/internal dotfiles plus OS junk/partial files
+ * (`.DS_Store`, `Thumbs.db`, `*.part`).
+ */
+function isIgnoredVaultEntry(name) {
+  if (typeof name !== 'string') return true;
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  if (isBlockedHiddenSegment(trimmed)) return true;
+  const lower = trimmed.toLowerCase();
+  if (lower === '.ds_store' || lower === 'thumbs.db') return true;
+  if (lower.endsWith('.part')) return true;
+  return false;
+}
+
 /**
  * Validates a single filename or path segment for cross-platform safety.
  *
@@ -530,10 +582,15 @@ function replaceAsciiControlChars(value, replacement) {
  * @param {object} [options]
  * @param {boolean} [options.trim=false]
  * @param {boolean} [options.rejectPathSeparators=true]
+ * @param {boolean} [options.allowDotfiles=true]
  * @returns {{ ok: true, name: string } | { ok: false, error: string }}
  */
 function validateFilenameSegment(rawName, options = {}) {
-  const { trim = false, rejectPathSeparators = true } = options || {};
+  const {
+    trim = false,
+    rejectPathSeparators = true,
+    allowDotfiles = true,
+  } = options || {};
   if (typeof rawName !== 'string') {
     return { ok: false, error: 'Name is required' };
   }
@@ -553,11 +610,14 @@ function validateFilenameSegment(rawName, options = {}) {
   if (hasAsciiControlChar(value)) {
     return { ok: false, error: 'Name contains invalid control characters' };
   }
+  const leadingSpaceDot =
+    value !== value.trimStart() && value.trimStart().startsWith('.');
   if (
     value === '.' ||
     value === '..' ||
-    value.startsWith('.') ||
-    value.trimStart().startsWith('.')
+    leadingSpaceDot ||
+    isBlockedHiddenSegment(value) ||
+    (!allowDotfiles && value.startsWith('.'))
   ) {
     return { ok: false, error: 'Hidden dot-prefixed names are not allowed' };
   }
@@ -580,8 +640,8 @@ function sanitizeUploadSegments(relPath) {
         .trim()
         .replace(/[. ]+$/, '');
       if (!cleanSeg || cleanSeg === '.' || cleanSeg === '..') return 'file';
-      // Prevent peers from planting hidden config/hook dotfiles (.env, .htaccess, .git, .ssh)
-      if (cleanSeg.startsWith('.')) {
+      // Defense-in-depth: never let sensitive/internal dot segments (.ssh, .gnupg, .airbridge_*, .*.part) land verbatim
+      if (isBlockedHiddenSegment(cleanSeg)) {
         cleanSeg = `_${cleanSeg}`;
       }
       if (WINDOWS_RESERVED_NAME_RE.test(cleanSeg)) {
@@ -683,9 +743,14 @@ function stripLeadingAndTrailingSlashes(str) {
  * Normalizes and validates a client-supplied upload manifest relative path.
  * Returns a clean POSIX relative path, or '' if the input is empty, contains
  * null bytes, is absolute or Windows drive-prefixed, traverses above root, or
- * includes any hidden dot-prefixed segment.
+ * includes any disallowed hidden segment.
+ *
+ * @param {unknown} rawPath
+ * @param {object} [options]
+ * @param {boolean} [options.allowDotfiles=true]
  */
-function normalizeManifestRelativePath(rawPath) {
+function normalizeManifestRelativePath(rawPath, options = {}) {
+  const { allowDotfiles = true } = options || {};
   if (typeof rawPath !== 'string') return '';
   const trimmed = rawPath.trim();
   if (!trimmed || trimmed.includes('\0')) return '';
@@ -702,7 +767,21 @@ function normalizeManifestRelativePath(rawPath) {
     return '';
   }
   const stripped = stripLeadingAndTrailingSlashes(normalized);
-  if (!stripped || hasHiddenPathSegment(stripped)) return '';
+  if (!stripped) return '';
+  if (!allowDotfiles) {
+    if (hasHiddenPathSegment(stripped)) return '';
+  } else {
+    const segments = stripped.split('/').filter(Boolean);
+    if (
+      segments.some(
+        (seg) =>
+          (seg !== seg.trimStart() && seg.trimStart().startsWith('.')) ||
+          isBlockedHiddenSegment(seg),
+      )
+    ) {
+      return '';
+    }
+  }
   return stripped;
 }
 
@@ -716,6 +795,9 @@ module.exports = {
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
   hasHiddenPathSegment,
+  isBlockedHiddenSegment,
+  hasBlockedHiddenPathSegment,
+  isIgnoredVaultEntry,
   normalizeManifestRelativePath,
   validateFilenameSegment,
 };

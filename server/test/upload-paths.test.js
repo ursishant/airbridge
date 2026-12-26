@@ -66,14 +66,23 @@ describe('resolveUploadTarget', () => {
     assert.equal(t.isNested, false);
   });
 
-  it('sanitizes hidden dotfiles and control characters while staying inside the vault', () => {
+  it('preserves non-blocked dotfiles while sanitizing sensitive/internal hidden segments and control characters', () => {
     const tEnv = resolveUploadTarget(VAULT, '.env');
-    assert.equal(tEnv.fileName, '_.env');
-    assert.equal(tEnv.cleanRel, '_.env');
+    assert.equal(tEnv.fileName, '.env');
+    assert.equal(tEnv.cleanRel, '.env');
 
-    const tGit = resolveUploadTarget(VAULT, '.git/hooks/post-checkout');
-    assert.equal(tGit.cleanRel, '_.git/hooks/post-checkout');
-    assert.equal(tGit.targetDir, path.join(VAULT, '_.git', 'hooks'));
+    const tGit = resolveUploadTarget(VAULT, '.git/config');
+    assert.equal(tGit.cleanRel, '.git/config');
+    assert.equal(tGit.targetDir, path.join(VAULT, '.git'));
+
+    const tSsh = resolveUploadTarget(VAULT, '.ssh/id_rsa');
+    assert.equal(tSsh.cleanRel, '_.ssh/id_rsa');
+
+    const tGnupg = resolveUploadTarget(VAULT, '.GNUPG/secring.gpg');
+    assert.equal(tGnupg.cleanRel, '_.GNUPG/secring.gpg');
+
+    const tInternal = resolveUploadTarget(VAULT, '.airbridge_state.json');
+    assert.equal(tInternal.cleanRel, '_.airbridge_state.json');
 
     const tCtrl = resolveUploadTarget(VAULT, 'bad\x00file.txt');
     assert.equal(tCtrl.fileName, 'bad_file.txt');
@@ -520,7 +529,31 @@ describe('normalizeManifestRelativePath', () => {
     }
   });
 
-  it('rejects hidden dot-prefixed segments', () => {
+  it('allows non-blocked dotfiles by default, rejects sensitive/internal hidden segments, and enforces allowDotfiles: false', () => {
+    assert.equal(normalizeManifestRelativePath('.env'), '.env');
+    assert.equal(normalizeManifestRelativePath('.git/config'), '.git/config');
+    assert.equal(
+      normalizeManifestRelativePath('project/.github/workflows/ci.yml'),
+      'project/.github/workflows/ci.yml',
+    );
+
+    for (const bad of [
+      '.ssh/id_rsa',
+      '.SSH/authorized_keys',
+      '.gnupg/secring.gpg',
+      'project/.GnuPG/trustdb.gpg',
+      '.airbridge_state.json',
+      '.airbridge_rename_1234',
+      '.active.bin.abc.part',
+      'folder/ .leading-space-dot.txt',
+    ]) {
+      assert.equal(
+        normalizeManifestRelativePath(bad),
+        '',
+        `Expected ${JSON.stringify(bad)} to be rejected`,
+      );
+    }
+
     for (const bad of [
       '.env',
       '.git/config',
@@ -530,9 +563,9 @@ describe('normalizeManifestRelativePath', () => {
       'folder/ .leading-space-dot.txt',
     ]) {
       assert.equal(
-        normalizeManifestRelativePath(bad),
+        normalizeManifestRelativePath(bad, { allowDotfiles: false }),
         '',
-        `Expected ${JSON.stringify(bad)} to be rejected`,
+        `Expected ${JSON.stringify(bad)} to be rejected when allowDotfiles is false`,
       );
     }
   });
@@ -937,8 +970,29 @@ describe('validateFilenameSegment', () => {
     }
   });
 
-  it('rejects dot-prefixed names including . and ..', () => {
-    for (const bad of ['.', '..', '.env', '.gitignore', ' .secret']) {
+  it('allows non-blocked dotfiles while rejecting ., .., leading-space dots, and blocked sensitive/internal names', () => {
+    for (const good of ['.env', '.gitignore', '.github']) {
+      const res = validateFilenameSegment(good);
+      assert.equal(
+        res.ok,
+        true,
+        `Expected ${JSON.stringify(good)} to be allowed`,
+      );
+      assert.equal(res.name, good);
+    }
+
+    for (const bad of [
+      '.',
+      '..',
+      '.ssh',
+      '.SSH',
+      '.gnupg',
+      '.GnuPG',
+      '.airbridge_state.json',
+      '.airbridge_rename_tmp',
+      '.active.part',
+      ' .secret',
+    ]) {
       const res = validateFilenameSegment(bad);
       assert.equal(
         res.ok,
@@ -946,6 +1000,9 @@ describe('validateFilenameSegment', () => {
         `Expected ${JSON.stringify(bad)} to be rejected`,
       );
     }
+
+    const strictEnv = validateFilenameSegment('.env', { allowDotfiles: false });
+    assert.equal(strictEnv.ok, false);
   });
 
   it('rejects trailing dots and spaces', () => {

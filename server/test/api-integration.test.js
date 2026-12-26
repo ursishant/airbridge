@@ -71,7 +71,7 @@ describe('API & WebSocket Integration Tests', () => {
     }
   });
 
-  it('rejects dot-prefixed paths across upload, download, folder, manifest, and delete endpoints while allowing normal files', async () => {
+  it('blocks sensitive/internal hidden paths across upload, download, folder, manifest, and delete endpoints while allowing non-blocked dotfiles and normal files', async () => {
     const uploadsDir = process.env.AIRBRIDGE_UPLOADS_DIR;
     const testServer = http.createServer(app);
     await new Promise((resolve) => {
@@ -83,11 +83,13 @@ describe('API & WebSocket Integration Tests', () => {
     const peerHeaders = { 'X-AirBridge-Simulated-Peer': '1' };
 
     try {
-      // 1. POST /api/upload rejects top-level dotfile, nested dotfile, and dot-directory
+      // 1. POST /api/upload rejects sensitive/internal dot-prefixed paths (.ssh, .gnupg, .airbridge_*, .*.part)
       for (const [filename, relPath] of [
-        ['.hidden_marker.txt', null],
-        ['secret.txt', 'sub/.secret.txt'],
-        ['config', '.git/config'],
+        ['.airbridge_state.json', null],
+        ['id_rsa', '.ssh/id_rsa'],
+        ['id_rsa', '.SSH/id_rsa'],
+        ['secring.gpg', 'sub/.gnupg/secring.gpg'],
+        ['.active.bin.abc123.part', null],
       ]) {
         const form = new FormData();
         if (relPath) {
@@ -110,22 +112,53 @@ describe('API & WebSocket Integration Tests', () => {
         );
       }
       assert.equal(
-        fs.existsSync(path.join(uploadsDir, '.hidden_marker.txt')),
+        fs.existsSync(path.join(uploadsDir, '.airbridge_state.json')),
         false,
       );
       assert.equal(
-        fs.existsSync(path.join(uploadsDir, 'sub', '.secret.txt')),
+        fs.existsSync(path.join(uploadsDir, '.ssh', 'id_rsa')),
         false,
       );
       assert.equal(
-        fs.existsSync(path.join(uploadsDir, '.git', 'config')),
+        fs.existsSync(path.join(uploadsDir, 'sub', '.gnupg', 'secring.gpg')),
         false,
       );
 
-      // 2. POST /api/upload-parallel rejects dot-prefixed paths
+      // 1b. POST /api/upload allows non-blocked dotfiles (.env, .git/config) and preserves original names
+      for (const [filename, relPath, expectedRel] of [
+        ['.env', null, '.env'],
+        ['config', '.git/config', '.git/config'],
+      ]) {
+        const form = new FormData();
+        if (relPath) {
+          form.append('paths', JSON.stringify([relPath]));
+        }
+        form.append(
+          'files',
+          new Blob(['DOTFILE_OK'], { type: 'text/plain' }),
+          filename,
+        );
+        const res = await fetch(`${baseUrl}/api/upload`, {
+          method: 'POST',
+          headers: peerHeaders,
+          body: form,
+        });
+        assert.equal(
+          res.status,
+          200,
+          `Expected 200 for POST /api/upload with ${expectedRel}`,
+        );
+        assert.equal(
+          fs.readFileSync(path.join(uploadsDir, expectedRel), 'utf8'),
+          'DOTFILE_OK',
+        );
+      }
+
+      // 2. POST /api/upload-parallel rejects sensitive/internal hidden paths
       for (const target of [
-        '.hidden_parallel.txt',
-        'nested/.hidden/chunk.bin',
+        '.airbridge_lockouts.json',
+        'nested/.ssh/id_ed25519',
+        'nested/.GnuPG/pubring.kbx',
       ]) {
         const chunkForm = new FormData();
         chunkForm.append('fileId', 'dot_reject_test_1');
@@ -149,35 +182,34 @@ describe('API & WebSocket Integration Tests', () => {
         );
       }
 
-      // 3. Seed hidden files/directories on disk to verify download, folder, manifest, and delete routes return 403
-      fs.mkdirSync(path.join(uploadsDir, '.hidden_dir'), { recursive: true });
-      fs.writeFileSync(path.join(uploadsDir, '.hidden_marker.txt'), 'TEST');
+      // 3. Seed blocked hidden files/directories on disk to verify download, folder, manifest, and delete routes return 403
+      fs.mkdirSync(path.join(uploadsDir, '.ssh'), { recursive: true });
+      fs.writeFileSync(path.join(uploadsDir, '.airbridge_state.json'), '{}');
       fs.writeFileSync(
         path.join(uploadsDir, '.active.bin.abc123.part'),
         'PARTIAL',
       );
-      fs.writeFileSync(
-        path.join(uploadsDir, '.hidden_dir', 'inside.txt'),
-        'SECRET',
-      );
+      fs.writeFileSync(path.join(uploadsDir, '.ssh', 'id_rsa'), 'PRIVATE_KEY');
 
-      // GET /api/files hides dotfiles
+      // GET /api/files hides blocked/internal dotfiles while listing allowed dotfiles (.env, .git)
       const listRes = await fetch(`${baseUrl}/api/files`);
       assert.equal(listRes.status, 200);
       const listData = await listRes.json();
-      assert.equal(
-        listData.files.some((f) => f.name.startsWith('.')),
-        false,
-      );
+      const listedNames = listData.files.map((f) => f.name);
+      assert.equal(listedNames.includes('.airbridge_state.json'), false);
+      assert.equal(listedNames.includes('.ssh'), false);
+      assert.equal(listedNames.includes('.active.bin.abc123.part'), false);
+      assert.equal(listedNames.includes('.env'), true);
+      assert.equal(listedNames.includes('.git'), true);
 
-      // GET /api/files/*, /api/files-ranged/*, /api/files-raw/* reject dotfiles, %2e encoding, and .part files
+      // GET /api/files/*, /api/files-ranged/*, /api/files-raw/* reject blocked dotfiles, %2e encoding, and .part files
       for (const endpoint of [
-        '/api/files/.hidden_marker.txt',
-        '/api/files/%2ehidden_marker.txt',
-        '/api/files-ranged/.hidden_marker.txt',
-        '/api/files-raw/.hidden_marker.txt',
+        '/api/files/.airbridge_state.json',
+        '/api/files/%2eairbridge_state.json',
+        '/api/files-ranged/.airbridge_state.json',
+        '/api/files-raw/.airbridge_state.json',
         '/api/files/.active.bin.abc123.part',
-        '/api/files/.hidden_dir/inside.txt',
+        '/api/files/.ssh/id_rsa',
       ]) {
         const res = await fetch(`${baseUrl}${endpoint}`, {
           headers: peerHeaders,
@@ -185,12 +217,19 @@ describe('API & WebSocket Integration Tests', () => {
         assert.equal(res.status, 403, `Expected 403 for GET ${endpoint}`);
       }
 
-      // GET /api/download-folder/* and /api/folder-manifest/* reject dot-prefixed folders
+      // Allowed dotfiles can be downloaded cleanly
+      const envDlRes = await fetch(`${baseUrl}/api/files/.env`, {
+        headers: peerHeaders,
+      });
+      assert.equal(envDlRes.status, 200);
+      assert.equal(await envDlRes.text(), 'DOTFILE_OK');
+
+      // GET /api/download-folder/* and /api/folder-manifest/* reject blocked dot-prefixed folders
       for (const endpoint of [
-        '/api/download-folder/.hidden_dir',
-        '/api/download-folder/%2ehidden_dir',
-        '/api/folder-manifest/.hidden_dir',
-        '/api/folder-manifest/%2ehidden_dir',
+        '/api/download-folder/.ssh',
+        '/api/download-folder/%2essh',
+        '/api/folder-manifest/.ssh',
+        '/api/folder-manifest/%2essh',
       ]) {
         const res = await fetch(`${baseUrl}${endpoint}`, {
           headers: peerHeaders,
@@ -198,14 +237,14 @@ describe('API & WebSocket Integration Tests', () => {
         assert.equal(res.status, 403, `Expected 403 for GET ${endpoint}`);
       }
 
-      // DELETE /api/files/* and POST /api/files/bulk-delete reject dot-prefixed targets
-      const delRes = await fetch(`${baseUrl}/api/files/.hidden_marker.txt`, {
+      // DELETE /api/files/* and POST /api/files/bulk-delete reject blocked dot-prefixed targets
+      const delRes = await fetch(`${baseUrl}/api/files/.airbridge_state.json`, {
         method: 'DELETE',
         headers: peerHeaders,
       });
       assert.equal(delRes.status, 403);
       assert.equal(
-        fs.existsSync(path.join(uploadsDir, '.hidden_marker.txt')),
+        fs.existsSync(path.join(uploadsDir, '.airbridge_state.json')),
         true,
       );
 
@@ -213,7 +252,7 @@ describe('API & WebSocket Integration Tests', () => {
         method: 'POST',
         headers: { ...peerHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          filenames: ['.hidden_marker.txt', '.hidden_dir'],
+          filenames: ['.airbridge_state.json', '.ssh'],
         }),
       });
       assert.equal(bulkDelRes.status, 200);
@@ -221,7 +260,7 @@ describe('API & WebSocket Integration Tests', () => {
       assert.equal(bulkData.deletedCount, 0);
       assert.equal(bulkData.errors.length, 2);
       assert.equal(
-        fs.existsSync(path.join(uploadsDir, '.hidden_marker.txt')),
+        fs.existsSync(path.join(uploadsDir, '.airbridge_state.json')),
         true,
       );
 

@@ -42,7 +42,7 @@ const {
   resolveVaultRealRootAsync,
   canonicalizeVaultPathAsync,
   getCachedUploadPaths,
-  hasHiddenPathSegment,
+  hasBlockedHiddenPathSegment,
 } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const {
@@ -491,11 +491,11 @@ const storage = multer.diskStorage({
       file._cleanRelPath = target.cleanRel;
 
       if (
-        hasHiddenPathSegment(normalizedRaw) ||
-        hasHiddenPathSegment(target.cleanRel)
+        hasBlockedHiddenPathSegment(normalizedRaw) ||
+        hasBlockedHiddenPathSegment(target.cleanRel)
       ) {
         const err = new Error(
-          'Access denied: hidden dot-prefixed paths are not allowed',
+          'Access denied: sensitive or internal hidden paths are not allowed',
         );
         err.status = 403;
         return cb(err);

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { isIgnoredVaultEntry } = require('./uploadPaths');
 const { promisify } = require('util');
 
 const deflateRawAsync = promisify(zlib.deflateRaw);
@@ -152,12 +153,7 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
         const statJobs = [];
         for (const dirent of dirents) {
           const name = dirent.name;
-          if (
-            name.startsWith('.') ||
-            name === 'Thumbs.db' ||
-            name.endsWith('.part')
-          )
-            continue;
+          if (isIgnoredVaultEntry(name)) continue;
           const full = path.join(current, name);
           if (dirent.isDirectory()) {
             queue.push(full);

@@ -50,6 +50,7 @@ async function stageLocalPaths(options) {
     hostToken,
     recipients = [],
     excludePatterns = [],
+    includeHidden = false,
     sender = os.hostname(),
     fetchImpl = fetch,
   } = options;
@@ -63,6 +64,7 @@ async function stageLocalPaths(options) {
   const stageUrl = resolveLoopbackStageUrl(baseUrl);
   const hasExcludes =
     Array.isArray(excludePatterns) && excludePatterns.length > 0;
+  const wantIncludeHidden = includeHidden === true;
 
   const body = {
     paths,
@@ -73,6 +75,9 @@ async function stageLocalPaths(options) {
   }
   if (hasExcludes) {
     body.excludePatterns = excludePatterns;
+  }
+  if (wantIncludeHidden) {
+    body.includeHidden = true;
   }
 
   const response = await fetchImpl(stageUrl, {
@@ -88,18 +93,29 @@ async function stageLocalPaths(options) {
   try {
     payload = await parseJsonResponse(response, 'Local staging failed');
   } catch (err) {
+    const isFallbackStatus =
+      err.statusCode === 400 ||
+      err.statusCode === 404 ||
+      err.statusCode === 405 ||
+      err.statusCode === 422 ||
+      err.statusCode === 501;
     if (
       hasExcludes &&
-      (err.statusCode === 400 ||
-        err.statusCode === 404 ||
-        err.statusCode === 405 ||
-        err.statusCode === 422 ||
-        err.statusCode === 501) &&
+      isFallbackStatus &&
       !/no transferable files/i.test(err.message) &&
       !/path not found/i.test(err.message) &&
       !/too many paths/i.test(err.message)
     ) {
       err.excludeUnsupported = true;
+    }
+    if (
+      wantIncludeHidden &&
+      isFallbackStatus &&
+      !/path not found/i.test(err.message) &&
+      !/too many paths/i.test(err.message) &&
+      !(err.payload && err.payload.includeHiddenApplied === true)
+    ) {
+      err.includeHiddenUnsupported = true;
     }
     throw err;
   }
@@ -110,6 +126,18 @@ async function stageLocalPaths(options) {
     );
     err.statusCode = response.status;
     err.excludeUnsupported = true;
+    throw err;
+  }
+
+  if (
+    wantIncludeHidden &&
+    !(payload && payload.includeHiddenApplied === true)
+  ) {
+    const err = new Error(
+      'Server did not acknowledge includeHidden during local staging.',
+    );
+    err.statusCode = response.status;
+    err.includeHiddenUnsupported = true;
     throw err;
   }
 

@@ -6,6 +6,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { Readable, Transform, pipeline } = require('node:stream');
 const { compileExcludeMatcher } = require('../../server/lib/excludePatterns');
+const {
+  isBlockedHiddenSegment,
+  isIgnoredVaultEntry,
+} = require('../../server/security/vaultPaths');
 const { createBandwidthLimiter } = require('../../server/lib/bandwidthLimiter');
 const {
   createConcurrencyLimiter,
@@ -97,9 +101,9 @@ function sanitizeStdinFilename(rawName) {
   ) {
     throw new Error(`Invalid filename for --name: "${rawName}"`);
   }
-  if (trimmed.startsWith('.')) {
+  if (isBlockedHiddenSegment(trimmed)) {
     throw new Error(
-      `Hidden dot-prefixed filenames are not supported by AirBridge: ${rawName}`,
+      `Sensitive or internal hidden filenames are not supported by AirBridge: ${rawName}`,
     );
   }
   return trimmed;
@@ -125,17 +129,17 @@ async function resolveInputTarget(rawInput, cwd, runLimited) {
 
   const baseName = path.basename(resolved);
   if (stat.isDirectory()) {
-    if (baseName.startsWith('.')) {
+    if (isBlockedHiddenSegment(baseName)) {
       throw new Error(
-        `Hidden dot-prefixed directories are not supported by AirBridge: ${rawInput}`,
+        `Sensitive or internal hidden directories are not supported by AirBridge: ${rawInput}`,
       );
     }
     return { type: 'dir', resolved, baseName, stat };
   }
   if (stat.isFile()) {
-    if (baseName.startsWith('.')) {
+    if (isBlockedHiddenSegment(baseName)) {
       throw new Error(
-        `Hidden dot-prefixed files are not supported by AirBridge: ${rawInput}`,
+        `Sensitive or internal hidden files are not supported by AirBridge: ${rawInput}`,
       );
     }
     return { type: 'file', resolved, baseName, stat };
@@ -158,6 +162,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
 
   const {
     excludePatterns = [],
+    includeHidden = false,
     signal = null,
     fsConcurrency = DEFAULT_FS_CONCURRENCY,
     highWaterMark = DEFAULT_STREAM_HIGH_WATER_MARK,
@@ -389,8 +394,13 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
       if (stopped) return;
 
       if (entry.name.startsWith('.')) {
-        walkState.skippedHidden.push(`${task.prefixPosix}/${entry.name}`);
-        continue;
+        if (!includeHidden) {
+          walkState.skippedHidden.push(`${task.prefixPosix}/${entry.name}`);
+          continue;
+        }
+        if (isIgnoredVaultEntry(entry.name)) {
+          continue;
+        }
       }
       if (entry.isSymbolicLink()) {
         continue;
@@ -1830,6 +1840,7 @@ async function uploadPathsStreaming(options) {
     inputPaths,
     cwd = process.cwd(),
     excludePatterns = [],
+    includeHidden = false,
     recipients = [],
     sender = os.hostname(),
     pin = null,
@@ -2011,6 +2022,7 @@ async function uploadPathsStreaming(options) {
 
     const walker = walkUploadItems(inputPaths, cwd, {
       excludePatterns,
+      includeHidden,
       signal: coordinatorAbort.signal,
       fsConcurrency: fsLimit,
       highWaterMark,
@@ -2102,6 +2114,11 @@ async function uploadPathsStreaming(options) {
     }
 
     if (yieldedCount === 0) {
+      if (!includeHidden && walkState.skippedHidden.length > 0) {
+        throw new Error(
+          `No transferable files found in the specified path(s) (skipped ${walkState.skippedHidden.length} hidden dot-prefixed item(s); pass --include-hidden to include them).`,
+        );
+      }
       throw new Error('No transferable files found in the specified path(s).');
     }
 

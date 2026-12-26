@@ -622,7 +622,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         'one-download-only',
       );
       fs.writeFileSync(
-        path.join(UPLOADS_DIR, '.hidden-secret'),
+        path.join(UPLOADS_DIR, '.airbridge_secret'),
         'dotfile-secret',
       );
 
@@ -667,7 +667,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
           'Content-Type': 'application/json',
           'x-airbridge-host-token': BOOT_HOST_SECRET,
         },
-        body: JSON.stringify({ path: '.hidden-secret' }),
+        body: JSON.stringify({ path: '.airbridge_secret' }),
       });
       assert.equal(hiddenBypass.status, 403);
 
@@ -1003,7 +1003,11 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       const folderPath = path.join(UPLOADS_DIR, 'FilteredStatsFolder');
       fs.mkdirSync(folderPath, { recursive: true });
       fs.writeFileSync(path.join(folderPath, 'visible.txt'), 'visible-body');
-      fs.writeFileSync(path.join(folderPath, '.hidden.txt'), 'hidden-body');
+      fs.writeFileSync(path.join(folderPath, '.DS_Store'), 'ds-store-body');
+      fs.writeFileSync(
+        path.join(folderPath, '.airbridge_state.json'),
+        'internal-body',
+      );
       fs.writeFileSync(path.join(folderPath, 'Thumbs.db'), 'thumbs-body');
       fs.writeFileSync(path.join(folderPath, 'upload.part'), 'partial-body');
       fs.writeFileSync(

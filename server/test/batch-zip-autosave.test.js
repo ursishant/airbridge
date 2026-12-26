@@ -475,8 +475,11 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
         `Unexpected Content-Disposition: ${disposition}`,
       );
 
-      // 7. Reject dot-prefixed hidden files and .part staging paths inside vault -> 403
-      fs.writeFileSync(path.join(UPLOADS_DIR, '.hidden-secret'), 'secret');
+      // 7. Reject blocked hidden files (.ssh/.airbridge_*) and .part staging paths inside vault -> 403
+      fs.writeFileSync(
+        path.join(UPLOADS_DIR, '.airbridge_state.json'),
+        'secret',
+      );
       fs.writeFileSync(
         path.join(UPLOADS_DIR, 'album', '.partial.part'),
         'chunk',
@@ -486,7 +489,7 @@ describe('Server-tagged auto-save broadcasts and /api/download-batch-zip', () =>
         headers: peerHeaders('dev_alice', {
           'Content-Type': 'application/json',
         }),
-        body: JSON.stringify({ paths: ['.hidden-secret'] }),
+        body: JSON.stringify({ paths: ['.airbridge_state.json'] }),
       });
       assert.equal(hiddenRootRes.status, 403);
       const hiddenNestedRes = await fetch(`${baseUrl}/api/download-batch-zip`, {

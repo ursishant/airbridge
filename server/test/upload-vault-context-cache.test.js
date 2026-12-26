@@ -428,9 +428,9 @@ describe('Request-scoped upload vault context cache', () => {
       assert.equal(req2Res.status, 403);
       assert.equal(fs.existsSync(path.join(outsideDir, 'escape.txt')), false);
 
-      // Hidden path segment still rejected with 403
+      // Blocked sensitive hidden path segment still rejected with 403
       const hiddenForm = new FormData();
-      hiddenForm.append('paths', JSON.stringify(['safe/.hidden/secret.txt']));
+      hiddenForm.append('paths', JSON.stringify(['safe/.ssh/secret.txt']));
       hiddenForm.append('files', new Blob(['secret']), 'secret.txt');
       const hiddenRes = await fetch(`${baseUrl}/api/upload`, {
         method: 'POST',
