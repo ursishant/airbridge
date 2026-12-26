@@ -123,7 +123,7 @@ describe('useEncryptedFileDecrypt pipeline', () => {
         setIsDecrypting: (val: boolean) => {
           isDecryptingHistory.push(val);
         },
-        setDecryptStage: (stage: 'idle' | 'downloading' | 'decrypting') => {
+        setDecryptStage: (stage: 'idle' | 'downloading' | 'streaming_decrypt' | 'decrypting') => {
           stageHistory.push(stage);
         },
         setDecryptProgress: (progress: { loaded: number; total: number; percent: number | null } | null) => {
@@ -1123,6 +1123,373 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       }
       (globalThis as any).document = originalDoc;
     }
+  });
+
+  it('transitions through streaming_decrypt with live progress updates during ABENC2 streaming', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 3 + 123);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 5) & 0xff;
+    const originalFile = new File([payload], 'live-progress.bin', { type: 'application/octet-stream' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'live-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    let offset = 0;
+    const slowStream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (offset >= encryptedBytes.byteLength) {
+          controller.close();
+          return;
+        }
+        // Space chunks slightly so progress throttling emits intermediate live updates
+        if (offset > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 110));
+        }
+        const nextEnd = Math.min(encryptedBytes.byteLength, offset + 4096);
+        controller.enqueue(encryptedBytes.subarray(offset, nextEnd));
+        offset = nextEnd;
+      },
+    });
+
+    const harness = createHarness();
+    const res = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'abenc2-live-progress',
+        fallbackName: encryptedFile.name,
+        fallbackTotalBytes: encryptedBytes.byteLength,
+        passphrase: 'live-pass',
+        fetchCiphertext: async () =>
+          new Response(slowStream, {
+            status: 200,
+            headers: { 'content-length': String(encryptedBytes.byteLength) },
+          }),
+      },
+      harness.callbacks
+    );
+
+    assert.equal(res.status, 'success');
+    assert.deepEqual(harness.stageHistory, ['downloading', 'streaming_decrypt', 'idle']);
+    const nonNullProgress = harness.progressHistory.filter(
+      (p): p is { loaded: number; total: number; percent: number | null } => Boolean(p)
+    );
+    assert.ok(nonNullProgress.length >= 3, `Expected multiple live progress updates, got ${nonNullProgress.length}`);
+    const intermediate = nonNullProgress.find((p) => p.percent !== null && p.percent > 0 && p.percent < 100);
+    assert.ok(intermediate, 'Expected at least one intermediate percentage between 0 and 100');
+    assert.equal(nonNullProgress[nonNullProgress.length - 1].percent, 100);
+  });
+
+  it('forwards AbortSignal to fetchCiphertext and aborts cleanly without error', async () => {
+    const controller = new AbortController();
+    const harness = createHarness();
+    let receivedSignal: AbortSignal | undefined;
+
+    const res = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'abort-during-fetch',
+        fallbackName: 'big.zip.abenc',
+        fallbackTotalBytes: 10000,
+        passphrase: 'secret',
+        signal: controller.signal,
+        fetchCiphertext: async (signal) => {
+          receivedSignal = signal;
+          return new Promise((_resolve, reject) => {
+            signal?.addEventListener(
+              'abort',
+              () => {
+                reject(new DOMException('The operation was aborted.', 'AbortError'));
+              },
+              { once: true }
+            );
+            controller.abort();
+          });
+        },
+      },
+      harness.callbacks
+    );
+
+    assert.equal(receivedSignal, controller.signal);
+    assert.equal(res.status, 'aborted');
+    assert.deepEqual(harness.errorHistory, ['']);
+    assert.deepEqual(harness.isDecryptingHistory, [true, false]);
+    assert.deepEqual(harness.stageHistory, ['downloading', 'idle']);
+    assert.equal(createdAnchors.length, 0);
+  });
+
+  it('aborts cleanly during direct_disk ABENC2 delivery, aborting writable and cancelling stream', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 4 + 200);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 11) & 0xff;
+    const originalFile = new File([payload], 'disk-cancel.bin', { type: 'application/octet-stream' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'disk-cancel-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const originalWindow = (globalThis as any).window;
+    const controller = new AbortController();
+    let closed = false;
+    let aborted = false;
+    let writes = 0;
+    let streamCancelled = false;
+
+    let offset = 0;
+    const cancellableStream = new ReadableStream<Uint8Array>({
+      pull(ctrl) {
+        if (offset >= encryptedBytes.byteLength) {
+          ctrl.close();
+          return;
+        }
+        const nextEnd = Math.min(encryptedBytes.byteLength, offset + 4096);
+        ctrl.enqueue(encryptedBytes.subarray(offset, nextEnd));
+        offset = nextEnd;
+      },
+      cancel() {
+        streamCancelled = true;
+      },
+    });
+
+    (globalThis as any).window = {
+      async showSaveFilePicker() {
+        return {
+          async createWritable() {
+            return {
+              async write() {
+                writes++;
+                if (writes === 1) {
+                  controller.abort();
+                }
+              },
+              async close() {
+                closed = true;
+              },
+              async abort() {
+                aborted = true;
+              },
+            };
+          },
+        };
+      },
+    };
+
+    try {
+      const harness = createHarness();
+      const res = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-disk-abort',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'disk-cancel-pass',
+          signal: controller.signal,
+          fetchCiphertext: async () =>
+            new Response(cancellableStream, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(res.status, 'aborted');
+      assert.equal(closed, false, 'Aborted direct_disk delivery must never close writable');
+      assert.equal(aborted, true, 'Aborted direct_disk delivery must call writable.abort()');
+      assert.equal(streamCancelled, true, 'Aborted direct_disk delivery must cancel underlying ciphertext stream');
+      assert.deepEqual(harness.errorHistory, ['']);
+      assert.deepEqual(harness.isDecryptingHistory, [true, false]);
+      assert.deepEqual(harness.stageHistory, ['downloading', 'streaming_decrypt', 'idle']);
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = originalWindow;
+      }
+    }
+  });
+
+  it('aborts cleanly during service_worker ABENC2 delivery and forwards AbortSignal', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 4 + 200);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 3) & 0xff;
+    const originalFile = new File([payload], 'sw-cancel.bin', { type: 'application/octet-stream' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'sw-cancel-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const originalWindow = (globalThis as any).window;
+    const originalNavigator = (globalThis as any).navigator;
+    const originalDoc = (globalThis as any).document;
+    const controller = new AbortController();
+
+    let swEnded = false;
+    let chunksReceived = 0;
+    let streamCancelled = false;
+
+    let offset = 0;
+    const cancellableStream = new ReadableStream<Uint8Array>({
+      pull(ctrl) {
+        if (offset >= encryptedBytes.byteLength) {
+          ctrl.close();
+          return;
+        }
+        const nextEnd = Math.min(encryptedBytes.byteLength, offset + 4096);
+        ctrl.enqueue(encryptedBytes.subarray(offset, nextEnd));
+        offset = nextEnd;
+      },
+      cancel() {
+        streamCancelled = true;
+      },
+    });
+
+    (globalThis as any).window = {};
+    (globalThis as any).document = {
+      ...originalDoc,
+      createElement(tag: string) {
+        if (tag === 'iframe') {
+          return { style: {}, src: '', remove() {} };
+        }
+        return originalDoc.createElement(tag);
+      },
+      body: {
+        appendChild(el: any) {
+          return el;
+        },
+        removeChild(el: any) {
+          return el;
+        },
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:124.0) Gecko/20100101 Firefox/124.0',
+        serviceWorker: {
+          controller: {
+            postMessage(data: any, transfer: any[]) {
+              const swPort = transfer[0] as MessagePort;
+              swPort.onmessage = (ev: MessageEvent) => {
+                const msg = ev.data;
+                if (msg.type === 'chunk') {
+                  chunksReceived++;
+                  if (chunksReceived === 1) {
+                    controller.abort();
+                  } else {
+                    swPort.postMessage({ type: 'pull' });
+                  }
+                } else if (msg.type === 'end') {
+                  swEnded = true;
+                  swPort.postMessage({ type: 'done' });
+                  swPort.close();
+                } else if (msg.type === 'error') {
+                  swPort.close();
+                }
+              };
+              setTimeout(() => {
+                swPort.postMessage({ type: 'ready', id: data.id });
+                setTimeout(() => {
+                  swPort.postMessage({ type: 'start', id: data.id });
+                }, 5);
+              }, 5);
+            },
+          },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const harness = createHarness();
+      const res = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'abenc2-sw-abort',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'sw-cancel-pass',
+          signal: controller.signal,
+          fetchCiphertext: async () =>
+            new Response(cancellableStream, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(res.status, 'aborted');
+      assert.equal(swEnded, false, 'Aborted SW delivery must never send end');
+      assert.equal(streamCancelled, true, 'Aborted SW delivery must cancel underlying ciphertext stream');
+      assert.deepEqual(harness.errorHistory, ['']);
+      assert.deepEqual(harness.isDecryptingHistory, [true, false]);
+      assert.deepEqual(harness.stageHistory, ['downloading', 'streaming_decrypt', 'idle']);
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = originalWindow;
+      }
+      if (originalNavigator === undefined) {
+        delete (globalThis as any).navigator;
+      } else {
+        Object.defineProperty(globalThis, 'navigator', {
+          value: originalNavigator,
+          configurable: true,
+          writable: true,
+        });
+      }
+      (globalThis as any).document = originalDoc;
+    }
+  });
+
+  it('aborts cleanly during blob fallback ABENC2 delivery without creating an anchor download', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 4 + 200);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 17) & 0xff;
+    const originalFile = new File([payload], 'blob-cancel.bin', { type: 'application/octet-stream' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'blob-cancel-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const controller = new AbortController();
+    let streamCancelled = false;
+    let pulls = 0;
+    let offset = 0;
+
+    const cancellableStream = new ReadableStream<Uint8Array>({
+      pull(ctrl) {
+        pulls++;
+        if (pulls === 3) {
+          controller.abort();
+          return;
+        }
+        if (offset >= encryptedBytes.byteLength) {
+          ctrl.close();
+          return;
+        }
+        const nextEnd = Math.min(encryptedBytes.byteLength, offset + 4096);
+        ctrl.enqueue(encryptedBytes.subarray(offset, nextEnd));
+        offset = nextEnd;
+      },
+      cancel() {
+        streamCancelled = true;
+      },
+    });
+
+    const harness = createHarness();
+    const res = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'abenc2-blob-abort',
+        fallbackName: encryptedFile.name,
+        fallbackTotalBytes: encryptedBytes.byteLength,
+        passphrase: 'blob-cancel-pass',
+        signal: controller.signal,
+        fetchCiphertext: async () =>
+          new Response(cancellableStream, {
+            status: 200,
+            headers: { 'content-length': String(encryptedBytes.byteLength) },
+          }),
+      },
+      harness.callbacks
+    );
+
+    assert.equal(res.status, 'aborted');
+    assert.equal(streamCancelled, true, 'Aborted blob delivery must cancel underlying ciphertext stream');
+    assert.equal(createdAnchors.length, 0, 'Aborted blob delivery must not trigger anchor download');
+    assert.deepEqual(harness.errorHistory, ['']);
+    assert.deepEqual(harness.isDecryptingHistory, [true, false]);
+    assert.deepEqual(harness.stageHistory, ['downloading', 'streaming_decrypt', 'idle']);
   });
 
   it('streams ABENC2 plaintext directly to a pre-acquired fileHandle without re-invoking showSaveFilePicker and aborts on tampering', async () => {

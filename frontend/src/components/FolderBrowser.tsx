@@ -18,6 +18,8 @@ import { VaultItemActionBar } from './VaultItemActionBar';
 import {
   buildVaultItemInteractiveSurfaceProps,
   normalizeVaultShareRelPath,
+  type VaultDecryptProgressState,
+  type VaultDecryptStage,
 } from '../utils/vaultItemActions';
 import { isAbortError } from '../utils/abortError';
 import { isPreviewableFile } from '../utils/filePreview';
@@ -51,6 +53,10 @@ interface FolderBrowserProps {
   folder: OpenedFolderState;
   getActiveDownload?: (trackingKey: string) => TransferJob | undefined;
   localDownloadTimings: Record<string, TransferTimingRecord>;
+  isDecrypting?: boolean;
+  decryptTargetPath?: string | null;
+  decryptStage?: VaultDecryptStage;
+  decryptProgress?: VaultDecryptProgressState | null;
   onBack: () => void;
   onUpdateFolder: (updater: (prev: OpenedFolderState | null) => OpenedFolderState | null) => void;
   onDownload: (url: string, filename: string, fileSize?: number, trackingKey?: string) => void;
@@ -156,6 +162,9 @@ FolderArchiveDownloadButton.displayName = 'FolderArchiveDownloadButton';
 interface FolderBrowserRowProps {
   item: IndexedFolderEntry;
   isEditing: boolean;
+  isDecrypting?: boolean;
+  decryptStage?: VaultDecryptStage;
+  decryptProgress?: VaultDecryptProgressState | null;
   timing?: TransferTimingRecord;
   activeLinkPaths?: Set<string>;
   getActiveDownload?: (trackingKey: string) => TransferJob | undefined;
@@ -172,6 +181,9 @@ interface FolderBrowserRowProps {
 const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
   item,
   isEditing,
+  isDecrypting = false,
+  decryptStage = 'idle',
+  decryptProgress = null,
   timing,
   activeLinkPaths,
   getActiveDownload,
@@ -344,6 +356,9 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
         isEditing={isEditing}
         isDownloading={isEntryDownloading}
         activeDownload={activeEntryDownload}
+        isDecrypting={isDecrypting}
+        decryptStage={decryptStage}
+        decryptProgress={decryptProgress}
         activeLinkPaths={activeLinkPaths}
         onRename={handleStartRename}
         onPreview={handlePreview}
@@ -364,6 +379,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   folder,
   getActiveDownload,
   localDownloadTimings,
+  isDecrypting = false,
+  decryptTargetPath = null,
+  decryptStage = 'idle',
+  decryptProgress = null,
   onBack,
   onUpdateFolder,
   onDownload,
@@ -728,24 +747,30 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           className="rounded-2xl divide-y"
           style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
         >
-          {filteredEntries.map((item) => (
-            <FolderBrowserRow
-              key={item.entry.name}
-              item={item}
-              isEditing={renamingEntry === item.entry.name}
-              timing={localDownloadTimings[item.trackingKey]}
-              activeLinkPaths={activeLinkPaths}
-              getActiveDownload={getActiveDownload}
-              onStartRename={handleStartRename}
-              onCancelRename={handleCancelRename}
-              onRenamed={handleEntryRenamed}
-              onRenameError={handleRenameError}
-              onPreviewFile={onPreviewFile}
-              onDecryptFile={onDecryptFile}
-              onDownload={onDownload}
-              onShareFile={onShareFile}
-            />
-          ))}
+          {filteredEntries.map((item) => {
+            const isRowDecrypting = Boolean(isDecrypting && decryptTargetPath === item.entry.path);
+            return (
+              <FolderBrowserRow
+                key={item.entry.name}
+                item={item}
+                isEditing={renamingEntry === item.entry.name}
+                isDecrypting={isRowDecrypting}
+                decryptStage={isRowDecrypting ? decryptStage : 'idle'}
+                decryptProgress={isRowDecrypting ? decryptProgress : null}
+                timing={localDownloadTimings[item.trackingKey]}
+                activeLinkPaths={activeLinkPaths}
+                getActiveDownload={getActiveDownload}
+                onStartRename={handleStartRename}
+                onCancelRename={handleCancelRename}
+                onRenamed={handleEntryRenamed}
+                onRenameError={handleRenameError}
+                onPreviewFile={onPreviewFile}
+                onDecryptFile={onDecryptFile}
+                onDownload={onDownload}
+                onShareFile={onShareFile}
+              />
+            );
+          })}
         </div>
       )}
     </div>
