@@ -75,6 +75,7 @@ export const JoinRoomPage: React.FC = () => {
   const [statusMessage, setStatusMessage] = useState('');
   const [statusIsFallback, setStatusIsFallback] = useState(false);
   const [statusTone, setStatusTone] = useState<StatusTone>('neutral');
+  const [focusFirstDigitRequest, setFocusFirstDigitRequest] = useState(0);
 
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -82,11 +83,25 @@ export const JoinRoomPage: React.FC = () => {
   const pollGenerationRef = useRef(0);
   const isWatchingApprovalRef = useRef(false);
   const activeDeviceIdRef = useRef('');
+  const pendingFocusFirstDigitRef = useRef(false);
   const { scheduleFocus } = useFocusTransition();
 
   const code = digits.join('');
   const inputsDisabled = submitting || pendingApproval;
   const submitDisabled = inputsDisabled || code.length !== DIGIT_COUNT;
+
+  const requestFocusFirstDigit = useCallback(() => {
+    pendingFocusFirstDigitRef.current = true;
+    setFocusFirstDigitRequest((count) => count + 1);
+  }, []);
+
+  useEffect(() => {
+    if (focusFirstDigitRequest === 0 || !pendingFocusFirstDigitRef.current || inputsDisabled) {
+      return;
+    }
+    pendingFocusFirstDigitRef.current = false;
+    scheduleFocus(() => inputRefs.current[0]);
+  }, [focusFirstDigitRequest, inputsDisabled, scheduleFocus]);
 
   const stopApprovalWatch = useCallback(() => {
     isWatchingApprovalRef.current = false;
@@ -145,10 +160,10 @@ export const JoinRoomPage: React.FC = () => {
         setStatusMessage(isDenied ? t('joinRoom.accessDenied') : t('joinRoom.requestExpired'));
         setStatusIsFallback(false);
         setStatusTone('error');
-        scheduleFocus(() => inputRefs.current[0]);
+        requestFocusFirstDigit();
       }
     },
-    [scheduleFocus, stopApprovalWatch, t]
+    [requestFocusFirstDigit, stopApprovalWatch, t]
   );
 
   const checkApprovalStatusOnce = useCallback(
@@ -225,8 +240,8 @@ export const JoinRoomPage: React.FC = () => {
     setStatusMessage('');
     setStatusIsFallback(false);
     setStatusTone('neutral');
-    scheduleFocus(() => inputRefs.current[0]);
-  }, [scheduleFocus, stopApprovalWatch]);
+    requestFocusFirstDigit();
+  }, [requestFocusFirstDigit, stopApprovalWatch]);
 
   const fillFromString = useCallback((raw: string, startIndex: number) => {
     const cleaned = String(raw || '').replace(/[^0-9]/g, '');
@@ -386,16 +401,16 @@ export const JoinRoomPage: React.FC = () => {
         setStatusIsFallback(resolvedError.isFallback);
         setStatusTone('error');
         setDigits(Array<string>(DIGIT_COUNT).fill(''));
-        scheduleFocus(() => inputRefs.current[0]);
+        requestFocusFirstDigit();
       } catch {
         setSubmitting(false);
         setStatusMessage(t('joinRoom.networkError'));
         setStatusIsFallback(false);
         setStatusTone('error');
-        scheduleFocus(() => inputRefs.current[0]);
+        requestFocusFirstDigit();
       }
     },
-    [locale, pendingApproval, scheduleFocus, startApprovalWatch, submitting, t]
+    [locale, pendingApproval, requestFocusFirstDigit, startApprovalWatch, submitting, t]
   );
 
   const handleSubmit = useCallback(
