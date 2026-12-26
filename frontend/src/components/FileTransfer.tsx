@@ -1681,7 +1681,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                             value={collisionPolicy}
                             disabled={isUpdatingPolicy}
                             onChange={(e) => handleCollisionPolicyChange(e.target.value as CollisionPolicy)}
-                            className="appearance-none bg-transparent pe-4 font-semibold outline-none cursor-pointer text-end"
+                            className="appearance-none bg-transparent pe-4 rounded-md font-semibold cursor-pointer text-end"
                             style={{ color: 'var(--text-primary)' }}
                           >
                             <option value="auto_suffix">{t('fileTransfer.collisionAutoSuffix')}</option>
