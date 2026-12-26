@@ -8,6 +8,7 @@ import {
   type StreamingSha256Session,
 } from './sha256';
 import { createAbortError, isAbortError } from './abortError.ts';
+import { createAbortableWaiter } from './abortableWaiter.ts';
 import {
   getMobileSaveHint,
   isIosDevice,
@@ -832,49 +833,10 @@ export async function downloadParallelToDisk(
   const completedSlices = new Map<number, ArrayBuffer>();
   let activeHashFlush: Promise<void> | null = null;
   let activeHashFlushToken = 0;
-  const reorderWaiters = new Set<() => void>();
+  const reorderWaiter = createAbortableWaiter(combinedSignal);
 
-  const notifyReorderWaiters = () => {
-    for (const wake of Array.from(reorderWaiters)) {
-      wake();
-    }
-  };
-
-  const waitForReorderWindow = (range: DownloadRange): Promise<void> => {
-    if (!hashingEnabled || range.index < nextHashIdx + maxReorderWindow) {
-      return Promise.resolve();
-    }
-    if (combinedSignal.aborted) {
-      return Promise.reject(createAbortError());
-    }
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        combinedSignal.removeEventListener('abort', onAbort);
-        reorderWaiters.delete(check);
-      };
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(createAbortError());
-      };
-      const check = () => {
-        if (settled) return;
-        if (combinedSignal.aborted) {
-          onAbort();
-          return;
-        }
-        if (!hashingEnabled || range.index < nextHashIdx + maxReorderWindow) {
-          settled = true;
-          cleanup();
-          resolve();
-        }
-      };
-      combinedSignal.addEventListener('abort', onAbort, { once: true });
-      reorderWaiters.add(check);
-    });
-  };
+  const waitForReorderWindow = (range: DownloadRange): Promise<void> =>
+    reorderWaiter.waitUntil(() => !hashingEnabled || range.index < nextHashIdx + maxReorderWindow);
 
   const flushContiguousHash = async (): Promise<void> => {
     while (activeHashFlush) {
@@ -892,7 +854,7 @@ export async function downloadParallelToDisk(
           await streamHashSession.update(buf, { transfer: true });
           if (combinedSignal.aborted) break;
           nextHashIdx++;
-          notifyReorderWaiters();
+          reorderWaiter.notify();
         }
       } finally {
         if (activeHashFlushToken === myToken) activeHashFlush = null;
@@ -997,7 +959,7 @@ export async function downloadParallelToDisk(
     signal?.removeEventListener('abort', onExternalAbort);
     (streamHashSession as StreamingSha256Session | null)?.abort();
     completedSlices.clear();
-    reorderWaiters.clear();
+    reorderWaiter.clear();
   }
 }
 
@@ -1085,7 +1047,7 @@ async function downloadFolderDirect(
   try {
     pickedDir = await (window as any).showDirectoryPicker({ mode: 'readwrite' });
   } catch (err: any) {
-    if (err?.name === 'AbortError') return { status: 'cancelled', totalBytes: 0 };
+    if (isAbortError(err)) return { status: 'cancelled', totalBytes: 0 };
     return { status: 'unsupported', totalBytes: 0 };
   }
 
@@ -1396,50 +1358,12 @@ export async function downloadParallelViaServiceWorker(
 
   let nextFlushIdx = 0;
   const completedSlices = new Map<number, ArrayBuffer>();
-  const waiters = new Set<() => void>();
+  const waiter = createAbortableWaiter(combinedSignal);
   let activeFlush: Promise<void> | null = null;
   let activeFlushToken = 0;
   let streamExpectedSha256: string | null = null;
   let streamHashSession: StreamingSha256Session | null = null;
   let streamCancelled = false;
-
-  const notifyWaiters = () => {
-    for (const wake of Array.from(waiters)) {
-      wake();
-    }
-  };
-
-  const waitForCondition = (predicate: () => boolean): Promise<void> => {
-    if (predicate()) return Promise.resolve();
-    if (combinedSignal.aborted) return Promise.reject(createAbortError());
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        combinedSignal.removeEventListener('abort', onAbort);
-        waiters.delete(check);
-      };
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(createAbortError());
-      };
-      const check = () => {
-        if (settled) return;
-        if (combinedSignal.aborted) {
-          onAbort();
-          return;
-        }
-        if (predicate()) {
-          settled = true;
-          cleanup();
-          resolve();
-        }
-      };
-      combinedSignal.addEventListener('abort', onAbort, { once: true });
-      waiters.add(check);
-    });
-  };
 
   const stream = new ReadableStream<Uint8Array>(
     {
@@ -1453,7 +1377,7 @@ export async function downloadParallelViaServiceWorker(
           activeFlush = (async () => {
             try {
               while (!combinedSignal.aborted && completedSlices.has(nextFlushIdx)) {
-                await waitForCondition(() => (streamController.desiredSize ?? 0) > 0);
+                await waiter.waitUntil(() => (streamController.desiredSize ?? 0) > 0);
                 if (combinedSignal.aborted) break;
                 const buf = completedSlices.get(nextFlushIdx)!;
                 completedSlices.delete(nextFlushIdx);
@@ -1463,7 +1387,7 @@ export async function downloadParallelViaServiceWorker(
                 }
                 nextFlushIdx++;
                 streamController.enqueue(new Uint8Array(buf));
-                notifyWaiters();
+                waiter.notify();
               }
             } finally {
               if (activeFlushToken === myToken) activeFlush = null;
@@ -1489,7 +1413,7 @@ export async function downloadParallelViaServiceWorker(
               onProgress,
               socketSemaphore,
               combinedSignal,
-              (range) => waitForCondition(() => range.index < nextFlushIdx + maxReorderWindow)
+              (range) => waiter.waitUntil(() => range.index < nextFlushIdx + maxReorderWindow)
             );
 
             while (!combinedSignal.aborted && (activeFlush || completedSlices.has(nextFlushIdx))) {
@@ -1518,7 +1442,7 @@ export async function downloadParallelViaServiceWorker(
           } catch (err) {
             (streamHashSession as StreamingSha256Session | null)?.abort();
             producerAbort.abort();
-            notifyWaiters();
+            waiter.notify();
             if (!streamCancelled) {
               try {
                 streamController.error(err);
@@ -1528,13 +1452,13 @@ export async function downloadParallelViaServiceWorker(
         })();
       },
       pull() {
-        notifyWaiters();
+        waiter.notify();
       },
       cancel() {
         streamCancelled = true;
         producerAbort.abort();
         (streamHashSession as StreamingSha256Session | null)?.abort();
-        notifyWaiters();
+        waiter.notify();
         completedSlices.clear();
       },
     },
@@ -1560,7 +1484,7 @@ export async function downloadParallelViaServiceWorker(
     signal?.removeEventListener('abort', onExternalAbort);
     producerAbort.abort();
     (streamHashSession as StreamingSha256Session | null)?.abort();
-    waiters.clear();
+    waiter.clear();
     completedSlices.clear();
   }
 }

@@ -75,7 +75,6 @@ export const JoinRoomPage: React.FC = () => {
   const [statusMessage, setStatusMessage] = useState('');
   const [statusIsFallback, setStatusIsFallback] = useState(false);
   const [statusTone, setStatusTone] = useState<StatusTone>('neutral');
-  const [focusFirstDigitRequest, setFocusFirstDigitRequest] = useState(0);
 
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -83,25 +82,22 @@ export const JoinRoomPage: React.FC = () => {
   const pollGenerationRef = useRef(0);
   const isWatchingApprovalRef = useRef(false);
   const activeDeviceIdRef = useRef('');
-  const pendingFocusFirstDigitRef = useRef(false);
-  const { scheduleFocus } = useFocusTransition();
+  const pendingFirstDigitFocusRef = useRef(false);
 
   const code = digits.join('');
   const inputsDisabled = submitting || pendingApproval;
   const submitDisabled = inputsDisabled || code.length !== DIGIT_COUNT;
 
-  const requestFocusFirstDigit = useCallback(() => {
-    pendingFocusFirstDigitRef.current = true;
-    setFocusFirstDigitRequest((count) => count + 1);
-  }, []);
-
-  useEffect(() => {
-    if (focusFirstDigitRequest === 0 || !pendingFocusFirstDigitRef.current || inputsDisabled) {
-      return;
-    }
-    pendingFocusFirstDigitRef.current = false;
-    scheduleFocus(() => inputRefs.current[0]);
-  }, [focusFirstDigitRequest, inputsDisabled, scheduleFocus]);
+  useFocusTransition({
+    transitionKey: inputsDisabled,
+    resolveTarget: (disabled, wasDisabled) => {
+      if (wasDisabled && !disabled && pendingFirstDigitFocusRef.current) {
+        pendingFirstDigitFocusRef.current = false;
+        return inputRefs.current[0];
+      }
+      return null;
+    },
+  });
 
   const stopApprovalWatch = useCallback(() => {
     isWatchingApprovalRef.current = false;
@@ -154,16 +150,16 @@ export const JoinRoomPage: React.FC = () => {
 
       if (isDenied || isExpired) {
         stopApprovalWatch();
+        pendingFirstDigitFocusRef.current = true;
         setSubmitting(false);
         setPendingApproval(false);
         setDigits(Array<string>(DIGIT_COUNT).fill(''));
         setStatusMessage(isDenied ? t('joinRoom.accessDenied') : t('joinRoom.requestExpired'));
         setStatusIsFallback(false);
         setStatusTone('error');
-        requestFocusFirstDigit();
       }
     },
-    [requestFocusFirstDigit, stopApprovalWatch, t]
+    [stopApprovalWatch, t]
   );
 
   const checkApprovalStatusOnce = useCallback(
@@ -234,14 +230,14 @@ export const JoinRoomPage: React.FC = () => {
 
   const handleCancelWaiting = useCallback(() => {
     stopApprovalWatch();
+    pendingFirstDigitFocusRef.current = true;
     setSubmitting(false);
     setPendingApproval(false);
     setDigits(Array<string>(DIGIT_COUNT).fill(''));
     setStatusMessage('');
     setStatusIsFallback(false);
     setStatusTone('neutral');
-    requestFocusFirstDigit();
-  }, [requestFocusFirstDigit, stopApprovalWatch]);
+  }, [stopApprovalWatch]);
 
   const fillFromString = useCallback((raw: string, startIndex: number) => {
     const cleaned = String(raw || '').replace(/[^0-9]/g, '');
@@ -384,6 +380,7 @@ export const JoinRoomPage: React.FC = () => {
           return;
         }
 
+        pendingFirstDigitFocusRef.current = true;
         setSubmitting(false);
         const resolvedError = translateOfficeError(
           locale,
@@ -401,16 +398,15 @@ export const JoinRoomPage: React.FC = () => {
         setStatusIsFallback(resolvedError.isFallback);
         setStatusTone('error');
         setDigits(Array<string>(DIGIT_COUNT).fill(''));
-        requestFocusFirstDigit();
       } catch {
+        pendingFirstDigitFocusRef.current = true;
         setSubmitting(false);
         setStatusMessage(t('joinRoom.networkError'));
         setStatusIsFallback(false);
         setStatusTone('error');
-        requestFocusFirstDigit();
       }
     },
-    [locale, pendingApproval, requestFocusFirstDigit, startApprovalWatch, submitting, t]
+    [locale, pendingApproval, startApprovalWatch, submitting, t]
   );
 
   const handleSubmit = useCallback(

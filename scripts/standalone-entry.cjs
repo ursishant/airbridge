@@ -39,6 +39,56 @@ if (process.argv.includes(INTERNAL_WORKER_FLAG)) {
     );
   }
 
+  function filterManifestKeys(manifest, prefix) {
+    return manifest.filter(
+      (key) =>
+        typeof key === 'string' &&
+        key.startsWith(prefix) &&
+        !key.includes('..'),
+    );
+  }
+
+  function extractSeaAssetCache(sea, cacheSubdir, keys) {
+    const hash = crypto.createHash('sha256');
+    for (const key of [...keys].sort()) {
+      hash.update(key);
+      hash.update(Buffer.from(sea.getRawAsset(key)));
+    }
+    const digest = hash.digest('hex').slice(0, 12);
+    const cacheParent = path.join(getCacheBase(), cacheSubdir);
+    const cacheRoot = path.join(cacheParent, digest);
+    const markerPath = path.join(cacheRoot, '.ready');
+    let activeRoot = cacheRoot;
+
+    try {
+      fs.accessSync(markerPath, fs.constants.R_OK);
+    } catch {
+      fs.mkdirSync(cacheParent, { recursive: true });
+      const stagingDir = fs.mkdtempSync(path.join(cacheParent, `${digest}-`));
+      const resolvedStaging = path.resolve(stagingDir);
+      let wroteAnyFile = false;
+      for (const key of keys) {
+        const resolved = path.resolve(stagingDir, key);
+        if (!resolved.startsWith(resolvedStaging + path.sep)) {
+          continue;
+        }
+        fs.mkdirSync(path.dirname(resolved), { recursive: true });
+        fs.writeFileSync(resolved, Buffer.from(sea.getRawAsset(key)));
+        wroteAnyFile = true;
+      }
+      if (keys.length === 0 || wroteAnyFile) {
+        fs.writeFileSync(path.join(stagingDir, '.ready'), digest);
+        try {
+          fs.renameSync(stagingDir, cacheRoot);
+        } catch {
+          activeRoot = stagingDir;
+        }
+      }
+    }
+
+    return activeRoot;
+  }
+
   const cliArgs = process.argv.slice(2);
   if (cliArgs.includes('--hidden')) {
     process.env.AIRBRIDGE_HIDDEN = '1';
@@ -57,91 +107,13 @@ if (process.argv.includes(INTERNAL_WORKER_FLAG)) {
     cleanupOldBinary(process.execPath);
 
     const manifest = JSON.parse(sea.getAsset('asset-manifest.json', 'utf8'));
-    const keys = manifest.filter(
-      (key) =>
-        typeof key === 'string' &&
-        key.startsWith('public/') &&
-        !key.includes('..'),
-    );
-    const hash = crypto.createHash('sha256');
-    for (const key of [...keys].sort()) {
-      hash.update(key);
-      hash.update(Buffer.from(sea.getRawAsset(key)));
-    }
-    const digest = hash.digest('hex').slice(0, 12);
-    const cacheParent = path.join(getCacheBase(), 'web');
-    const webRoot = path.join(cacheParent, digest);
-    const markerPath = path.join(webRoot, '.ready');
-    let activeWebRoot = webRoot;
+    const keys = filterManifestKeys(manifest, 'public/');
+    const activeWebRoot = extractSeaAssetCache(sea, 'web', keys);
 
-    try {
-      fs.accessSync(markerPath, fs.constants.R_OK);
-    } catch {
-      fs.mkdirSync(cacheParent, { recursive: true });
-      const stagingDir = fs.mkdtempSync(path.join(cacheParent, `${digest}-`));
-      const resolvedStaging = path.resolve(stagingDir);
-      for (const key of keys) {
-        const targetPath = path.join(stagingDir, key);
-        const resolved = path.resolve(targetPath);
-        if (!resolved.startsWith(resolvedStaging + path.sep)) {
-          continue;
-        }
-        fs.mkdirSync(path.dirname(resolved), { recursive: true });
-        fs.writeFileSync(resolved, Buffer.from(sea.getRawAsset(key)));
-      }
-      fs.writeFileSync(path.join(stagingDir, '.ready'), digest);
-      try {
-        fs.renameSync(stagingDir, webRoot);
-      } catch {
-        activeWebRoot = stagingDir;
-      }
-    }
-
-    const trayKeys = manifest.filter(
-      (key) =>
-        typeof key === 'string' &&
-        key.startsWith('tray/') &&
-        !key.includes('..'),
-    );
+    const trayKeys = filterManifestKeys(manifest, 'tray/');
     if (trayKeys.length > 0) {
       const trayKey = trayKeys[0];
-      const trayBytes = Buffer.from(sea.getRawAsset(trayKey));
-      const trayDigest = crypto
-        .createHash('sha256')
-        .update(trayKey)
-        .update(trayBytes)
-        .digest('hex')
-        .slice(0, 12);
-      const trayCacheParent = path.join(getCacheBase(), 'tray');
-      const trayRoot = path.join(trayCacheParent, trayDigest);
-      const trayMarkerPath = path.join(trayRoot, '.ready');
-      let activeTrayRoot = trayRoot;
-
-      try {
-        fs.accessSync(trayMarkerPath, fs.constants.R_OK);
-      } catch {
-        fs.mkdirSync(trayCacheParent, { recursive: true });
-        const trayStagingDir = fs.mkdtempSync(
-          path.join(trayCacheParent, `${trayDigest}-`),
-        );
-        const resolvedTrayStaging = path.resolve(trayStagingDir);
-        const targetTrayPath = path.resolve(trayStagingDir, trayKey);
-        if (targetTrayPath.startsWith(resolvedTrayStaging + path.sep)) {
-          fs.mkdirSync(path.dirname(targetTrayPath), { recursive: true });
-          fs.writeFileSync(targetTrayPath, trayBytes);
-          if (process.platform !== 'win32') {
-            try {
-              fs.chmodSync(targetTrayPath, 0o755);
-            } catch {}
-          }
-          fs.writeFileSync(path.join(trayStagingDir, '.ready'), trayDigest);
-          try {
-            fs.renameSync(trayStagingDir, trayRoot);
-          } catch {
-            activeTrayRoot = trayStagingDir;
-          }
-        }
-      }
+      const activeTrayRoot = extractSeaAssetCache(sea, 'tray', [trayKey]);
 
       const extractedTrayPath = path.resolve(activeTrayRoot, trayKey);
       if (

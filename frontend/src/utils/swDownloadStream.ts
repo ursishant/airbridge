@@ -5,6 +5,7 @@
  */
 
 import { createAbortError, isAbortError } from './abortError.ts';
+import { createAbortableWaiter } from './abortableWaiter.ts';
 
 export { createAbortError, isAbortError };
 
@@ -116,58 +117,7 @@ export async function streamToServiceWorker(
   let swCancelled = false;
   let swDone = false;
   let swCredits = 0;
-  const waiters = new Set<() => void>();
-
-  const notifyWaiters = () => {
-    for (const wake of Array.from(waiters)) {
-      wake();
-    }
-  };
-
-  const waitUntil = (predicate: () => boolean, timeoutMs?: number): Promise<void> => {
-    if (predicate()) return Promise.resolve();
-    if (combinedSignal.aborted) return Promise.reject(createAbortError());
-    return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const cleanup = () => {
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        combinedSignal.removeEventListener('abort', onAbort);
-        waiters.delete(check);
-      };
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(createAbortError());
-      };
-      const check = () => {
-        if (settled) return;
-        if (combinedSignal.aborted) {
-          onAbort();
-          return;
-        }
-        if (predicate()) {
-          settled = true;
-          cleanup();
-          resolve();
-        }
-      };
-      if (timeoutMs) {
-        timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(new Error('Service worker download stream timed out'));
-        }, timeoutMs);
-      }
-      combinedSignal.addEventListener('abort', onAbort, { once: true });
-      waiters.add(check);
-    });
-  };
+  const waiter = createAbortableWaiter(combinedSignal);
 
   let cleanupStreamFrame: (() => void) | null = null;
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -185,29 +135,29 @@ export async function streamToServiceWorker(
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'ready') {
       readyReceived = true;
-      notifyWaiters();
+      waiter.notify();
       return;
     }
     if (msg.type === 'start') {
       swStarted = true;
       swCredits += 2;
-      notifyWaiters();
+      waiter.notify();
       return;
     }
     if (msg.type === 'pull') {
       swCredits = Math.min(2, swCredits + 1);
-      notifyWaiters();
+      waiter.notify();
       return;
     }
     if (msg.type === 'done') {
       swDone = true;
-      notifyWaiters();
+      waiter.notify();
       return;
     }
     if (msg.type === 'cancel') {
       swCancelled = true;
       internalAbort.abort();
-      notifyWaiters();
+      waiter.notify();
     }
   };
 
@@ -227,7 +177,11 @@ export async function streamToServiceWorker(
     );
 
     try {
-      await waitUntil(() => readyReceived, SW_STREAM_REGISTER_TIMEOUT_MS);
+      await waiter.waitUntil(
+        () => readyReceived,
+        SW_STREAM_REGISTER_TIMEOUT_MS,
+        'Service worker download stream timed out'
+      );
     } catch {
       return { ok: false, bytesWritten: 0 };
     }
@@ -236,7 +190,11 @@ export async function streamToServiceWorker(
     cleanupStreamFrame = (triggerDownload ?? triggerServiceWorkerDownload)(swStreamUrl);
 
     reader = stream.getReader();
-    await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
+    await waiter.waitUntil(
+      () => swStarted && swCredits > 0,
+      SW_STREAM_START_TIMEOUT_MS,
+      'Service worker download stream timed out'
+    );
 
     while (true) {
       if (combinedSignal.aborted) throw createAbortError();
@@ -245,7 +203,11 @@ export async function streamToServiceWorker(
       if (done) break;
       if (!value || value.byteLength === 0) continue;
 
-      await waitUntil(() => swStarted && swCredits > 0, SW_STREAM_START_TIMEOUT_MS);
+      await waiter.waitUntil(
+        () => swStarted && swCredits > 0,
+        SW_STREAM_START_TIMEOUT_MS,
+        'Service worker download stream timed out'
+      );
       if (combinedSignal.aborted) throw createAbortError();
 
       const transferable =
@@ -259,7 +221,9 @@ export async function streamToServiceWorker(
 
     if (combinedSignal.aborted) throw createAbortError();
     port.postMessage({ type: 'end' });
-    await waitUntil(() => swDone, 3000).catch(() => {});
+    await waiter
+      .waitUntil(() => swDone, 3000, 'Service worker download stream timed out')
+      .catch(() => {});
     return { ok: true, bytesWritten };
   } catch (err) {
     if (reader) {
@@ -281,7 +245,7 @@ export async function streamToServiceWorker(
   } finally {
     signal?.removeEventListener('abort', onExternalAbort);
     combinedSignal.removeEventListener('abort', onCombinedAbort);
-    waiters.clear();
+    waiter.clear();
     try { cleanupStreamFrame?.(); } catch {}
     try { port.onmessage = null; } catch {}
     try { port.close(); } catch {}

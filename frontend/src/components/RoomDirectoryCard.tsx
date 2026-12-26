@@ -1000,6 +1000,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
       >
         {pendingRemovalAnnouncement}
       </LiveStatusRegion>
+
       {/* Device Sections */}
       {sections.map((section, index) => (
         <React.Fragment key={section.key}>
