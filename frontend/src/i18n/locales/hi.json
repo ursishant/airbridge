@@ -809,6 +809,7 @@
   "networkSettings.applyAndRestart": "लागू करें और रीस्टार्ट करें",
   "networkSettings.restarting": "रीस्टार्ट हो रहा है...",
   "networkSettings.restartRedirecting": "सर्वर HTTP {httpPort} पर रीस्टार्ट हो गया। रीडायरेक्ट हो रहा है...",
+  "networkSettings.restartRedirectingHttps": "सर्वर HTTPS {httpsPort} पर रीस्टार्ट हो गया। रीडायरेक्ट हो रहा है...",
   "networkSettings.restartFailed": "सर्वर रीस्टार्ट करने में विफल",
   "networkSettings.serverStartupTitle": "सर्वर और स्टार्टअप",
   "networkSettings.launchAtStartup": "स्टार्टअप पर लॉन्च करें",

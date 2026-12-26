@@ -809,6 +809,7 @@
   "networkSettings.applyAndRestart": "تطبيق وإعادة التشغيل",
   "networkSettings.restarting": "جارٍ إعادة التشغيل...",
   "networkSettings.restartRedirecting": "تمت إعادة تشغيل الخادم على HTTP {httpPort}. جارٍ التوجيه...",
+  "networkSettings.restartRedirectingHttps": "تمت إعادة تشغيل الخادم على HTTPS {httpsPort}. جارٍ التوجيه...",
   "networkSettings.restartFailed": "فشل إعادة تشغيل الخادم",
   "networkSettings.serverStartupTitle": "الخادم وبدء التشغيل",
   "networkSettings.launchAtStartup": "التشغيل عند بدء النظام",

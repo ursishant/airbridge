@@ -809,6 +809,7 @@
   "networkSettings.applyAndRestart": "Appliquer et redémarrer",
   "networkSettings.restarting": "Redémarrage...",
   "networkSettings.restartRedirecting": "Serveur redémarré sur HTTP {httpPort}. Redirection...",
+  "networkSettings.restartRedirectingHttps": "Serveur redémarré sur HTTPS {httpsPort}. Redirection...",
   "networkSettings.restartFailed": "Échec du redémarrage du serveur",
   "networkSettings.serverStartupTitle": "Serveur et démarrage",
   "networkSettings.launchAtStartup": "Lancer au démarrage",
