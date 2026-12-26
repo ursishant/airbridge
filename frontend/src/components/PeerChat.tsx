@@ -464,13 +464,18 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   const handleCancelUpload = useCallback(() => {
     pendingComposerFocusAfterUploadCancelRef.current = true;
     uploadAbortControllerRef.current?.abort();
-  }, []);
+    scheduleFocus(() => (isActiveTabRef.current ? composerInputRef.current : null));
+  }, [scheduleFocus]);
 
-  const handleCancelQueuedUpload = useCallback((batchId: string) => {
-    const nextQueue = uploadQueueRef.current.filter((item) => item.id !== batchId);
-    uploadQueueRef.current = nextQueue;
-    setUploadQueue(nextQueue);
-  }, []);
+  const handleCancelQueuedUpload = useCallback(
+    (batchId: string) => {
+      const nextQueue = uploadQueueRef.current.filter((item) => item.id !== batchId);
+      uploadQueueRef.current = nextQueue;
+      setUploadQueue(nextQueue);
+      scheduleFocus(() => (isActiveTabRef.current ? composerInputRef.current : null));
+    },
+    [scheduleFocus]
+  );
 
   const drainUploadQueue = useCallback(async () => {
     if (isProcessingQueueRef.current) return;
@@ -1216,6 +1221,13 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       const nextQueue = [...uploadQueueRef.current, batch];
       uploadQueueRef.current = nextQueue;
       setUploadQueue(nextQueue);
+      if (isProcessingQueueRef.current) {
+        setUploadPoliteAnnouncement(
+          filesToUpload.length === 1
+            ? t('chat.uploadQueuedSingle')
+            : t('chat.uploadQueuedPlural', { count: filesToUpload.length })
+        );
+      }
       void drainUploadQueue();
       return;
     }
@@ -2391,8 +2403,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                 background: 'var(--surface-alt)',
                 border: '1px solid var(--border)',
               }}
-              role="status"
-              aria-live="polite"
+              data-testid="peer-chat-queued-upload-banner"
             >
               <span
                 className="text-[11px] font-mono tabular-nums truncate inline-flex items-center gap-1.5"

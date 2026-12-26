@@ -797,6 +797,7 @@ async function testPeerChat(browser, baseUrl) {
     await cancelUploadBtn.waitFor({ state: 'visible', timeout: 3000 });
     await cancelUploadBtn.focus();
     await page.keyboard.press('Enter');
+    await cancelUploadBtn.waitFor({ state: 'hidden', timeout: 3000 });
     await page.waitForFunction(() => {
       const ta = document.querySelector('textarea');
       return Boolean(ta && !ta.disabled);
@@ -841,10 +842,16 @@ async function testJoinRoomNetworkError(browser, baseUrl) {
     await page.keyboard.type('123456');
     await page.locator('#join-submit').click();
 
-    await page.waitForSelector('[data-testid="join-status"]', { timeout: 5000 });
     await page.waitForFunction(() => {
+      const status = document.querySelector('[data-testid="join-status"]');
       const first = document.querySelector('.digit-input');
-      return Boolean(first && !first.disabled);
+      return Boolean(
+        status &&
+          status.getAttribute('role') === 'alert' &&
+          !status.classList.contains('sr-only') &&
+          first &&
+          !first.disabled
+      );
     }, { timeout: 5000 });
     await waitForRafs(page, 4);
 
