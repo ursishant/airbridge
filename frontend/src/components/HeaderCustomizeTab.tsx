@@ -33,11 +33,16 @@ import { useTabList } from '../hooks/useTabList';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import { SlidingIndicator } from './SlidingIndicator';
 import { requestDesktopNotificationPermission } from '../utils/desktopNotifications';
-import type { ToastInfo } from '../hooks/useWebSocket';
+import type { ShowToastOptions, ToastInfo } from '../hooks/useWebSocket';
 import {
   ACCENT_PRESETS,
   DEFAULT_APPEARANCE_PREFS,
+  PREFERENCE_REGISTRY,
+  filterPreferences,
+  getPreferenceKeysBySection,
+  snapshotPreferencesByDomain,
   type AccentPreset,
+  type AppearancePreferences,
   type ChatBubbleStyle,
   type ChatDensity,
   type CornerRadius,
@@ -45,8 +50,10 @@ import {
   type FontFamilyPreset,
   type FontScalePreset,
   type LayoutWidth,
+  type PreferenceSection,
   type SurfaceStyle,
   type ThemeMode,
+  type UiPreferenceKey,
   type UiPreferences,
 } from '../utils/uiPreferences';
 
@@ -56,7 +63,7 @@ export interface HeaderCustomizeTabProps {
   uiPrefs: UiPreferences;
   onUpdateUiPrefs: (patch: Partial<UiPreferences>) => void;
   onToggleTheme: () => void;
-  onShowToast?: (message: string, type?: ToastInfo['type']) => void;
+  onShowToast?: (message: string, type?: ToastInfo['type'], options?: ShowToastOptions) => void;
   islandCard: string;
   islandMuted: string;
   islandText: string;
@@ -74,15 +81,6 @@ const CUSTOMIZE_SECTIONS: readonly CustomizeSection[] = ['general', 'style', 'ch
 interface SegmentOption<T extends string> {
   value: T;
   label: string;
-}
-
-interface SettingItem {
-  id: string;
-  section: CustomizeSection;
-  label: string;
-  keywords: string;
-  icon: React.ReactNode;
-  row: React.ReactNode;
 }
 
 function SettingRow({
@@ -273,12 +271,36 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
   const activeLocaleMeta = getLocaleMetadata(locale);
   const [section, setSection] = useState<CustomizeSection>('general');
   const [query, setQuery] = useState('');
+  const [undoSnapshot, setUndoSnapshot] = useState<AppearancePreferences | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const { scheduleFocus } = useFocusTransition();
 
   const handleClearSearch = () => {
     setQuery('');
     scheduleFocus(() => searchInputRef.current);
+  };
+
+  const applyPreferencePatch = (patch: Partial<UiPreferences>) => {
+    setUndoSnapshot(null);
+    onUpdateUiPrefs(patch);
+  };
+
+  const restoreAppearanceSnapshot = (snapshot: AppearancePreferences) => {
+    onUpdateUiPrefs(snapshot);
+    setUndoSnapshot(null);
+  };
+
+  const handleResetAppearance = () => {
+    const snapshot = snapshotPreferencesByDomain(uiPrefs, 'appearance', {
+      themeMode: uiPrefs.themeMode ?? (isDark ? 'dark' : 'light'),
+    });
+    setUndoSnapshot(snapshot);
+    onUpdateUiPrefs(DEFAULT_APPEARANCE_PREFS);
+    onShowToast?.(t('header.resetAppearanceDone'), 'info', {
+      actionLabel: t('common.undo'),
+      onAction: () => restoreAppearanceSnapshot(snapshot),
+      durationMs: 6000,
+    });
   };
 
   const { getTabListProps, getTabProps, getTabPanelProps } = useTabList<CustomizeSection>({
@@ -291,7 +313,12 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
 
   const segMeasureKey = `${locale}-${dir}-${section}-${query ? 's' : 't'}`;
   const sharedSegProps = { isDark, islandMuted, islandSoftBg, islandBorder, measureKey: segMeasureKey };
-  const isOutlinedPreview = (uiPrefs.chatBubbleStyle || 'soft') === 'outlined';
+  const chatBubbleStyle = uiPrefs.chatBubbleStyle ?? PREFERENCE_REGISTRY.chatBubbleStyle.defaultValue;
+  const chatDensity = uiPrefs.chatDensity ?? PREFERENCE_REGISTRY.chatDensity.defaultValue;
+  const showChatTimestamps = uiPrefs.showChatTimestamps ?? PREFERENCE_REGISTRY.showChatTimestamps.defaultValue;
+  const showSenderAvatars = uiPrefs.showSenderAvatars ?? PREFERENCE_REGISTRY.showSenderAvatars.defaultValue;
+  const isOutlinedPreview = chatBubbleStyle === 'outlined';
+  const isCompactPreview = chatDensity === 'compact';
   const activeAccentLabel = t(`accent.${uiPrefs.accentColor || 'blue'}`);
 
   const sectionMeta: Record<CustomizeSection, { label: string; desc: string; icon: React.ReactNode }> = {
@@ -315,595 +342,41 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
   const trimmedQuery = query.trim().toLowerCase();
   const isSearching = trimmedQuery.length > 0;
 
-  const badgeFor = (sec: CustomizeSection) => (isSearching ? sectionMeta[sec].label : undefined);
+  const sectionLabelFor = (sec: PreferenceSection): string =>
+    sec === 'top' ? t('header.tab.customize') : sectionMeta[sec].label;
 
-  const allSettings: SettingItem[] = [
-    // Layout & Alerts
-    {
-      id: 'drop-zone',
-      section: 'general',
-      label: t('header.dropZone'),
-      keywords: 'drop zone upload stage compact spacious size area height',
-      icon: <Minimize2 className="w-3.5 h-3.5" />,
-      row: (
-        <SettingRow
-          key="drop-zone"
-          icon={<Minimize2 className="w-3.5 h-3.5" />}
-          label={t('header.dropZone')}
-          badge={badgeFor('general')}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        >
-          <SegmentedRadio<'compact' | 'spacious'>
-            name={`${idPrefix}-drop-zone`}
-            legend={t('header.dropZone')}
-            value={uiPrefs.compactStage ? 'compact' : 'spacious'}
-            options={[
-              { value: 'spacious', label: t('header.dropZoneSpacious') },
-              { value: 'compact', label: t('header.dropZoneCompact') },
-            ]}
-            onChange={(v) => onUpdateUiPrefs({ compactStage: v === 'compact' })}
-            {...sharedSegProps}
-          />
-        </SettingRow>
-      ),
-    },
-    {
-      id: 'vault-view',
-      section: 'general',
-      label: t('header.defaultVaultView'),
-      keywords: 'vault files default view list table grid cards layout',
-      icon: <FolderKanban className="w-3.5 h-3.5" />,
-      row: (
-        <SettingRow
-          key="vault-view"
-          icon={<FolderKanban className="w-3.5 h-3.5" />}
-          label={t('header.defaultVaultView')}
-          badge={badgeFor('general')}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        >
-          <SegmentedRadio<FileViewMode>
-            name={`${idPrefix}-default-file-view`}
-            legend={t('header.defaultVaultView')}
-            value={uiPrefs.defaultFileView || 'table'}
-            options={[
-              { value: 'table', label: t('header.vaultViewList') },
-              { value: 'grid', label: t('header.vaultViewGrid') },
-            ]}
-            onChange={(val) => onUpdateUiPrefs({ defaultFileView: val })}
-            {...sharedSegProps}
-          />
-        </SettingRow>
-      ),
-    },
-    {
-      id: 'layout-width',
-      section: 'general',
-      label: t('header.layoutWidth'),
-      keywords: 'layout width wide normal container screen size full',
-      icon: <Maximize2 className="w-3.5 h-3.5" />,
-      row: (
-        <SettingRow
-          key="layout-width"
-          icon={<Maximize2 className="w-3.5 h-3.5" />}
-          label={t('header.layoutWidth')}
-          badge={badgeFor('general')}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        >
-          <SegmentedRadio<LayoutWidth>
-            name={`${idPrefix}-layout-width`}
-            legend={t('header.layoutWidth')}
-            value={uiPrefs.layoutWidth || 'normal'}
-            options={[
-              { value: 'normal', label: t('header.layoutNormal') },
-              { value: 'wide', label: t('header.layoutWide') },
-            ]}
-            onChange={(val) => onUpdateUiPrefs({ layoutWidth: val })}
-            {...sharedSegProps}
-          />
-        </SettingRow>
-      ),
-    },
-    {
-      id: 'auto-clear-tray',
-      section: 'general',
-      label: t('header.autoClearTray'),
-      keywords: 'auto clear tray completed transfers history clean',
-      icon: <Trash2 className="w-3.5 h-3.5" />,
-      row: (
-        <SwitchRow
-          key="auto-clear-tray"
-          icon={<Trash2 className="w-3.5 h-3.5" />}
-          label={t('header.autoClearTray')}
-          badge={badgeFor('general')}
-          checked={uiPrefs.autoClearCompletedTransfers}
-          onToggle={() => onUpdateUiPrefs({ autoClearCompletedTransfers: !uiPrefs.autoClearCompletedTransfers })}
-          isDark={isDark}
-          dir={dir}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        />
-      ),
-    },
-    {
-      id: 'confetti',
-      section: 'general',
-      label: t('header.confetti'),
-      keywords: 'confetti celebration animation party transfer done',
-      icon: <Sparkles className="w-3.5 h-3.5" />,
-      row: (
-        <SwitchRow
-          key="confetti"
-          icon={<Sparkles className="w-3.5 h-3.5" />}
-          label={t('header.confetti')}
-          badge={badgeFor('general')}
-          checked={uiPrefs.confettiEnabled}
-          onToggle={() => onUpdateUiPrefs({ confettiEnabled: !uiPrefs.confettiEnabled })}
-          isDark={isDark}
-          dir={dir}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        />
-      ),
-    },
-    {
-      id: 'alert-vibration',
-      section: 'general',
-      label: t('header.alertVibration'),
-      keywords: 'sound alert vibration haptic feedback audio chime bell',
-      icon: <Vibrate className="w-3.5 h-3.5" />,
-      row: (
-        <SwitchRow
-          key="alert-vibration"
-          icon={<Vibrate className="w-3.5 h-3.5" />}
-          label={t('header.alertVibration')}
-          badge={badgeFor('general')}
-          checked={uiPrefs.soundEnabled}
-          onToggle={() => onUpdateUiPrefs({ soundEnabled: !uiPrefs.soundEnabled })}
-          isDark={isDark}
-          dir={dir}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        />
-      ),
-    },
-    {
-      id: 'desktop-alerts',
-      section: 'general',
-      label: t('header.desktopAlerts'),
-      keywords: 'desktop alerts notifications popup browser os permission',
-      icon: <Bell className="w-3.5 h-3.5" />,
-      row: (
-        <SwitchRow
-          key="desktop-alerts"
-          icon={<Bell className="w-3.5 h-3.5" />}
-          label={t('header.desktopAlerts')}
-          badge={badgeFor('general')}
-          checked={uiPrefs.desktopNotificationsEnabled}
-          statusLabel={uiPrefs.desktopNotificationsEnabled ? t('common.on') : t('common.off')}
-          onToggle={async () => {
-            if (uiPrefs.desktopNotificationsEnabled) {
-              onUpdateUiPrefs({ desktopNotificationsEnabled: false });
-              return;
-            }
-            const permission = await requestDesktopNotificationPermission();
-            if (permission === 'granted') {
-              onUpdateUiPrefs({ desktopNotificationsEnabled: true });
-            } else if (permission === 'denied') {
-              onUpdateUiPrefs({ desktopNotificationsEnabled: false });
-              onShowToast?.(t('header.desktopAlertsBlocked'), 'warning');
-            } else if (permission === 'unsupported') {
-              onUpdateUiPrefs({ desktopNotificationsEnabled: false });
-              onShowToast?.(t('header.desktopAlertsUnsupported'), 'warning');
-            } else {
-              onUpdateUiPrefs({ desktopNotificationsEnabled: false });
-              onShowToast?.(t('header.desktopAlertsDenied'), 'info');
-            }
-          }}
-          isDark={isDark}
-          dir={dir}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        />
-      ),
-    },
+  const badgeFor = (sec: PreferenceSection) => (isSearching ? sectionLabelFor(sec) : undefined);
 
-    // Appearance & Style
-    {
-      id: 'theme-mode',
-      section: 'style',
-      label: t('header.theme'),
-      keywords: 'theme light dark system auto color mode appearance',
-      icon: <SunMoon className="w-3.5 h-3.5" />,
-      row: (
-        <SettingRow
-          key="theme-mode"
-          icon={<SunMoon className="w-3.5 h-3.5" />}
-          label={t('header.theme')}
-          badge={badgeFor('style')}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        >
-          <SegmentedRadio<ThemeMode>
-            name={`${idPrefix}-theme-mode`}
-            legend={t('header.themeMode')}
-            value={uiPrefs.themeMode || (isDark ? 'dark' : 'light')}
-            options={[
-              { value: 'light', label: t('header.themeLight') },
-              { value: 'dark', label: t('header.themeDark') },
-              { value: 'system', label: t('header.themeModeSystem') },
-            ]}
-            onChange={(val) => onUpdateUiPrefs({ themeMode: val })}
-            {...sharedSegProps}
-          />
-        </SettingRow>
-      ),
-    },
-    {
-      id: 'surface-style',
-      section: 'style',
-      label: t('header.surfaceStyle'),
-      keywords: 'surface contrast oled crisp soft default background black',
-      icon: <Contrast className="w-3.5 h-3.5" />,
-      row: (
-        <SettingRow
-          key="surface-style"
-          icon={<Contrast className="w-3.5 h-3.5" />}
-          label={t('header.surfaceStyle')}
-          badge={badgeFor('style')}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        >
-          <SegmentedRadio<SurfaceStyle>
-            name={`${idPrefix}-surface-style`}
-            legend={t('header.surfaceStyle')}
-            value={uiPrefs.surfaceStyle || 'default'}
-            options={[
-              { value: 'default', label: t('header.surfaceDefault') },
-              { value: 'soft', label: t('header.surfaceSoft') },
-              { value: 'crisp', label: t('header.surfaceCrisp') },
-            ]}
-            onChange={(val) => onUpdateUiPrefs({ surfaceStyle: val })}
-            {...sharedSegProps}
-          />
-        </SettingRow>
-      ),
-    },
-    {
-      id: 'corner-radius',
-      section: 'style',
-      label: t('header.cornerRadius'),
-      keywords: 'corner radius sharp default rounded pill border box',
-      icon: <Square className="w-3.5 h-3.5" />,
-      row: (
-        <SettingRow
-          key="corner-radius"
-          icon={<Square className="w-3.5 h-3.5" />}
-          label={t('header.cornerRadius')}
-          badge={badgeFor('style')}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        >
-          <SegmentedRadio<CornerRadius>
-            name={`${idPrefix}-corner-radius`}
-            legend={t('header.cornerRadius')}
-            value={uiPrefs.cornerRadius || 'default'}
-            options={[
-              { value: 'sharp', label: t('header.radiusSharp') },
-              { value: 'default', label: t('header.radiusDefault') },
-              { value: 'rounded', label: t('header.radiusRounded') },
-            ]}
-            onChange={(val) => onUpdateUiPrefs({ cornerRadius: val })}
-            {...sharedSegProps}
-          />
-        </SettingRow>
-      ),
-    },
-    {
-      id: 'font-style',
-      section: 'style',
-      label: t('header.fontStyle'),
-      keywords: 'font family satoshi system mono monospace typography typeface',
-      icon: <Type className="w-3.5 h-3.5" />,
-      row: (
-        <SettingRow
-          key="font-style"
-          icon={<Type className="w-3.5 h-3.5" />}
-          label={t('header.fontStyle')}
-          badge={badgeFor('style')}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        >
-          <SegmentedRadio<FontFamilyPreset>
-            name={`${idPrefix}-font-family`}
-            legend={t('header.fontStyle')}
-            value={uiPrefs.fontFamily || 'sans'}
-            options={[
-              { value: 'sans', label: t('header.fontSatoshi') },
-              { value: 'system', label: t('header.fontSystem') },
-              { value: 'mono', label: t('header.fontMono') },
-            ]}
-            onChange={(val) => onUpdateUiPrefs({ fontFamily: val })}
-            {...sharedSegProps}
-          />
-        </SettingRow>
-      ),
-    },
-    {
-      id: 'text-size',
-      section: 'style',
-      label: t('header.textSize'),
-      keywords: 'text size font scale small default large zoom readable',
-      icon: <ALargeSmall className="w-3.5 h-3.5" />,
-      row: (
-        <SettingRow
-          key="text-size"
-          icon={<ALargeSmall className="w-3.5 h-3.5" />}
-          label={t('header.textSize')}
-          badge={badgeFor('style')}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        >
-          <SegmentedRadio<FontScalePreset>
-            name={`${idPrefix}-font-scale`}
-            legend={t('header.textSize')}
-            value={uiPrefs.fontScale || 'default'}
-            options={[
-              { value: 'small', label: t('header.textSizeSmall') },
-              { value: 'default', label: t('header.textSizeDefault') },
-              { value: 'large', label: t('header.textSizeLarge') },
-            ]}
-            onChange={(val) => onUpdateUiPrefs({ fontScale: val })}
-            {...sharedSegProps}
-          />
-        </SettingRow>
-      ),
-    },
-    {
-      id: 'reduce-motion',
-      section: 'style',
-      label: t('header.reduceMotion'),
-      keywords: 'reduce motion animation speed accessibility disable calm',
-      icon: <Wind className="w-3.5 h-3.5" />,
-      row: (
-        <SwitchRow
-          key="reduce-motion"
-          icon={<Wind className="w-3.5 h-3.5" />}
-          label={t('header.reduceMotion')}
-          badge={badgeFor('style')}
-          checked={Boolean(uiPrefs.reducedMotion)}
-          onToggle={() => onUpdateUiPrefs({ reducedMotion: !uiPrefs.reducedMotion })}
-          isDark={isDark}
-          dir={dir}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        />
-      ),
-    },
-    {
-      id: 'shortcut-hints',
-      section: 'style',
-      label: t('header.shortcutHints'),
-      keywords: 'shortcut keyboard hints keybind cmd k palette',
-      icon: <Keyboard className="w-3.5 h-3.5" />,
-      row: (
-        <SwitchRow
-          key="shortcut-hints"
-          icon={<Keyboard className="w-3.5 h-3.5" />}
-          label={t('header.shortcutHints')}
-          badge={badgeFor('style')}
-          checked={uiPrefs.showKeyboardHints !== false}
-          onToggle={() => onUpdateUiPrefs({ showKeyboardHints: !(uiPrefs.showKeyboardHints !== false) })}
-          isDark={isDark}
-          dir={dir}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        />
-      ),
-    },
-    {
-      id: 'compact-header',
-      section: 'style',
-      label: t('header.compactHeader'),
-      keywords: 'compact header nav bar icons only slim top',
-      icon: <PanelTop className="w-3.5 h-3.5" />,
-      row: (
-        <SwitchRow
-          key="compact-header"
-          icon={<PanelTop className="w-3.5 h-3.5" />}
-          label={t('header.compactHeader')}
-          badge={badgeFor('style')}
-          checked={Boolean(uiPrefs.compactHeader)}
-          onToggle={() => onUpdateUiPrefs({ compactHeader: !uiPrefs.compactHeader })}
-          isDark={isDark}
-          dir={dir}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        />
-      ),
-    },
-
-    // Chat
-    {
-      id: 'chat-bubbles',
-      section: 'chat',
-      label: t('header.chatBubbleStyle'),
-      keywords: 'chat bubbles soft outlined border style message look',
-      icon: <MessageSquare className="w-3.5 h-3.5" />,
-      row: (
-        <SettingRow
-          key="chat-bubbles"
-          icon={<MessageSquare className="w-3.5 h-3.5" />}
-          label={t('header.chatBubbleStyle')}
-          badge={badgeFor('chat')}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        >
-          <SegmentedRadio<ChatBubbleStyle>
-            name={`${idPrefix}-chat-bubbles`}
-            legend={t('header.chatBubbleStyle')}
-            value={uiPrefs.chatBubbleStyle || 'soft'}
-            options={[
-              { value: 'soft', label: t('header.chatBubbleSoft') },
-              { value: 'outlined', label: t('header.chatBubbleOutlined') },
-            ]}
-            onChange={(val) => onUpdateUiPrefs({ chatBubbleStyle: val })}
-            {...sharedSegProps}
-          />
-        </SettingRow>
-      ),
-    },
-    {
-      id: 'chat-density',
-      section: 'chat',
-      label: t('header.chatDensity'),
-      keywords: 'chat density spacing comfortable compact tight room',
-      icon: <Minimize2 className="w-3.5 h-3.5" />,
-      row: (
-        <SettingRow
-          key="chat-density"
-          icon={<Minimize2 className="w-3.5 h-3.5" />}
-          label={t('header.chatDensity')}
-          badge={badgeFor('chat')}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        >
-          <SegmentedRadio<ChatDensity>
-            name={`${idPrefix}-chat-density`}
-            legend={t('header.chatDensity')}
-            value={uiPrefs.chatDensity || 'comfortable'}
-            options={[
-              { value: 'comfortable', label: t('header.chatDensityComfortable') },
-              { value: 'compact', label: t('header.chatDensityCompact') },
-            ]}
-            onChange={(val) => onUpdateUiPrefs({ chatDensity: val })}
-            {...sharedSegProps}
-          />
-        </SettingRow>
-      ),
-    },
-    {
-      id: 'send-key',
-      section: 'chat',
-      label: t('header.sendShortcut'),
-      keywords: 'send key shortcut enter ctrl cmd newline message',
-      icon: <CornerDownLeft className="w-3.5 h-3.5" />,
-      row: (
-        <SettingRow
-          key="send-key"
-          icon={<CornerDownLeft className="w-3.5 h-3.5" />}
-          label={t('header.sendShortcut')}
-          badge={badgeFor('chat')}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        >
-          <SegmentedRadio<'enter' | 'mod'>
-            name={`${idPrefix}-send-shortcut`}
-            legend={t('header.sendShortcut')}
-            value={uiPrefs.sendWithCtrlEnter ? 'mod' : 'enter'}
-            options={[
-              { value: 'enter', label: t('header.sendShortcutEnter') },
-              { value: 'mod', label: t('header.sendShortcutModEnter') },
-            ]}
-            onChange={(v) => onUpdateUiPrefs({ sendWithCtrlEnter: v === 'mod' })}
-            {...sharedSegProps}
-          />
-        </SettingRow>
-      ),
-    },
-    {
-      id: 'chat-timestamps',
-      section: 'chat',
-      label: t('header.chatTimestamps'),
-      keywords: 'chat timestamps time clock date message',
-      icon: <Clock className="w-3.5 h-3.5" />,
-      row: (
-        <SwitchRow
-          key="chat-timestamps"
-          icon={<Clock className="w-3.5 h-3.5" />}
-          label={t('header.chatTimestamps')}
-          badge={badgeFor('chat')}
-          checked={uiPrefs.showChatTimestamps !== false}
-          onToggle={() => onUpdateUiPrefs({ showChatTimestamps: !(uiPrefs.showChatTimestamps !== false) })}
-          isDark={isDark}
-          dir={dir}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        />
-      ),
-    },
-    {
-      id: 'chat-avatars',
-      section: 'chat',
-      label: t('header.chatAvatars'),
-      keywords: 'chat avatars icon sender profile photo peer',
-      icon: <UserCircle2 className="w-3.5 h-3.5" />,
-      row: (
-        <SwitchRow
-          key="chat-avatars"
-          icon={<UserCircle2 className="w-3.5 h-3.5" />}
-          label={t('header.chatAvatars')}
-          badge={badgeFor('chat')}
-          checked={uiPrefs.showSenderAvatars !== false}
-          onToggle={() => onUpdateUiPrefs({ showSenderAvatars: !(uiPrefs.showSenderAvatars !== false) })}
-          isDark={isDark}
-          dir={dir}
-          borderClass={islandBorder}
-          textClass={islandText}
-          mutedClass={islandMuted}
-        />
-      ),
-    },
-  ];
-
-  const filteredSettings = isSearching
-    ? allSettings.filter((item) => {
-        const haystack = `${item.label} ${item.keywords} ${sectionMeta[item.section].label}`.toLowerCase();
-        return haystack.includes(trimmedQuery);
-      })
-    : [];
-
-  const activeSectionSettings = allSettings.filter((item) => item.section === section);
-
-  return (
-    <m.div
-      {...(tabPanelProps as Record<string, unknown>)}
-      key="island-tab-customize"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.14, ease: 'easeOut' }}
-      className="space-y-2"
-    >
-      {/* Compact Accent Row (must remain directly before Language fieldset) */}
-      <div className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-3 ${islandCard}`}>
+  const renderAccentCard = (asSearchRow: boolean) => {
+    const badge = asSearchRow ? badgeFor('top') : undefined;
+    return (
+      <div
+        key="accentColor"
+        className={
+          asSearchRow
+            ? `px-3 py-2 flex items-center justify-between gap-3 border-b last:border-b-0 ${islandBorder}`
+            : `rounded-xl border px-3 py-2 flex items-center justify-between gap-3 ${islandCard}`
+        }
+      >
         <div className="flex items-center gap-2 min-w-0">
+          {asSearchRow && (
+            <span className={`shrink-0 opacity-75 ${islandMuted}`} aria-hidden="true">
+              <Palette className="w-3.5 h-3.5" />
+            </span>
+          )}
           <span
             id={`${idPrefix}-accent-color-label`}
-            className={`text-[11px] font-medium shrink-0 ${islandText}`}
+            className={`${asSearchRow ? 'text-[12px]' : 'text-[11px]'} font-medium shrink-0 ${islandText}`}
           >
             {t('header.accentColor')}
           </span>
+          {badge && (
+            <span
+              className={`hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-mono uppercase tracking-wide shrink-0 border ${islandBorder} ${islandMuted}`}
+            >
+              {badge}
+            </span>
+          )}
           <span className={`text-[10px] font-mono truncate hidden sm:inline ${islandMuted}`}>
             {activeAccentLabel}
           </span>
@@ -922,7 +395,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
                 key={key}
                 type="button"
                 whileTap={{ scale: 0.88 }}
-                onClick={() => onUpdateUiPrefs({ accentColor: key })}
+                onClick={() => applyPreferencePatch({ accentColor: key })}
                 className="relative w-6 h-6 rounded-full flex items-center justify-center"
                 style={{ background: isDark ? preset.darkHex : preset.hex }}
                 title={accentLabel}
@@ -951,14 +424,34 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
           })}
         </div>
       </div>
+    );
+  };
 
-      {/* Compact Language Row */}
-      <div className={`rounded-xl border px-3 py-2 space-y-1.5 ${islandCard}`}>
+  const renderLanguageCard = (asSearchRow: boolean) => {
+    const badge = asSearchRow ? badgeFor('top') : undefined;
+    return (
+      <div
+        key="language"
+        className={
+          asSearchRow
+            ? `px-3 py-2 space-y-1.5 border-b last:border-b-0 ${islandBorder}`
+            : `rounded-xl border px-3 py-2 space-y-1.5 ${islandCard}`
+        }
+      >
         <div className="flex items-center justify-between gap-2">
-          <span className={`text-[11px] font-medium flex items-center gap-1.5 ${islandText}`}>
-            <Globe className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
-            <span>{t('header.language')}</span>
-          </span>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className={`${asSearchRow ? 'text-[12px]' : 'text-[11px]'} font-medium flex items-center gap-1.5 ${islandText}`}>
+              <Globe className={`${asSearchRow ? 'w-3.5 h-3.5' : 'w-3 h-3'} shrink-0 opacity-75`} aria-hidden="true" />
+              <span>{t('header.language')}</span>
+            </span>
+            {badge && (
+              <span
+                className={`hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-mono uppercase tracking-wide shrink-0 border ${islandBorder} ${islandMuted}`}
+              >
+                {badge}
+              </span>
+            )}
+          </div>
           <span className={`text-[10px] font-mono truncate ${islandMuted}`}>
             {uiPrefs.language === 'auto'
               ? `${t('header.languageAuto')} · ${activeLocaleMeta.nativeName}`
@@ -969,7 +462,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
           <legend className="sr-only">{t('header.language')}</legend>
           <SlidingIndicator
             activeKey={uiPrefs.language}
-            measureKey={`${locale}-${dir}`}
+            measureKey={`${locale}-${dir}-${asSearchRow ? 's' : 't'}`}
             className="rounded-full bg-[var(--accent)]"
             stiffness={520}
             damping={36}
@@ -988,7 +481,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
               name={`${idPrefix}-language`}
               value="auto"
               checked={uiPrefs.language === 'auto'}
-              onChange={() => onUpdateUiPrefs({ language: 'auto' })}
+              onChange={() => applyPreferencePatch({ language: 'auto' })}
             />
             <span className="relative z-10">{t('header.languageAuto')}</span>
           </label>
@@ -1010,7 +503,7 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
                   name={`${idPrefix}-language`}
                   value={item.code}
                   checked={active}
-                  onChange={() => onUpdateUiPrefs({ language: item.code })}
+                  onChange={() => applyPreferencePatch({ language: item.code })}
                 />
                 <span lang={item.code} dir={item.dir} className="relative z-10 inline-flex items-center gap-1">
                   <span>{item.nativeName}</span>
@@ -1035,6 +528,448 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
           })}
         </fieldset>
       </div>
+    );
+  };
+
+  const preferenceRenderers: Record<UiPreferenceKey, () => React.ReactNode> = {
+    accentColor: () => renderAccentCard(true),
+    language: () => renderLanguageCard(true),
+    compactStage: () => (
+      <SettingRow
+        key="compactStage"
+        icon={<Minimize2 className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.compactStage.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.compactStage.section)}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      >
+        <SegmentedRadio<'compact' | 'spacious'>
+          name={`${idPrefix}-drop-zone`}
+          legend={t(PREFERENCE_REGISTRY.compactStage.labelKey)}
+          value={uiPrefs.compactStage ? 'compact' : 'spacious'}
+          options={[
+            { value: 'spacious', label: t('header.dropZoneSpacious') },
+            { value: 'compact', label: t('header.dropZoneCompact') },
+          ]}
+          onChange={(v) => applyPreferencePatch({ compactStage: v === 'compact' })}
+          {...sharedSegProps}
+        />
+      </SettingRow>
+    ),
+    defaultFileView: () => (
+      <SettingRow
+        key="defaultFileView"
+        icon={<FolderKanban className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.defaultFileView.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.defaultFileView.section)}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      >
+        <SegmentedRadio<FileViewMode>
+          name={`${idPrefix}-default-file-view`}
+          legend={t(PREFERENCE_REGISTRY.defaultFileView.labelKey)}
+          value={uiPrefs.defaultFileView || PREFERENCE_REGISTRY.defaultFileView.defaultValue}
+          options={[
+            { value: 'table', label: t('header.vaultViewList') },
+            { value: 'grid', label: t('header.vaultViewGrid') },
+          ]}
+          onChange={(val) => applyPreferencePatch({ defaultFileView: val })}
+          {...sharedSegProps}
+        />
+      </SettingRow>
+    ),
+    layoutWidth: () => (
+      <SettingRow
+        key="layoutWidth"
+        icon={<Maximize2 className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.layoutWidth.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.layoutWidth.section)}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      >
+        <SegmentedRadio<LayoutWidth>
+          name={`${idPrefix}-layout-width`}
+          legend={t(PREFERENCE_REGISTRY.layoutWidth.labelKey)}
+          value={uiPrefs.layoutWidth || PREFERENCE_REGISTRY.layoutWidth.defaultValue}
+          options={[
+            { value: 'normal', label: t('header.layoutNormal') },
+            { value: 'wide', label: t('header.layoutWide') },
+          ]}
+          onChange={(val) => applyPreferencePatch({ layoutWidth: val })}
+          {...sharedSegProps}
+        />
+      </SettingRow>
+    ),
+    autoClearCompletedTransfers: () => (
+      <SwitchRow
+        key="autoClearCompletedTransfers"
+        icon={<Trash2 className="w-3.5 h-3.5" />}
+        label={t('header.autoClearTray')}
+        badge={badgeFor(PREFERENCE_REGISTRY.autoClearCompletedTransfers.section)}
+        checked={uiPrefs.autoClearCompletedTransfers}
+        onToggle={() => applyPreferencePatch({ autoClearCompletedTransfers: !uiPrefs.autoClearCompletedTransfers })}
+        isDark={isDark}
+        dir={dir}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      />
+    ),
+    confettiEnabled: () => (
+      <SwitchRow
+        key="confettiEnabled"
+        icon={<Sparkles className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.confettiEnabled.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.confettiEnabled.section)}
+        checked={uiPrefs.confettiEnabled}
+        onToggle={() => applyPreferencePatch({ confettiEnabled: !uiPrefs.confettiEnabled })}
+        isDark={isDark}
+        dir={dir}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      />
+    ),
+    soundEnabled: () => (
+      <SwitchRow
+        key="soundEnabled"
+        icon={<Vibrate className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.soundEnabled.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.soundEnabled.section)}
+        checked={uiPrefs.soundEnabled}
+        onToggle={() => applyPreferencePatch({ soundEnabled: !uiPrefs.soundEnabled })}
+        isDark={isDark}
+        dir={dir}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      />
+    ),
+    desktopNotificationsEnabled: () => (
+      <SwitchRow
+        key="desktopNotificationsEnabled"
+        icon={<Bell className="w-3.5 h-3.5" />}
+        label={t('header.desktopAlerts')}
+        badge={badgeFor(PREFERENCE_REGISTRY.desktopNotificationsEnabled.section)}
+        checked={uiPrefs.desktopNotificationsEnabled}
+        statusLabel={uiPrefs.desktopNotificationsEnabled ? t('common.on') : t('common.off')}
+        onToggle={async () => {
+          if (uiPrefs.desktopNotificationsEnabled) {
+            applyPreferencePatch({ desktopNotificationsEnabled: false });
+            return;
+          }
+          const permission = await requestDesktopNotificationPermission();
+          if (permission === 'granted') {
+            applyPreferencePatch({ desktopNotificationsEnabled: true });
+          } else if (permission === 'denied') {
+            applyPreferencePatch({ desktopNotificationsEnabled: false });
+            onShowToast?.(t('header.desktopAlertsBlocked'), 'warning');
+          } else if (permission === 'unsupported') {
+            applyPreferencePatch({ desktopNotificationsEnabled: false });
+            onShowToast?.(t('header.desktopAlertsUnsupported'), 'warning');
+          } else {
+            applyPreferencePatch({ desktopNotificationsEnabled: false });
+            onShowToast?.(t('header.desktopAlertsDenied'), 'info');
+          }
+        }}
+        isDark={isDark}
+        dir={dir}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      />
+    ),
+    themeMode: () => (
+      <SettingRow
+        key="themeMode"
+        icon={<SunMoon className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.themeMode.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.themeMode.section)}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      >
+        <SegmentedRadio<ThemeMode>
+          name={`${idPrefix}-theme-mode`}
+          legend={t('header.themeMode')}
+          value={uiPrefs.themeMode || (isDark ? 'dark' : 'light')}
+          options={[
+            { value: 'light', label: t('header.themeLight') },
+            { value: 'dark', label: t('header.themeDark') },
+            { value: 'system', label: t('header.themeModeSystem') },
+          ]}
+          onChange={(val) => applyPreferencePatch({ themeMode: val })}
+          {...sharedSegProps}
+        />
+      </SettingRow>
+    ),
+    surfaceStyle: () => (
+      <SettingRow
+        key="surfaceStyle"
+        icon={<Contrast className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.surfaceStyle.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.surfaceStyle.section)}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      >
+        <SegmentedRadio<SurfaceStyle>
+          name={`${idPrefix}-surface-style`}
+          legend={t(PREFERENCE_REGISTRY.surfaceStyle.labelKey)}
+          value={uiPrefs.surfaceStyle || PREFERENCE_REGISTRY.surfaceStyle.defaultValue}
+          options={[
+            { value: 'default', label: t('header.surfaceDefault') },
+            { value: 'soft', label: t('header.surfaceSoft') },
+            { value: 'crisp', label: t('header.surfaceCrisp') },
+          ]}
+          onChange={(val) => applyPreferencePatch({ surfaceStyle: val })}
+          {...sharedSegProps}
+        />
+      </SettingRow>
+    ),
+    cornerRadius: () => (
+      <SettingRow
+        key="cornerRadius"
+        icon={<Square className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.cornerRadius.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.cornerRadius.section)}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      >
+        <SegmentedRadio<CornerRadius>
+          name={`${idPrefix}-corner-radius`}
+          legend={t(PREFERENCE_REGISTRY.cornerRadius.labelKey)}
+          value={uiPrefs.cornerRadius || PREFERENCE_REGISTRY.cornerRadius.defaultValue}
+          options={[
+            { value: 'sharp', label: t('header.radiusSharp') },
+            { value: 'default', label: t('header.radiusDefault') },
+            { value: 'rounded', label: t('header.radiusRounded') },
+          ]}
+          onChange={(val) => applyPreferencePatch({ cornerRadius: val })}
+          {...sharedSegProps}
+        />
+      </SettingRow>
+    ),
+    fontFamily: () => (
+      <SettingRow
+        key="fontFamily"
+        icon={<Type className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.fontFamily.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.fontFamily.section)}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      >
+        <SegmentedRadio<FontFamilyPreset>
+          name={`${idPrefix}-font-family`}
+          legend={t(PREFERENCE_REGISTRY.fontFamily.labelKey)}
+          value={uiPrefs.fontFamily || PREFERENCE_REGISTRY.fontFamily.defaultValue}
+          options={[
+            { value: 'sans', label: t('header.fontSatoshi') },
+            { value: 'system', label: t('header.fontSystem') },
+            { value: 'mono', label: t('header.fontMono') },
+          ]}
+          onChange={(val) => applyPreferencePatch({ fontFamily: val })}
+          {...sharedSegProps}
+        />
+      </SettingRow>
+    ),
+    fontScale: () => (
+      <SettingRow
+        key="fontScale"
+        icon={<ALargeSmall className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.fontScale.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.fontScale.section)}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      >
+        <SegmentedRadio<FontScalePreset>
+          name={`${idPrefix}-font-scale`}
+          legend={t(PREFERENCE_REGISTRY.fontScale.labelKey)}
+          value={uiPrefs.fontScale || PREFERENCE_REGISTRY.fontScale.defaultValue}
+          options={[
+            { value: 'small', label: t('header.textSizeSmall') },
+            { value: 'default', label: t('header.textSizeDefault') },
+            { value: 'large', label: t('header.textSizeLarge') },
+          ]}
+          onChange={(val) => applyPreferencePatch({ fontScale: val })}
+          {...sharedSegProps}
+        />
+      </SettingRow>
+    ),
+    reducedMotion: () => (
+      <SwitchRow
+        key="reducedMotion"
+        icon={<Wind className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.reducedMotion.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.reducedMotion.section)}
+        checked={Boolean(uiPrefs.reducedMotion)}
+        onToggle={() => applyPreferencePatch({ reducedMotion: !uiPrefs.reducedMotion })}
+        isDark={isDark}
+        dir={dir}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      />
+    ),
+    showKeyboardHints: () => (
+      <SwitchRow
+        key="showKeyboardHints"
+        icon={<Keyboard className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.showKeyboardHints.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.showKeyboardHints.section)}
+        checked={uiPrefs.showKeyboardHints !== false}
+        onToggle={() => applyPreferencePatch({ showKeyboardHints: !(uiPrefs.showKeyboardHints !== false) })}
+        isDark={isDark}
+        dir={dir}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      />
+    ),
+    compactHeader: () => (
+      <SwitchRow
+        key="compactHeader"
+        icon={<PanelTop className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.compactHeader.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.compactHeader.section)}
+        checked={Boolean(uiPrefs.compactHeader)}
+        onToggle={() => applyPreferencePatch({ compactHeader: !uiPrefs.compactHeader })}
+        isDark={isDark}
+        dir={dir}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      />
+    ),
+    chatBubbleStyle: () => (
+      <SettingRow
+        key="chatBubbleStyle"
+        icon={<MessageSquare className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.chatBubbleStyle.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.chatBubbleStyle.section)}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      >
+        <SegmentedRadio<ChatBubbleStyle>
+          name={`${idPrefix}-chat-bubbles`}
+          legend={t(PREFERENCE_REGISTRY.chatBubbleStyle.labelKey)}
+          value={chatBubbleStyle}
+          options={[
+            { value: 'soft', label: t('header.chatBubbleSoft') },
+            { value: 'outlined', label: t('header.chatBubbleOutlined') },
+          ]}
+          onChange={(val) => applyPreferencePatch({ chatBubbleStyle: val })}
+          {...sharedSegProps}
+        />
+      </SettingRow>
+    ),
+    chatDensity: () => (
+      <SettingRow
+        key="chatDensity"
+        icon={<Minimize2 className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.chatDensity.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.chatDensity.section)}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      >
+        <SegmentedRadio<ChatDensity>
+          name={`${idPrefix}-chat-density`}
+          legend={t(PREFERENCE_REGISTRY.chatDensity.labelKey)}
+          value={chatDensity}
+          options={[
+            { value: 'comfortable', label: t('header.chatDensityComfortable') },
+            { value: 'compact', label: t('header.chatDensityCompact') },
+          ]}
+          onChange={(val) => applyPreferencePatch({ chatDensity: val })}
+          {...sharedSegProps}
+        />
+      </SettingRow>
+    ),
+    sendWithCtrlEnter: () => (
+      <SettingRow
+        key="sendWithCtrlEnter"
+        icon={<CornerDownLeft className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.sendWithCtrlEnter.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.sendWithCtrlEnter.section)}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      >
+        <SegmentedRadio<'enter' | 'mod'>
+          name={`${idPrefix}-send-shortcut`}
+          legend={t(PREFERENCE_REGISTRY.sendWithCtrlEnter.labelKey)}
+          value={uiPrefs.sendWithCtrlEnter ? 'mod' : 'enter'}
+          options={[
+            { value: 'enter', label: t('header.sendShortcutEnter') },
+            { value: 'mod', label: t('header.sendShortcutModEnter') },
+          ]}
+          onChange={(v) => applyPreferencePatch({ sendWithCtrlEnter: v === 'mod' })}
+          {...sharedSegProps}
+        />
+      </SettingRow>
+    ),
+    showChatTimestamps: () => (
+      <SwitchRow
+        key="showChatTimestamps"
+        icon={<Clock className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.showChatTimestamps.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.showChatTimestamps.section)}
+        checked={showChatTimestamps}
+        onToggle={() => applyPreferencePatch({ showChatTimestamps: !showChatTimestamps })}
+        isDark={isDark}
+        dir={dir}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      />
+    ),
+    showSenderAvatars: () => (
+      <SwitchRow
+        key="showSenderAvatars"
+        icon={<UserCircle2 className="w-3.5 h-3.5" />}
+        label={t(PREFERENCE_REGISTRY.showSenderAvatars.labelKey)}
+        badge={badgeFor(PREFERENCE_REGISTRY.showSenderAvatars.section)}
+        checked={showSenderAvatars}
+        onToggle={() => applyPreferencePatch({ showSenderAvatars: !showSenderAvatars })}
+        isDark={isDark}
+        dir={dir}
+        borderClass={islandBorder}
+        textClass={islandText}
+        mutedClass={islandMuted}
+      />
+    ),
+  };
+
+  const filteredPreferenceKeys = isSearching
+    ? filterPreferences(query, (labelKey) => t(labelKey), sectionLabelFor)
+    : [];
+
+  const activeSectionKeys = getPreferenceKeysBySection(section);
+
+  return (
+    <m.div
+      {...(tabPanelProps as Record<string, unknown>)}
+      key="island-tab-customize"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.14, ease: 'easeOut' }}
+      className="space-y-2"
+    >
+      {/* Top-pinned Accent Color (must remain directly before Language fieldset when not searching) */}
+      {!isSearching && (
+        <>
+          {renderAccentCard(false)}
+          {renderLanguageCard(false)}
+        </>
+      )}
 
       {/* Live Search Box + Clear */}
       <div className="relative flex items-center">
@@ -1074,8 +1009,8 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
         data-testid="customize-search-status"
       >
         {isSearching
-          ? filteredSettings.length > 0
-            ? t('fileTransfer.itemsCount', { count: filteredSettings.length })
+          ? filteredPreferenceKeys.length > 0
+            ? t('fileTransfer.itemsCount', { count: filteredPreferenceKeys.length })
             : t('header.noSettingsFound')
           : ''}
       </div>
@@ -1114,15 +1049,32 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              onUpdateUiPrefs(DEFAULT_APPEARANCE_PREFS);
-              onShowToast?.(t('header.resetAppearanceDone'), 'info');
-            }}
+            onClick={handleResetAppearance}
             className={`apple-press ab-target-min inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium transition-colors ${islandHoverBg} ${islandMuted}`}
             title={t('header.resetAppearance')}
           >
             <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span className="hidden sm:inline">{t('header.resetAppearance')}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Non-blocking inline recovery banner after appearance reset */}
+      {!isSearching && undoSnapshot && (
+        <div
+          data-testid="reset-appearance-undo-banner"
+          className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2.5 ${islandCard}`}
+        >
+          <span className={`text-[11px] leading-snug ${islandMuted}`}>
+            {t('header.resetAppearanceScopeNote')}
+          </span>
+          <button
+            type="button"
+            onClick={() => restoreAppearanceSnapshot(undoSnapshot)}
+            className={`apple-press ab-target-min shrink-0 px-2 py-0.5 rounded-lg text-[11px] font-semibold transition-colors ${islandHoverBg}`}
+            style={{ color: 'var(--accent)' }}
+          >
+            {t('common.undo')}
           </button>
         </div>
       )}
@@ -1136,8 +1088,8 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
           transition={{ duration: 0.14, ease: 'easeOut' }}
           className={`rounded-xl border overflow-hidden ${islandCard}`}
         >
-          {filteredSettings.length > 0 ? (
-            filteredSettings.map((item) => item.row)
+          {filteredPreferenceKeys.length > 0 ? (
+            filteredPreferenceKeys.map((key) => preferenceRenderers[key]())
           ) : (
             <div className="py-6 px-4 text-center space-y-2">
               <p className={`text-[12px] font-medium ${islandMuted}`}>
@@ -1168,50 +1120,94 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
               {sectionMeta[section].desc}
             </span>
             <span className={`text-[10px] font-mono shrink-0 ${islandMuted}`}>
-              {activeSectionSettings.length}
+              {activeSectionKeys.length}
             </span>
           </div>
 
           {section === 'style' ? (
             <div role="group" aria-label={t('header.appearanceStyle')}>
-              {activeSectionSettings.map((item) => item.row)}
+              {activeSectionKeys.map((key) => preferenceRenderers[key]())}
             </div>
           ) : section === 'chat' ? (
             <>
               <div
+                data-testid="chat-live-preview"
+                data-bubble-style={chatBubbleStyle}
+                data-density={chatDensity}
+                data-timestamps={String(showChatTimestamps)}
+                data-avatars={String(showSenderAvatars)}
                 className={`px-3 py-2 flex items-center justify-between gap-3 border-b ${islandBorder}`}
                 aria-hidden="true"
               >
-                <span className={`text-[11px] font-medium ${islandMuted}`}>
+                <span className={`text-[11px] font-medium shrink-0 ${islandMuted}`}>
                   {t('header.livePreview')}
                 </span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span
-                    className="px-2.5 py-1 rounded-2xl rounded-es-sm text-[11px]"
-                    style={{
-                      background: isOutlinedPreview ? 'transparent' : 'var(--surface)',
-                      border: `1px solid ${isOutlinedPreview ? 'var(--border-hover)' : 'var(--border)'}`,
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    {t('chat.starterHello')}
-                  </span>
-                  <span
-                    className="px-2.5 py-1 rounded-2xl rounded-ee-sm text-[11px]"
-                    style={{
-                      background: isOutlinedPreview ? 'transparent' : 'var(--surface-alt)',
-                      border: '1px solid var(--border-hover)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    OK
-                  </span>
+                <div
+                  className={`flex-1 max-w-[230px] rounded-xl border ${islandSoftBg} ${islandBorder} ${
+                    isCompactPreview ? 'px-2 py-1.5 space-y-1' : 'px-2.5 py-2 space-y-1.5'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    {showSenderAvatars && (
+                      <span
+                        data-testid="chat-preview-avatar"
+                        className={`shrink-0 rounded-full inline-flex items-center justify-center font-semibold ${
+                          isCompactPreview ? 'w-4 h-4 text-[9px]' : 'w-5 h-5 text-[10px]'
+                        }`}
+                        style={{
+                          background: 'var(--accent-soft)',
+                          color: 'var(--accent)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        A
+                      </span>
+                    )}
+                    <span
+                      data-testid="chat-preview-bubble-incoming"
+                      className={`inline-flex items-baseline gap-1.5 rounded-2xl rounded-es-sm ${
+                        isCompactPreview ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[11px]'
+                      }`}
+                      style={{
+                        background: isOutlinedPreview ? 'transparent' : 'var(--surface)',
+                        border: `1px solid ${isOutlinedPreview ? 'var(--border-hover)' : 'var(--border)'}`,
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <span>{t('chat.starterHello')}</span>
+                      {showChatTimestamps && (
+                        <span data-testid="chat-preview-timestamp" className={`text-[9px] font-mono ${islandMuted}`}>
+                          10:42
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-end">
+                    <span
+                      data-testid="chat-preview-bubble-outgoing"
+                      className={`inline-flex items-baseline gap-1.5 rounded-2xl rounded-ee-sm ${
+                        isCompactPreview ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[11px]'
+                      }`}
+                      style={{
+                        background: isOutlinedPreview ? 'transparent' : 'var(--surface-alt)',
+                        border: '1px solid var(--border-hover)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <span>OK</span>
+                      {showChatTimestamps && (
+                        <span data-testid="chat-preview-timestamp" className={`text-[9px] font-mono ${islandMuted}`}>
+                          10:43
+                        </span>
+                      )}
+                    </span>
+                  </div>
                 </div>
               </div>
-              {activeSectionSettings.map((item) => item.row)}
+              {activeSectionKeys.map((key) => preferenceRenderers[key]())}
             </>
           ) : (
-            activeSectionSettings.map((item) => item.row)
+            activeSectionKeys.map((key) => preferenceRenderers[key]())
           )}
         </m.div>
       )}

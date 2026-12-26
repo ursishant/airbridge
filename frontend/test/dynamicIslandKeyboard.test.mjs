@@ -87,12 +87,17 @@ function DynamicIslandHarness() {
       if (patch.language !== undefined) {
         setLanguagePreference(patch.language);
       }
+      if (patch.themeMode === 'dark' || patch.themeMode === 'light') {
+        setTheme(patch.themeMode);
+      }
       window.__selectedLanguage = next.language;
+      window.__uiPrefs = next;
       return next;
     });
   };
 
   window.__selectedLanguage = uiPrefs.language;
+  window.__uiPrefs = uiPrefs;
 
   return React.createElement(
     'div',
@@ -111,6 +116,15 @@ function DynamicIslandHarness() {
       uiPrefs,
       onUpdateUiPrefs: handleUpdateUiPrefs,
       onUpdateRoomSettings: async () => true,
+      onShowToast: (message, type, options) => {
+        window.__lastToast = {
+          message,
+          type,
+          actionLabel: options?.actionLabel,
+          hasAction: typeof options?.onAction === 'function',
+          durationMs: options?.durationMs,
+        };
+      },
       theme,
       activeTab: 'files',
       onTabChange: () => {},
@@ -617,6 +631,155 @@ async function testCustomizeStudioFocusRings(browser, baseUrl) {
   console.log('  [PASS] Customization Studio search input and SwitchRow focus rings (light & dark)');
 }
 
+async function testCustomizeStudioRegistryFlows(browser, baseUrl) {
+  console.log('Testing Customization Studio registry search, domain-scoped undoable reset, and Chat live preview...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    reducedMotion: 'reduce',
+    locale: 'en-US',
+  });
+
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      localStorage.removeItem('airbridge_ui_prefs');
+    });
+    await page.goto(`${baseUrl}/dynamic-island-keyboard.html?theme=dark`);
+    await page.waitForSelector('header button[aria-expanded]', { timeout: 5000 });
+
+    await page.locator('header button[aria-expanded]').first().click();
+    await page.getByRole('tab', { name: 'Customize' }).click();
+
+    const searchInput = page.getByRole('textbox', { name: 'Find a setting...' });
+
+    // 1. Search finds top-pinned Accent Color and Language (including "locale") plus tabbed controls
+    await searchInput.fill('accent');
+    const accentGroup = page.getByRole('group', { name: 'Accent Color' });
+    await accentGroup.waitFor({ state: 'visible', timeout: 3000 });
+    await accentGroup.getByRole('button', { name: 'Rose' }).click();
+    assert.equal(await page.evaluate(() => window.__uiPrefs.accentColor), 'rose');
+    await maybeScreenshot(page, 'customize-search-accent.png');
+
+    await searchInput.fill('locale');
+    const searchedLanguageFieldset = page.locator('fieldset', { has: page.locator('legend', { hasText: 'Language' }) });
+    await searchedLanguageFieldset.waitFor({ state: 'visible', timeout: 3000 });
+    await searchedLanguageFieldset.locator('input[type="radio"][value="es"]').click({ force: true });
+    assert.equal(await page.evaluate(() => window.__uiPrefs.language), 'es');
+    // Switch back to English before continuing assertions in English (legend is now localized to Spanish)
+    await page.locator('input[type="radio"][name$="-language"][value="en"]').click({ force: true });
+    assert.equal(await page.evaluate(() => window.__uiPrefs.language), 'en');
+
+    await searchInput.fill('timestamps');
+    await page.getByRole('switch', { name: 'Timestamps' }).waitFor({ state: 'visible', timeout: 3000 });
+
+    await searchInput.fill('send key');
+    await page.locator('fieldset', { has: page.locator('legend', { hasText: 'Send Key' }) }).waitFor({
+      state: 'visible',
+      timeout: 3000,
+    });
+
+    // Clear search
+    await page.getByRole('button', { name: 'Clear search' }).click();
+
+    // 2. Customize behavior keys and Chat appearance keys, verify Chat Live preview updates in real time
+    await page.getByRole('tab', { name: 'Layout' }).click();
+    await page.getByRole('switch', { name: 'Auto-clear tray' }).click();
+    assert.equal(await page.evaluate(() => window.__uiPrefs.autoClearCompletedTransfers), true);
+
+    await page.getByRole('tab', { name: 'Chat' }).click();
+    const preview = page.getByTestId('chat-live-preview');
+    await preview.waitFor({ state: 'visible', timeout: 3000 });
+
+    assert.equal(await preview.getAttribute('data-bubble-style'), 'soft');
+    assert.equal(await preview.getAttribute('data-density'), 'comfortable');
+    assert.equal(await preview.getAttribute('data-timestamps'), 'true');
+    assert.equal(await preview.getAttribute('data-avatars'), 'true');
+    assert.equal(await preview.getByTestId('chat-preview-avatar').count(), 1);
+    assert.equal(await preview.getByTestId('chat-preview-timestamp').count(), 2);
+
+    // Toggle all 4 Chat appearance controls and verify Live preview reacts immediately
+    await page.locator('fieldset', { has: page.locator('legend', { hasText: 'Chat Bubbles' }) })
+      .locator('input[type="radio"][value="outlined"]')
+      .click({ force: true });
+    assert.equal(await preview.getAttribute('data-bubble-style'), 'outlined');
+
+    await page.locator('fieldset', { has: page.locator('legend', { hasText: 'Chat Density' }) })
+      .locator('input[type="radio"][value="compact"]')
+      .click({ force: true });
+    assert.equal(await preview.getAttribute('data-density'), 'compact');
+
+    await page.getByRole('switch', { name: 'Timestamps' }).click();
+    assert.equal(await preview.getAttribute('data-timestamps'), 'false');
+    assert.equal(await preview.getByTestId('chat-preview-timestamp').count(), 0);
+
+    await page.getByRole('switch', { name: 'Chat Avatars' }).click();
+    assert.equal(await preview.getAttribute('data-avatars'), 'false');
+    assert.equal(await preview.getByTestId('chat-preview-avatar').count(), 0);
+
+    // Also toggle Chat behavior setting (Send Key -> Ctrl/Cmd+Enter)
+    await page.locator('fieldset', { has: page.locator('legend', { hasText: 'Send Key' }) })
+      .locator('input[type="radio"][value="mod"]')
+      .click({ force: true });
+    assert.equal(await page.evaluate(() => window.__uiPrefs.sendWithCtrlEnter), true);
+
+    // 3. Reset appearance: resets only appearance keys, preserves behavior & locale, shows inline Undo + toast
+    await page.getByRole('button', { name: 'Reset appearance' }).click();
+
+    const undoBanner = page.getByTestId('reset-appearance-undo-banner');
+    await undoBanner.waitFor({ state: 'visible', timeout: 3000 });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await maybeScreenshot(page, 'customize-chat-preview-and-undo.png');
+
+    const afterReset = await page.evaluate(() => ({
+      prefs: window.__uiPrefs,
+      toast: window.__lastToast,
+    }));
+
+    assert.equal(afterReset.prefs.accentColor, 'blue', 'Appearance accentColor must reset to default');
+    assert.equal(afterReset.prefs.chatBubbleStyle, 'soft', 'Appearance chatBubbleStyle must reset to default');
+    assert.equal(afterReset.prefs.chatDensity, 'comfortable', 'Appearance chatDensity must reset to default');
+    assert.equal(afterReset.prefs.showChatTimestamps, true, 'Appearance showChatTimestamps must reset to default');
+    assert.equal(afterReset.prefs.showSenderAvatars, true, 'Appearance showSenderAvatars must reset to default');
+
+    // Non-appearance preferences must remain untouched
+    assert.equal(afterReset.prefs.autoClearCompletedTransfers, true, 'Behavior autoClearCompletedTransfers must be kept');
+    assert.equal(afterReset.prefs.sendWithCtrlEnter, true, 'Behavior sendWithCtrlEnter must be kept');
+    assert.equal(afterReset.prefs.confettiEnabled, false, 'Behavior confettiEnabled must be kept');
+    assert.equal(afterReset.prefs.soundEnabled, false, 'Behavior soundEnabled must be kept');
+    assert.equal(afterReset.prefs.language, 'en', 'Locale language must be kept');
+
+    // Toast must carry Undo action metadata
+    assert.equal(afterReset.toast?.actionLabel, 'Undo');
+    assert.equal(afterReset.toast?.hasAction, true);
+
+    // Preview reflects reset appearance defaults immediately
+    assert.equal(await preview.getAttribute('data-bubble-style'), 'soft');
+    assert.equal(await preview.getAttribute('data-density'), 'comfortable');
+    assert.equal(await preview.getAttribute('data-timestamps'), 'true');
+    assert.equal(await preview.getAttribute('data-avatars'), 'true');
+    assert.equal(await preview.getByTestId('chat-preview-avatar').count(), 1);
+    assert.equal(await preview.getByTestId('chat-preview-timestamp').count(), 2);
+
+    // 4. Click Undo in inline recovery banner -> restores exact previous appearance snapshot
+    await undoBanner.getByRole('button', { name: 'Undo' }).click();
+    assert.equal(await undoBanner.count(), 0, 'Undo banner must dismiss after restoring snapshot');
+
+    const afterUndo = await page.evaluate(() => window.__uiPrefs);
+    assert.equal(afterUndo.accentColor, 'rose', 'Undo must restore accentColor');
+    assert.equal(afterUndo.chatBubbleStyle, 'outlined', 'Undo must restore chatBubbleStyle');
+    assert.equal(afterUndo.chatDensity, 'compact', 'Undo must restore chatDensity');
+    assert.equal(afterUndo.showChatTimestamps, false, 'Undo must restore showChatTimestamps');
+    assert.equal(afterUndo.showSenderAvatars, false, 'Undo must restore showSenderAvatars');
+    assert.equal(afterUndo.sendWithCtrlEnter, true, 'Undo must keep behavior preferences intact');
+    assert.equal(afterUndo.autoClearCompletedTransfers, true, 'Undo must keep behavior preferences intact');
+    assert.equal(afterUndo.language, 'en', 'Undo must keep locale intact');
+
+    console.log('  [PASS] Customization Studio registry search, domain-scoped undoable reset, and Chat live preview');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -667,6 +830,7 @@ async function main() {
   try {
     await testLanguagePickerAndEscapeFocus(browser, baseUrl);
     await testCustomizeStudioFocusRings(browser, baseUrl);
+    await testCustomizeStudioRegistryFlows(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();

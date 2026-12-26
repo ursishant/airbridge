@@ -1218,6 +1218,7 @@
   "header.sendShortcutModEnter": "Ctrl/Cmd+Enter",
   "header.resetAppearance": "अपीयरेंस रीसेट करें",
   "header.resetAppearanceDone": "अपीयरेंस डिफ़ॉल्ट पर रीसेट हो गया",
+  "header.resetAppearanceScopeNote": "रूप-रंग डिफ़ॉल्ट पर रीसेट · लेआउट और चैट व्यवहार सुरक्षित",
   "chat.dateToday": "आज",
   "chat.dateYesterday": "कल",
   "chat.scrollToBottom": "नवीनतम संदेश पर जाएं",

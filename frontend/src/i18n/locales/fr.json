@@ -1218,6 +1218,7 @@
   "header.sendShortcutModEnter": "Ctrl/Cmd+Enter",
   "header.resetAppearance": "Reinitialiser l'apparence",
   "header.resetAppearanceDone": "Apparence reinitialisee par defaut",
+  "header.resetAppearanceScopeNote": "Apparence réinitialisée · Mise en page et Chat conservés",
   "chat.dateToday": "Aujourd'hui",
   "chat.dateYesterday": "Hier",
   "chat.scrollToBottom": "Aller au dernier message",

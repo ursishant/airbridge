@@ -1218,6 +1218,7 @@
   "header.sendShortcutModEnter": "Ctrl/Cmd+Enter",
   "header.resetAppearance": "重置外观",
   "header.resetAppearanceDone": "外观已重置为默认设置",
+  "header.resetAppearanceScopeNote": "外观已恢复默认 · 布局和聊天行为已保留",
   "chat.dateToday": "今天",
   "chat.dateYesterday": "昨天",
   "chat.scrollToBottom": "滚动到最新消息",

@@ -1218,6 +1218,7 @@
   "header.sendShortcutModEnter": "Ctrl/Cmd+Enter",
   "header.resetAppearance": "外観をリセット",
   "header.resetAppearanceDone": "外観を既定値にリセットしました",
+  "header.resetAppearanceScopeNote": "外観を初期設定に戻しました · レイアウトとチャット設定は保持",
   "chat.dateToday": "今日",
   "chat.dateYesterday": "昨日",
   "chat.scrollToBottom": "最新のメッセージへ移動",

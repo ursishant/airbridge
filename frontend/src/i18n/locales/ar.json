@@ -1218,6 +1218,7 @@
   "header.sendShortcutModEnter": "Ctrl/Cmd+Enter",
   "header.resetAppearance": "إعادة ضبط المظهر",
   "header.resetAppearanceDone": "تمت إعادة ضبط المظهر إلى الإعدادات الافتراضية",
+  "header.resetAppearanceScopeNote": "تمت استعادة المظهر الافتراضي · تم الاحتفاظ بإعدادات التخطيط والدردشة",
   "chat.dateToday": "اليوم",
   "chat.dateYesterday": "أمس",
   "chat.scrollToBottom": "التمرير إلى أحدث رسالة",
