@@ -1063,4 +1063,242 @@ describe('E2EE zero-copy buffers and pipelined upload slots', () => {
     await delay(150);
     assert.deepEqual(errorEvents, [{ loaded: 0, total: 64, percent: 0 }]);
   });
+
+  it('scales desktop encryption concurrency to CPU cores (clamped 2..6), caps mobile at 2, and falls back to 2 when hardwareConcurrency is unavailable', async () => {
+    const desktopUa =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36';
+    const mobileUa =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+
+    // Direct deterministic concurrency calculation checks
+    assert.equal(uploadMod.getEncryptionConcurrency(1, false), 2);
+    assert.equal(uploadMod.getEncryptionConcurrency(2, false), 2);
+    assert.equal(uploadMod.getEncryptionConcurrency(4, false), 4);
+    assert.equal(uploadMod.getEncryptionConcurrency(6, false), 6);
+    assert.equal(uploadMod.getEncryptionConcurrency(8, false), 6);
+    assert.equal(uploadMod.getEncryptionConcurrency(16, false), 6);
+    assert.equal(uploadMod.getEncryptionConcurrency(8, true), 2);
+    assert.equal(uploadMod.getEncryptionConcurrency(16, true), 2);
+    assert.equal(uploadMod.getEncryptionConcurrency(0, false), 2);
+    assert.equal(uploadMod.getEncryptionConcurrency(-4, false), 2);
+    assert.equal(uploadMod.getEncryptionConcurrency(Number.NaN, false), 2);
+    assert.equal(uploadMod.getEncryptionConcurrency(Number.POSITIVE_INFINITY, false), 2);
+
+    const setNavigatorEnv = (userAgent: string, hardwareConcurrency?: number) => {
+      const nav: Record<string, unknown> = {
+        userAgent,
+        platform: userAgent === mobileUa ? 'iPhone' : 'MacIntel',
+        maxTouchPoints: userAgent === mobileUa ? 5 : 0,
+      };
+      if (hardwareConcurrency !== undefined) {
+        nav.hardwareConcurrency = hardwareConcurrency;
+      }
+      Object.defineProperty(globalThis, 'navigator', {
+        value: nav,
+        configurable: true,
+        writable: true,
+      });
+    };
+
+    // Unavailable hardwareConcurrency falls back to 2
+    setNavigatorEnv(desktopUa, undefined);
+    assert.equal(uploadMod.getSharedEncryptionSemaphore().maxPermits, 2);
+
+    // 4-core, 8-core, 16-core desktop, and 8-core mobile via getSharedEncryptionSemaphore + uploadFilesSmartly
+    class FastMockXHR {
+      upload: Record<string, any> = {};
+      status = 200;
+      responseText = JSON.stringify({ success: true });
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+      addEventListener() {}
+      removeEventListener() {}
+      open() {}
+      setRequestHeader() {}
+      send(body: FormData) {
+        const files = body.getAll('files') as File[];
+        const total = files.reduce((sum, f) => sum + f.size, 0);
+        setTimeout(() => {
+          this.upload.onprogress?.({ lengthComputable: true, loaded: total, total });
+          this.onload?.();
+        }, 5);
+      }
+      abort() {
+        this.onabort?.();
+      }
+    }
+    (globalThis as any).XMLHttpRequest = FastMockXHR;
+
+    const measurePeakEncryptions = async (fileCount: number): Promise<number> => {
+      let active = 0;
+      let peak = 0;
+      const items = Array.from({ length: fileCount }, (_, i) => ({
+        file: new File([new Uint8Array(1024)], `batch-${i}.txt`, { type: 'text/plain' }),
+        relativePath: `batch-${i}.txt`,
+      }));
+      const result = await uploadMod.uploadFilesSmartly(items, 'TestMac', undefined, {
+        e2ee: {
+          passphrase: 'secret',
+          encryptFile: async (file: File) => {
+            active++;
+            peak = Math.max(peak, active);
+            try {
+              await delay(35);
+              return new File([new Uint8Array(file.size + 64)], `${file.name}.abenc`, {
+                type: 'application/octet-stream',
+              });
+            } finally {
+              active--;
+            }
+          },
+        },
+      });
+      assert.equal(result.ok, true);
+      assert.equal(result.uploadedCount, fileCount);
+      return peak;
+    };
+
+    // 4-core desktop: semaphore = 4, peak concurrent encryptions > 2 and == 4
+    setNavigatorEnv(desktopUa, 4);
+    assert.equal(uploadMod.getSharedEncryptionSemaphore().maxPermits, 4);
+    const peak4 = await measurePeakEncryptions(8);
+    assert.equal(peak4, 4, `Expected 4 concurrent encryptions on 4-core desktop, got ${peak4}`);
+
+    // 8-core desktop: semaphore = 6, batch workers scale to 6 so peak == 6
+    setNavigatorEnv(desktopUa, 8);
+    assert.equal(uploadMod.getSharedEncryptionSemaphore().maxPermits, 6);
+    const peak8 = await measurePeakEncryptions(12);
+    assert.equal(peak8, 6, `Expected 6 concurrent encryptions on 8-core desktop, got ${peak8}`);
+
+    // 16-core desktop: capped at 6
+    setNavigatorEnv(desktopUa, 16);
+    assert.equal(uploadMod.getSharedEncryptionSemaphore().maxPermits, 6);
+    const peak16 = await measurePeakEncryptions(12);
+    assert.equal(peak16, 6, `Expected peak capped at 6 on 16-core desktop, got ${peak16}`);
+
+    // Mobile device with 8 cores: capped at 2
+    setNavigatorEnv(mobileUa, 8);
+    assert.equal(uploadMod.getSharedEncryptionSemaphore().maxPermits, 2);
+    const peakMobile = await measurePeakEncryptions(6);
+    assert.equal(peakMobile, 2, `Expected mobile peak capped at 2, got ${peakMobile}`);
+  });
+
+  it('prepares multi-file batches concurrently in exact input order and aborts cleanly with zero unhandled rejections', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      // 1. Concurrent execution up to semaphore permits with reverse-ordered completion times
+      const semaphore = new downloadMod.AsyncSemaphore(4);
+      let active = 0;
+      let peak = 0;
+      const started: string[] = [];
+      const batch = Array.from({ length: 8 }, (_, i) => ({
+        file: new File([new Uint8Array(512)], `file-${i}.bin`, { type: 'application/octet-stream' }),
+        relativePath: `dir/file-${i}.bin`,
+      }));
+
+      const prepared = await uploadMod.prepareBatchItemsForUpload(
+        batch,
+        {
+          encryptionSemaphore: semaphore,
+          e2ee: {
+            passphrase: 'order-test',
+            encryptFile: async (file: File) => {
+              active++;
+              peak = Math.max(peak, active);
+              const idx = Number(file.name.replace(/\D+/g, ''));
+              try {
+                // Earlier items take longer than later items to verify index-based ordering
+                await delay(10 + (8 - idx) * 6);
+                return new File([new Uint8Array(file.size + 32)], `${file.name}.abenc`, {
+                  type: 'application/octet-stream',
+                });
+              } finally {
+                active--;
+              }
+            },
+          },
+        },
+        (item) => started.push(item.file.name)
+      );
+
+      assert.equal(peak, 4, `Expected peak concurrency of 4, got ${peak}`);
+      assert.equal(prepared.length, batch.length);
+      assert.deepEqual(
+        prepared.map((entry) => entry.relativePath),
+        batch.map((entry) => `${entry.relativePath}.abenc`),
+        'preparedBatch must preserve exact input order'
+      );
+      assert.equal(started.length, batch.length);
+
+      // 2. AbortSignal cancellation stops waiting acquisitions and remaining items
+      const abortSemaphore = new downloadMod.AsyncSemaphore(2);
+      const controller = new AbortController();
+      const abortStarted: string[] = [];
+
+      const abortedPromise = uploadMod.prepareBatchItemsForUpload(batch, {
+        signal: controller.signal,
+        encryptionSemaphore: abortSemaphore,
+        e2ee: {
+          passphrase: 'abort-test',
+          encryptFile: async (file: File) => {
+            abortStarted.push(file.name);
+            await delay(60);
+            return new File([new Uint8Array(file.size + 32)], `${file.name}.abenc`);
+          },
+        },
+      });
+
+      await delay(15);
+      controller.abort('pause');
+
+      await assert.rejects(() => abortedPromise, (err: unknown) => downloadMod.isAbortError(err));
+      assert.ok(
+        abortStarted.length <= 2,
+        `Aborted batch must not start remaining items (started ${abortStarted.length})`
+      );
+      // Verify all semaphore permits were released cleanly after abort
+      await abortSemaphore.acquire();
+      await abortSemaphore.acquire();
+      abortSemaphore.release();
+      abortSemaphore.release();
+
+      // 3. Non-abort error propagates cleanly and releases permits
+      const errSemaphore = new downloadMod.AsyncSemaphore(3);
+      await assert.rejects(
+        () =>
+          uploadMod.prepareBatchItemsForUpload(batch, {
+            encryptionSemaphore: errSemaphore,
+            e2ee: {
+              passphrase: 'error-test',
+              encryptFile: async (file: File) => {
+                await delay(15);
+                if (file.name === 'file-1.bin') {
+                  throw new Error('Simulated encryption failure');
+                }
+                return new File([new Uint8Array(file.size + 32)], `${file.name}.abenc`);
+              },
+            },
+          }),
+        /Simulated encryption failure/
+      );
+      await errSemaphore.acquire();
+      await errSemaphore.acquire();
+      await errSemaphore.acquire();
+      errSemaphore.release();
+      errSemaphore.release();
+      errSemaphore.release();
+
+      await delay(80);
+      assert.equal(unhandled.length, 0, `Expected zero unhandled rejections, got ${unhandled.length}`);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });

@@ -7,6 +7,7 @@ import {
   createAbortError,
   getSharedTransferSocketSemaphore,
   isAbortError,
+  isMobileDevice,
   sleepWithSignal,
 } from './download';
 import {
@@ -112,18 +113,44 @@ export function getOptimalChunkSize(fileSize: number): number {
 
 const MAX_PARALLEL_CHUNKS = isMobileUpload ? 3 : 4;
 export const LARGE_FILE_THRESHOLD = 16 * 1024 * 1024; // 16MB - switch to chunked streaming
-const MAX_CONCURRENT_BATCHES = isMobileUpload ? 3 : 4;
+const MOBILE_CONCURRENT_BATCHES = 3;
+const DESKTOP_CONCURRENT_BATCHES = 4;
 const MAX_CONCURRENT_LARGE_FILES = isMobileUpload ? 2 : 2;
-const MAX_CONCURRENT_ENCRYPTIONS = 2;
+const MIN_CONCURRENT_ENCRYPTIONS = 2;
+const MAX_DESKTOP_CONCURRENT_ENCRYPTIONS = 6;
+const MOBILE_CONCURRENT_ENCRYPTIONS = 2;
 const MAX_THROTTLE_RETRIES = 6;
 const MAX_THROTTLE_WAIT_MS = 30000;
 const FILE_PROGRESS_FLUSH_MS = 80;
 
+export function getEncryptionConcurrency(
+  hardwareConcurrency?: number,
+  isMobile = isMobileDevice()
+): number {
+  if (isMobile) {
+    return MOBILE_CONCURRENT_ENCRYPTIONS;
+  }
+  const detectedCores =
+    hardwareConcurrency !== undefined
+      ? hardwareConcurrency
+      : (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined);
+  if (typeof detectedCores !== 'number' || !Number.isFinite(detectedCores) || detectedCores < 1) {
+    return MIN_CONCURRENT_ENCRYPTIONS;
+  }
+  return Math.min(
+    MAX_DESKTOP_CONCURRENT_ENCRYPTIONS,
+    Math.max(MIN_CONCURRENT_ENCRYPTIONS, Math.floor(detectedCores))
+  );
+}
+
 let sharedEncryptionSemaphore: AsyncSemaphore | null = null;
+let sharedEncryptionSemaphorePermits: number | null = null;
 
 export function getSharedEncryptionSemaphore(): AsyncSemaphore {
-  if (!sharedEncryptionSemaphore) {
-    sharedEncryptionSemaphore = new AsyncSemaphore(MAX_CONCURRENT_ENCRYPTIONS);
+  const desiredPermits = getEncryptionConcurrency();
+  if (!sharedEncryptionSemaphore || sharedEncryptionSemaphorePermits !== desiredPermits) {
+    sharedEncryptionSemaphore = new AsyncSemaphore(desiredPermits);
+    sharedEncryptionSemaphorePermits = desiredPermits;
   }
   return sharedEncryptionSemaphore;
 }
@@ -561,6 +588,82 @@ async function prepareItemForUpload(
   } finally {
     encryptionSemaphore.release();
   }
+}
+
+export async function prepareBatchItemsForUpload(
+  batch: TraversedFile[],
+  options?: UploadOptions,
+  onItemStart?: (item: TraversedFile) => void
+): Promise<TraversedFile[]> {
+  if (batch.length === 0) {
+    return [];
+  }
+
+  const externalSignal = options?.signal;
+  if (externalSignal?.aborted) {
+    throw createAbortError();
+  }
+
+  if (batch.length === 1) {
+    onItemStart?.(batch[0]);
+    return [await prepareItemForUpload(batch[0], options)];
+  }
+
+  const semaphore = options?.encryptionSemaphore ?? getSharedEncryptionSemaphore();
+  const workerCount = Math.min(batch.length, Math.max(1, semaphore.maxPermits));
+  const results = new Array<TraversedFile>(batch.length);
+  const batchController = new AbortController();
+  const onExternalAbort = () => batchController.abort(externalSignal?.reason);
+
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  let nextIndex = 0;
+  let hasError = false;
+  let firstError: unknown = null;
+
+  const workerOptions: UploadOptions = {
+    ...options,
+    encryptionSemaphore: semaphore,
+    signal: batchController.signal,
+  };
+
+  const worker = async (): Promise<void> => {
+    try {
+      while (!hasError && !batchController.signal.aborted) {
+        const idx = nextIndex++;
+        if (idx >= batch.length) {
+          break;
+        }
+        const item = batch[idx];
+        onItemStart?.(item);
+        results[idx] = await prepareItemForUpload(item, workerOptions);
+      }
+    } catch (err) {
+      if (!hasError) {
+        hasError = true;
+        firstError = err;
+        batchController.abort();
+      }
+    }
+  };
+
+  try {
+    const workers: Promise<void>[] = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push(worker());
+    }
+    await Promise.all(workers);
+  } finally {
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+
+  if (externalSignal?.aborted) {
+    throw createAbortError();
+  }
+  if (hasError) {
+    throw firstError;
+  }
+  return results;
 }
 
 function appendUploadOptions(formData: FormData, options?: UploadOptions) {
@@ -1552,14 +1655,11 @@ export async function uploadFilesSmartly(
               if (batch.some((item) => !isEncryptedPayloadFilename(item.file.name))) {
                 updateProgress(key, 0, `Encrypting ${displayName}...`, largeFiles.length + id + 1);
               }
-              const nextBatch: TraversedFile[] = [];
-              for (const item of batch) {
+              preparedBatch = await prepareBatchItemsForUpload(batch, uploadOptions, (item) => {
                 if (!isEncryptedPayloadFilename(item.file.name)) {
                   emitFileProgress(item, 'encrypting', 0, 0);
                 }
-                nextBatch.push(await prepareItemForUpload(item, uploadOptions));
-              }
-              preparedBatch = nextBatch;
+              });
               actualBatchSize = preparedBatch.reduce((acc, curr) => acc + (curr.file.size || 0), 0);
               if (actualBatchSize !== plannedBatchSize) {
                 totalBytesAll += actualBatchSize - plannedBatchSize;
@@ -1704,7 +1804,15 @@ export async function uploadFilesSmartly(
         }
       };
 
-      const workerCount = Math.min(MAX_CONCURRENT_BATCHES, batches.length);
+      const isMobile = isMobileDevice();
+      const baseBatchConcurrency = isMobile ? MOBILE_CONCURRENT_BATCHES : DESKTOP_CONCURRENT_BATCHES;
+      const effectiveBatchConcurrency = options?.e2ee && !isMobile
+        ? Math.max(
+            baseBatchConcurrency,
+            options.encryptionSemaphore?.maxPermits ?? getEncryptionConcurrency(undefined, false)
+          )
+        : baseBatchConcurrency;
+      const workerCount = Math.min(effectiveBatchConcurrency, batches.length);
       const workers: Promise<void>[] = [];
       for (let w = 0; w < workerCount; w++) {
         workers.push(batchWorker());

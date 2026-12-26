@@ -543,6 +543,7 @@ function buildRanges(fileSize: number, chunkSizeOverride?: number): DownloadRang
 }
 
 export class AsyncSemaphore {
+  readonly maxPermits: number;
   private available: number;
   private readonly waiters: Array<{ resolve: () => void; cleanup?: () => void }> = [];
 
@@ -550,6 +551,7 @@ export class AsyncSemaphore {
     if (!Number.isInteger(permits) || permits < 1) {
       throw new RangeError('Semaphore permits must be a positive integer');
     }
+    this.maxPermits = permits;
     this.available = permits;
   }
 
