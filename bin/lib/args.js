@@ -222,7 +222,8 @@ const CLI_SPEC = Object.freeze({
       valueType: 'string',
       valueHint: '<rate>',
       repeatable: false,
-      description: 'Cap transfer speed (e.g. 500k, 2m, 1g; 0 = unlimited)',
+      description:
+        'Cap transfer speed for "send"/"get" (e.g. 500k, 2m, 1g; 0 = unlimited)',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-archive-stream']),
@@ -235,14 +236,14 @@ const CLI_SPEC = Object.freeze({
       valueType: 'boolean',
       repeatable: false,
       description:
-        'Decrypt downloaded ABENC1 payloads (auto-enabled for .abenc files)',
+        'Decrypt downloaded ABENC1 payloads with "get" (auto-enabled for .abenc files)',
     }),
     Object.freeze({
       flags: Object.freeze(['--keep-encrypted']),
       valueType: 'boolean',
       repeatable: false,
       description:
-        'Keep downloaded .abenc files encrypted without decrypting them',
+        'Keep downloaded .abenc files encrypted without decrypting them (with "get")',
     }),
     Object.freeze({
       flags: Object.freeze(['--passphrase']),
@@ -250,7 +251,7 @@ const CLI_SPEC = Object.freeze({
       valueHint: '<passphrase>',
       repeatable: false,
       description:
-        'Passphrase for decrypting .abenc files (prefer --passphrase-env or --passphrase-file)',
+        'Passphrase for decrypting .abenc files with "get" (prefer --passphrase-env or --passphrase-file)',
     }),
     Object.freeze({
       flags: Object.freeze(['--passphrase-env']),
@@ -258,14 +259,14 @@ const CLI_SPEC = Object.freeze({
       valueHint: '<var>',
       repeatable: false,
       description:
-        'Environment variable name containing the .abenc decryption passphrase',
+        'Environment variable name containing the .abenc decryption passphrase (with "get")',
     }),
     Object.freeze({
       flags: Object.freeze(['--passphrase-file']),
       valueType: 'file',
       valueHint: '<path>',
       repeatable: false,
-      description: 'Read .abenc decryption passphrase from a file',
+      description: 'Read .abenc decryption passphrase from a file (with "get")',
     }),
     Object.freeze({
       flags: Object.freeze(['--to', '--target', '--device']),
@@ -871,7 +872,7 @@ function tryParseValueOption(argv, index, parsed, cliFlags) {
       flagName,
       fromEquals: true,
     });
-    return { matched: true, nextIndex: index };
+    return { matched: true, nextIndex: index, flagName };
   }
 
   const descriptor = VALUE_OPTION_HANDLERS.get(arg);
@@ -887,7 +888,7 @@ function tryParseValueOption(argv, index, parsed, cliFlags) {
     flagName: arg,
     fromEquals: false,
   });
-  return { matched: true, nextIndex: index + 1 };
+  return { matched: true, nextIndex: index + 1, flagName: arg };
 }
 
 function getHelpText() {
@@ -928,13 +929,13 @@ function getHelpText() {
     '  --rename                    Save colliding downloads as "name (1).ext" instead of failing',
     '  --resume                    Resume partially uploaded large files or partially downloaded files when possible',
     `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
-    '  --throttle <rate>           Cap transfer speed (e.g. 500k, 2m, 1g; 0 = unlimited)',
+    '  --throttle <rate>           Cap transfer speed for "send"/"get" (e.g. 500k, 2m, 1g; 0 = unlimited)',
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
-    '  --decrypt                   Decrypt downloaded ABENC1 payloads (auto-enabled for .abenc files)',
-    '  --keep-encrypted            Keep downloaded .abenc files encrypted without decrypting them',
-    '  --passphrase <passphrase>   Passphrase for decrypting .abenc files (prefer --passphrase-env/--passphrase-file)',
-    '  --passphrase-env <var>      Environment variable name containing the .abenc decryption passphrase',
-    '  --passphrase-file <path>    Read .abenc decryption passphrase from a file',
+    '  --decrypt                   Decrypt downloaded ABENC1 payloads with "get" (auto-enabled for .abenc files)',
+    '  --keep-encrypted            Keep downloaded .abenc files encrypted without decrypting them (with "get")',
+    '  --passphrase <passphrase>   Passphrase for decrypting .abenc files with "get" (prefer --passphrase-env/--passphrase-file)',
+    '  --passphrase-env <var>      Environment variable name containing the .abenc decryption passphrase (with "get")',
+    '  --passphrase-file <path>    Read .abenc decryption passphrase from a file (with "get")',
     '  --to, --target, --device <ids>',
     '                              Restrict upload to comma-separated device ID(s) (repeatable)',
     '  --name <filename>           Filename for piped stdin uploads only (use with "send" or "-")',
@@ -1096,6 +1097,7 @@ function parseArgs(argv, env = process.env) {
 
   let positionalOnly = false;
   let allowSpaceRememberAlias = false;
+  let throttleExplicit = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -1279,6 +1281,9 @@ function parseArgs(argv, env = process.env) {
 
     const valueOption = tryParseValueOption(argv, i, parsed, cliFlags);
     if (valueOption.matched) {
+      if (valueOption.flagName === '--throttle') {
+        throttleExplicit = true;
+      }
       i = valueOption.nextIndex;
       continue;
     }
@@ -1484,6 +1489,30 @@ function parseArgs(argv, env = process.env) {
 
   if (parsed.command === 'watch' && parsed.stdout) {
     throw new Error('Cannot use --stdout with "watch".');
+  }
+
+  if (parsed.command === 'watch' && throttleExplicit) {
+    throw new Error(
+      'Cannot use --throttle with "watch". Use "airbridge get --throttle <rate>" for rate-limited downloads.',
+    );
+  }
+
+  if (parsed.command === 'watch') {
+    const unsupportedE2eeFlags = [];
+    if (parsed.decrypt) unsupportedE2eeFlags.push('--decrypt');
+    if (parsed.keepEncrypted) unsupportedE2eeFlags.push('--keep-encrypted');
+    if (parsed.passphrase !== null) unsupportedE2eeFlags.push('--passphrase');
+    if (parsed.passphraseEnv !== null) {
+      unsupportedE2eeFlags.push('--passphrase-env');
+    }
+    if (parsed.passphraseFile !== null) {
+      unsupportedE2eeFlags.push('--passphrase-file');
+    }
+    if (unsupportedE2eeFlags.length > 0) {
+      throw new Error(
+        `Cannot use ${unsupportedE2eeFlags.join(', ')} with "watch" (E2EE decryption is not supported in watch mode). Use "airbridge get" to download and decrypt .abenc files.`,
+      );
+    }
   }
 
   if (parsed.command === 'watch' && parsed.paths.length > 0) {
