@@ -1,6 +1,7 @@
 import { chunkFileArray, partitionHiddenFiles, type TraversedFile } from './folderUpload';
 
 export const MAX_GUEST_UPLOAD_FILES = 200;
+const PROGRESS_THROTTLE_MS = 100;
 
 export type GuestUploadItemStatus = 'staged' | 'queued' | 'uploading' | 'completed' | 'canceled';
 
@@ -297,12 +298,52 @@ export function uploadGuestFilesXhr({
   let smoothedSpeed: number | null = null;
   let lastSampleLoaded = 0;
   let lastSampleTime = startedAt;
+  let lastEmitTime: number | null = null;
+  let pendingProgress: { loaded: number; effectiveTotal: number; currentTime: number } | null = null;
+  let throttleTimer: ReturnType<typeof setTimeout> | null = null;
+  let aborted = false;
+
+  const clearPendingProgress = () => {
+    if (throttleTimer !== null) {
+      clearTimeout(throttleTimer);
+      throttleTimer = null;
+    }
+    pendingProgress = null;
+  };
+
+  const emitProgress = (loaded: number, effectiveTotal: number, currentTime: number) => {
+    if (!onProgress) return;
+    const deltaBytes = loaded - lastSampleLoaded;
+    const deltaMs = currentTime - lastSampleTime;
+    const nextSpeed = computeSmoothedSpeedBytesPerSec(
+      smoothedSpeed,
+      deltaBytes,
+      deltaMs,
+      loaded,
+      currentTime - startedAt
+    );
+    if (nextSpeed !== null) {
+      smoothedSpeed = nextSpeed;
+    }
+    if (deltaMs >= 100 && deltaBytes > 0) {
+      lastSampleLoaded = loaded;
+      lastSampleTime = currentTime;
+    }
+    const progress = computeGuestUploadProgress(
+      loaded,
+      effectiveTotal,
+      currentTime - startedAt,
+      smoothedSpeed
+    );
+    onProgress(progress);
+  };
 
   const promise = new Promise<GuestUploadOutcome>((resolve) => {
     let settled = false;
     const finish = (outcome: GuestUploadOutcome) => {
       if (settled) return;
       settled = true;
+      clearPendingProgress();
       resolve(outcome);
     };
 
@@ -317,32 +358,31 @@ export function uploadGuestFilesXhr({
 
     if (xhr.upload) {
       xhr.upload.onprogress = (event) => {
-        if (settled || !onProgress) return;
+        if (settled || aborted || !onProgress) return;
         const currentTime = now();
         const effectiveTotal = event.lengthComputable && event.total > 0 ? event.total : totalBytes;
-        const deltaBytes = event.loaded - lastSampleLoaded;
-        const deltaMs = currentTime - lastSampleTime;
-        const nextSpeed = computeSmoothedSpeedBytesPerSec(
-          smoothedSpeed,
-          deltaBytes,
-          deltaMs,
-          event.loaded,
-          currentTime - startedAt
-        );
-        if (nextSpeed !== null) {
-          smoothedSpeed = nextSpeed;
+        const isComplete = effectiveTotal > 0 && event.loaded >= effectiveTotal;
+        const elapsedSinceEmit = lastEmitTime === null ? PROGRESS_THROTTLE_MS : currentTime - lastEmitTime;
+
+        if (lastEmitTime === null || isComplete || elapsedSinceEmit >= PROGRESS_THROTTLE_MS) {
+          clearPendingProgress();
+          lastEmitTime = currentTime;
+          emitProgress(event.loaded, effectiveTotal, currentTime);
+          return;
         }
-        if (deltaMs >= 100 && deltaBytes > 0) {
-          lastSampleLoaded = event.loaded;
-          lastSampleTime = currentTime;
+
+        pendingProgress = { loaded: event.loaded, effectiveTotal, currentTime };
+        if (throttleTimer === null) {
+          const remainingMs = Math.max(0, PROGRESS_THROTTLE_MS - Math.max(0, elapsedSinceEmit));
+          throttleTimer = setTimeout(() => {
+            throttleTimer = null;
+            if (settled || aborted || !onProgress || !pendingProgress) return;
+            const next = pendingProgress;
+            pendingProgress = null;
+            lastEmitTime = now();
+            emitProgress(next.loaded, next.effectiveTotal, next.currentTime);
+          }, remainingMs);
         }
-        const progress = computeGuestUploadProgress(
-          event.loaded,
-          effectiveTotal,
-          currentTime - startedAt,
-          smoothedSpeed
-        );
-        onProgress(progress);
       };
     }
 
@@ -355,6 +395,7 @@ export function uploadGuestFilesXhr({
       }
 
       if (xhr.status === 410 || xhr.status === 404) {
+        clearPendingProgress();
         const rawStatus = typeof data.status === 'string' ? data.status : undefined;
         const errorStatus =
           rawStatus === 'not_found' ||
@@ -376,6 +417,7 @@ export function uploadGuestFilesXhr({
       }
 
       if (xhr.status < 200 || xhr.status >= 300) {
+        clearPendingProgress();
         finish({
           status: 'error',
           message: typeof data.error === 'string' && data.error ? data.error : 'Upload failed',
@@ -383,15 +425,26 @@ export function uploadGuestFilesXhr({
         return;
       }
 
+      if (!settled && !aborted && pendingProgress && onProgress) {
+        const finalPending = pendingProgress;
+        clearPendingProgress();
+        lastEmitTime = finalPending.currentTime;
+        emitProgress(finalPending.loaded, finalPending.effectiveTotal, finalPending.currentTime);
+      } else {
+        clearPendingProgress();
+      }
+
       const uploadedCount = Number(data.uploadedCount) || items.length;
       finish({ status: 'ok', uploadedCount });
     };
 
     xhr.onerror = () => {
+      clearPendingProgress();
       finish({ status: 'error', message: 'Upload failed. Check your connection and try again.' });
     };
 
     xhr.onabort = () => {
+      clearPendingProgress();
       finish({ status: 'aborted' });
     };
 
@@ -409,6 +462,8 @@ export function uploadGuestFilesXhr({
   return {
     promise,
     abort: () => {
+      aborted = true;
+      clearPendingProgress();
       xhr.abort();
     },
   };
@@ -448,13 +503,23 @@ export function uploadGuestFilesBatchedXhr({
       return { status: 'ok', uploadedCount: 0 };
     }
 
+    const currentStatuses: GuestUploadItemStatus[] = new Array(items.length).fill('queued');
+
     for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
       if (aborted) {
         return { status: 'aborted', uploadedCount: totalUploadedCount };
       }
 
       const batch = batches[batchIndex];
-      const batchBytes = batch.reduce((sum, item) => sum + item.file.size, 0);
+      const activeStart = batchIndex * safeBatchSize;
+      const activeEnd = Math.min(items.length, activeStart + safeBatchSize);
+      const batchLen = batch.length;
+      const cumulativeEnds = new Array<number>(batchLen);
+      let batchBytes = 0;
+      for (let j = 0; j < batchLen; j++) {
+        batchBytes += batch[j].file.size;
+        cumulativeEnds[j] = batchBytes;
+      }
 
       let activeApprovalToken = approvalToken;
       if (resolveApprovalToken) {
@@ -468,7 +533,13 @@ export function uploadGuestFilesBatchedXhr({
         activeApprovalToken = resolved;
       }
 
-      onItemStatuses?.(deriveGuestUploadItemStatuses(items, batchIndex, safeBatchSize, 0, batchBytes));
+      let activeBatchOffset = 0;
+      if (activeStart < items.length) {
+        currentStatuses[activeStart] = 'uploading';
+      }
+      if (onItemStatuses) {
+        onItemStatuses(currentStatuses.slice());
+      }
 
       const handle = uploadGuestFilesXhr({
         url,
@@ -514,15 +585,31 @@ export function uploadGuestFilesBatchedXhr({
             batchIndex,
             totalBatches: batches.length,
           });
-          onItemStatuses?.(
-            deriveGuestUploadItemStatuses(
-              items,
-              batchIndex,
-              safeBatchSize,
-              batchProgress.loaded,
-              batchProgress.total
-            )
-          );
+
+          if (onItemStatuses && batchLen > 0) {
+            const effectiveLoaded =
+              batchProgress.total > 0 && batchBytes > 0
+                ? Math.min(batchBytes, (Math.max(0, batchProgress.loaded) / batchProgress.total) * batchBytes)
+                : Math.max(0, batchProgress.loaded);
+
+            let nextOffset = activeBatchOffset;
+            while (
+              nextOffset < batchLen - 1 &&
+              batch[nextOffset].file.size > 0 &&
+              effectiveLoaded >= cumulativeEnds[nextOffset]
+            ) {
+              nextOffset++;
+            }
+
+            if (nextOffset !== activeBatchOffset) {
+              for (let j = activeBatchOffset; j < nextOffset; j++) {
+                currentStatuses[activeStart + j] = 'completed';
+              }
+              currentStatuses[activeStart + nextOffset] = 'uploading';
+              activeBatchOffset = nextOffset;
+              onItemStatuses(currentStatuses.slice());
+            }
+          }
         },
       });
 
@@ -555,14 +642,15 @@ export function uploadGuestFilesBatchedXhr({
         totalBatches: batches.length,
       });
 
-      const completedStatuses = deriveGuestUploadItemStatuses(
-        items,
-        batchIndex + 1,
-        safeBatchSize,
-        0,
-        0
-      );
-      onItemStatuses?.(completedStatuses);
+      for (let i = activeStart + activeBatchOffset; i < activeEnd; i++) {
+        currentStatuses[i] = 'completed';
+      }
+      if (activeEnd < items.length) {
+        currentStatuses[activeEnd] = 'uploading';
+      }
+      if (onItemStatuses) {
+        onItemStatuses(currentStatuses.slice());
+      }
     }
 
     return { status: 'ok', uploadedCount: totalUploadedCount };

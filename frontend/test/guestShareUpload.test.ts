@@ -434,4 +434,260 @@ describe('guestShareUpload staging, progress, and XHR abort', () => {
     assert.equal(startedRequests, 1, 'remaining batches must not start after cancel');
     assert.equal(outcome.status, 'aborted');
   });
+
+  it('throttles 60 Hz XHR progress ticks to ~100ms intervals and flushes 100% completion immediately', async () => {
+    let mockNow = 1000;
+    const totalTicks = 600;
+    const totalBytes = 600_000;
+
+    class HighFreqMockXHR {
+      status = 0;
+      responseText = '';
+      upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null } = {
+        onprogress: null,
+      };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader() {}
+      send() {
+        for (let tick = 1; tick <= totalTicks; tick++) {
+          mockNow = 1000 + (tick * 10_000) / totalTicks;
+          this.upload.onprogress?.({
+            lengthComputable: true,
+            loaded: (tick * totalBytes) / totalTicks,
+            total: totalBytes,
+          });
+        }
+        this.status = 200;
+        this.responseText = JSON.stringify({ uploadedCount: 1 });
+        this.onload?.();
+      }
+      abort() {
+        this.onabort?.();
+      }
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = HighFreqMockXHR;
+
+    const emitted: Array<{ time: number; progress: import('../src/utils/guestShareUpload.ts').GuestUploadProgress }> = [];
+    const handle = guestMod.uploadGuestFilesXhr({
+      url: '/api/share/tok-60hz/upload',
+      items: [makeItem('movie.mp4', totalBytes)],
+      onProgress: (p) => emitted.push({ time: mockNow, progress: p }),
+      now: () => mockNow,
+    });
+
+    const outcome = await handle.promise;
+    assert.deepEqual(outcome, { status: 'ok', uploadedCount: 1 });
+
+    // First event emitted immediately on tick 1 (~16.67ms)
+    assert.equal(emitted[0].progress.loaded, totalBytes / totalTicks);
+    // Throttled to ~100ms over 10s => ~100 emissions instead of 600
+    assert.ok(emitted.length >= 90 && emitted.length <= 110, `expected ~100 throttled updates, got ${emitted.length}`);
+    // Every intermediate interval is >= 100ms (final completion flush may arrive earlier)
+    for (let i = 1; i < emitted.length - 1; i++) {
+      assert.ok(
+        emitted[i].time - emitted[i - 1].time >= 100,
+        `expected >= 100ms between emissions ${i - 1} and ${i}, got ${emitted[i].time - emitted[i - 1].time}ms`
+      );
+    }
+    // Final emission reaches 100% cleanly
+    const last = emitted[emitted.length - 1].progress;
+    assert.equal(last.loaded, totalBytes);
+    assert.equal(last.percent, 100);
+    assert.equal(last.remainingSeconds, 0);
+  });
+
+  it('flushes pending throttled progress before onload settles for fast uploads under 100ms', async () => {
+    let mockNow = 1000;
+
+    class FastMockXHR {
+      status = 0;
+      responseText = '';
+      upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null } = {
+        onprogress: null,
+      };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader() {}
+      send() {
+        mockNow = 1010;
+        this.upload.onprogress?.({ lengthComputable: true, loaded: 200, total: 1000 });
+        mockNow = 1030;
+        // Throttled (< 100ms since 1010) and below total, then onload settles immediately
+        this.upload.onprogress?.({ lengthComputable: true, loaded: 950, total: 1000 });
+        mockNow = 1040;
+        this.status = 200;
+        this.responseText = JSON.stringify({ uploadedCount: 1 });
+        this.onload?.();
+      }
+      abort() {}
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = FastMockXHR;
+
+    const progressLog: Array<import('../src/utils/guestShareUpload.ts').GuestUploadProgress> = [];
+    const handle = guestMod.uploadGuestFilesXhr({
+      url: '/api/share/tok-fast/upload',
+      items: [makeItem('small.txt', 1000)],
+      onProgress: (p) => progressLog.push(p),
+      now: () => mockNow,
+    });
+
+    const outcome = await handle.promise;
+    assert.deepEqual(outcome, { status: 'ok', uploadedCount: 1 });
+    assert.equal(progressLog.length, 2);
+    assert.equal(progressLog[0].loaded, 200);
+    assert.equal(progressLog[1].loaded, 950);
+  });
+
+  it('cancels pending trailing flush timers and emits nothing after abort() or onerror', async () => {
+    let mockNow = 1000;
+
+    class PendingTimerMockXHR {
+      status = 0;
+      responseText = '';
+      upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null } = {
+        onprogress: null,
+      };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader() {}
+      send() {
+        activeXhrs.push(this);
+        mockNow = 1010;
+        this.upload.onprogress?.({ lengthComputable: true, loaded: 100, total: 1000 });
+        mockNow = 1025;
+        // Schedules trailing timer (~85ms)
+        this.upload.onprogress?.({ lengthComputable: true, loaded: 300, total: 1000 });
+      }
+      abort() {
+        this.onabort?.();
+      }
+    }
+
+    const activeXhrs: PendingTimerMockXHR[] = [];
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = PendingTimerMockXHR;
+
+    const abortProgress: Array<import('../src/utils/guestShareUpload.ts').GuestUploadProgress> = [];
+    const abortHandle = guestMod.uploadGuestFilesXhr({
+      url: '/api/share/tok-abort-timer/upload',
+      items: [makeItem('clip.mp4', 1000)],
+      onProgress: (p) => abortProgress.push(p),
+      now: () => mockNow,
+    });
+
+    assert.equal(abortProgress.length, 1);
+    abortHandle.abort();
+    const abortOutcome = await abortHandle.promise;
+    assert.deepEqual(abortOutcome, { status: 'aborted' });
+
+    // Late progress event after abort must be ignored
+    mockNow = 1200;
+    activeXhrs[0]?.upload.onprogress?.({ lengthComputable: true, loaded: 500, total: 1000 });
+
+    // Wait past the 100ms throttle window to confirm trailing timer was cleared
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    assert.equal(abortProgress.length, 1, 'no progress events may fire after abort()');
+
+    // Also verify onerror cancels any pending trailing flush
+    mockNow = 2000;
+    const errorProgress: Array<import('../src/utils/guestShareUpload.ts').GuestUploadProgress> = [];
+    const errorHandle = guestMod.uploadGuestFilesXhr({
+      url: '/api/share/tok-error-timer/upload',
+      items: [makeItem('clip.mp4', 1000)],
+      onProgress: (p) => errorProgress.push(p),
+      now: () => mockNow,
+    });
+
+    assert.equal(errorProgress.length, 1);
+    activeXhrs[1]?.onerror?.();
+    const errorOutcome = await errorHandle.promise;
+    assert.equal(errorOutcome.status, 'error');
+
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    assert.equal(errorProgress.length, 1, 'no progress events may fire after onerror');
+  });
+
+  it('emits onItemStatuses only on status transitions and matches deriveGuestUploadItemStatuses for zero-byte files', async () => {
+    let mockNow = 1000;
+
+    class TransitionMockXHR {
+      status = 0;
+      responseText = '';
+      upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null } = {
+        onprogress: null,
+      };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader() {}
+      send(body: FormData) {
+        const files = body.getAll('files') as File[];
+        const batchTotal = files.reduce((sum, f) => sum + f.size, 0);
+        // Fire 120 progress ticks at 60Hz over 2s
+        for (let tick = 1; tick <= 120; tick++) {
+          mockNow += 1000 / 60;
+          this.upload.onprogress?.({
+            lengthComputable: true,
+            loaded: (tick * batchTotal) / 120,
+            total: batchTotal,
+          });
+        }
+        this.status = 201;
+        this.responseText = JSON.stringify({ uploadedCount: files.length });
+        this.onload?.();
+      }
+      abort() {
+        this.onabort?.();
+      }
+    }
+
+    (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = TransitionMockXHR;
+
+    // Include a zero-byte file in the middle to verify parity with deriveGuestUploadItemStatuses
+    const items = [
+      makeItem('batch/a.bin', 1000),
+      makeItem('batch/empty.txt', 0),
+      makeItem('batch/b.bin', 1000),
+    ];
+
+    const statusSnapshots: Array<import('../src/utils/guestShareUpload.ts').GuestUploadItemStatus[]> = [];
+    const handle = guestMod.uploadGuestFilesBatchedXhr({
+      url: '/api/share/tok-transitions/upload',
+      items,
+      onItemStatuses: (statuses) => statusSnapshots.push([...statuses]),
+      now: () => mockNow,
+    });
+
+    const outcome = await handle.promise;
+    assert.deepEqual(outcome, { status: 'ok', uploadedCount: 3 });
+
+    // Exactly 3 emissions:
+    // 1. Batch start: ['uploading', 'queued', 'queued']
+    // 2. Item 0 finishes (loaded >= 1000), active moves to zero-byte item 1: ['completed', 'uploading', 'queued']
+    //    (Zero-byte item 1 stays 'uploading' through remaining ticks, matching deriveGuestUploadItemStatuses)
+    // 3. Batch completion: ['completed', 'completed', 'completed']
+    assert.deepEqual(statusSnapshots, [
+      guestMod.deriveGuestUploadItemStatuses(items, 0, 200, 0, 2000),
+      guestMod.deriveGuestUploadItemStatuses(items, 0, 200, 1000, 2000),
+      guestMod.deriveGuestUploadItemStatuses(items, 1, 200, 0, 0),
+    ]);
+    assert.deepEqual(statusSnapshots, [
+      ['uploading', 'queued', 'queued'],
+      ['completed', 'uploading', 'queued'],
+      ['completed', 'completed', 'completed'],
+    ]);
+  });
 });

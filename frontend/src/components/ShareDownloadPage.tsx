@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useId } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useId, useMemo } from 'react';
 import { LazyMotion, m } from 'framer-motion';
 import {
   Download,
@@ -1767,7 +1767,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       }, 2000);
     }
   };
-  const selectionSummary = summarizeGuestUploadSelection(selectedFiles);
+  const selectionSummary = useMemo(
+    () => summarizeGuestUploadSelection(selectedFiles),
+    [selectedFiles]
+  );
   const totalSelectedUploadSize = selectionSummary.totalBytes;
   const badgeLabel = isReceiveMode
     ? t('shareDownload.receiveTitle')
