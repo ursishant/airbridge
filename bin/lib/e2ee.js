@@ -22,6 +22,19 @@ const ABENC2_DEFAULT_CHUNK_SIZE = 1024 * 1024; // 1 MiB plaintext per AEAD frame
 const ABENC2_MIN_CHUNK_SIZE = 1024;
 const ABENC2_MAX_CHUNK_SIZE = 64 * 1024 * 1024;
 const STREAM_CHUNK_BYTES = 64 * 1024;
+const ERR_E2EE_DECRYPT_AUTH = 'ERR_E2EE_DECRYPT_AUTH';
+
+function createDecryptionAuthError(
+  message = 'Incorrect passphrase or tampered encrypted file',
+) {
+  const err = new Error(message);
+  err.code = ERR_E2EE_DECRYPT_AUTH;
+  return err;
+}
+
+function isDecryptionAuthError(err) {
+  return Boolean(err && err.code === ERR_E2EE_DECRYPT_AUTH);
+}
 
 function isEncryptedPayloadFilename(filename) {
   return String(filename || '')
@@ -435,7 +448,7 @@ function decryptAbenc2Frame(
     const final = decipher.final();
     return final.length > 0 ? Buffer.concat([first, final]) : first;
   } catch {
-    throw new Error('Incorrect passphrase or tampered encrypted file');
+    throw createDecryptionAuthError();
   }
 }
 
@@ -728,7 +741,7 @@ async function decryptFileAesGcm(options) {
     try {
       finalChunk = decipher.final();
     } catch {
-      throw new Error('Incorrect passphrase or tampered encrypted file');
+      throw createDecryptionAuthError();
     }
 
     if (finalChunk && finalChunk.length > 0) {
@@ -855,7 +868,9 @@ function promptHiddenInput(options = {}) {
           return;
         }
         if (ch === '\u0003') {
-          finish(createAbortError('Input cancelled.'));
+          const abortErr = createAbortError('Input cancelled.');
+          abortErr.signal = 'SIGINT';
+          finish(abortErr);
           return;
         }
         if (ch === '\u0004') {
@@ -911,6 +926,7 @@ async function resolvePassphrase(options = {}) {
     stdin = process.stdin,
     stderr = process.stderr,
     signal = null,
+    allowInteractivePrompt = true,
     promptLabel = 'Enter decryption passphrase: ',
     nonInteractiveError = 'Passphrase required to decrypt .abenc file in non-interactive mode. Provide --passphrase-env, --passphrase-file, or --passphrase (or --keep-encrypted to save raw ciphertext).',
     emptyPassphraseError = 'Passphrase is required to decrypt',
@@ -947,6 +963,10 @@ async function resolvePassphrase(options = {}) {
     return stripped;
   }
 
+  if (!allowInteractivePrompt) {
+    throw new Error(nonInteractiveError);
+  }
+
   let entered;
   if (typeof promptPassphrase === 'function') {
     entered = await promptPassphrase({ prompt: promptLabel, signal });
@@ -979,6 +999,8 @@ module.exports = {
   GCM_TAG_BYTES,
   PBKDF2_ITERATIONS,
   MAX_METADATA_BYTES,
+  ERR_E2EE_DECRYPT_AUTH,
+  isDecryptionAuthError,
   detectAbencFormat,
   isEncryptedPayloadFilename,
   stripEncryptedExtension,

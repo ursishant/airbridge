@@ -1489,8 +1489,9 @@ async function runCli(argv, io = {}) {
       process.on('SIGINT', onSigInt);
       process.on('SIGTERM', onSigTerm);
 
+      let watchResult = null;
       try {
-        await watchFiles({
+        watchResult = await watchFiles({
           baseUrl: target.baseUrl,
           outDir,
           overwrite: parsed.overwrite,
@@ -1498,6 +1499,7 @@ async function runCli(argv, io = {}) {
           concurrency: parsed.concurrency,
           pin: target.pin,
           name: parsed.sender || 'AirBridge CLI',
+          json: Boolean(parsed.json),
           decrypt: parsed.decrypt,
           keepEncrypted: parsed.keepEncrypted,
           passphrase: parsed.passphrase,
@@ -1617,6 +1619,14 @@ async function runCli(argv, io = {}) {
         if (io.signal) {
           io.signal.removeEventListener('abort', onExternalAbort);
         }
+      }
+
+      if (
+        watchResult &&
+        watchResult.interrupted &&
+        watchResult.signal === 'SIGINT'
+      ) {
+        return 130;
       }
 
       return 0;

@@ -17,7 +17,7 @@ const {
   encodeRemotePath,
   downloadAndMaybeDecryptFile,
 } = require('./receive');
-const { resolvePassphrase } = require('./e2ee');
+const { resolvePassphrase, isDecryptionAuthError } = require('./e2ee');
 
 const DEFAULT_INITIAL_RECONNECT_DELAY_MS = 500;
 const DEFAULT_MAX_RECONNECT_DELAY_MS = 30000;
@@ -85,6 +85,10 @@ function isAbortError(err) {
   );
 }
 
+function isSigIntAbortError(err) {
+  return Boolean(isAbortError(err) && err.signal === 'SIGINT');
+}
+
 function watchFiles(options) {
   const {
     baseUrl,
@@ -94,6 +98,7 @@ function watchFiles(options) {
     concurrency = DEFAULT_CONCURRENCY,
     pin = null,
     name = 'AirBridge CLI',
+    json = false,
     decrypt = false,
     keepEncrypted = false,
     passphrase = null,
@@ -159,7 +164,7 @@ function watchFiles(options) {
   let cachedPassphrasePromise = null;
   const getPassphrase = () => {
     if (!cachedPassphrasePromise) {
-      cachedPassphrasePromise = resolvePassphrase({
+      const promise = resolvePassphrase({
         passphrase,
         passphraseEnv,
         passphraseFile,
@@ -169,10 +174,14 @@ function watchFiles(options) {
         stdin,
         stderr,
         signal,
+        allowInteractivePrompt: !json,
       }).catch((err) => {
-        cachedPassphrasePromise = null;
+        if (cachedPassphrasePromise === promise) {
+          cachedPassphrasePromise = null;
+        }
         throw err;
       });
+      cachedPassphrasePromise = promise;
     }
     return cachedPassphrasePromise;
   };
@@ -217,7 +226,7 @@ function watchFiles(options) {
       }
     };
 
-    const finishResolve = () => {
+    const finishResolve = (extra = {}) => {
       if (settled) return;
       settled = true;
       stopping = true;
@@ -229,6 +238,7 @@ function watchFiles(options) {
           stopped: true,
           outDir: resolvedOutDir,
           downloadsCompleted,
+          ...extra,
         });
       });
     };
@@ -278,6 +288,12 @@ function watchFiles(options) {
           if (stopping || settled || (signal && signal.aborted)) {
             return;
           }
+          let usedPassphrasePromise = null;
+          const getFilePassphrase = () => {
+            const promise = getPassphrase();
+            usedPassphrasePromise = promise;
+            return promise;
+          };
           try {
             const safeRel = normalizeSafeRelativePath(rawPath);
             const { destPath } = resolveSafeOutputPath(resolvedOutDir, safeRel);
@@ -293,7 +309,7 @@ function watchFiles(options) {
               pin,
               decrypt,
               keepEncrypted,
-              getPassphrase,
+              getPassphrase: getFilePassphrase,
               createdDirs,
               inFlightDirs,
               fetchImpl,
@@ -314,6 +330,17 @@ function watchFiles(options) {
               });
             }
           } catch (err) {
+            if (
+              isDecryptionAuthError(err) &&
+              usedPassphrasePromise &&
+              cachedPassphrasePromise === usedPassphrasePromise
+            ) {
+              cachedPassphrasePromise = null;
+            }
+            if (isSigIntAbortError(err)) {
+              finishResolve({ interrupted: true, signal: 'SIGINT' });
+              return;
+            }
             if ((stopping || (signal && signal.aborted)) && isAbortError(err)) {
               return;
             }

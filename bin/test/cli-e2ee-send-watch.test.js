@@ -21,6 +21,8 @@ process.env.AIRBRIDGE_DATA_DIR = DATA_DIR;
 const { parseArgs, getHelpText } = require('../lib/args');
 const {
   ABENC2_MAGIC,
+  ERR_E2EE_DECRYPT_AUTH,
+  isDecryptionAuthError,
   detectAbencFormat,
   createAbenc2EncryptionSession,
   encryptAbenc2FileRange,
@@ -831,6 +833,519 @@ describe('Live server E2E: airbridge send --encrypt & airbridge watch auto-decry
         watchAbort.abort();
         keepAbort.abort();
         await Promise.allSettled([watchPromise, keepPromise]);
+      }
+    });
+  });
+
+  it('invalidates cached passphrase after decryption auth error and recovers on next encrypted file', async () => {
+    const correctPassphrase = 'correct-watch-passphrase';
+    const wrongPassphrase = 'mistyped-watch-passphrase';
+    const srcDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'watch-inv-src-'));
+    const inboxDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'watch-inv-inbox-'),
+    );
+
+    const firstFile = path.join(srcDir, 'first.txt');
+    const firstBytes = Buffer.from('First encrypted payload\n');
+    fs.writeFileSync(firstFile, firstBytes);
+
+    const secondFile = path.join(srcDir, 'second.txt');
+    const secondBytes = Buffer.from('Second encrypted payload\n');
+    fs.writeFileSync(secondFile, secondBytes);
+
+    const thirdFile = path.join(srcDir, 'third.txt');
+    const thirdBytes = Buffer.from('Third encrypted payload\n');
+    fs.writeFileSync(thirdFile, thirdBytes);
+
+    // Verify decryption auth error tagging directly
+    const encryptedDirect = await encryptBufferAesGcm(
+      firstBytes,
+      correctPassphrase,
+      { name: 'first.txt' },
+    );
+    await assert.rejects(
+      () =>
+        decryptBufferViaFile(
+          encryptedDirect.bytes,
+          wrongPassphrase,
+          'first.txt.abenc',
+        ),
+      (err) => {
+        assert.equal(err.code, ERR_E2EE_DECRYPT_AUTH);
+        assert.equal(isDecryptionAuthError(err), true);
+        return true;
+      },
+    );
+
+    await withLiveHttpAndWsServer(async ({ baseUrl }) => {
+      const watchAbort = new AbortController();
+      let promptCount = 0;
+      const prompts = [wrongPassphrase, correctPassphrase];
+      const received = [];
+      const errors = [];
+      let connected = false;
+
+      const watchPromise = watchFiles({
+        baseUrl,
+        outDir: inboxDir,
+        WebSocketImpl: WsPackageWebSocket,
+        signal: watchAbort.signal,
+        promptPassphrase: async () => {
+          const next = prompts[Math.min(promptCount, prompts.length - 1)];
+          promptCount += 1;
+          return next;
+        },
+        onConnected: () => {
+          connected = true;
+        },
+        onFileReceived: (evt) => {
+          received.push(evt);
+        },
+        onFileError: (evt) => {
+          errors.push(evt);
+        },
+      });
+
+      try {
+        await waitForCondition(() => connected);
+
+        // 1) First upload triggers mistyped passphrase prompt -> auth error clears cache
+        assert.equal(
+          await runCli(
+            [
+              'send',
+              '--encrypt',
+              '--passphrase',
+              correctPassphrase,
+              '--url',
+              baseUrl,
+              '--no-autostart',
+              '--no-progress',
+              firstFile,
+            ],
+            {
+              stdout: createCaptureStream(),
+              stderr: createCaptureStream(),
+            },
+          ),
+          0,
+        );
+
+        await waitForCondition(() =>
+          errors.some((e) => e.remotePath === 'first.txt.abenc'),
+        );
+        assert.equal(promptCount, 1);
+        assert.equal(isDecryptionAuthError(errors[0].error), true);
+
+        // 2) Second upload re-prompts, gets correct passphrase, and decrypts
+        assert.equal(
+          await runCli(
+            [
+              'send',
+              '--encrypt',
+              '--passphrase',
+              correctPassphrase,
+              '--url',
+              baseUrl,
+              '--no-autostart',
+              '--no-progress',
+              secondFile,
+            ],
+            {
+              stdout: createCaptureStream(),
+              stderr: createCaptureStream(),
+            },
+          ),
+          0,
+        );
+
+        await waitForCondition(() =>
+          received.some(
+            (e) => e.remotePath === 'second.txt.abenc' && e.decrypted === true,
+          ),
+        );
+        assert.equal(promptCount, 2);
+        assertBuffersEqual(
+          fs.readFileSync(path.join(inboxDir, 'second.txt')),
+          secondBytes,
+        );
+
+        // 3) Third upload reuses the cached valid passphrase without re-prompting
+        assert.equal(
+          await runCli(
+            [
+              'send',
+              '--encrypt',
+              '--passphrase',
+              correctPassphrase,
+              '--url',
+              baseUrl,
+              '--no-autostart',
+              '--no-progress',
+              thirdFile,
+            ],
+            {
+              stdout: createCaptureStream(),
+              stderr: createCaptureStream(),
+            },
+          ),
+          0,
+        );
+
+        await waitForCondition(() =>
+          received.some(
+            (e) => e.remotePath === 'third.txt.abenc' && e.decrypted === true,
+          ),
+        );
+        assert.equal(promptCount, 2);
+        assertBuffersEqual(
+          fs.readFileSync(path.join(inboxDir, 'third.txt')),
+          thirdBytes,
+        );
+      } finally {
+        watchAbort.abort();
+        await watchPromise;
+      }
+    });
+  });
+
+  it('preserves cached passphrase after transient download errors', async () => {
+    const passphrase = 'cached-through-transient-error';
+    const srcDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'watch-transient-src-'),
+    );
+    const inboxDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'watch-transient-inbox-'),
+    );
+
+    const firstFile = path.join(srcDir, 'ok-one.txt');
+    const firstBytes = Buffer.from('First OK file\n');
+    fs.writeFileSync(firstFile, firstBytes);
+
+    const flakyFile = path.join(srcDir, 'flaky.txt');
+    const flakyBytes = Buffer.from('Flaky download file\n');
+    fs.writeFileSync(flakyFile, flakyBytes);
+
+    const thirdFile = path.join(srcDir, 'ok-two.txt');
+    const thirdBytes = Buffer.from('Second OK file\n');
+    fs.writeFileSync(thirdFile, thirdBytes);
+
+    await withLiveHttpAndWsServer(async ({ baseUrl }) => {
+      const watchAbort = new AbortController();
+      let promptCount = 0;
+      const received = [];
+      const errors = [];
+      let connected = false;
+
+      const flakyFetch = async (url, init) => {
+        if (String(url).includes('flaky.txt.abenc')) {
+          return new Response('Service Unavailable', {
+            status: 503,
+            statusText: 'Service Unavailable',
+          });
+        }
+        return fetch(url, init);
+      };
+
+      const watchPromise = watchFiles({
+        baseUrl,
+        outDir: inboxDir,
+        WebSocketImpl: WsPackageWebSocket,
+        fetchImpl: flakyFetch,
+        signal: watchAbort.signal,
+        promptPassphrase: async () => {
+          promptCount += 1;
+          return passphrase;
+        },
+        onConnected: () => {
+          connected = true;
+        },
+        onFileReceived: (evt) => {
+          received.push(evt);
+        },
+        onFileError: (evt) => {
+          errors.push(evt);
+        },
+      });
+
+      try {
+        await waitForCondition(() => connected);
+
+        // 1) Decrypt first file to populate passphrase cache
+        assert.equal(
+          await runCli(
+            [
+              'send',
+              '--encrypt',
+              '--passphrase',
+              passphrase,
+              '--url',
+              baseUrl,
+              '--no-autostart',
+              '--no-progress',
+              firstFile,
+            ],
+            {
+              stdout: createCaptureStream(),
+              stderr: createCaptureStream(),
+            },
+          ),
+          0,
+        );
+
+        await waitForCondition(() =>
+          received.some((e) => e.remotePath === 'ok-one.txt.abenc'),
+        );
+        assert.equal(promptCount, 1);
+
+        // 2) Second file fails with transient HTTP 503 during download
+        assert.equal(
+          await runCli(
+            [
+              'send',
+              '--encrypt',
+              '--passphrase',
+              passphrase,
+              '--url',
+              baseUrl,
+              '--no-autostart',
+              '--no-progress',
+              flakyFile,
+            ],
+            {
+              stdout: createCaptureStream(),
+              stderr: createCaptureStream(),
+            },
+          ),
+          0,
+        );
+
+        await waitForCondition(() =>
+          errors.some((e) => e.remotePath === 'flaky.txt.abenc'),
+        );
+        assert.equal(isDecryptionAuthError(errors[0].error), false);
+
+        // 3) Third file decrypts using cached passphrase without re-prompting
+        assert.equal(
+          await runCli(
+            [
+              'send',
+              '--encrypt',
+              '--passphrase',
+              passphrase,
+              '--url',
+              baseUrl,
+              '--no-autostart',
+              '--no-progress',
+              thirdFile,
+            ],
+            {
+              stdout: createCaptureStream(),
+              stderr: createCaptureStream(),
+            },
+          ),
+          0,
+        );
+
+        await waitForCondition(() =>
+          received.some((e) => e.remotePath === 'ok-two.txt.abenc'),
+        );
+        assert.equal(promptCount, 1);
+        assertBuffersEqual(
+          fs.readFileSync(path.join(inboxDir, 'ok-two.txt')),
+          thirdBytes,
+        );
+      } finally {
+        watchAbort.abort();
+        await watchPromise;
+      }
+    });
+  });
+
+  it('exits cleanly with code 130 on raw-mode Ctrl+C during watch passphrase prompt', async () => {
+    const passphrase = 'ctrl-c-watch-passphrase';
+    const srcDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'watch-ctrlc-src-'));
+    const inboxDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'watch-ctrlc-inbox-'),
+    );
+    const secretFile = path.join(srcDir, 'cancel-me.txt');
+    fs.writeFileSync(secretFile, Buffer.from('Should not be decrypted\n'));
+
+    await withLiveHttpAndWsServer(async ({ baseUrl }) => {
+      const watchAbort = new AbortController();
+      const watchOut = createCaptureStream();
+      const watchErr = createCaptureStream();
+      const rawModeCalls = [];
+      const mockTtyStdin = new Readable({ read() {} });
+      mockTtyStdin.isTTY = true;
+      mockTtyStdin.isRaw = false;
+      mockTtyStdin.setRawMode = (mode) => {
+        rawModeCalls.push(mode);
+        mockTtyStdin.isRaw = mode;
+      };
+
+      const watchPromise = runCli(
+        ['watch', '--url', baseUrl, '--no-autostart', '--out', inboxDir],
+        {
+          stdin: mockTtyStdin,
+          stdout: watchOut,
+          stderr: watchErr,
+          signal: watchAbort.signal,
+          WebSocketImpl: WsPackageWebSocket,
+        },
+      );
+
+      try {
+        await waitForCondition(() =>
+          watchOut.getText().includes(`Watching ${baseUrl}`),
+        );
+
+        assert.equal(
+          await runCli(
+            [
+              'send',
+              '--encrypt',
+              '--passphrase',
+              passphrase,
+              '--url',
+              baseUrl,
+              '--no-autostart',
+              '--no-progress',
+              secretFile,
+            ],
+            {
+              stdout: createCaptureStream(),
+              stderr: createCaptureStream(),
+            },
+          ),
+          0,
+        );
+
+        // Wait until promptHiddenInput writes the prompt and enables raw mode
+        await waitForCondition(
+          () =>
+            watchErr.getText().includes('Enter decryption passphrase:') &&
+            mockTtyStdin.isRaw === true,
+        );
+
+        // Simulate Ctrl+C in raw mode
+        mockTtyStdin.emit('data', Buffer.from('\u0003'));
+
+        const exitCode = await watchPromise;
+        assert.equal(exitCode, 130);
+        assert.deepEqual(rawModeCalls, [true, false]);
+        assert.doesNotMatch(watchErr.getText(), /Error downloading/);
+        assert.equal(
+          fs.existsSync(path.join(inboxDir, 'cancel-me.txt')),
+          false,
+        );
+      } finally {
+        watchAbort.abort();
+        await Promise.allSettled([watchPromise]);
+      }
+    });
+  });
+
+  it('emits download_error JSON without prompting in piped --json watch mode even when stdin is a TTY', async () => {
+    const passphrase = 'json-tty-watch-passphrase';
+    const srcDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'watch-json-tty-src-'),
+    );
+    const inboxDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'watch-json-tty-inbox-'),
+    );
+    const secretFile = path.join(srcDir, 'piped-secret.txt');
+    fs.writeFileSync(secretFile, Buffer.from('Encrypted payload\n'));
+
+    await withLiveHttpAndWsServer(async ({ baseUrl }) => {
+      const watchAbort = new AbortController();
+      const watchOut = createCaptureStream();
+      const watchErr = createCaptureStream();
+      watchErr.isTTY = true;
+
+      let rawModeTouched = false;
+      const mockTtyStdin = new Readable({ read() {} });
+      mockTtyStdin.isTTY = true;
+      mockTtyStdin.isRaw = false;
+      mockTtyStdin.setRawMode = () => {
+        rawModeTouched = true;
+      };
+
+      const watchPromise = runCli(
+        [
+          'watch',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--out',
+          inboxDir,
+          '--json',
+        ],
+        {
+          stdin: mockTtyStdin,
+          stdout: watchOut,
+          stderr: watchErr,
+          signal: watchAbort.signal,
+          WebSocketImpl: WsPackageWebSocket,
+        },
+      );
+
+      try {
+        const parseEvents = () =>
+          watchOut
+            .getText()
+            .trim()
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => JSON.parse(line));
+
+        await waitForCondition(() =>
+          parseEvents().some((e) => e.type === 'connected'),
+        );
+
+        assert.equal(
+          await runCli(
+            [
+              'send',
+              '--encrypt',
+              '--passphrase',
+              passphrase,
+              '--url',
+              baseUrl,
+              '--no-autostart',
+              '--no-progress',
+              secretFile,
+            ],
+            {
+              stdout: createCaptureStream(),
+              stderr: createCaptureStream(),
+            },
+          ),
+          0,
+        );
+
+        await waitForCondition(() =>
+          parseEvents().some(
+            (e) =>
+              e.type === 'download_error' &&
+              e.remotePath === 'piped-secret.txt.abenc',
+          ),
+        );
+
+        const errEvt = parseEvents().find(
+          (e) =>
+            e.type === 'download_error' &&
+            e.remotePath === 'piped-secret.txt.abenc',
+        );
+        assert.match(errEvt.error, /Passphrase required/i);
+        assert.equal(rawModeTouched, false);
+        assert.equal(watchErr.getText(), '');
+
+        watchAbort.abort();
+        assert.equal(await watchPromise, 0);
+      } finally {
+        watchAbort.abort();
+        await Promise.allSettled([watchPromise]);
       }
     });
   });
