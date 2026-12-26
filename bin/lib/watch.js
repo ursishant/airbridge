@@ -15,8 +15,9 @@ const {
   normalizeSafeRelativePath,
   resolveSafeOutputPath,
   encodeRemotePath,
-  downloadUrlToFile,
+  downloadAndMaybeDecryptFile,
 } = require('./receive');
+const { resolvePassphrase } = require('./e2ee');
 
 const DEFAULT_INITIAL_RECONNECT_DELAY_MS = 500;
 const DEFAULT_MAX_RECONNECT_DELAY_MS = 30000;
@@ -93,6 +94,16 @@ function watchFiles(options) {
     concurrency = DEFAULT_CONCURRENCY,
     pin = null,
     name = 'AirBridge CLI',
+    decrypt = false,
+    keepEncrypted = false,
+    passphrase = null,
+    passphraseEnv = null,
+    passphraseFile = null,
+    env = process.env,
+    cwd = process.cwd(),
+    stdin = process.stdin,
+    stderr = process.stderr,
+    promptPassphrase = null,
     fetchImpl = fetch,
     WebSocketImpl = null,
     tlsOptions = null,
@@ -110,6 +121,12 @@ function watchFiles(options) {
   if (rename && overwrite) {
     return Promise.reject(
       new Error('Cannot combine --rename with --overwrite.'),
+    );
+  }
+
+  if (decrypt && keepEncrypted) {
+    return Promise.reject(
+      new Error('Cannot combine --decrypt with --keep-encrypted.'),
     );
   }
 
@@ -138,6 +155,27 @@ function watchFiles(options) {
   const createdDirs = new Set();
   const inFlightDirs = new Map();
   const inFlightBatches = new Set();
+
+  let cachedPassphrasePromise = null;
+  const getPassphrase = () => {
+    if (!cachedPassphrasePromise) {
+      cachedPassphrasePromise = resolvePassphrase({
+        passphrase,
+        passphraseEnv,
+        passphraseFile,
+        env,
+        cwd,
+        promptPassphrase,
+        stdin,
+        stderr,
+        signal,
+      }).catch((err) => {
+        cachedPassphrasePromise = null;
+        throw err;
+      });
+    }
+    return cachedPassphrasePromise;
+  };
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -244,12 +282,18 @@ function watchFiles(options) {
             const safeRel = normalizeSafeRelativePath(rawPath);
             const { destPath } = resolveSafeOutputPath(resolvedOutDir, safeRel);
             const fileUrl = `${baseUrl}/api/files/${encodeRemotePath(safeRel)}`;
-            const res = await downloadUrlToFile({
+            const res = await downloadAndMaybeDecryptFile({
               url: fileUrl,
               destPath,
+              remotePath: safeRel,
+              outDir: resolvedOutDir,
               overwrite,
               rename,
+              resume: false,
               pin,
+              decrypt,
+              keepEncrypted,
+              getPassphrase,
               createdDirs,
               inFlightDirs,
               fetchImpl,
@@ -259,9 +303,12 @@ function watchFiles(options) {
             if (typeof onFileReceived === 'function') {
               onFileReceived({
                 remotePath: safeRel,
-                localPath: res.path,
-                size: res.bytesWritten,
-                renamed: res.path !== destPath,
+                localPath: res.localPath,
+                size: res.size,
+                renamed: res.decrypted
+                  ? Boolean(res.renamed)
+                  : res.localPath !== destPath,
+                ...(res.decrypted ? { decrypted: true } : {}),
                 sender,
                 senderDeviceId,
               });
