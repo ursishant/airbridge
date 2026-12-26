@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, Ref } from 'react';
+import type {
+  FocusEvent as ReactFocusEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  Ref,
+} from 'react';
 import {
   focusElement,
   getEnabledMenuItems,
@@ -21,6 +26,7 @@ export interface MenuTriggerOverrides {
 export interface MenuContainerOverrides {
   ref?: Ref<HTMLDivElement>;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+  onBlur?: (event: ReactFocusEvent<HTMLDivElement>) => void;
 }
 
 export interface MenuTriggerProps {
@@ -40,6 +46,7 @@ export interface MenuContainerProps {
   role: 'menu';
   'aria-labelledby'?: string;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+  onBlur?: (event: ReactFocusEvent<HTMLDivElement>) => void;
 }
 
 export interface GetMenuTriggerPropsOptions {
@@ -59,6 +66,28 @@ export interface GetMenuContainerPropsOptions {
   onRef?: (el: HTMLDivElement | null) => void;
   onNavigateKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+  onContainerBlur?: (event: ReactFocusEvent<HTMLDivElement>) => void;
+  onBlur?: (event: ReactFocusEvent<HTMLDivElement>) => void;
+}
+
+export interface MenuNodeContainer {
+  contains: (node: Node | null) => boolean;
+}
+
+export interface NavigateMenuItemsOptions {
+  closeOnTab?: boolean;
+}
+
+export function isFocusWithinMenu(
+  containers: ReadonlyArray<MenuNodeContainer | null | undefined>,
+  relatedTarget: EventTarget | null
+): boolean {
+  if (!relatedTarget) return false;
+  if (typeof Node !== 'undefined' && !(relatedTarget instanceof Node)) {
+    return false;
+  }
+  const targetNode = relatedTarget as Node;
+  return containers.some((container) => Boolean(container && container.contains(targetNode)));
 }
 
 function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
@@ -115,6 +144,8 @@ export function getMenuContainerProps({
   onRef,
   onNavigateKeyDown,
   onKeyDown,
+  onContainerBlur,
+  onBlur,
 }: GetMenuContainerPropsOptions): MenuContainerProps {
   const props: MenuContainerProps = {
     ref: (el: HTMLDivElement | null) => {
@@ -129,6 +160,14 @@ export function getMenuContainerProps({
       }
     },
   };
+  if (onContainerBlur || onBlur) {
+    props.onBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
+      onBlur?.(event);
+      if (!event.defaultPrevented) {
+        onContainerBlur?.(event);
+      }
+    };
+  }
   if (triggerId) {
     props['aria-labelledby'] = triggerId;
   }
@@ -138,10 +177,14 @@ export function getMenuContainerProps({
 export function navigateMenuItems(
   key: string,
   items: readonly HTMLElement[],
-  activeElement: Element | null
+  activeElement: Element | null,
+  options: NavigateMenuItemsOptions = {}
 ): { handled: boolean; nextItem: HTMLElement | null; dismiss: boolean } {
   if (key === 'Escape') {
     return { handled: true, nextItem: null, dismiss: true };
+  }
+  if (key === 'Tab' && options.closeOnTab) {
+    return { handled: false, nextItem: null, dismiss: true };
   }
   if (items.length === 0) {
     return { handled: false, nextItem: null, dismiss: false };
@@ -176,6 +219,12 @@ export interface UseMenuButtonOptions {
   triggerId?: string;
   /** When true, omits aria-labelledby on the menu (use when providing aria-label directly). */
   omitAriaLabelledBy?: boolean;
+  /** When true, includes aria-disabled="true" menuitems in keyboard focus navigation. */
+  includeAriaDisabled?: boolean;
+  /** When true, closes the menu on Tab without preventing natural tab navigation. */
+  closeOnTab?: boolean;
+  /** When true, closes the menu when focus leaves both the menu and its trigger. */
+  closeOnBlur?: boolean;
 }
 
 export interface UseMenuButtonResult {
@@ -196,6 +245,9 @@ export function useMenuButton({
   menuId: explicitMenuId,
   triggerId: explicitTriggerId,
   omitAriaLabelledBy = false,
+  includeAriaDisabled = false,
+  closeOnTab = false,
+  closeOnBlur = false,
 }: UseMenuButtonOptions = {}): UseMenuButtonResult {
   const generatedId = useId();
   const menuId = explicitMenuId ?? `${generatedId}-menu`;
@@ -226,14 +278,14 @@ export function useMenuButton({
         () => {
           const menuEl = menuRef.current;
           if (!menuEl) return null;
-          const items = getEnabledMenuItems(menuEl);
+          const items = getEnabledMenuItems(menuEl, { includeAriaDisabled });
           if (items.length === 0) return menuEl;
           return position === 'last' ? items[items.length - 1] : items[0];
         },
         { allowProgrammaticTabIndex: true }
       );
     },
-    [scheduleFocus]
+    [includeAriaDisabled, scheduleFocus]
   );
 
   const open = useCallback(
@@ -307,25 +359,42 @@ export function useMenuButton({
 
   const handleMenuNavigateKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      const items = getEnabledMenuItems(event.currentTarget);
+      const items = getEnabledMenuItems(event.currentTarget, { includeAriaDisabled });
       const result = navigateMenuItems(
         event.key,
         items,
-        typeof document !== 'undefined' ? document.activeElement : null
+        typeof document !== 'undefined' ? document.activeElement : null,
+        { closeOnTab }
       );
+
+      if (result.dismiss) {
+        if (result.handled) {
+          event.preventDefault();
+          event.stopPropagation();
+          close({ restoreFocus: true });
+        } else {
+          close({ restoreFocus: false });
+        }
+        return;
+      }
 
       if (!result.handled) return;
       event.preventDefault();
-      if (result.dismiss) {
-        event.stopPropagation();
-        close({ restoreFocus: true });
-        return;
-      }
       if (result.nextItem) {
         focusElement(result.nextItem);
       }
     },
-    [close]
+    [close, closeOnTab, includeAriaDisabled]
+  );
+
+  const handleMenuBlur = useCallback(
+    (event: ReactFocusEvent<HTMLDivElement>) => {
+      if (!isOpen || !closeOnBlur) return;
+      if (!isFocusWithinMenu([event.currentTarget, menuRef.current, triggerRef.current], event.relatedTarget)) {
+        close({ restoreFocus: false });
+      }
+    },
+    [close, closeOnBlur, isOpen]
   );
 
   const getTriggerProps = useCallback(
@@ -357,8 +426,10 @@ export function useMenuButton({
         },
         onNavigateKeyDown: handleMenuNavigateKeyDown,
         onKeyDown: overrides?.onKeyDown,
+        onContainerBlur: closeOnBlur ? handleMenuBlur : undefined,
+        onBlur: overrides?.onBlur,
       }),
-    [handleMenuNavigateKeyDown, menuId, omitAriaLabelledBy, triggerId]
+    [closeOnBlur, handleMenuBlur, handleMenuNavigateKeyDown, menuId, omitAriaLabelledBy, triggerId]
   );
 
   return {

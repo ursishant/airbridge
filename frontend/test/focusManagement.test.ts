@@ -106,6 +106,25 @@ describe('focusManagement utilities', () => {
     );
   });
 
+  it('getEnabledMenuItems includes aria-disabled items when includeAriaDisabled is true', () => {
+    const enabledA = createMockElement({ id: 'a' });
+    const disabledB = createMockElement({ id: 'b', disabled: true });
+    const ariaDisabledC = createMockElement({ id: 'c', ariaDisabled: true });
+    const inertD = createMockElement({ id: 'd', inert: true });
+    const hiddenE = createMockElement({ id: 'e', hidden: true });
+    const enabledF = createMockElement({ id: 'f' });
+
+    const container = {
+      querySelectorAll: () => [enabledA, disabledB, ariaDisabledC, inertD, hiddenE, enabledF],
+    } as unknown as HTMLElement;
+
+    const items = getEnabledMenuItems(container, { includeAriaDisabled: true });
+    assert.deepEqual(
+      items.map((el) => el.id),
+      ['a', 'c', 'f']
+    );
+  });
+
   it('resolveListRemovalTarget prefers next sibling, then previous sibling, then fallback', () => {
     const a = createMockElement({ id: 'a' });
     const b = createMockElement({ id: 'b' });
