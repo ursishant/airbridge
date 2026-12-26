@@ -4125,5 +4125,4 @@ module.exports = {
   },
   ensureSelfSignedCert,
   createOsClipboardPoller,
-  networkMonitor,
 };
