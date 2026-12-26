@@ -1,8 +1,7 @@
 import React, { Suspense, useEffect, useState } from 'react';
+import { useTranslation, type TranslationKey } from '../i18n';
 
-export interface LazyBoundaryProps {
-  /** Descriptive status label announced by assistive technology while the lazy chunk loads. */
-  label: string;
+interface LazyBoundaryBaseProps {
   /** Keep the loading status visually hidden (sr-only), e.g. for overlay modals or portals. */
   visuallyHidden?: boolean;
   /** Optional custom visual placeholder (such as a fixed-size skeleton) rendered alongside the status label. */
@@ -14,6 +13,21 @@ export interface LazyBoundaryProps {
   'data-testid'?: string;
   children: React.ReactNode;
 }
+
+export type LazyBoundaryProps = LazyBoundaryBaseProps &
+  (
+    | {
+        /** Typed i18n key for the status label announced by assistive technology while the lazy chunk loads. */
+        labelKey: TranslationKey;
+        /** Descriptive status label (prefer labelKey for localized UI). */
+        label?: never;
+      }
+    | {
+        /** Descriptive status label announced by assistive technology while the lazy chunk loads. */
+        label: string;
+        labelKey?: never;
+      }
+  );
 
 interface LazyFallbackProps {
   label: string;
@@ -99,25 +113,31 @@ const LazyFallback: React.FC<LazyFallbackProps> = ({
 
 export const LazyBoundary: React.FC<LazyBoundaryProps> = ({
   label,
+  labelKey,
   visuallyHidden = false,
   visualFallback,
   delayMs = 150,
   className,
   'data-testid': dataTestId,
   children,
-}) => (
-  <Suspense
-    fallback={
-      <LazyFallback
-        label={label}
-        visuallyHidden={visuallyHidden}
-        visualFallback={visualFallback}
-        delayMs={delayMs}
-        className={className}
-        data-testid={dataTestId}
-      />
-    }
-  >
-    {children}
-  </Suspense>
-);
+}) => {
+  const { t } = useTranslation();
+  const resolvedLabel = labelKey ? t(labelKey) : label ?? '';
+
+  return (
+    <Suspense
+      fallback={
+        <LazyFallback
+          label={resolvedLabel}
+          visuallyHidden={visuallyHidden}
+          visualFallback={visualFallback}
+          delayMs={delayMs}
+          className={className}
+          data-testid={dataTestId}
+        />
+      }
+    >
+      {children}
+    </Suspense>
+  );
+};

@@ -23,7 +23,7 @@ import {
 } from '../utils/vaultItemActions';
 import { isAbortError } from '../utils/abortError';
 import { isPreviewableFile } from '../utils/filePreview';
-import { classifyVaultFile } from '../utils/fileClassification';
+import { classifyVaultFile, localizeClassificationLabel } from '../utils/fileClassification';
 import { getAuthHeaders } from '../utils/device';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import type { TransferJob } from '../utils/transferManager';
@@ -32,7 +32,6 @@ import { formatByteCount, formatDurationMs } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import type { ShowToastOptions, ToastInfo } from '../hooks/useWebSocket';
-import { DeferredEnglishText } from './DeferredEnglishText';
 import {
   shouldRefreshFolderForFileDeleted,
   shouldRefreshFolderForFilesArrived,
@@ -272,13 +271,17 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
               parentPrefix={parentPrefix || undefined}
               variant="list"
               testIdPrefix="folder-inline-rename"
-              fallbackError="Failed to rename file"
+              fallbackError={t('folderBrowser.renameFailed')}
               onRenamed={handleRenamed}
               onError={onRenameError}
               onCancel={onCancelRename}
             />
             <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-              <DeferredEnglishText>{isEncrypted ? 'Encrypted' : typeLabel}</DeferredEnglishText>
+              {isEncrypted ? (
+                <span>{t('fileTransfer.encryptedLabel')}</span>
+              ) : (
+                <span>{localizeClassificationLabel(typeLabel, t)}</span>
+              )}
               <span>·</span>
               <span>{formatByteCount(entry.size)}</span>
             </span>
@@ -323,11 +326,11 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
                 <>
                   <span>{formatByteCount(entry.size)}</span>
                   <span>·</span>
-                  <DeferredEnglishText style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</DeferredEnglishText>
+                  <span style={{ color: 'var(--success)', fontWeight: 600 }}>{t('fileTransfer.encryptedLabel')}</span>
                 </>
               ) : (
                 <>
-                  <DeferredEnglishText>{typeLabel}</DeferredEnglishText>
+                  <span>{localizeClassificationLabel(typeLabel, t)}</span>
                   <span>·</span>
                   <span>{formatByteCount(entry.size)}</span>
                 </>
@@ -336,7 +339,7 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
                 <>
                   <span>·</span>
                   <span style={{ color: 'var(--success)' }}>
-                    <DeferredEnglishText>Down</DeferredEnglishText> {formatDurationMs(timing.durationMs)}
+                    {t('fileTransfer.timingDown')} {formatDurationMs(timing.durationMs)}
                     {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
                   </span>
                 </>
@@ -608,11 +611,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           ),
         };
       });
-      /* H58_DEFERRED_EN */
-      showToast?.(`Renamed to ${updatedLeaf}`, undefined, { lang: deferredEnLang });
+      showToast?.(t('fileTransfer.renamedTo', { name: updatedLeaf }));
       onRefreshVault?.();
     },
-    [folder.name, onUpdateFolder, showToast, deferredEnLang, onRefreshVault]
+    [folder.name, onUpdateFolder, showToast, onRefreshVault, t]
   );
 
   return (
@@ -727,12 +729,15 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           >
             <Search className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
           </div>
-          <DeferredEnglishText as="p" className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-            No matching files
-          </DeferredEnglishText>
-          <DeferredEnglishText as="p" className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
-            No files in {folder.name} match &ldquo;{trimmedQuery}&rdquo;.
-          </DeferredEnglishText>
+          <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {t('folderBrowser.noMatchingFilesTitle')}
+          </p>
+          <p className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
+            {t('folderBrowser.noMatchingFilesDesc', {
+              folder: folder.name,
+              query: trimmedQuery,
+            })}
+          </p>
           <button
             type="button"
             onClick={() => setFolderSearchQuery('')}

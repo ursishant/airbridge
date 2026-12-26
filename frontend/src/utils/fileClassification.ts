@@ -1,3 +1,5 @@
+import type { TranslationKey } from '../i18n/types.ts';
+
 export const IMAGE_EXTENSIONS = new Set([
   'jpg',
   'jpeg',
@@ -79,6 +81,26 @@ export function classifyVaultFile(
     return { kind: 'package', label: 'APK', type: 'docs' };
   }
   return { kind: 'file', label: ext.toUpperCase() || 'FILE', type: 'docs' };
+}
+
+export const VAULT_CLASSIFICATION_LABEL_KEYS: Record<string, TranslationKey> = {
+  FOLDER: 'fileTransfer.typeBadgeFolder',
+  FILE: 'fileTransfer.typeBadgeFile',
+  AUDIO: 'fileTransfer.typeBadgeAudio',
+  IMG: 'fileTransfer.typeBadgeImage',
+  VID: 'fileTransfer.typeBadgeVideo',
+};
+
+/**
+ * Localizes generic English classification labels (FOLDER, FILE, AUDIO, IMG, VID)
+ * while leaving concrete file extensions (e.g. PDF, PNG, MP4, APK) untouched.
+ */
+export function localizeClassificationLabel(
+  label: string,
+  t: (key: TranslationKey) => string
+): string {
+  const key = VAULT_CLASSIFICATION_LABEL_KEYS[label];
+  return key ? t(key) : label;
 }
 
 /**

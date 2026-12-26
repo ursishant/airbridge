@@ -90,7 +90,7 @@ import {
   PairingTicketRefreshButton,
 } from './PairingControls';
 import { formatSecondsCompact } from '../utils/formatDuration';
-import { getDeferredEnglishLang, useTranslation } from '../i18n';
+import { useTranslation } from '../i18n';
 
 interface HeaderProps {
   isConnected: boolean;
@@ -190,7 +190,6 @@ export const Header: React.FC<HeaderProps> = ({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
   const { t, dir, locale } = useTranslation();
-  const deferredEnLang = getDeferredEnglishLang(locale);
   const idPrefix = useId();
   const leftToggleRef = useRef<HTMLButtonElement | null>(null);
   const rightToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -331,17 +330,12 @@ export const Header: React.FC<HeaderProps> = ({
       const res = await copyImageToClipboard(latestClipboard.imageUrl, latestClipboard.imageId, isHost);
       if (res.ok) {
         setCopiedClip(true);
-        /* H58_DEFERRED_EN */
-        onShowToast?.('Image copied to clipboard', 'success', { lang: deferredEnLang });
+        onShowToast?.(t('clipboard.imageCopied'), 'success');
         setTimeout(() => setCopiedClip(false), 1800);
       } else if (res.method === 'unsupported') {
-        /* H58_DEFERRED_EN */
-        onShowToast?.('Use Download on HTTP or open HTTPS to copy images', 'warning', {
-          lang: deferredEnLang,
-        });
+        onShowToast?.(t('clipboard.copyImageHttpWarning'), 'warning');
       } else {
-        /* H58_DEFERRED_EN */
-        onShowToast?.('Failed to copy image', 'error', { lang: deferredEnLang });
+        onShowToast?.(t('clipboard.copyImageFailed'), 'error');
       }
       return;
     }
@@ -1170,7 +1164,7 @@ export const Header: React.FC<HeaderProps> = ({
                                   }}
                                 >
                                   <LazyBoundary
-                                    label={t('header.loadingPairingQr')}
+                                    labelKey="header.loadingPairingQr"
                                     data-testid="quick-qr-lazy-status"
                                     visualFallback={
                                       <div

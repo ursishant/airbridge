@@ -196,9 +196,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
       }
     } catch (error) {
       showToast(
-        error instanceof Error
-          ? error.message
-          : 'Could not read the dropped files. Select them again using Files or Folder.',
+        error instanceof Error ? error.message : t('app.dropReadError'),
         'error'
       );
     }
