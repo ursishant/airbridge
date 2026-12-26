@@ -2,8 +2,24 @@
   'use strict';
 
   const THEME_KEY = 'airbridge_landing_theme';
+  const ACCENT_KEY = 'airbridge_landing_accent';
   const html = document.documentElement;
   const liveStatus = document.getElementById('live-status');
+
+  // Exact accent presets mirrored from frontend/src/utils/uiPreferences.ts
+  const ACCENTS = {
+    blue: { hex: '#1D4ED8', hover: '#1E40AF', dark: '#60A5FA', darkHover: '#93C5FD', soft: 'rgba(59, 130, 246, 0.12)', lightSoft: '#EFF6FF', border: 'rgba(96, 165, 250, 0.34)', lightBorder: 'rgba(29, 78, 216, 0.28)' },
+    indigo: { hex: '#4338CA', hover: '#3730A3', dark: '#818CF8', darkHover: '#A5B4FC', soft: 'rgba(99, 102, 241, 0.12)', lightSoft: '#EEF2FF', border: 'rgba(129, 140, 248, 0.34)', lightBorder: 'rgba(67, 56, 202, 0.28)' },
+    teal: { hex: '#0F766E', hover: '#115E59', dark: '#2DD4BF', darkHover: '#5EEAD4', soft: 'rgba(20, 184, 166, 0.12)', lightSoft: '#F0FDFA', border: 'rgba(45, 212, 191, 0.34)', lightBorder: 'rgba(15, 118, 110, 0.28)' },
+    emerald: { hex: '#047857', hover: '#065F46', dark: '#34D399', darkHover: '#6EE7B7', soft: 'rgba(16, 185, 129, 0.12)', lightSoft: '#ECFDF5', border: 'rgba(52, 211, 153, 0.34)', lightBorder: 'rgba(4, 120, 87, 0.28)' },
+    violet: { hex: '#6D28D9', hover: '#5B21B6', dark: '#A78BFA', darkHover: '#C4B5FD', soft: 'rgba(139, 92, 246, 0.12)', lightSoft: '#F5F3FF', border: 'rgba(167, 139, 250, 0.34)', lightBorder: 'rgba(109, 40, 217, 0.28)' },
+    amber: { hex: '#92400E', hover: '#78350F', dark: '#FBBF24', darkHover: '#FCD34D', soft: 'rgba(245, 158, 11, 0.12)', lightSoft: '#FFFBEB', border: 'rgba(251, 191, 36, 0.34)', lightBorder: 'rgba(146, 64, 14, 0.28)' },
+    rose: { hex: '#BE123C', hover: '#9F1239', dark: '#FB7185', darkHover: '#FDA4AF', soft: 'rgba(244, 63, 94, 0.12)', lightSoft: '#FFF1F2', border: 'rgba(251, 113, 133, 0.34)', lightBorder: 'rgba(190, 18, 60, 0.28)' },
+    slate: { hex: '#3F3F46', hover: '#27272A', dark: '#D4D4D8', darkHover: '#E4E4E7', soft: 'rgba(113, 113, 122, 0.12)', lightSoft: '#F4F4F5', border: 'rgba(212, 212, 216, 0.34)', lightBorder: 'rgba(63, 63, 70, 0.28)' },
+  };
+
+  let currentAccent = 'blue';
+  let activeShot = 'desktop-dark';
 
   function announce(msg) {
     if (!liveStatus) return;
@@ -13,44 +29,53 @@
     }, 10);
   }
 
-  // Theme toggle
+  function applyAccent(key) {
+    const preset = ACCENTS[key] || ACCENTS.blue;
+    currentAccent = ACCENTS[key] ? key : 'blue';
+    const isDark = html.classList.contains('dark');
+    const style = html.style;
+    style.setProperty('--accent', isDark ? preset.dark : preset.hex);
+    style.setProperty('--accent-hover', isDark ? preset.darkHover : preset.hover);
+    style.setProperty('--accent-on', isDark ? '#0B0B0E' : '#FFFFFF');
+    style.setProperty('--accent-soft', isDark ? preset.soft : preset.lightSoft);
+    style.setProperty('--accent-border', isDark ? preset.border : preset.lightBorder);
+    style.setProperty('--term-accent', preset.darkHover);
+    style.setProperty('--term-accent-soft', preset.soft);
+    style.setProperty('--term-accent-border', preset.border);
+    style.setProperty('--focus-ring', isDark ? preset.dark : preset.hex);
+    document.querySelectorAll('.accent-swatch').forEach((btn) => {
+      const match = btn.dataset.accent === currentAccent;
+      btn.classList.toggle('is-active', match);
+      btn.setAttribute('aria-pressed', String(match));
+    });
+    try {
+      localStorage.setItem(ACCENT_KEY, currentAccent);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  // Theme toggle (matches html.dark convention in frontend/src/index.css)
   const themeToggle = document.getElementById('theme-toggle');
   const metaTheme = document.querySelector('meta[name="theme-color"]');
 
   function applyTheme(theme) {
-    const next = theme === 'light' ? 'light' : 'dark';
-    html.setAttribute('data-theme', next);
+    const isDark = theme !== 'light';
+    html.classList.toggle('dark', isDark);
     if (metaTheme) {
-      metaTheme.setAttribute('content', next === 'light' ? '#FAFAFA' : '#09090B');
+      metaTheme.setAttribute('content', isDark ? '#111113' : '#FFFFFF');
     }
     if (themeToggle) {
-      const label = next === 'light' ? 'Switch to dark mode' : 'Switch to light mode';
+      const label = isDark ? 'Switch to light mode' : 'Switch to dark mode';
       themeToggle.setAttribute('aria-label', label);
       themeToggle.setAttribute('title', label);
     }
+    applyAccent(currentAccent);
     try {
-      localStorage.setItem(THEME_KEY, next);
+      localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light');
     } catch {
-      // Ignore storage errors in restricted browsing modes
+      // Ignore storage errors
     }
-  }
-
-  try {
-    const saved = localStorage.getItem(THEME_KEY);
-    if (saved === 'light' || saved === 'dark') {
-      applyTheme(saved);
-    }
-  } catch {
-    // Ignore storage errors
-  }
-
-  if (themeToggle) {
-    themeToggle.addEventListener('click', () => {
-      const current = html.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
-      const next = current === 'light' ? 'dark' : 'light';
-      applyTheme(next);
-      announce(next === 'light' ? 'Light mode enabled' : 'Dark mode enabled');
-    });
   }
 
   // Mobile navigation drawer
@@ -133,6 +158,7 @@
   function activateShot(key, focusTab) {
     const shot = SHOTS[key];
     if (!shot || !showcaseImage || !frameViewport) return;
+    activeShot = key;
 
     shotTabs.forEach((tab) => {
       const active = tab.dataset.shot === key;
@@ -151,6 +177,41 @@
       frameViewport.classList.remove('is-swapping');
     }, 120);
   }
+
+  // Restore saved preferences
+  try {
+    const savedAccent = localStorage.getItem(ACCENT_KEY);
+    if (savedAccent && ACCENTS[savedAccent]) {
+      currentAccent = savedAccent;
+    }
+    const savedTheme = localStorage.getItem(THEME_KEY);
+    applyTheme(savedTheme === 'light' ? 'light' : 'dark');
+    if (savedTheme === 'light') {
+      activateShot('desktop-light', false);
+    }
+  } catch {
+    applyTheme('dark');
+  }
+
+  if (themeToggle) {
+    themeToggle.addEventListener('click', () => {
+      const next = html.classList.contains('dark') ? 'light' : 'dark';
+      applyTheme(next);
+      if (activeShot === 'desktop-dark' || activeShot === 'desktop-light') {
+        activateShot(next === 'light' ? 'desktop-light' : 'desktop-dark', false);
+      }
+      announce(next === 'light' ? 'Light mode enabled' : 'Dark mode enabled');
+    });
+  }
+
+  document.querySelectorAll('.accent-swatch').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.accent;
+      if (!key || !ACCENTS[key]) return;
+      applyAccent(key);
+      announce(`${btn.getAttribute('aria-label') || key} accent applied`);
+    });
+  });
 
   shotTabs.forEach((tab, index) => {
     tab.addEventListener('click', () => {
