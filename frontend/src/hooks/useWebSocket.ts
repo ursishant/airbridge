@@ -232,10 +232,19 @@ export interface ServerInfo {
     requiresAuth: boolean;
     requireApproval?: boolean;
     isPendingApproval?: boolean;
+    approvalExpiresAt?: number;
+    approvalExpiresInMs?: number;
     pin?: string;
   };
   approvedDevices?: string[];
   pendingApprovalRequests?: Array<{ id: string; name: string; ip: string; requestedAt: number }>;
+}
+
+export interface ApprovalResolutionEvent {
+  status: 'approved' | 'denied' | 'expired';
+  deviceId: string;
+  resolvedAt: number;
+  seq: number;
 }
 
 export interface ClipboardItem {
@@ -523,6 +532,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [isOfficeLocked, setIsOfficeLocked] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [officeSecurityEnabled, setOfficeSecurityEnabled] = useState(false);
+  const [lastApprovalResolution, setLastApprovalResolution] = useState<ApprovalResolutionEvent | null>(null);
+  const approvalResolutionSeqRef = useRef(0);
   const defaultRoomSettings: RoomSettings = {
     roomName: 'AirBridge Room',
     maxParticipants: 0,
@@ -1756,18 +1767,42 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'device_approval_resolved': {
               if (data.deviceId) {
+                const resolvedStatus: 'approved' | 'denied' | 'expired' =
+                  data.approved || data.status === 'approved'
+                    ? 'approved'
+                    : data.expired || data.status === 'expired'
+                      ? 'expired'
+                      : 'denied';
+                const isForMe = data.deviceId === myDeviceIdRef.current;
                 setServerInfo((prev) => {
                   if (!prev) return null;
                   return {
                     ...prev,
                     pendingApprovalRequests: (prev.pendingApprovalRequests || []).filter(r => r.id !== data.deviceId),
-                    approvedDevices: data.approved
+                    approvedDevices: resolvedStatus === 'approved'
                       ? [...(prev.approvedDevices || []).filter(id => id !== data.deviceId), data.deviceId]
                       : (prev.approvedDevices || []).filter(id => id !== data.deviceId),
+                    ...(isForMe && prev.officeSecurity
+                      ? {
+                          officeSecurity: {
+                            ...prev.officeSecurity,
+                            isPendingApproval: false,
+                            approvalExpiresAt: undefined,
+                            approvalExpiresInMs: undefined,
+                          },
+                        }
+                      : {}),
                   };
                 });
-                if (data.deviceId === myDeviceIdRef.current) {
-                  if (data.approved) {
+                if (isForMe) {
+                  approvalResolutionSeqRef.current += 1;
+                  setLastApprovalResolution({
+                    status: resolvedStatus,
+                    deviceId: data.deviceId,
+                    resolvedAt: typeof data.resolvedAt === 'number' ? data.resolvedAt : Date.now(),
+                    seq: approvalResolutionSeqRef.current,
+                  });
+                  if (resolvedStatus === 'approved') {
                     isOfficeLockedRef.current = false;
                     setIsOfficeLocked(false);
                     setIsAuthenticated(true);
@@ -1781,7 +1816,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                     setIsOfficeLocked(true);
                     setIsAuthenticated(false);
                     setDownloadToken('');
-                    showToast('Host Denied Access to this Workspace');
+                    showToast(
+                      resolvedStatus === 'expired'
+                        ? 'Approval request expired'
+                        : 'Host Denied Access to this Workspace'
+                    );
                   }
                 }
               }
@@ -2345,7 +2384,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }, [connect, initialQueryAuth, refreshInfo, showToast, markDirectoryOffline]);
 
   // Office PIN Verification
-  const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
+  const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<{
+    success: boolean;
+    pendingApproval?: boolean;
+    message?: string;
+    expiresAt?: number;
+    expiresInMs?: number;
+  } | boolean> => {
     const cleanPin = pin.trim();
     const devId = myDeviceIdRef.current || getDeviceId();
     const devName = deviceNameRef.current || getDeviceName();
@@ -2388,8 +2433,27 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
         if (data.pendingApproval) {
           setIsOfficeLocked(true);
+          setServerInfo((prev) =>
+            prev?.officeSecurity
+              ? {
+                  ...prev,
+                  officeSecurity: {
+                    ...prev.officeSecurity,
+                    isPendingApproval: true,
+                    approvalExpiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+                    approvalExpiresInMs: typeof data.expiresInMs === 'number' ? data.expiresInMs : undefined,
+                  },
+                }
+              : prev
+          );
           showToast('Request sent! Waiting for host approval...');
-          return { success: true, pendingApproval: true, message: data.message };
+          return {
+            success: true,
+            pendingApproval: true,
+            message: data.message,
+            expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+            expiresInMs: typeof data.expiresInMs === 'number' ? data.expiresInMs : undefined,
+          };
         }
 
         isOfficeLockedRef.current = false;
@@ -3397,6 +3461,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     isOfficeLocked,
     isAuthenticated,
     officeSecurityEnabled,
+    lastApprovalResolution,
     verifyAndSetOfficePin,
     configureOfficeSecurity,
     clipboardItems,

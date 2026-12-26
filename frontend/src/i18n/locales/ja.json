@@ -1368,5 +1368,13 @@
   "filePreview.statusPipEntered": "ピクチャーインピクチャーをオンにしました",
   "filePreview.statusPipExited": "ピクチャーインピクチャーをオフにしました",
   "filePreview.statusFullscreenEntered": "全画面表示にしました",
-  "filePreview.statusFullscreenExited": "全画面表示を終了しました"
+  "filePreview.statusFullscreenExited": "全画面表示を終了しました",
+  "approvalWait.remaining": "有効期限まで {time}",
+  "approvalWait.expiredBadge": "{time} 期限切れ",
+  "approvalWait.deniedTitle": "承認が拒否されました",
+  "approvalWait.expiredTitle": "承認リクエストの期限が切れました",
+  "approvalWait.requestAgain": "承認を再リクエスト",
+  "approvalWait.enterPin": "PIN を入力",
+  "approvalWait.enterNewCode": "新しいコードを入力",
+  "approvalWait.reconciling": "承認ステータスを確認中..."
 }

@@ -1368,5 +1368,13 @@
   "filePreview.statusPipEntered": "Image dans l’image activée",
   "filePreview.statusPipExited": "Image dans l’image désactivée",
   "filePreview.statusFullscreenEntered": "Mode plein écran activé",
-  "filePreview.statusFullscreenExited": "Mode plein écran désactivé"
+  "filePreview.statusFullscreenExited": "Mode plein écran désactivé",
+  "approvalWait.remaining": "Expire dans {time}",
+  "approvalWait.expiredBadge": "{time} expiré",
+  "approvalWait.deniedTitle": "Approbation refusée",
+  "approvalWait.expiredTitle": "Demande d’approbation expirée",
+  "approvalWait.requestAgain": "Demander l’approbation à nouveau",
+  "approvalWait.enterPin": "Saisir le PIN",
+  "approvalWait.enterNewCode": "Saisir un nouveau code",
+  "approvalWait.reconciling": "Vérification du statut d’approbation..."
 }

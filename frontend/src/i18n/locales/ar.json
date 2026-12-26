@@ -1368,5 +1368,13 @@
   "filePreview.statusPipEntered": "تم تفعيل وضع صورة داخل صورة",
   "filePreview.statusPipExited": "تم إيقاف وضع صورة داخل صورة",
   "filePreview.statusFullscreenEntered": "تم تفعيل ملء الشاشة",
-  "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة"
+  "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة",
+  "approvalWait.remaining": "تنتهي الصلاحية خلال {time}",
+  "approvalWait.expiredBadge": "{time} منتهي الصلاحية",
+  "approvalWait.deniedTitle": "تم رفض الموافقة",
+  "approvalWait.expiredTitle": "انتهت صلاحية طلب الموافقة",
+  "approvalWait.requestAgain": "طلب الموافقة مرة أخرى",
+  "approvalWait.enterPin": "إدخال رمز PIN",
+  "approvalWait.enterNewCode": "إدخال رمز جديد",
+  "approvalWait.reconciling": "جارٍ التحقق من حالة الموافقة..."
 }

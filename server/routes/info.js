@@ -20,6 +20,7 @@ const {
 } = require('../middleware/auth');
 const { getLocalCertInfo, getTlsStatus } = require('../security');
 const { getLocalHostname } = require('../lib/mdnsResponder');
+const { PENDING_APPROVAL_TTL_MS } = require('./office');
 
 function normalizeTlsStatus(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -148,6 +149,8 @@ function createServerInfoBuilder(options) {
     assignedDeviceId = null,
     deviceTokenToReturn = null,
     isPendingApproval = false,
+    approvalExpiresAt = null,
+    approvalExpiresInMs = null,
     diskSpace = null,
     connectedCount = null,
   }) {
@@ -273,6 +276,18 @@ function createServerInfoBuilder(options) {
         requireApproval:
           isSecEnabled && Boolean(safeState.officeSecurity?.requireApproval),
         isPendingApproval: Boolean(isPendingApproval),
+        ...(isPendingApproval &&
+        typeof approvalExpiresAt === 'number' &&
+        Number.isFinite(approvalExpiresAt)
+          ? {
+              approvalExpiresAt,
+              approvalExpiresInMs:
+                typeof approvalExpiresInMs === 'number' &&
+                Number.isFinite(approvalExpiresInMs)
+                  ? Math.max(0, approvalExpiresInMs)
+                  : Math.max(0, approvalExpiresAt - Date.now()),
+            }
+          : {}),
         pin:
           isAuthed && isSecEnabled ? safeState.officeSecurity?.pin : undefined,
       },
@@ -348,16 +363,30 @@ function createInfoRouter(options) {
       deviceTokenToReturn = issueDeviceToken(verifiedDevice.deviceId);
     }
 
-    const isPendingApproval = Boolean(
+    const nowMs = now();
+    const pendingEntry =
       isSecEnabled &&
       state.officeSecurity?.requireApproval &&
       !isHost &&
       !isAuthed &&
-      isCurrentSession(session) &&
-      (state.pendingApprovalRequests || []).some(
-        (r) => r.id === devId && r.sessionId === session.sessionId,
-      ),
-    );
+      isCurrentSession(session)
+        ? (state.pendingApprovalRequests || []).find(
+            (r) =>
+              r &&
+              r.id === devId &&
+              r.sessionId === session.sessionId &&
+              typeof r.requestedAt === 'number' &&
+              nowMs - r.requestedAt < PENDING_APPROVAL_TTL_MS,
+          ) || null
+        : null;
+    const isPendingApproval = Boolean(pendingEntry);
+    const approvalExpiresAt = pendingEntry
+      ? pendingEntry.requestedAt + PENDING_APPROVAL_TTL_MS
+      : null;
+    const approvalExpiresInMs =
+      approvalExpiresAt !== null
+        ? Math.max(0, approvalExpiresAt - nowMs)
+        : null;
 
     let diskSpace = null;
     if (isAuthed && typeof getDiskSpaceInfo === 'function') {
@@ -377,6 +406,8 @@ function createInfoRouter(options) {
         assignedDeviceId,
         deviceTokenToReturn,
         isPendingApproval,
+        approvalExpiresAt,
+        approvalExpiresInMs,
         diskSpace,
       }),
     );

@@ -458,4 +458,153 @@ describe('Pairing events SSE stream and explicit approval status', () => {
       await new Promise((resolve) => srv.close(resolve));
     }
   });
+
+  it('returns expiresAt/expiresInMs for pending approvals and emits expired over SSE and WebSocket on connect, heartbeat, and TTL expiry', async () => {
+    rotateSessions();
+    const stateStore = createMockStateStore();
+    const broadcasts = [];
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/office',
+      createOfficeRouter({
+        stateStore,
+        broadcast: (msg) => broadcasts.push(msg),
+        sseHeartbeatIntervalMs: 40,
+        pendingApprovalTtlMs: 120,
+      }),
+    );
+
+    const srv = http.createServer(app);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const { port } = srv.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    let waitingStream = null;
+    let lateStream = null;
+
+    try {
+      const codeRes = await fetch(`${baseUrl}/api/office/pairing-code`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ force: true }),
+      });
+      const { code } = await codeRes.json();
+
+      // 1. Peer redeems code -> response includes expiresAt & expiresInMs
+      const peerToken = issueDeviceToken('dev_sse_ttl_1');
+      const beforeRedeem = Date.now();
+      const redeemRes = await fetch(`${baseUrl}/api/office/redeem-code`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': peerToken,
+        },
+        body: JSON.stringify({ code, deviceName: 'TTL Guest' }),
+      });
+      assert.equal(redeemRes.status, 200);
+      const redeemData = await redeemRes.json();
+      assert.equal(redeemData.pendingApproval, true);
+      assert.equal(typeof redeemData.expiresAt, 'number');
+      assert.ok(
+        redeemData.expiresAt >= beforeRedeem + 100,
+        'Expected redeem-code expiresAt to reflect pending TTL',
+      );
+      assert.equal(redeemData.expiresInMs, 120);
+
+      // 2. GET /api/office/approval-status returns expiresAt & expiresInMs while pending
+      const statusRes = await fetch(`${baseUrl}/api/office/approval-status`, {
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': peerToken,
+        },
+      });
+      const statusData = await statusRes.json();
+      assert.equal(statusData.status, 'pending');
+      assert.equal(statusData.expiresAt, redeemData.expiresAt);
+      assert.equal(typeof statusData.expiresInMs, 'number');
+      assert.ok(
+        statusData.expiresInMs >= 0 && statusData.expiresInMs <= 120,
+        `Unexpected expiresInMs: ${statusData.expiresInMs}`,
+      );
+
+      // 3. Open SSE while pending -> receives approval_resolved(expired) and WS broadcast once TTL elapses
+      waitingStream = await openSseStream(
+        baseUrl,
+        '/api/office/pairing-events',
+        {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': peerToken,
+        },
+      );
+      await waitingStream.waitFor(
+        () =>
+          waitingStream.events.some(
+            (e) =>
+              e.event === 'approval_resolved' &&
+              e.data?.status === 'expired' &&
+              e.data?.expired === true &&
+              e.data?.approved === false &&
+              e.data?.deviceId === 'dev_sse_ttl_1',
+          ),
+        2000,
+      );
+
+      const wsExpiredBroadcast = broadcasts.find(
+        (m) =>
+          m &&
+          m.type === 'device_approval_resolved' &&
+          m.deviceId === 'dev_sse_ttl_1' &&
+          m.status === 'expired' &&
+          m.expired === true &&
+          m.approved === false,
+      );
+      assert.ok(
+        wsExpiredBroadcast,
+        'Expected device_approval_resolved with status="expired" broadcast over WebSocket',
+      );
+
+      // 4. Late SSE connection for an already-expired device immediately receives expired on connect
+      const lateToken = issueDeviceToken('dev_sse_late_expired');
+      stateStore.getState().pendingApprovalRequests.push({
+        id: 'dev_sse_late_expired',
+        name: 'Already Expired',
+        ip: '127.0.0.1',
+        requestedAt: Date.now() - 500,
+        sessionId: 'sess_late',
+      });
+      lateStream = await openSseStream(baseUrl, '/api/office/pairing-events', {
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': lateToken,
+      });
+      await lateStream.waitFor(
+        () =>
+          lateStream.events.some(
+            (e) =>
+              e.event === 'approval_resolved' &&
+              e.data?.status === 'expired' &&
+              e.data?.expired === true &&
+              e.data?.deviceId === 'dev_sse_late_expired',
+          ),
+        1000,
+      );
+      const lateExpiredEvents = lateStream.events.filter(
+        (e) => e.event === 'approval_resolved' && e.data?.status === 'expired',
+      );
+      assert.equal(
+        lateExpiredEvents.length,
+        1,
+        'Expected exactly one expired event on initial SSE connect',
+      );
+    } finally {
+      waitingStream?.close();
+      lateStream?.close();
+      srv.closeAllConnections?.();
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
 });

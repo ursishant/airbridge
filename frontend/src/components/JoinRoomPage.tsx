@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, Clock } from 'lucide-react';
+import { useApprovalWaitState } from '../hooks/useApprovalWaitState';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import { useTheme } from '../hooks/useTheme';
 import {
@@ -15,7 +16,6 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 const DIGIT_COUNT = 6;
 const FIRST_HALF_INDICES = [0, 1, 2] as const;
 const SECOND_HALF_INDICES = [3, 4, 5] as const;
-const APPROVAL_POLL_INTERVAL_MS = 2000;
 
 type StatusTone = 'neutral' | 'success' | 'error';
 
@@ -25,6 +25,8 @@ interface RedeemCodeResponse {
   token?: string;
   deviceToken?: string;
   pendingApproval?: boolean;
+  expiresAt?: number;
+  expiresInMs?: number;
   statusCode?: string;
   message?: string;
   errorCode?: string;
@@ -33,14 +35,6 @@ interface RedeemCodeResponse {
   currentCount?: number;
   maxParticipants?: number;
   maxLength?: number;
-}
-
-interface ApprovalStatusResponse {
-  status?: 'approved' | 'pending' | 'denied' | 'expired';
-  approved?: boolean;
-  pending?: boolean;
-  denied?: boolean;
-  expired?: boolean;
 }
 
 function inferDeviceName(): string {
@@ -71,19 +65,52 @@ export const JoinRoomPage: React.FC = () => {
 
   const [digits, setDigits] = useState<string[]>(() => Array<string>(DIGIT_COUNT).fill(''));
   const [submitting, setSubmitting] = useState(false);
-  const [pendingApproval, setPendingApproval] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [statusIsFallback, setStatusIsFallback] = useState(false);
   const [statusTone, setStatusTone] = useState<StatusTone>('neutral');
 
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const eventSourceRef = useRef<EventSource | null>(null);
-  const pollGenerationRef = useRef(0);
-  const isWatchingApprovalRef = useRef(false);
   const activeDeviceIdRef = useRef('');
   const pendingFirstDigitFocusRef = useRef(false);
 
+  const getApprovalHeaders = useCallback(() => {
+    const deviceId = getStoredDeviceId() || activeDeviceIdRef.current;
+    const headers: Record<string, string> = {};
+    if (deviceId) {
+      headers['x-airbridge-device-id'] = deviceId;
+    }
+    return headers;
+  }, []);
+
+  const waitState = useApprovalWaitState({
+    transport: 'sse',
+    getHeaders: getApprovalHeaders,
+    onApproved: () => {
+      setStatusMessage(t('joinRoom.connected'));
+      setStatusIsFallback(false);
+      setStatusTone('success');
+      window.location.replace('/');
+    },
+    onDenied: () => {
+      pendingFirstDigitFocusRef.current = true;
+      setSubmitting(false);
+      setDigits(Array<string>(DIGIT_COUNT).fill(''));
+      setStatusMessage(t('joinRoom.accessDenied'));
+      setStatusIsFallback(false);
+      setStatusTone('error');
+    },
+    onExpired: () => {
+      pendingFirstDigitFocusRef.current = true;
+      setSubmitting(false);
+      setDigits(Array<string>(DIGIT_COUNT).fill(''));
+      setStatusMessage(t('joinRoom.requestExpired'));
+      setStatusIsFallback(false);
+      setStatusTone('error');
+    },
+  });
+
+  const pendingApproval = waitState.isWaiting;
+  const isRecoveryState = waitState.status === 'denied' || waitState.status === 'expired';
   const code = digits.join('');
   const inputsDisabled = submitting || pendingApproval;
   const submitDisabled = inputsDisabled || code.length !== DIGIT_COUNT;
@@ -99,21 +126,6 @@ export const JoinRoomPage: React.FC = () => {
     },
   });
 
-  const stopApprovalWatch = useCallback(() => {
-    isWatchingApprovalRef.current = false;
-    pollGenerationRef.current += 1;
-    if (eventSourceRef.current) {
-      try {
-        eventSourceRef.current.close();
-      } catch {}
-      eventSourceRef.current = null;
-    }
-    if (pollTimerRef.current !== null) {
-      clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-  }, []);
-
   useEffect(() => {
     const previousTitle = document.title;
     document.title = `AirBridge - ${t('joinRoom.submit')}`;
@@ -122,140 +134,50 @@ export const JoinRoomPage: React.FC = () => {
     };
   }, [t]);
 
-  useEffect(() => {
-    return () => {
-      stopApprovalWatch();
-    };
-  }, [stopApprovalWatch]);
-
-  const handleApprovalResolution = useCallback(
-    (data: ApprovalStatusResponse | null, fromSse: boolean) => {
-      if (!data || !isWatchingApprovalRef.current) return;
-
-      if (data.approved || data.status === 'approved') {
-        stopApprovalWatch();
-        setStatusMessage(t('joinRoom.connected'));
-        setStatusIsFallback(false);
-        setStatusTone('success');
-        window.location.replace('/');
-        return;
-      }
-
-      const isExpired = Boolean(data.expired || data.status === 'expired');
-      const isDenied = Boolean(
-        data.denied ||
-          data.status === 'denied' ||
-          (fromSse && data.approved === false && !isExpired && !data.pending && data.status !== 'pending')
-      );
-
-      if (isDenied || isExpired) {
-        stopApprovalWatch();
-        pendingFirstDigitFocusRef.current = true;
-        setSubmitting(false);
-        setPendingApproval(false);
-        setDigits(Array<string>(DIGIT_COUNT).fill(''));
-        setStatusMessage(isDenied ? t('joinRoom.accessDenied') : t('joinRoom.requestExpired'));
-        setStatusIsFallback(false);
-        setStatusTone('error');
-      }
-    },
-    [stopApprovalWatch, t]
-  );
-
-  const checkApprovalStatusOnce = useCallback(
-    (activeGeneration: number) => {
-      if (!isWatchingApprovalRef.current || activeGeneration !== pollGenerationRef.current) return;
-      const deviceId = getStoredDeviceId() || activeDeviceIdRef.current;
-      const headers: Record<string, string> = {};
-      if (deviceId) {
-        headers['x-airbridge-device-id'] = deviceId;
-      }
-
-      void fetch(serverUrl('/api/office/approval-status'), {
-        credentials: 'same-origin',
-        headers,
-      })
-        .then((res) => (res.ok ? (res.json() as Promise<ApprovalStatusResponse>) : null))
-        .then((data) => {
-          if (!data || !isWatchingApprovalRef.current || activeGeneration !== pollGenerationRef.current) {
-            return;
-          }
-          handleApprovalResolution(data, false);
-        })
-        .catch(() => {});
-    },
-    [handleApprovalResolution]
-  );
-
-  const startApprovalPoll = useCallback(() => {
-    if (!isWatchingApprovalRef.current || pollTimerRef.current !== null) return;
-    const activeGeneration = pollGenerationRef.current;
-    checkApprovalStatusOnce(activeGeneration);
-    pollTimerRef.current = setInterval(() => {
-      checkApprovalStatusOnce(activeGeneration);
-    }, APPROVAL_POLL_INTERVAL_MS);
-  }, [checkApprovalStatusOnce]);
-
-  const startApprovalWatch = useCallback(() => {
-    stopApprovalWatch();
-    isWatchingApprovalRef.current = true;
-
-    if (typeof EventSource !== 'function') {
-      startApprovalPoll();
-      return;
-    }
-
-    try {
-      const es = new EventSource(serverUrl('/api/office/pairing-events'));
-      eventSourceRef.current = es;
-      es.addEventListener('approval_resolved', (event: MessageEvent<string>) => {
-        if (eventSourceRef.current !== es || !isWatchingApprovalRef.current) return;
-        try {
-          const payload = JSON.parse(event.data || '{}') as ApprovalStatusResponse;
-          handleApprovalResolution(payload, true);
-        } catch {}
-      });
-      es.onerror = () => {
-        if (eventSourceRef.current !== es || !isWatchingApprovalRef.current) return;
-        try {
-          es.close();
-        } catch {}
-        eventSourceRef.current = null;
-        startApprovalPoll();
-      };
-    } catch {
-      startApprovalPoll();
-    }
-  }, [handleApprovalResolution, startApprovalPoll, stopApprovalWatch]);
-
   const handleCancelWaiting = useCallback(() => {
-    stopApprovalWatch();
+    waitState.reset();
     pendingFirstDigitFocusRef.current = true;
     setSubmitting(false);
-    setPendingApproval(false);
     setDigits(Array<string>(DIGIT_COUNT).fill(''));
     setStatusMessage('');
     setStatusIsFallback(false);
     setStatusTone('neutral');
-  }, [stopApprovalWatch]);
+  }, [waitState]);
 
-  const fillFromString = useCallback((raw: string, startIndex: number) => {
-    const cleaned = String(raw || '').replace(/[^0-9]/g, '');
-    if (!cleaned) return;
+  const handleEnterNewCode = useCallback(() => {
+    waitState.reset();
+    setSubmitting(false);
+    setDigits(Array<string>(DIGIT_COUNT).fill(''));
+    setStatusMessage('');
+    setStatusIsFallback(false);
+    setStatusTone('neutral');
+    inputRefs.current[0]?.focus();
+  }, [waitState]);
 
-    setDigits((prev) => {
-      const next = [...prev];
-      let cursor = startIndex;
-      for (let i = 0; i < cleaned.length && cursor < DIGIT_COUNT; i += 1) {
-        next[cursor] = cleaned.charAt(i);
-        cursor += 1;
+  const fillFromString = useCallback(
+    (raw: string, startIndex: number) => {
+      const cleaned = String(raw || '').replace(/[^0-9]/g, '');
+      if (!cleaned) return;
+
+      if (waitState.status === 'denied' || waitState.status === 'expired') {
+        waitState.reset();
       }
-      return next;
-    });
 
-    const nextFocus = Math.min(startIndex + cleaned.length, DIGIT_COUNT - 1);
-    inputRefs.current[nextFocus]?.focus();
-  }, []);
+      setDigits((prev) => {
+        const next = [...prev];
+        let cursor = startIndex;
+        for (let i = 0; i < cleaned.length && cursor < DIGIT_COUNT; i += 1) {
+          next[cursor] = cleaned.charAt(i);
+          cursor += 1;
+        }
+        return next;
+      });
+
+      const nextFocus = Math.min(startIndex + cleaned.length, DIGIT_COUNT - 1);
+      inputRefs.current[nextFocus]?.focus();
+    },
+    [waitState]
+  );
 
   const handleDigitChange = useCallback(
     (index: number, rawValue: string) => {
@@ -263,6 +185,10 @@ export const JoinRoomPage: React.FC = () => {
       if (cleaned.length > 1) {
         fillFromString(cleaned, index);
         return;
+      }
+
+      if (cleaned && (waitState.status === 'denied' || waitState.status === 'expired')) {
+        waitState.reset();
       }
 
       setDigits((prev) => {
@@ -275,7 +201,7 @@ export const JoinRoomPage: React.FC = () => {
         inputRefs.current[index + 1]?.focus();
       }
     },
-    [fillFromString]
+    [fillFromString, waitState]
   );
 
   const handleDigitKeyDown = useCallback(
@@ -313,6 +239,7 @@ export const JoinRoomPage: React.FC = () => {
   const redeemCode = useCallback(
     async (pairingCode: string) => {
       if (submitting || pendingApproval || pairingCode.length !== DIGIT_COUNT) return;
+      waitState.reset();
       setSubmitting(true);
       setStatusMessage(t('joinRoom.verifying'));
       setStatusIsFallback(false);
@@ -359,7 +286,6 @@ export const JoinRoomPage: React.FC = () => {
 
           if (data.pendingApproval) {
             setSubmitting(false);
-            setPendingApproval(true);
             const resolved = translateOfficeStatus(
               locale,
               data.statusCode,
@@ -369,7 +295,10 @@ export const JoinRoomPage: React.FC = () => {
             setStatusMessage(resolved.text);
             setStatusIsFallback(resolved.isFallback);
             setStatusTone('success');
-            startApprovalWatch();
+            waitState.startWaiting({
+              expiresAt: data.expiresAt,
+              expiresInMs: data.expiresInMs,
+            });
             return;
           }
 
@@ -406,7 +335,7 @@ export const JoinRoomPage: React.FC = () => {
         setStatusTone('error');
       }
     },
-    [locale, pendingApproval, startApprovalWatch, submitting, t]
+    [locale, pendingApproval, submitting, t, waitState]
   );
 
   const handleSubmit = useCallback(
@@ -479,6 +408,40 @@ export const JoinRoomPage: React.FC = () => {
           {t('joinRoom.subtitle')}
         </p>
 
+        {isRecoveryState && (
+          <div
+            data-testid="join-recovery-banner"
+            className="rounded-xl border border-red-300 bg-red-50 dark:border-red-500/35 dark:bg-red-950/50 px-3.5 py-3 mb-4 text-start space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-red-800 dark:text-red-200">
+                <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {waitState.status === 'denied'
+                    ? t('approvalWait.deniedTitle')
+                    : t('approvalWait.expiredTitle')}
+                </span>
+              </div>
+              {waitState.status === 'expired' && (
+                <span
+                  data-testid="join-expired-countdown"
+                  className="shrink-0 font-mono tabular-nums text-[11px] font-semibold px-1.5 py-0.5 rounded bg-red-100 text-red-900 dark:bg-red-900/60 dark:text-red-100"
+                >
+                  {t('approvalWait.expiredBadge', { time: '00:00' })}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              data-testid="join-enter-new-code"
+              onClick={handleEnterNewCode}
+              className="ab-btn ab-btn-ghost ab-target-min w-full h-9 rounded-lg text-xs font-semibold border border-red-300 dark:border-red-500/40 text-red-900 dark:text-red-100"
+            >
+              {t('approvalWait.enterNewCode')}
+            </button>
+          </div>
+        )}
+
         <form id="join-form" onSubmit={handleSubmit} noValidate>
           <div
             className="grid grid-cols-[repeat(3,minmax(0,1fr))_auto_repeat(3,minmax(0,1fr))] items-center gap-1.5 sm:gap-2 mb-5"
@@ -522,6 +485,27 @@ export const JoinRoomPage: React.FC = () => {
               <span>{statusMessage}</span>
             </LiveStatusRegion>
           </div>
+
+          {pendingApproval && waitState.formattedCountdown && (
+            <div className="mt-2 flex justify-center">
+              <span
+                data-testid="join-countdown"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-semibold tabular-nums border"
+                style={{
+                  color: 'var(--text-secondary)',
+                  borderColor: 'var(--border)',
+                  background: 'var(--surface-alt)',
+                }}
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {waitState.isReconciling
+                    ? t('approvalWait.reconciling')
+                    : t('approvalWait.remaining', { time: waitState.formattedCountdown })}
+                </span>
+              </span>
+            </div>
+          )}
 
           {pendingApproval && (
             <button

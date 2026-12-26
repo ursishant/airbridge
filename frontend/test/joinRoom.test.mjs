@@ -835,6 +835,292 @@ async function testOfficeLockModalFallbackDeniedAndExpired(browser, baseUrl) {
   }
 }
 
+async function testJoinCountdownAndZeroReconciliation(browser, baseUrl, screenshotDir) {
+  const context = await createJoinContext(browser, 'dark', { width: 1024, height: 768 });
+  await addMockEventSource(context);
+  try {
+    const page = await context.newPage();
+    let statusCalls = 0;
+
+    await page.route('**/api/office/redeem-code', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          pendingApproval: true,
+          deviceId: 'dev_join_countdown_1',
+          // Short relative TTL so countdown hits 00:00 quickly; expiresAt skewed far in past to verify expiresInMs takes precedence
+          expiresAt: Date.now() - 60_000,
+          expiresInMs: 1800,
+          message: 'Code verified. Waiting for host approval...',
+        }),
+      });
+    });
+
+    await page.route('**/api/office/approval-status', async (route) => {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        // First zero-countdown check: server still reports pending (simulates clock skew protection)
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'pending',
+            approved: false,
+            pending: true,
+            denied: false,
+            expired: false,
+            expiresAt: Date.now() + 900,
+            expiresInMs: 900,
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'expired',
+          approved: false,
+          pending: false,
+          denied: false,
+          expired: true,
+          deviceId: 'dev_join_countdown_1',
+        }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/join`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('h1:has-text("Enter 6-digit pairing code")', { timeout: 10000 });
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('223344');
+    await page.locator('#join-submit').click();
+
+    // Countdown badge is visible immediately and does not falsely expire despite skewed expiresAt
+    await page.waitForSelector('[data-testid="join-countdown"]', { timeout: 5000 });
+    const initialCountdown = await page.locator('[data-testid="join-countdown"]').textContent();
+    assert.match(initialCountdown || '', /00:0[12]/, `Expected live countdown around 00:02, got "${initialCountdown}"`);
+
+    // Wait for zero-countdown reconciliation -> server confirms expired -> recovery banner appears
+    await page.waitForSelector('[data-testid="join-recovery-banner"]', { timeout: 8000 });
+    await page.waitForSelector('[data-testid="join-expired-countdown"]:has-text("00:00 expired")', { timeout: 5000 });
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-index') === '0', { timeout: 2000 });
+    assert.ok(statusCalls >= 2, `Expected server reconciliation checks (>=2), got ${statusCalls}`);
+
+    const recoveryAxe = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+    assert.deepEqual(
+      recoveryAxe.violations,
+      [],
+      `dark /join expired recovery banner axe color-contrast violations: ${JSON.stringify(recoveryAxe.violations)}`
+    );
+
+    if (screenshotDir) {
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      await page.screenshot({
+        path: path.join(screenshotDir, 'join-desktop-dark-expired-recovery.png'),
+      });
+    }
+
+    // Clicking "Enter New Code" clears the recovery banner and keeps focus on digit 1
+    await page.locator('[data-testid="join-enter-new-code"]').click();
+    await page.waitForFunction(
+      () =>
+        !document.querySelector('[data-testid="join-recovery-banner"]') &&
+        document.activeElement?.getAttribute('data-index') === '0',
+      { timeout: 3000 }
+    );
+
+    console.log('  [PASS] /join displays live countdown, reconciles zero-countdown with server (skew-safe), and recovers with Enter New Code');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testOfficeLockModalWebSocketDeniedAndExpired(browser, baseUrl, screenshotDir) {
+  for (const scenario of [
+    {
+      name: 'denied',
+      wsPayload: {
+        type: 'device_approval_resolved',
+        deviceId: 'dev_ws_lock_1',
+        approved: false,
+        denied: true,
+        expired: false,
+        status: 'denied',
+      },
+      expectedTitle: 'Approval Denied',
+      expectedError: 'Access denied by host. Enter the PIN again to request access.',
+      action: 'requestAgain',
+    },
+    {
+      name: 'expired',
+      wsPayload: {
+        type: 'device_approval_resolved',
+        deviceId: 'dev_ws_lock_1',
+        approved: false,
+        denied: false,
+        expired: true,
+        status: 'expired',
+      },
+      expectedTitle: 'Approval Request Expired',
+      expectedError: 'Approval request expired. Enter the PIN again to request access.',
+      action: 'enterPin',
+    },
+  ]) {
+    const context = await createJoinContext(browser, 'dark', { width: 1024, height: 768 });
+    await context.addInitScript(() => {
+      localStorage.setItem('airbridge_device_id', 'dev_ws_lock_1');
+    });
+    try {
+      const page = await context.newPage();
+      let pollCount = 0;
+      let verifyCalls = 0;
+      let activeWs = null;
+
+      const mockServerInfo = {
+        primaryIp: '192.168.1.42',
+        allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+        port: 3000,
+        isHost: false,
+        deviceId: 'dev_ws_lock_1',
+        officeSecurity: {
+          enabled: true,
+          authenticated: false,
+          requiresAuth: true,
+          requireApproval: true,
+          isPendingApproval: false,
+          isApproved: false,
+        },
+        approvedDevices: [],
+        pendingApprovalRequests: [],
+      };
+
+      await page.routeWebSocket(/\/ws/, (ws) => {
+        activeWs = ws;
+        setTimeout(() => {
+          try {
+            ws.send(JSON.stringify({ type: 'auth_required', officeSecurity: true }));
+          } catch {}
+        }, 50);
+      });
+
+      await page.route('**/api/info', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(mockServerInfo),
+        })
+      );
+      await page.route('**/api/room-settings', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            roomName: 'AirBridge Room',
+            maxParticipants: 0,
+            allowUploads: true,
+            allowChat: true,
+            allowClipboard: true,
+          }),
+        })
+      );
+      await page.route('**/api/share-links', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ links: [] }) })
+      );
+      await page.route('**/api/update/status', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ updateAvailable: false }) })
+      );
+      await page.route('**/api/files', (route) =>
+        route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Locked' }) })
+      );
+      await page.route('**/api/office/verify-pin', (route) => {
+        verifyCalls += 1;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            enabled: true,
+            pendingApproval: true,
+            deviceId: 'dev_ws_lock_1',
+            expiresAt: Date.now() + 15 * 60_000,
+            expiresInMs: 15 * 60_000,
+          }),
+        });
+      });
+      await page.route('**/api/office/approval-status', (route) => {
+        pollCount += 1;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ status: 'pending', pending: true, approved: false }),
+        });
+      });
+
+      await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+      const pinInput = page.locator('input[aria-label="4-digit Office Room PIN"]');
+      await pinInput.waitFor({ state: 'visible', timeout: 10000 });
+      await pinInput.fill('4321');
+      await page.getByRole('button', { name: 'Unlock Workspace' }).click();
+
+      await page.waitForSelector('text=Waiting for Host Approval', { timeout: 5000 });
+      await page.waitForSelector('[data-testid="office-lock-countdown"]', { timeout: 5000 });
+      const countdownText = await page.locator('[data-testid="office-lock-countdown"]').textContent();
+      assert.match(countdownText || '', /1[45]:\d{2}/, `Expected ~15:00 countdown in OfficeLockModal, got "${countdownText}"`);
+      assert.equal(pollCount, 0, `OfficeLockModal WS (${scenario.name}): expected zero fallback polls while connected`);
+
+      if (screenshotDir && scenario.name === 'denied') {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        await page.screenshot({
+          path: path.join(screenshotDir, 'office-lock-dark-waiting-countdown.png'),
+        });
+      }
+
+      // Deliver terminal device_approval_resolved over the live WebSocket
+      activeWs.send(JSON.stringify(scenario.wsPayload));
+
+      await page.waitForSelector(`[data-testid="office-lock-recovery"]:has-text("${scenario.expectedTitle}")`, {
+        timeout: 5000,
+      });
+      await page.waitForSelector(`#office-pin-error:has-text("${scenario.expectedError}")`, { timeout: 5000 });
+      assert.equal(pollCount, 0, `OfficeLockModal WS (${scenario.name}): expected zero HTTP polls when WS delivers outcome`);
+
+      const modalAxe = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+      assert.deepEqual(
+        modalAxe.violations,
+        [],
+        `OfficeLockModal (${scenario.name}) recovery panel axe color-contrast violations: ${JSON.stringify(modalAxe.violations)}`
+      );
+
+      if (screenshotDir) {
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        await page.screenshot({
+          path: path.join(screenshotDir, `office-lock-dark-${scenario.name}-recovery.png`),
+        });
+      }
+
+      if (scenario.action === 'requestAgain') {
+        await page.locator('[data-testid="office-lock-request-again"]').click();
+        await page.waitForSelector('text=Waiting for Host Approval', { timeout: 5000 });
+        assert.equal(verifyCalls, 2, 'Expected Request Approval Again to re-submit PIN and re-enter waiting state');
+      } else {
+        await page.locator('[data-testid="office-lock-enter-pin"]').click();
+        await page.waitForFunction(
+          () =>
+            !document.querySelector('[data-testid="office-lock-recovery"]') &&
+            document.activeElement?.getAttribute('aria-label') === '4-digit Office Room PIN',
+          { timeout: 3000 }
+        );
+      }
+
+      console.log(`  [PASS] OfficeLockModal live WS (${scenario.name}) transitions out of waiting with countdown & recovery panel`);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -868,7 +1154,9 @@ async function main() {
     await testSseApprovalDenied(browser, baseUrl, screenshotDir);
     await testFallbackPollingExpired(browser, baseUrl);
     await testCancelWaitingStopsSseAndPolling(browser, baseUrl);
+    await testJoinCountdownAndZeroReconciliation(browser, baseUrl, screenshotDir);
     await testOfficeLockModalFallbackDeniedAndExpired(browser, baseUrl);
+    await testOfficeLockModalWebSocketDeniedAndExpired(browser, baseUrl, screenshotDir);
     console.log('\nAll /join reflow, contrast, target-size, explicit-submit, SSE recovery, and OfficeLockModal tests passed.');
   } finally {
     await browser.close();

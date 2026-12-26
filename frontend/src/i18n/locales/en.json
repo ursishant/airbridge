@@ -1368,5 +1368,13 @@
   "filePreview.statusPipEntered": "Picture in picture enabled",
   "filePreview.statusPipExited": "Picture in picture disabled",
   "filePreview.statusFullscreenEntered": "Entered fullscreen",
-  "filePreview.statusFullscreenExited": "Exited fullscreen"
+  "filePreview.statusFullscreenExited": "Exited fullscreen",
+  "approvalWait.remaining": "Expires in {time}",
+  "approvalWait.expiredBadge": "{time} expired",
+  "approvalWait.deniedTitle": "Approval Denied",
+  "approvalWait.expiredTitle": "Approval Request Expired",
+  "approvalWait.requestAgain": "Request Approval Again",
+  "approvalWait.enterPin": "Enter PIN",
+  "approvalWait.enterNewCode": "Enter New Code",
+  "approvalWait.reconciling": "Checking approval status..."
 }

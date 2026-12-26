@@ -67,6 +67,7 @@ function createOfficeRouter(options) {
     maxSseClientsTotal = MAX_SSE_CLIENTS_TOTAL,
     maxSseClientsPerIp = MAX_SSE_CLIENTS_PER_IP,
     sseHeartbeatIntervalMs = SSE_HEARTBEAT_INTERVAL_MS,
+    pendingApprovalTtlMs = PENDING_APPROVAL_TTL_MS,
   } = options;
   const lastApprovalBroadcastByDeviceId = new Map();
   const deniedApprovalRequests = new Map();
@@ -74,6 +75,7 @@ function createOfficeRouter(options) {
   const peerSseClientsByDeviceId = new Map();
   const sseClientCountByIp = new Map();
   let totalSseClients = 0;
+  let pendingApprovalExpiryTimer = null;
 
   const verifyPinLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -97,16 +99,80 @@ function createOfficeRouter(options) {
     skip: (req) => isHostRequest(req),
   });
 
+  function clearPendingApprovalExpiryTimer() {
+    if (pendingApprovalExpiryTimer !== null) {
+      clearTimeout(pendingApprovalExpiryTimer);
+      pendingApprovalExpiryTimer = null;
+    }
+  }
+
+  function schedulePendingApprovalExpirySweep(state, now = Date.now()) {
+    clearPendingApprovalExpiryTimer();
+    const list = Array.isArray(state?.pendingApprovalRequests)
+      ? state.pendingApprovalRequests
+      : [];
+    if (list.length === 0) return;
+
+    let earliestExpiresAt = Infinity;
+    for (const entry of list) {
+      if (entry && typeof entry.requestedAt === 'number') {
+        const exp = entry.requestedAt + pendingApprovalTtlMs;
+        if (exp < earliestExpiresAt) {
+          earliestExpiresAt = exp;
+        }
+      }
+    }
+    if (!Number.isFinite(earliestExpiresAt)) return;
+
+    const delay = Math.max(
+      10,
+      Math.min(earliestExpiresAt - now, 2_147_483_647),
+    );
+    pendingApprovalExpiryTimer = setTimeout(() => {
+      pendingApprovalExpiryTimer = null;
+      const currentState = stateStore.getState();
+      pruneExpiredPendingApprovals(currentState, Date.now());
+    }, delay);
+    if (typeof pendingApprovalExpiryTimer.unref === 'function') {
+      pendingApprovalExpiryTimer.unref();
+    }
+  }
+
+  function buildApprovalResolvedPayload(deviceId, status, resolvedAt) {
+    const normalized =
+      status === true || status === 'approved'
+        ? 'approved'
+        : status === 'expired'
+          ? 'expired'
+          : 'denied';
+    return {
+      deviceId,
+      approved: normalized === 'approved',
+      denied: normalized === 'denied',
+      expired: normalized === 'expired',
+      status: normalized,
+      resolvedAt,
+    };
+  }
+
   function pruneExpiredPendingApprovals(state, now = Date.now()) {
+    const expiredDeviceIds = [];
     if (!Array.isArray(state.pendingApprovalRequests)) {
       state.pendingApprovalRequests = [];
     } else {
-      state.pendingApprovalRequests = state.pendingApprovalRequests.filter(
-        (entry) =>
+      const active = [];
+      for (const entry of state.pendingApprovalRequests) {
+        if (
           entry &&
           typeof entry.requestedAt === 'number' &&
-          now - entry.requestedAt < PENDING_APPROVAL_TTL_MS,
-      );
+          now - entry.requestedAt < pendingApprovalTtlMs
+        ) {
+          active.push(entry);
+        } else if (entry && typeof entry.id === 'string' && entry.id) {
+          expiredDeviceIds.push(entry.id);
+        }
+      }
+      state.pendingApprovalRequests = active;
     }
 
     const activeIds = new Set(
@@ -117,6 +183,18 @@ function createOfficeRouter(options) {
         lastApprovalBroadcastByDeviceId.delete(id);
       }
     }
+
+    for (const expiredId of expiredDeviceIds) {
+      emitApprovalResolvedSse(expiredId, 'expired', now);
+      if (typeof broadcast === 'function') {
+        broadcast({
+          type: 'device_approval_resolved',
+          ...buildApprovalResolvedPayload(expiredId, 'expired', now),
+        });
+      }
+    }
+
+    schedulePendingApprovalExpirySweep(state, now);
     return state.pendingApprovalRequests;
   }
 
@@ -156,16 +234,19 @@ function createOfficeRouter(options) {
     }
   }
 
-  function emitApprovalResolvedSse(deviceId, approved) {
+  function emitApprovalResolvedSse(
+    deviceId,
+    statusOrApproved,
+    resolvedAt = Date.now(),
+  ) {
     if (!deviceId) return;
     const listeners = peerSseClientsByDeviceId.get(deviceId);
     if (!listeners || listeners.size === 0) return;
-    const payload = {
+    const payload = buildApprovalResolvedPayload(
       deviceId,
-      approved: Boolean(approved),
-      status: approved ? 'approved' : 'denied',
-      resolvedAt: Date.now(),
-    };
+      statusOrApproved,
+      resolvedAt,
+    );
     for (const client of Array.from(listeners)) {
       writeSseEvent(client, 'approval_resolved', payload);
     }
@@ -449,9 +530,11 @@ function createOfficeRouter(options) {
               name: deviceName,
               ip,
               requestedAt: now,
+              expiresAt: now + pendingApprovalTtlMs,
             },
           });
         }
+        schedulePendingApprovalExpirySweep(state, now);
       } else {
         const token = issueSession(ip, deviceId);
         res.cookie('airbridge_session', token, {
@@ -469,11 +552,14 @@ function createOfficeRouter(options) {
             : `${deviceName} pending approval via QR ticket`,
         });
       }
+      const expiresAt = now + pendingApprovalTtlMs;
       return res.json({
         success: true,
         enabled: true,
         pendingApproval: true,
         deviceId,
+        expiresAt,
+        expiresInMs: pendingApprovalTtlMs,
         ...(deviceToken ? { deviceToken } : {}),
         statusCode: viaPairingCode
           ? 'OFFICE_PAIRING_CODE_PENDING_APPROVAL'
@@ -635,14 +721,14 @@ function createOfficeRouter(options) {
       });
     }
 
-    const isPending = Boolean(
-      deviceId &&
-      Array.isArray(state.pendingApprovalRequests) &&
-      state.pendingApprovalRequests.some(
-        (entry) => entry && entry.id === deviceId,
-      ),
-    );
-    if (isPending) {
+    const pendingEntry =
+      deviceId && Array.isArray(state.pendingApprovalRequests)
+        ? state.pendingApprovalRequests.find(
+            (entry) => entry && entry.id === deviceId,
+          )
+        : null;
+    if (pendingEntry) {
+      const expiresAt = pendingEntry.requestedAt + pendingApprovalTtlMs;
       return res.json({
         status: 'pending',
         approved: false,
@@ -650,6 +736,8 @@ function createOfficeRouter(options) {
         denied: false,
         expired: false,
         deviceId,
+        expiresAt,
+        expiresInMs: Math.max(0, expiresAt - now),
       });
     }
 
@@ -747,6 +835,54 @@ function createOfficeRouter(options) {
       },
     };
 
+    // Immediately resolve any race where approval, denial, or expiration completed before SSE connected.
+    // Run pruning before registering this client so we never emit duplicate expired events on connect.
+    let initialResolutionPayload = null;
+    if (!isHost && deviceId) {
+      const state = stateStore.getState();
+      const now = Date.now();
+      pruneExpiredPendingApprovals(state, now);
+      pruneExpiredDeniedApprovals(now);
+      const approvedList = Array.isArray(state.approvedDevices)
+        ? state.approvedDevices
+        : [];
+      const session = extractVerifiedSession(req);
+      const isApproved =
+        !state.officeSecurity?.enabled ||
+        !state.officeSecurity?.requireApproval ||
+        Boolean(
+          approvedList.includes(deviceId) &&
+          isCurrentSession(session) &&
+          isSessionApproved(session, state),
+        );
+      if (isApproved) {
+        initialResolutionPayload = buildApprovalResolvedPayload(
+          deviceId,
+          'approved',
+          now,
+        );
+      } else if (deniedApprovalRequests.has(deviceId)) {
+        initialResolutionPayload = buildApprovalResolvedPayload(
+          deviceId,
+          'denied',
+          now,
+        );
+      } else {
+        const isPending =
+          Array.isArray(state.pendingApprovalRequests) &&
+          state.pendingApprovalRequests.some(
+            (entry) => entry && entry.id === deviceId,
+          );
+        if (!isPending) {
+          initialResolutionPayload = buildApprovalResolvedPayload(
+            deviceId,
+            'expired',
+            now,
+          );
+        }
+      }
+    }
+
     if (isHost) {
       hostSseClients.add(client);
     } else {
@@ -769,44 +905,19 @@ function createOfficeRouter(options) {
       return;
     }
 
-    // Immediately resolve any race where approval/denial completed before SSE connected
-    if (!isHost && deviceId) {
-      const state = stateStore.getState();
-      const now = Date.now();
-      pruneExpiredPendingApprovals(state, now);
-      pruneExpiredDeniedApprovals(now);
-      const approvedList = Array.isArray(state.approvedDevices)
-        ? state.approvedDevices
-        : [];
-      const session = extractVerifiedSession(req);
-      const isApproved =
-        !state.officeSecurity?.enabled ||
-        !state.officeSecurity?.requireApproval ||
-        Boolean(
-          approvedList.includes(deviceId) &&
-          isCurrentSession(session) &&
-          isSessionApproved(session, state),
-        );
-      if (isApproved) {
-        writeSseEvent(client, 'approval_resolved', {
-          deviceId,
-          approved: true,
-          status: 'approved',
-          resolvedAt: now,
-        });
-      } else if (deniedApprovalRequests.has(deviceId)) {
-        writeSseEvent(client, 'approval_resolved', {
-          deviceId,
-          approved: false,
-          status: 'denied',
-          resolvedAt: now,
-        });
-      }
+    if (initialResolutionPayload) {
+      writeSseEvent(client, 'approval_resolved', initialResolutionPayload);
     }
 
     client.heartbeatTimer = setInterval(() => {
       if (client.closed || res.writableEnded) {
         client.cleanup();
+        return;
+      }
+      if (!client.isHost && client.deviceId) {
+        pruneExpiredPendingApprovals(stateStore.getState(), Date.now());
+      }
+      if (client.closed || res.writableEnded) {
         return;
       }
       try {
@@ -1043,13 +1154,16 @@ function createOfficeRouter(options) {
       detail: `${approved ? 'Approved' : 'Denied'} device ${deviceId.slice(0, 24)}`,
     });
 
-    emitApprovalResolvedSse(deviceId, Boolean(approved));
+    const resolvedAt = Date.now();
+    const resolvedStatus = approved ? 'approved' : 'denied';
+    emitApprovalResolvedSse(deviceId, resolvedStatus, resolvedAt);
 
     broadcast({
       type: 'device_approval_resolved',
-      deviceId,
-      approved: Boolean(approved),
+      ...buildApprovalResolvedPayload(deviceId, resolvedStatus, resolvedAt),
     });
+
+    schedulePendingApprovalExpirySweep(state, resolvedAt);
 
     res.json({ success: true, approved: Boolean(approved), deviceId });
   });
@@ -1073,6 +1187,7 @@ function createOfficeRouter(options) {
         state.pendingApprovalRequests = [];
         lastApprovalBroadcastByDeviceId.clear();
         deniedApprovalRequests.clear();
+        clearPendingApprovalExpiryTimer();
       }
     }
 

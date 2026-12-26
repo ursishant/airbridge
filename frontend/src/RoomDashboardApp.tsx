@@ -380,6 +380,7 @@ const RoomDashboardContent: React.FC = () => {
     isOfficeLocked,
     isAuthenticated,
     officeSecurityEnabled,
+    lastApprovalResolution,
     verifyAndSetOfficePin,
     configureOfficeSecurity,
     handleApproveDevice,
@@ -2410,6 +2411,7 @@ const RoomDashboardContent: React.FC = () => {
             onVerifyPin={verifyAndSetOfficePin}
             showToast={showToast}
             serverInfo={serverInfo}
+            lastApprovalResolution={lastApprovalResolution}
           />
         </Suspense>
       )}

@@ -1368,5 +1368,13 @@
   "filePreview.statusPipEntered": "पिक्चर-इन-पिक्चर चालू किया गया",
   "filePreview.statusPipExited": "पिक्चर-इन-पिक्चर बंद किया गया",
   "filePreview.statusFullscreenEntered": "फ़ुलस्क्रीन चालू किया गया",
-  "filePreview.statusFullscreenExited": "फ़ुलस्क्रीन बंद किया गया"
+  "filePreview.statusFullscreenExited": "फ़ुलस्क्रीन बंद किया गया",
+  "approvalWait.remaining": "{time} में समाप्त होगा",
+  "approvalWait.expiredBadge": "{time} समाप्त",
+  "approvalWait.deniedTitle": "स्वीकृति अस्वीकृत",
+  "approvalWait.expiredTitle": "स्वीकृति अनुरोध समाप्त हो गया",
+  "approvalWait.requestAgain": "फिर से स्वीकृति का अनुरोध करें",
+  "approvalWait.enterPin": "PIN दर्ज करें",
+  "approvalWait.enterNewCode": "नया कोड दर्ज करें",
+  "approvalWait.reconciling": "स्वीकृति स्थिति जाँची जा रही है..."
 }
