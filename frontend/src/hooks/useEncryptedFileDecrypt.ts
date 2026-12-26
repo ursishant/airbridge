@@ -37,6 +37,7 @@ export interface DecryptAndSaveOptions {
   fallbackName: string;
   fallbackTotalBytes?: number;
   passphrase?: string;
+  clearPassphraseOnSuccess?: boolean;
   fileHandle?: FileSystemFileHandle | null;
   acquireSaveHandleInGesture?: boolean;
   fetchCiphertext: () => Promise<DecryptFetchResult>;
@@ -194,6 +195,7 @@ export async function executeEncryptedFileDecrypt(
     fallbackName,
     fallbackTotalBytes,
     passphrase,
+    clearPassphraseOnSuccess = true,
     fileHandle: preAcquiredFileHandle,
     acquireSaveHandleInGesture,
     fetchCiphertext,
@@ -239,7 +241,9 @@ export async function executeEncryptedFileDecrypt(
         totalBytes,
         deliveryMode,
       };
-      callbacks.clearPassphrase();
+      if (clearPassphraseOnSuccess) {
+        callbacks.clearPassphrase();
+      }
       onSuccess?.(result);
       return { status: 'success', ...result };
     };

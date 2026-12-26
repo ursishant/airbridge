@@ -150,6 +150,53 @@ export function canPreviewSharedItem({
   return isPreviewableFile(name, false);
 }
 
+export interface ShareTargetItemDescriptor {
+  name: string;
+  isDirectory?: boolean;
+}
+
+/**
+ * Counts non-directory `.abenc` encrypted payload items in a share selection or bundle.
+ */
+export function countEncryptedShareTargets(
+  items: ReadonlyArray<ShareTargetItemDescriptor> | null | undefined
+): number {
+  if (!items || items.length === 0) return 0;
+  let count = 0;
+  for (const item of items) {
+    if (!item.isDirectory && isEncryptedPayloadFilename(item.name)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export interface EncryptedBundleLimitWarningInput {
+  itemCount: number;
+  encryptedCount: number;
+  maxDownloads: number | null;
+}
+
+/**
+ * Returns true when a multi-file share bundle containing encrypted items has a
+ * download limit that is too small for recipients to unlock/download items individually
+ * (specifically single-use limit 1, or any cap smaller than the encrypted item count).
+ */
+export function shouldWarnEncryptedBundleDownloadLimit({
+  itemCount,
+  encryptedCount,
+  maxDownloads,
+}: EncryptedBundleLimitWarningInput): boolean {
+  if (itemCount <= 1 || encryptedCount <= 0 || maxDownloads === null) {
+    return false;
+  }
+  return maxDownloads === 1 || maxDownloads < encryptedCount;
+}
+
+export function buildShareDecryptCacheKey(token: string, itemIndex: number | null): string {
+  return itemIndex === null ? token : `${token}:item:${itemIndex}`;
+}
+
 export interface ShareLinksUpdatedEventDetail {
   action?: string;
   id?: string;
