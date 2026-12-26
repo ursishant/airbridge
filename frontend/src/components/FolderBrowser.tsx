@@ -27,7 +27,9 @@ import type { TransferJob } from '../utils/transferManager';
 import { useActiveDownloadForKey } from '../hooks/useTransferManager';
 import { formatByteCount, formatDurationMs } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
+import type { ShowToastOptions, ToastInfo } from '../hooks/useWebSocket';
+import { DeferredEnglishText } from './DeferredEnglishText';
 import {
   shouldRefreshFolderForFileDeleted,
   shouldRefreshFolderForFilesArrived,
@@ -55,7 +57,7 @@ interface FolderBrowserProps {
   onDecryptFile: (target: { path: string; name: string; size?: number }) => void;
   onShareFile?: (target: ShareLinkTarget) => void;
   activeLinkPaths?: Set<string>;
-  showToast?: (msg: string) => void;
+  showToast?: (msg: string, type?: ToastInfo['type'], options?: ShowToastOptions) => void;
   onRefreshVault?: () => void;
 }
 
@@ -263,7 +265,7 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
               onCancel={onCancelRename}
             />
             <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-              <span>{isEncrypted ? 'Encrypted' : typeLabel}</span>
+              <DeferredEnglishText>{isEncrypted ? 'Encrypted' : typeLabel}</DeferredEnglishText>
               <span>·</span>
               <span>{formatByteCount(entry.size)}</span>
             </span>
@@ -302,11 +304,11 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
                 <>
                   <span>{formatByteCount(entry.size)}</span>
                   <span>·</span>
-                  <span style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</span>
+                  <DeferredEnglishText style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</DeferredEnglishText>
                 </>
               ) : (
                 <>
-                  <span>{typeLabel}</span>
+                  <DeferredEnglishText>{typeLabel}</DeferredEnglishText>
                   <span>·</span>
                   <span>{formatByteCount(entry.size)}</span>
                 </>
@@ -315,7 +317,7 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
                 <>
                   <span>·</span>
                   <span style={{ color: 'var(--success)' }}>
-                    Down {formatDurationMs(timing.durationMs)}
+                    <DeferredEnglishText>Down</DeferredEnglishText> {formatDurationMs(timing.durationMs)}
                     {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
                   </span>
                 </>
@@ -365,7 +367,8 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
   showToast,
   onRefreshVault,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const deferredEnLang = getDeferredEnglishLang(locale);
   const [folderSearchQuery, setFolderSearchQuery] = useState('');
   const [renamingEntry, setRenamingEntry] = useState<string | null>(null);
   const [searchStatusMessage, setSearchStatusMessage] = useState('');
@@ -508,7 +511,12 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
       const timer = window.setTimeout(() => {
         hasSearchedRef.current = false;
         setSearchStatusMessage(
-          `Search cleared. Showing all ${folder.files.length} ${folder.files.length === 1 ? 'file' : 'files'} in ${folder.name}`
+          t(
+            folder.files.length === 1
+              ? 'folderBrowser.searchClearedSingle'
+              : 'folderBrowser.searchClearedPlural',
+            { count: folder.files.length, folder: folder.name }
+          )
         );
       }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
       return () => window.clearTimeout(timer);
@@ -517,16 +525,23 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
     hasSearchedRef.current = true;
     const timer = window.setTimeout(() => {
       if (filteredEntries.length === 0) {
-        setSearchStatusMessage(`No matching files in ${folder.name} for "${trimmedQuery}"`);
+        setSearchStatusMessage(
+          t('folderBrowser.searchNoMatches', { folder: folder.name, query: trimmedQuery })
+        );
       } else {
         setSearchStatusMessage(
-          `${filteredEntries.length} matching ${filteredEntries.length === 1 ? 'file' : 'files'} in ${folder.name}`
+          t(
+            filteredEntries.length === 1
+              ? 'folderBrowser.searchMatchesSingle'
+              : 'folderBrowser.searchMatchesPlural',
+            { count: filteredEntries.length, folder: folder.name }
+          )
         );
       }
     }, SEARCH_ANNOUNCE_DEBOUNCE_MS);
 
     return () => window.clearTimeout(timer);
-  }, [trimmedQuery, filteredEntries.length, folder.files.length, folder.name]);
+  }, [trimmedQuery, filteredEntries.length, folder.files.length, folder.name, t]);
 
   const handleStartRename = useCallback((entryName: string) => {
     setRenamingEntry(entryName);
@@ -538,9 +553,10 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
 
   const handleRenameError = useCallback(
     (msg: string) => {
-      showToast?.(msg);
+      /* H58_DEFERRED_EN */
+      showToast?.(msg, 'error', { lang: deferredEnLang });
     },
-    [showToast]
+    [showToast, deferredEnLang]
   );
 
   const handleEntryRenamed = useCallback(
@@ -566,10 +582,11 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           ),
         };
       });
-      showToast?.(`Renamed to ${updatedLeaf}`);
+      /* H58_DEFERRED_EN */
+      showToast?.(`Renamed to ${updatedLeaf}`, undefined, { lang: deferredEnLang });
       onRefreshVault?.();
     },
-    [folder.name, onUpdateFolder, showToast, onRefreshVault]
+    [folder.name, onUpdateFolder, showToast, deferredEnLang, onRefreshVault]
   );
 
   return (
@@ -684,12 +701,12 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           >
             <Search className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
           </div>
-          <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <DeferredEnglishText as="p" className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             No matching files
-          </p>
-          <p className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
+          </DeferredEnglishText>
+          <DeferredEnglishText as="p" className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
             No files in {folder.name} match &ldquo;{trimmedQuery}&rdquo;.
-          </p>
+          </DeferredEnglishText>
           <button
             type="button"
             onClick={() => setFolderSearchQuery('')}

@@ -26,6 +26,7 @@ export {
   translateOfficeStatus,
   translateShareError,
   getFallbackLang,
+  getDeferredEnglishLang,
 } from './locale.ts';
 export type {
   SupportedLocale,

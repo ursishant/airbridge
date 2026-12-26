@@ -101,6 +101,10 @@ async function auditJoinTheme(browser, baseUrl, theme, screenshotDir) {
       });
     });
 
+    await page.route('**/api/office/pairing-events', async (route) => {
+      await route.fulfill({ status: 503, contentType: 'text/plain', body: 'SSE unavailable' });
+    });
+
     await page.route('**/api/office/approval-status', async (route) => {
       await route.fulfill({
         status: 200,
@@ -310,6 +314,18 @@ async function auditJoinTheme(browser, baseUrl, theme, screenshotDir) {
     const successAxe = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
     assert.deepEqual(successAxe.violations, [], `${theme}: axe color-contrast violations on success state`);
 
+    const cancelRect = await page.evaluate(() => {
+      const btn = document.querySelector('[data-testid="join-cancel"]');
+      if (!btn) return null;
+      const rect = btn.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    });
+    assert.ok(cancelRect, `${theme}: expected inline cancel button [data-testid="join-cancel"] during pendingApproval`);
+    assert.ok(
+      cancelRect.width >= 24 && cancelRect.height >= 24,
+      `${theme}: cancel button measures ${cancelRect.width.toFixed(1)}x${cancelRect.height.toFixed(1)}px (< 24x24px)`
+    );
+
     if (screenshotDir) {
       await page.screenshot({
         path: path.join(screenshotDir, `join-320-${theme}-success.png`),
@@ -332,6 +348,7 @@ async function testApprovalPollingAndRedirect(browser, baseUrl) {
   try {
     const page = await context.newPage();
     let pollCount = 0;
+    let seenDeviceIdHeader = '';
 
     await page.route('**/api/office/redeem-code', async (route) => {
       const payload = route.request().postDataJSON();
@@ -349,8 +366,13 @@ async function testApprovalPollingAndRedirect(browser, baseUrl) {
       });
     });
 
+    await page.route('**/api/office/pairing-events', async (route) => {
+      await route.fulfill({ status: 503, contentType: 'text/plain', body: 'SSE unavailable' });
+    });
+
     await page.route('**/api/office/approval-status', async (route) => {
       pollCount += 1;
+      seenDeviceIdHeader = route.request().headers()['x-airbridge-device-id'] || '';
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -375,9 +397,441 @@ async function testApprovalPollingAndRedirect(browser, baseUrl) {
 
     await page.waitForSelector('#redirected-home', { timeout: 6000 });
     assert.ok(pollCount >= 1, 'Expected approval-status polling before redirect');
-    console.log('  [PASS] /join pendingApproval polls /api/office/approval-status and redirects to /');
+    assert.equal(seenDeviceIdHeader, 'dev_poll_1', 'Expected x-airbridge-device-id header on fallback poll');
+    console.log('  [PASS] /join pendingApproval polls /api/office/approval-status with x-airbridge-device-id and redirects to /');
   } finally {
     await context.close();
+  }
+}
+
+async function addMockEventSource(context) {
+  await context.addInitScript(() => {
+    const instances = [];
+    class MockEventSource {
+      constructor(url) {
+        this.url = url;
+        this.closed = false;
+        this.listeners = new Map();
+        this.onerror = null;
+        instances.push(this);
+      }
+      addEventListener(type, cb) {
+        if (!this.listeners.has(type)) {
+          this.listeners.set(type, new Set());
+        }
+        this.listeners.get(type).add(cb);
+      }
+      removeEventListener(type, cb) {
+        this.listeners.get(type)?.delete(cb);
+      }
+      close() {
+        this.closed = true;
+      }
+      __emit(type, data) {
+        const event = { type, data: typeof data === 'string' ? data : JSON.stringify(data) };
+        for (const cb of this.listeners.get(type) || []) {
+          cb(event);
+        }
+      }
+      __triggerError() {
+        if (typeof this.onerror === 'function') {
+          this.onerror(new Event('error'));
+        }
+      }
+    }
+    window.__mockEventSources = instances;
+    window.EventSource = MockEventSource;
+  });
+}
+
+async function testSseApprovalDenied(browser, baseUrl, screenshotDir) {
+  const context = await createJoinContext(browser, 'dark', { width: 1024, height: 768 });
+  await addMockEventSource(context);
+  try {
+    const page = await context.newPage();
+    let pollCount = 0;
+
+    await page.route('**/api/office/redeem-code', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          pendingApproval: true,
+          deviceId: 'dev_sse_denied_1',
+          token: 'sess_sse_1',
+          deviceToken: 'dtok_sse_1',
+          message: 'Code verified. Waiting for host approval...',
+        }),
+      });
+    });
+
+    await page.route('**/api/office/approval-status', async (route) => {
+      pollCount += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'pending', approved: false, pending: true, denied: false, expired: false }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/join`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('h1:has-text("Enter 6-digit pairing code")', { timeout: 10000 });
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('112233');
+    await page.locator('#join-submit').click();
+
+    await page.waitForSelector('[data-testid="join-cancel"]', { timeout: 5000 });
+    const sseState = await page.evaluate(() => ({
+      count: window.__mockEventSources.length,
+      url: window.__mockEventSources[0]?.url || '',
+      closed: window.__mockEventSources[0]?.closed ?? true,
+      inputsDisabled: Array.from(document.querySelectorAll('.digit-input')).every((el) => el.disabled),
+    }));
+    assert.equal(sseState.count, 1, 'Expected EventSource to open once on pendingApproval');
+    assert.ok(sseState.url.endsWith('/api/office/pairing-events'), `Unexpected SSE url: ${sseState.url}`);
+    assert.equal(sseState.closed, false, 'Expected EventSource to remain open while waiting');
+    assert.equal(sseState.inputsDisabled, true, 'Expected digit inputs to stay disabled while waiting');
+    assert.equal(pollCount, 0, 'Expected no fallback polling while SSE is healthy');
+
+    if (screenshotDir) {
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      await page.screenshot({
+        path: path.join(screenshotDir, 'join-desktop-dark-waiting.png'),
+      });
+    }
+
+    // Host denies access over SSE
+    await page.evaluate(() => {
+      window.__mockEventSources[0].__emit('approval_resolved', {
+        deviceId: 'dev_sse_denied_1',
+        approved: false,
+        status: 'denied',
+      });
+    });
+
+    await page.waitForSelector(
+      '[data-testid="join-status"]:has-text("Access denied by host. Ask the host for a new 6-digit code.")',
+      { timeout: 5000 }
+    );
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-index') === '0', { timeout: 2000 });
+
+    const deniedState = await page.evaluate(() => {
+      const inputs = Array.from(document.querySelectorAll('.digit-input'));
+      const status = document.querySelector('[data-testid="join-status"]');
+      return {
+        sseClosed: window.__mockEventSources[0]?.closed ?? false,
+        cancelVisible: Boolean(document.querySelector('[data-testid="join-cancel"]')),
+        allEnabled: inputs.every((el) => !el.disabled),
+        allEmpty: inputs.every((el) => el.value === ''),
+        activeIndex: document.activeElement?.getAttribute('data-index') ?? null,
+        role: status?.getAttribute('role'),
+        live: status?.getAttribute('aria-live'),
+      };
+    });
+    assert.equal(deniedState.sseClosed, true, 'Expected EventSource to close on denial');
+    assert.equal(deniedState.cancelVisible, false, 'Expected cancel button to hide after denial');
+    assert.equal(deniedState.allEnabled, true, 'Expected all 6 inputs to re-enable after denial');
+    assert.equal(deniedState.allEmpty, true, 'Expected all 6 inputs to clear after denial');
+    assert.equal(deniedState.activeIndex, '0', 'Expected focus to move to digit 1 after denial');
+    assert.equal(deniedState.role, 'alert');
+    assert.equal(deniedState.live, 'assertive');
+
+    if (screenshotDir) {
+      await page.screenshot({
+        path: path.join(screenshotDir, 'join-desktop-dark-denied.png'),
+      });
+    }
+
+    console.log('  [PASS] /join SSE approval_resolved (denied) unlocks/clears inputs, focuses digit 1, and announces alert');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testFallbackPollingExpired(browser, baseUrl) {
+  const context = await createJoinContext(browser, 'light', { width: 390, height: 844 });
+  await addMockEventSource(context);
+  try {
+    const page = await context.newPage();
+    let pollCount = 0;
+    let seenDeviceId = '';
+
+    await page.route('**/api/office/redeem-code', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          pendingApproval: true,
+          deviceId: 'dev_poll_expired_1',
+          message: 'Code verified. Waiting for host approval...',
+        }),
+      });
+    });
+
+    await page.route('**/api/office/approval-status', async (route) => {
+      pollCount += 1;
+      seenDeviceId = route.request().headers()['x-airbridge-device-id'] || '';
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'expired',
+          approved: false,
+          pending: false,
+          denied: false,
+          expired: true,
+          deviceId: 'dev_poll_expired_1',
+        }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/join`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('h1:has-text("Enter 6-digit pairing code")', { timeout: 10000 });
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('445566');
+    await page.locator('#join-submit').click();
+    await page.waitForSelector('[data-testid="join-cancel"]', { timeout: 5000 });
+
+    // Trigger SSE error to force fallback polling
+    await page.evaluate(() => {
+      window.__mockEventSources[0].__triggerError();
+    });
+
+    await page.waitForSelector(
+      '[data-testid="join-status"]:has-text("Approval request expired. Ask the host for a new 6-digit code.")',
+      { timeout: 5000 }
+    );
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-index') === '0', { timeout: 2000 });
+
+    assert.equal(seenDeviceId, 'dev_poll_expired_1', 'Expected x-airbridge-device-id on fallback poll');
+    const expiredState = await page.evaluate(() => {
+      const inputs = Array.from(document.querySelectorAll('.digit-input'));
+      const status = document.querySelector('[data-testid="join-status"]');
+      return {
+        sseClosed: window.__mockEventSources[0]?.closed ?? false,
+        allEnabled: inputs.every((el) => !el.disabled),
+        allEmpty: inputs.every((el) => el.value === ''),
+        activeIndex: document.activeElement?.getAttribute('data-index') ?? null,
+        role: status?.getAttribute('role'),
+        live: status?.getAttribute('aria-live'),
+      };
+    });
+    assert.equal(expiredState.sseClosed, true);
+    assert.equal(expiredState.allEnabled, true);
+    assert.equal(expiredState.allEmpty, true);
+    assert.equal(expiredState.activeIndex, '0');
+    assert.equal(expiredState.role, 'alert');
+    assert.equal(expiredState.live, 'assertive');
+
+    const countAfterResolve = pollCount;
+    await page.waitForTimeout(2300);
+    assert.equal(pollCount, countAfterResolve, 'Expected fallback polling to stop after expiration');
+    console.log('  [PASS] /join SSE error falls back to /api/office/approval-status with x-airbridge-device-id and handles expired');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testCancelWaitingStopsSseAndPolling(browser, baseUrl) {
+  const context = await createJoinContext(browser, 'light', { width: 390, height: 844 });
+  await addMockEventSource(context);
+  try {
+    const page = await context.newPage();
+    let pollCount = 0;
+
+    await page.route('**/api/office/redeem-code', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          pendingApproval: true,
+          deviceId: 'dev_cancel_1',
+          message: 'Code verified. Waiting for host approval...',
+        }),
+      });
+    });
+
+    await page.route('**/api/office/approval-status', async (route) => {
+      pollCount += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'pending', approved: false, pending: true, denied: false, expired: false }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/join`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('h1:has-text("Enter 6-digit pairing code")', { timeout: 10000 });
+    await page.locator('.digit-input').first().focus();
+    await page.keyboard.type('778899');
+    await page.locator('#join-submit').click();
+    await page.waitForSelector('[data-testid="join-cancel"]', { timeout: 5000 });
+
+    await page.locator('[data-testid="join-cancel"]').click();
+
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="join-cancel"]') &&
+        Array.from(document.querySelectorAll('.digit-input')).every((el) => !el.disabled) &&
+        document.activeElement?.getAttribute('data-index') === '0',
+      { timeout: 5000 }
+    );
+
+    const cancelState = await page.evaluate(() => {
+      const inputs = Array.from(document.querySelectorAll('.digit-input'));
+      return {
+        sseClosed: window.__mockEventSources[0]?.closed ?? false,
+        allEmpty: inputs.every((el) => el.value === ''),
+        activeIndex: document.activeElement?.getAttribute('data-index') ?? null,
+        statusText: document.querySelector('[data-testid="join-status"]')?.textContent?.trim() || '',
+      };
+    });
+    assert.equal(cancelState.sseClosed, true, 'Expected cancel button to close EventSource');
+    assert.equal(cancelState.allEmpty, true, 'Expected cancel button to clear all 6 digits');
+    assert.equal(cancelState.activeIndex, '0', 'Expected cancel button to focus digit 1');
+    assert.equal(cancelState.statusText, '', 'Expected cancel button to clear waiting status');
+
+    await page.waitForTimeout(2300);
+    assert.equal(pollCount, 0, 'Expected no polling after clicking cancel');
+    console.log('  [PASS] /join inline cancel closes SSE, stops polling, unlocks/clears digits, and focuses digit 1');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testOfficeLockModalFallbackDeniedAndExpired(browser, baseUrl) {
+  for (const scenario of [
+    {
+      name: 'denied',
+      payload: { status: 'denied', approved: false, pending: false, denied: true, expired: false },
+      expectedError: 'Access denied by host. Enter the PIN again to request access.',
+    },
+    {
+      name: 'expired',
+      payload: { status: 'expired', approved: false, pending: false, denied: false, expired: true },
+      expectedError: 'Approval request expired. Enter the PIN again to request access.',
+    },
+  ]) {
+    const context = await createJoinContext(browser, 'dark', { width: 1024, height: 768 });
+    try {
+      const page = await context.newPage();
+      let pollCount = 0;
+
+      const mockServerInfo = {
+        primaryIp: '192.168.1.42',
+        allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+        port: 3000,
+        isHost: false,
+        officeSecurity: {
+          enabled: true,
+          authenticated: false,
+          requiresAuth: true,
+          requireApproval: true,
+          isPendingApproval: true,
+          isApproved: false,
+        },
+        approvedDevices: [],
+        pendingApprovalRequests: [],
+      };
+
+      // Deliver initial locked/pending state over WebSocket, then disconnect once waiting UI is visible
+      let activeWs = null;
+      let allowConnect = true;
+      await page.routeWebSocket(/\/ws/, (ws) => {
+        if (!allowConnect) {
+          try {
+            ws.close();
+          } catch {}
+          return;
+        }
+        activeWs = ws;
+        setTimeout(() => {
+          try {
+            ws.send(
+              JSON.stringify({
+                type: 'auth_required',
+                officeSecurity: true,
+              })
+            );
+          } catch {}
+        }, 50);
+      });
+
+      await page.route('**/api/info', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(mockServerInfo),
+        })
+      );
+
+      await page.route('**/api/room-settings', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            roomName: 'AirBridge Room',
+            maxParticipants: 0,
+            allowUploads: true,
+            allowChat: true,
+            allowClipboard: true,
+          }),
+        })
+      );
+
+      await page.route('**/api/share-links', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ links: [] }) })
+      );
+
+      await page.route('**/api/update/status', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ updateAvailable: false }) })
+      );
+
+      await page.route('**/api/files', (route) =>
+        route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Locked' }) })
+      );
+
+      await page.route('**/api/office/approval-status', (route) => {
+        pollCount += 1;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(scenario.payload),
+        });
+      });
+
+      await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('text=Waiting for Host Approval', { timeout: 10000 });
+      assert.equal(pollCount, 0, `OfficeLockModal (${scenario.name}): expected no fallback polling while WebSocket is connected`);
+
+      // Simulate WebSocket drop so OfficeLockModal switches to fallback polling
+      allowConnect = false;
+      try {
+        activeWs?.close();
+      } catch {}
+
+      await page.waitForSelector(`#office-pin-error:has-text("${scenario.expectedError}")`, { timeout: 6000 });
+      const errorMeta = await page.evaluate(() => {
+        const el = document.querySelector('#office-pin-error');
+        const pinInput = document.querySelector('input[aria-label="4-digit Office Room PIN"]');
+        return {
+          role: el?.getAttribute('role'),
+          hasPinInput: Boolean(pinInput),
+        };
+      });
+      assert.equal(errorMeta.role, 'alert', `OfficeLockModal (${scenario.name}): expected role="alert" on #office-pin-error`);
+      assert.equal(errorMeta.hasPinInput, true, `OfficeLockModal (${scenario.name}): expected PIN input to return after exiting waiting mode`);
+      assert.ok(pollCount >= 1, `OfficeLockModal (${scenario.name}): expected fallback poll to /api/office/approval-status`);
+
+      const countAfterResolve = pollCount;
+      await page.waitForTimeout(2300);
+      assert.equal(pollCount, countAfterResolve, `OfficeLockModal (${scenario.name}): expected polling to stop after ${scenario.name}`);
+      console.log(`  [PASS] OfficeLockModal fallback poll (${scenario.name}) exits waiting mode, stops polling, and shows assertive error`);
+    } finally {
+      await context.close();
+    }
   }
 }
 
@@ -411,7 +865,11 @@ async function main() {
     await auditJoinTheme(browser, baseUrl, 'light', screenshotDir);
     await auditJoinTheme(browser, baseUrl, 'dark', screenshotDir);
     await testApprovalPollingAndRedirect(browser, baseUrl);
-    console.log('\nAll /join reflow, contrast, target-size, explicit-submit, and pairing flow tests passed.');
+    await testSseApprovalDenied(browser, baseUrl, screenshotDir);
+    await testFallbackPollingExpired(browser, baseUrl);
+    await testCancelWaitingStopsSseAndPolling(browser, baseUrl);
+    await testOfficeLockModalFallbackDeniedAndExpired(browser, baseUrl);
+    console.log('\nAll /join reflow, contrast, target-size, explicit-submit, SSE recovery, and OfficeLockModal tests passed.');
   } finally {
     await browser.close();
     await server.close();

@@ -80,6 +80,7 @@ interface AirDropRadarProps {
   onClearStagedItems?: () => void;
   onSendStaged?: () => void;
   isSendingStaged?: boolean;
+  isGlobalDragging?: boolean;
 }
 
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
@@ -123,10 +124,19 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onClearStagedItems,
   onSendStaged,
   isSendingStaged = false,
+  isGlobalDragging = false,
 }) => {
   const { t } = useTranslation();
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
+  const [wasGlobalDragging, setWasGlobalDragging] = useState(isGlobalDragging);
+  if (wasGlobalDragging !== isGlobalDragging) {
+    setWasGlobalDragging(isGlobalDragging);
+    if (!isGlobalDragging) {
+      setIsDraggingStage(false);
+      setHoveredTargetPeerId(null);
+    }
+  }
   const webCryptoReady = isWebCryptoAvailable();
   const httpsSwitchUrl = buildHttpsSwitchUrl(serverInfo?.httpsPort);
   const encryptionActive = encryptEnabled && webCryptoReady;
@@ -454,6 +464,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           excludeDeviceId={myDeviceId}
           selectedTargetIds={selectedTargetIds}
           hoveredTargetPeerId={hoveredTargetPeerId}
+          isGlobalDragging={isGlobalDragging}
           onToggleTargetDevice={onToggleTargetDevice}
           onClearTargetDevices={onClearTargetDevices}
           onMessagePeer={onMessagePeer}
@@ -466,7 +477,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           }}
           onPeerDragLeave={(e, deviceId) => {
             e.stopPropagation();
-            setHoveredTargetPeerId((c) => (c === deviceId ? null : c));
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setHoveredTargetPeerId((c) => (c === deviceId ? null : c));
+            }
           }}
           onPeerDrop={handlePeerDrop}
           onUpdateEntry={onUpdateRoomDirectoryEntry}

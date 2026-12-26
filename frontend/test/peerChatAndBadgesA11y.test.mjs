@@ -91,6 +91,25 @@ const INITIAL_MESSAGES = [
   },
 ];
 
+const INITIAL_IMAGE_MESSAGES = [
+  {
+    id: 'msg-img-1',
+    from: 'Pixel 8',
+    fromId: 'peer-1',
+    text: 'Check out this studio shot',
+    timestamp: Date.now() - 20000,
+    attachments: [
+      {
+        name: 'studio-photo.png',
+        relativePath: 'studio-photo.png',
+        size: 24576,
+        mimetype: 'image/png',
+        uploadedAt: Date.now() - 20000,
+      },
+    ],
+  },
+];
+
 const MOCK_ROOM_SETTINGS = {
   roomName: 'AirBridge Room',
   maxParticipants: 0,
@@ -117,12 +136,17 @@ const MOCK_INCOMING_SESSION = {
 function HarnessApp() {
   const params = new URLSearchParams(window.location.search);
   const mode = params.get('mode') || 'chat';
+  const theme = params.get('theme') === 'dark' ? 'dark' : 'light';
   const [devices, setDevices] = useState(INITIAL_DEVICES);
   const [activeChannelId, setActiveChannelId] = useState(ROOM_BROADCAST_CHANNEL);
   const [unreadByChannel] = useState({
     [ROOM_BROADCAST_CHANNEL]: 3,
     'peer-1': 2,
   });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
 
   useEffect(() => {
     window.__disconnectPeer = (peerId) => {
@@ -229,7 +253,7 @@ function HarnessApp() {
       devices,
       myDeviceId: 'dev-host',
       deviceName: 'MacBook Pro',
-      chatMessages: INITIAL_MESSAGES,
+      chatMessages: mode === 'chat-image' ? INITIAL_IMAGE_MESSAGES : INITIAL_MESSAGES,
       onSendMessage: () => true,
       onRingDevice: () => {},
       isHost: true,
@@ -644,6 +668,102 @@ async function testStageTextModalLabel(browser, baseUrl) {
   }
 }
 
+async function testPeerChatImagePreviewFocus(browser, baseUrl) {
+  console.log('Testing PeerChat image attachment preview inset focus indicator (light & dark)...');
+  const svgImage =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">' +
+    '<rect width="320" height="180" fill="#1e293b"/>' +
+    '<circle cx="96" cy="90" r="42" fill="#38bdf8"/>' +
+    '<rect x="160" y="56" width="116" height="68" rx="10" fill="#818cf8"/>' +
+    '</svg>';
+
+  for (const theme of ['light', 'dark']) {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      reducedMotion: 'reduce',
+      locale: 'en-US',
+    });
+    try {
+      const page = await context.newPage();
+      await page.route('**/api/**', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/svg+xml',
+          body: svgImage,
+        });
+      });
+
+      await page.goto(`${baseUrl}/peerchat-badges-a11y.html?mode=chat-image&theme=${theme}`);
+      const previewBtn = page.getByRole('button', { name: 'Preview: studio-photo.png' });
+      await previewBtn.waitFor({ state: 'visible', timeout: 5000 });
+      await page.waitForFunction(
+        () => {
+          const img = document.querySelector('button[aria-label="Preview: studio-photo.png"] img');
+          return Boolean(img && img.complete && img.naturalWidth > 0);
+        },
+        null,
+        { timeout: 5000 }
+      );
+
+      // Move focus via keyboard Tab so :focus-visible matches natively
+      await page.locator('[role="tablist"] [role="tab"]').first().focus();
+      let reachedPreview = false;
+      for (let i = 0; i < 20; i++) {
+        await page.keyboard.press('Tab');
+        reachedPreview = await page.evaluate(
+          () => document.activeElement?.getAttribute('aria-label') === 'Preview: studio-photo.png'
+        );
+        if (reachedPreview) break;
+      }
+      assert.equal(
+        reachedPreview,
+        true,
+        `[${theme}] Keyboard Tab navigation must reach PeerChat image preview button`
+      );
+
+      await page.evaluate(async () => {
+        const el = document.activeElement;
+        if (el && typeof el.getAnimations === 'function') {
+          await Promise.all(el.getAnimations().map((anim) => anim.finished.catch(() => {})));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+
+      const focusStyle = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el) return null;
+        const style = window.getComputedStyle(el);
+        return {
+          hasInsetClass: el.classList.contains('ab-focus-inset'),
+          outlineStyle: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+          outlineOffset: style.outlineOffset,
+          boxShadow: style.boxShadow,
+        };
+      });
+
+      assert.ok(focusStyle, `[${theme}] Image preview button must be focused`);
+      assert.equal(focusStyle.hasInsetClass, true, `[${theme}] Image preview button must apply ab-focus-inset`);
+      assert.equal(focusStyle.outlineStyle, 'solid', `[${theme}] Image preview button must have solid focus outline`);
+      assert.equal(focusStyle.outlineWidth, '2px', `[${theme}] Image preview button must have 2px focus outline`);
+      assert.equal(
+        focusStyle.outlineOffset,
+        '-2px',
+        `[${theme}] Image preview button must use inset -2px outline-offset inside overflow-hidden card`
+      );
+      assert.ok(
+        focusStyle.boxShadow.includes('inset'),
+        `[${theme}] Image preview button must render inset two-color box-shadow, got: ${focusStyle.boxShadow}`
+      );
+
+      await maybeScreenshot(page, `peerchat-image-preview-focus-${theme}.png`);
+    } finally {
+      await context.close();
+    }
+  }
+  console.log('  [PASS] PeerChat image attachment preview inset focus indicator (light & dark)');
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -693,6 +813,7 @@ async function main() {
 
   try {
     await testPeerChatTabListAndUnreadLabels(browser, baseUrl);
+    await testPeerChatImagePreviewFocus(browser, baseUrl);
     await testHeaderPinnedBadge(browser, baseUrl);
     await testIncomingTransferQueuePill(browser, baseUrl);
     await testStageTextModalLabel(browser, baseUrl);

@@ -80,6 +80,47 @@ describe('osClipboard UTF-8 handling', () => {
     ]);
   });
 
+  it('returns accurate write outcomes from writeOsClipboard on success, non-zero exit, and spawn error', async () => {
+    const okResult = await writeOsClipboard('hello', {
+      platform: 'darwin',
+      spawn: () => {
+        const proc = createFakeChildProcess();
+        proc.stdin = Object.assign(new EventEmitter(), {
+          end: () => {
+            setImmediate(() => proc.emit('close', 0, null));
+          },
+        });
+        return proc;
+      },
+    });
+    assert.equal(okResult, true);
+
+    const nonZeroResult = await writeOsClipboard('hello', {
+      platform: 'win32',
+      spawn: () => {
+        const proc = createFakeChildProcess();
+        proc.stdin = Object.assign(new EventEmitter(), {
+          end: () => {
+            setImmediate(() => proc.emit('close', 1, null));
+          },
+        });
+        return proc;
+      },
+    });
+    assert.equal(nonZeroResult, false);
+
+    const spawnErrResult = await writeOsClipboard('hello', {
+      platform: 'darwin',
+      spawn: () => {
+        throw new Error('ENOENT');
+      },
+    });
+    assert.equal(spawnErrResult, false);
+
+    assert.equal(await writeOsClipboard('', { platform: 'darwin' }), false);
+    assert.equal(await writeOsClipboard('hello', { platform: 'linux' }), false);
+  });
+
   it(
     'round-trips smart quotes, emojis, and non-ASCII text on macOS find pasteboard when env lacks LANG',
     { skip: process.platform !== 'darwin' },
