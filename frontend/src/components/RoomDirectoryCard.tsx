@@ -1,7 +1,6 @@
 import React, { useCallback, useId, useRef, useState } from 'react';
 import {
   Check,
-  History,
   MessageSquare,
   MoreHorizontal,
   Pencil,
@@ -12,6 +11,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import type { ShowToastOptions } from '../hooks/useWebSocket';
 import type { RoomDirectoryEntry } from '../utils/roomDirectory';
 import {
   MAX_ROOM_ALIAS_LENGTH,
@@ -133,11 +133,15 @@ export interface RoomDirectoryCardProps {
   ) => Promise<boolean> | void;
   onRemoveEntry?: (deviceId: string) => Promise<boolean> | void;
   pendingRemovals?: RoomDirectoryEntry[];
-  onUndoRemoveEntry?: (deviceId: string) => boolean | void;
-  onUndoAllRemovals?: () => number | void;
   peerPreferences?: Record<string, PeerPreference>;
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
+  onRestorePeerPreference?: (snapshot: PeerPreference) => Promise<void> | void;
   onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
+  showToast?: (
+    msg: string,
+    type?: 'info' | 'success' | 'error' | 'warning',
+    options?: ShowToastOptions
+  ) => void;
   onOpenDiagnostics?: () => void;
   className?: string;
 }
@@ -161,11 +165,11 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   onUpdateEntry,
   onRemoveEntry,
   pendingRemovals = [],
-  onUndoRemoveEntry,
-  onUndoAllRemovals,
   peerPreferences = {},
   onToggleFavoritePeer,
+  onRestorePeerPreference,
   onSetPeerNickname,
+  showToast,
   onOpenDiagnostics,
   className = '',
 }) => {
@@ -206,7 +210,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const directorySectionRef = useRef<HTMLElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const menuTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const undoRemovalButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const { scheduleFocus, scheduleListRemovalFocus } = useFocusTransition();
 
   useStatusAnnouncement(aliasError, 'assertive');
@@ -233,9 +236,11 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     [getRowFocusTarget, scheduleFocus]
   );
 
-  const normalizedEntries = isConnected ? entries : markRoomDirectoryOffline(entries);
-  const serverBackedIds = new Set(normalizedEntries.map((e) => e.deviceId));
   const pendingRemovalIds = new Set(pendingRemovals.map((e) => e.deviceId));
+  const normalizedEntries = (isConnected ? entries : markRoomDirectoryOffline(entries)).filter(
+    (entry) => !pendingRemovalIds.has(entry.deviceId)
+  );
+  const serverBackedIds = new Set(normalizedEntries.map((e) => e.deviceId));
 
   // Merge offline favorites from local peerPreferences if not already in server entries
   // and not currently pending deferred removal from the room directory.
@@ -281,9 +286,49 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     (entry) => entry.deviceId
   );
 
-  if (totalCount === 0 && pendingRemovals.length === 0) {
-    return null;
+  if (totalCount === 0) {
+    if (!pendingRemovalAnnouncement && pendingRemovals.length === 0) {
+      return null;
+    }
+    return (
+      <LiveStatusRegion
+        politeness="polite"
+        visuallyHidden
+        active={Boolean(pendingRemovalAnnouncement)}
+        data-testid="room-directory-pending-removals-status"
+      >
+        {pendingRemovalAnnouncement}
+      </LiveStatusRegion>
+    );
   }
+
+  const handleToggleFavorite = async (entry: DirectoryRowEntry, resolvedName: string) => {
+    if (!onToggleFavoritePeer) return;
+    const existingPref = peerPreferences[entry.deviceId];
+    const isUnfavoritingLocalOnly = !entry.isServerBacked && Boolean(existingPref?.isFavorite);
+    const snapshot = isUnfavoritingLocalOnly && existingPref ? { ...existingPref } : null;
+
+    await onToggleFavoritePeer({
+      deviceId: entry.deviceId,
+      name: entry.lastKnownName,
+      os: entry.os,
+      lastSeenAt: entry.lastSeenAt || Date.now(),
+    });
+
+    if (snapshot && onRestorePeerPreference && showToast) {
+      showToast(
+        t('roomDirectory.toastRemovedFavoriteWithUndo', { name: resolvedName }),
+        'info',
+        {
+          actionLabel: t('common.undo'),
+          durationMs: ROOM_DIRECTORY_UNDO_WINDOW_MS,
+          onAction: () => {
+            void onRestorePeerPreference(snapshot);
+          },
+        }
+      );
+    }
+  };
 
   const startSharedEditing = (entry: DirectoryRowEntry) => {
     if (!isConnected || !entry.isServerBacked) return;
@@ -351,19 +396,14 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     }
   };
 
-  const handleRemoveFromFavorites = (entry: DirectoryRowEntry) => {
+  const handleRemoveFromFavorites = (entry: DirectoryRowEntry, resolvedName: string) => {
     if (!onToggleFavoritePeer) return;
     const snapshotIds = [...orderedDeviceIds];
     setOpenMenuDeviceId(null);
     if (activeEditor?.deviceId === entry.deviceId) {
       clearEditingState();
     }
-    void onToggleFavoritePeer({
-      deviceId: entry.deviceId,
-      name: entry.lastKnownName,
-      os: entry.os,
-      lastSeenAt: entry.lastSeenAt || Date.now(),
-    });
+    void handleToggleFavorite(entry, resolvedName);
     if (entry.isServerBacked) {
       restoreTriggerFocus(entry.deviceId);
     } else {
@@ -502,6 +542,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             </p>
             {entry.isPinned && isServerBacked && (
               <span
+                role="img"
                 className="inline-flex items-center shrink-0"
                 style={{ color: 'var(--accent)' }}
                 title={t('roomDirectory.pinnedBadge')}
@@ -594,14 +635,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             {isRemotePeer && onToggleFavoritePeer && (
               <button
                 type="button"
-                onClick={() =>
-                  void onToggleFavoritePeer({
-                    deviceId: entry.deviceId,
-                    name: entry.lastKnownName,
-                    os: entry.os,
-                    lastSeenAt: entry.lastSeenAt || Date.now(),
-                  })
-                }
+                onClick={() => void handleToggleFavorite(entry, resolvedName)}
                 aria-pressed={isFavorite}
                 title={
                   isFavorite
@@ -689,7 +723,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                       <button
                         type="button"
                         role="menuitem"
-                        onClick={() => handleRemoveFromFavorites(entry)}
+                        onClick={() => handleRemoveFromFavorites(entry, resolvedName)}
                         className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
                         style={{ color: 'var(--text-primary)' }}
                       >
@@ -822,6 +856,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                 placeholder={entry.lastKnownName || t('roomDirectory.title')}
                 aria-label={t('roomDirectory.aliasInputLabel', { name: entry.lastKnownName })}
                 aria-invalid={Boolean(aliasError)}
+                aria-describedby={aliasError ? `${baseId}-alias-error` : undefined}
                 autoFocus
                 className="ab-input flex-1 min-w-0 h-8 px-2.5 text-xs"
                 style={aliasError ? { borderColor: 'var(--danger)' } : undefined}
@@ -849,6 +884,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             </form>
             {aliasError && (
               <p
+                id={`${baseId}-alias-error`}
                 className="text-[11px] font-medium"
                 style={{ color: 'var(--status-danger-text)' }}
               >
@@ -861,7 +897,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     );
   };
 
-  const undoSeconds = Math.max(1, Math.round(ROOM_DIRECTORY_UNDO_WINDOW_MS / 1000));
   const sections: Array<{ key: string; title: string; items: DirectoryRowEntry[] }> = [
     { key: 'pinned', title: t('roomDirectory.pinnedSection'), items: pinnedInRoom },
     { key: 'favorites', title: t('roomDirectory.favoritesSection'), items: myFavorites },
@@ -970,103 +1005,6 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
       >
         {pendingRemovalAnnouncement}
       </LiveStatusRegion>
-
-      {/* Inline Pending Removals Undo Strip */}
-      {pendingRemovals.length > 0 && (
-        <div
-          role="region"
-          aria-label={t('roomDirectory.pendingRemovalsHeader', { seconds: undoSeconds })}
-          data-testid="room-directory-pending-removals-strip"
-          className="mb-4 rounded-xl p-3.5"
-          style={{
-            background: 'var(--accent-soft)',
-            border: '1px solid rgba(37, 99, 235, 0.28)',
-          }}
-        >
-          <div className="flex items-center justify-between gap-2 mb-2.5">
-            <span className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
-              {t('roomDirectory.pendingRemovalsHeader', { seconds: undoSeconds })}
-            </span>
-            {pendingRemovals.length >= 2 && onUndoAllRemovals && (
-              <button
-                type="button"
-                onClick={() => {
-                  onUndoAllRemovals();
-                  scheduleFocus(() => directorySectionRef.current, {
-                    allowProgrammaticTabIndex: true,
-                  });
-                }}
-                className={`apple-press text-xs font-semibold hover:underline underline-offset-2 min-h-[28px] px-2 rounded-md ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                style={{ color: 'var(--accent)' }}
-              >
-                {t('roomDirectory.undoAll')}
-              </button>
-            )}
-          </div>
-          <div className="space-y-2">
-            {pendingRemovals.map((pendingEntry) => {
-              const pendingName = resolvePeerLabel(
-                pendingEntry,
-                peerPreferences[pendingEntry.deviceId]
-              ).displayName;
-              return (
-                <div
-                  key={pendingEntry.deviceId}
-                  className="flex items-center justify-between gap-3 rounded-lg px-3 py-2"
-                  style={{
-                    background: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <History
-                      className="w-4 h-4 shrink-0"
-                      style={{ color: 'var(--accent)' }}
-                      aria-hidden="true"
-                    />
-                    <span className="text-xs truncate" style={{ color: 'var(--text-primary)' }}>
-                      {t('roomDirectory.toastRemovedWithUndo', { name: pendingName })}
-                    </span>
-                  </div>
-                  {onUndoRemoveEntry && (
-                    <button
-                      ref={(el) => {
-                        if (el) {
-                          undoRemovalButtonRefs.current[pendingEntry.deviceId] = el;
-                        } else {
-                          delete undoRemovalButtonRefs.current[pendingEntry.deviceId];
-                        }
-                      }}
-                      type="button"
-                      onClick={() => {
-                        const orderedPendingIds = pendingRemovals.map((item) => item.deviceId);
-                        onUndoRemoveEntry(pendingEntry.deviceId);
-                        scheduleListRemovalFocus({
-                          orderedKeys: orderedPendingIds,
-                          removedKey: pendingEntry.deviceId,
-                          getElement: (key) => undoRemovalButtonRefs.current[key],
-                          fallback: () =>
-                            getRowFocusTarget(pendingEntry.deviceId) ?? directorySectionRef.current,
-                          allowProgrammaticTabIndex: true,
-                        });
-                      }}
-                      aria-label={t('roomDirectory.undoRemovalAria', { name: pendingName })}
-                      className={`apple-press shrink-0 rounded-full px-3 py-1 min-h-[28px] text-xs font-semibold border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                      style={{
-                        background: 'var(--surface)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--accent)',
-                      }}
-                    >
-                      {t('common.undo')}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
       {/* Device Sections */}
       {sections.map((section, index) => (

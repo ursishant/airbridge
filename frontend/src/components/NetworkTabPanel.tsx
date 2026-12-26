@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useId, useRef } from 'react';
 import { m } from 'framer-motion';
 import { X, RefreshCw, AlertCircle, ExternalLink } from 'lucide-react';
 import type { TabPanelProps } from '../hooks/useTabList';
@@ -102,6 +102,7 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
   onApplyAndRestart,
 }) => {
   const { t } = useTranslation();
+  const networkErrorId = useId();
   const patternInputRef = useRef<HTMLInputElement | null>(null);
   const chipRemoveRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const { scheduleListRemovalFocus } = useFocusTransition();
@@ -148,6 +149,8 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
             value={netHttpPort}
             onChange={(e) => onHttpPortChange(e.target.value)}
             disabled={networkInputsDisabled}
+            aria-invalid={Boolean(netError)}
+            aria-describedby={netError ? networkErrorId : undefined}
             className="ab-input w-24 px-3 py-1.5 text-sm font-mono text-end disabled:opacity-50"
           />
         </div>
@@ -189,6 +192,8 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
               value={netHttpsPort}
               onChange={(e) => onHttpsPortChange(e.target.value)}
               disabled={!netHttpsEnabled || networkInputsDisabled}
+              aria-invalid={Boolean(netError)}
+              aria-describedby={netError ? networkErrorId : undefined}
               className="ab-input w-24 px-3 py-1.5 text-sm font-mono text-end disabled:opacity-50"
             />
           </div>
@@ -262,6 +267,8 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
               placeholder={t('networkSettings.speedUnlimited')}
               onChange={(e) => onCustomSpeedChange(e.target.value)}
               disabled={networkInputsDisabled}
+              aria-invalid={Boolean(netError)}
+              aria-describedby={netError ? networkErrorId : undefined}
               className="ab-input w-28 sm:w-32 px-3 py-1.5 min-h-[24px] text-sm font-mono text-end text-[#0F1115] dark:text-white placeholder:text-xs placeholder:font-sans placeholder:text-[var(--text-tertiary)] dark:placeholder:text-zinc-400 disabled:opacity-50"
             />
             <span className="text-xs font-mono text-[#475569] dark:text-zinc-400 shrink-0">
@@ -321,6 +328,8 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
             ref={patternInputRef}
             type="text"
             aria-label={t('networkSettings.patternInputLabel')}
+            aria-invalid={Boolean(netError)}
+            aria-describedby={netError ? networkErrorId : undefined}
             value={netPatternInput}
             onChange={(e) => onPatternInputChange(e.target.value)}
             onKeyDown={(e) => {
@@ -528,6 +537,7 @@ export const NetworkTabPanel: React.FC<NetworkTabPanelProps> = ({
       </LiveStatusRegion>
 
       <LiveStatusRegion
+        id={networkErrorId}
         politeness="assertive"
         active={Boolean(netError)}
         data-testid="network-settings-error"

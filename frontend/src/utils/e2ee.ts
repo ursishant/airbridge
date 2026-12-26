@@ -588,7 +588,7 @@ async function decryptAbenc1Buffer(
   };
 }
 
-async function parseAndAuthenticateAbenc2Prefix(
+export async function parseAndAuthenticateAbenc2Prefix(
   prefixView: Uint8Array,
   passphrase: string,
   fallbackName: string

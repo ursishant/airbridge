@@ -173,11 +173,14 @@ jobs:
     name: CLI & Script Syntax Checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      tray_changed: ${{ steps.tray-changes.outputs.tray_changed }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -211,6 +214,83 @@ jobs:
           ./tools/standalone/node_modules/esbuild/bin/esbuild --version
           node ./tools/standalone/node_modules/postject/dist/cli.js --help >/dev/null
 
+      - name: Detect tray helper changes
+        id: tray-changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            echo "Push event detected; running native tray helper compile checks."
+            echo "tray_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "${BASE_SHA:-}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "Base commit unavailable; running native tray helper compile checks."
+            echo "tray_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED_FILES="$(git diff --name-only "$BASE_SHA" HEAD)"
+          tray_changed=false
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              tools/tray-helper/*|.github/workflows/ci.yml)
+                echo "Matched tray-relevant path: $file"
+                tray_changed=true
+                break
+                ;;
+            esac
+          done <<< "$CHANGED_FILES"
+
+          echo "tray_changed=${tray_changed}" >> "$GITHUB_OUTPUT"
+
+  tray-helper-native:
+    name: Native Tray Helper (${{ matrix.platform }})
+    needs: [cli]
+    if: needs.cli.outputs.tray_changed == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS
+            runner: macos-latest
+            targets: macos-arm64 macos-x64
+            bin_name: airbridge-tray
+          - platform: Windows
+            runner: windows-latest
+            targets: windows-x64
+            bin_name: airbridge-tray.exe
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+          package-manager-cache: false
+
+      - name: Compile native tray helper
+        shell: bash
+        env:
+          TARGETS: ${{ matrix.targets }}
+          BIN_NAME: ${{ matrix.bin_name }}
+          TRAY_HELPER_TEMP: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          read -r -a TARGET_LIST <<< "$TARGETS"
+          for target in "${TARGET_LIST[@]}"; do
+            node tools/tray-helper/build.mjs --target "$target" --out "${TRAY_HELPER_TEMP}/${target}/${BIN_NAME}"
+          done
+
   contrast:
     name: Accessibility Contrast Audit
     runs-on: ubuntu-latest
@@ -224,7 +304,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        audit: [contrast, scrollable, a11y-flows, incoming-modal, target-size, command-palette, pairing-stage]
+        audit: [contrast, scrollable, a11y-flows, incoming-modal, target-size, command-palette, pairing-stage, drag-drop]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

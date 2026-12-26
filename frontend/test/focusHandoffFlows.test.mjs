@@ -151,23 +151,6 @@ function RoomDirectoryHarness() {
         });
         return true;
       },
-      onUndoRemoveEntry: (deviceId) => {
-        setPendingRemovals((curr) => {
-          const restored = curr.find((item) => item.deviceId === deviceId);
-          if (restored) {
-            setEntries((prev) => [...prev, restored]);
-          }
-          return curr.filter((item) => item.deviceId !== deviceId);
-        });
-      },
-      onUndoAllRemovals: () => {
-        setPendingRemovals((curr) => {
-          if (curr.length > 0) {
-            setEntries((prev) => [...prev, ...curr]);
-          }
-          return [];
-        });
-      },
       onToggleFavoritePeer: async (peer) => {
         setPeerPreferences((prev) => {
           const existing = prev[peer.deviceId];
@@ -747,48 +730,18 @@ async function testRoomDirectoryCard(browser, baseUrl, screenshotDir) {
     assert.equal(active?.isBody, false, 'Removing row must not drop focus to document.body');
     assert.match(active?.ariaLabel || '', /Pixel 9/i, 'Removing row should focus next surviving row trigger');
 
-    // Remove second offline row (Pixel 9) so two pending removals exist -> test Undo & Undo all focus handoff
+    // Remove second offline row (Pixel 9) -> focus moves to surviving row or section fallback (never body)
+    // and inline pending-removals undo strip is no longer rendered (undo is centralized in the global toast)
     await page.keyboard.press('ArrowUp');
     await page.waitForSelector('[role="menu"]', { timeout: 3000 });
     await page.locator('[role="menuitem"]:has-text("Remove from room")').click();
     await waitForRafs(page, 4);
-
-    // Undo first pending removal (Studio iPad) -> focus moves to next pending-removal Undo button (Pixel 9)
-    const undoIpadBtn = page.locator('button[aria-label*="Studio iPad"]');
-    await undoIpadBtn.focus();
-    await page.keyboard.press('Enter');
-    await waitForRafs(page, 4);
     active = await getActiveSummary(page);
-    assert.equal(active?.isBody, false, 'Undoing first pending removal must not drop focus to document.body');
-    assert.match(active?.ariaLabel || '', /Pixel 9/i, 'Undoing first pending removal should focus next Undo button');
+    assert.equal(active?.isBody, false, 'Removing second row must not drop focus to document.body');
+    const inlineStripCount = await page.locator('[data-testid="room-directory-pending-removals-strip"]').count();
+    assert.equal(inlineStripCount, 0, 'Inline pending-removals undo strip must not be rendered');
 
-    // Undo last pending removal (Pixel 9) -> focus moves to restored row trigger or section fallback (never body)
-    await page.keyboard.press('Enter');
-    await waitForRafs(page, 4);
-    active = await getActiveSummary(page);
-    assert.equal(active?.isBody, false, 'Undoing last pending removal must not drop focus to document.body');
-
-    // Remove both again and activate Undo all -> focus moves to section fallback (never body)
-    const ipadMoreAgain = page.locator('button[aria-haspopup="menu"][aria-label*="Studio iPad"]');
-    await ipadMoreAgain.focus();
-    await page.keyboard.press('ArrowUp');
-    await page.waitForSelector('[role="menu"]', { timeout: 3000 });
-    await page.locator('[role="menuitem"]:has-text("Remove from room")').click();
-    await waitForRafs(page, 3);
-    const pixelMoreAgain = page.locator('button[aria-haspopup="menu"][aria-label*="Pixel 9"]');
-    await pixelMoreAgain.focus();
-    await page.keyboard.press('ArrowUp');
-    await page.waitForSelector('[role="menu"]', { timeout: 3000 });
-    await page.locator('[role="menuitem"]:has-text("Remove from room")').click();
-    await waitForRafs(page, 3);
-    const undoAllBtn = page.locator('[data-testid="room-directory-pending-removals-strip"] button:has-text("Undo all")');
-    await undoAllBtn.focus();
-    await page.keyboard.press('Enter');
-    await waitForRafs(page, 4);
-    active = await getActiveSummary(page);
-    assert.equal(active?.isBody, false, 'Undo all must not drop focus to document.body');
-
-    console.log('  [PASS] RoomDirectoryCard: useMenuButton keyboard nav & action/removal/undo focus handoff');
+    console.log('  [PASS] RoomDirectoryCard: useMenuButton keyboard nav & action/removal focus handoff');
   } finally {
     await context.close();
   }

@@ -85,6 +85,7 @@ import {
 import {
   acquireSaveFileHandle,
   DECRYPT_FETCH_ABORT,
+  DECRYPT_HEADER_UNSUPPORTED,
   useEncryptedFileDecrypt,
 } from '../hooks/useEncryptedFileDecrypt';
 
@@ -283,6 +284,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const hasEncryptedBundleItems = bundleEncryptedCount > 0;
 
   const downloadStartedRef = useRef(false);
+  const activeDecryptDownloadRef = useRef(false);
   useEffect(() => {
     downloadStartedRef.current = Boolean(downloadStarted);
   }, [downloadStarted]);
@@ -325,8 +327,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
   useEffect(() => {
     pendingDecryptPassphraseRef.current = '';
+    activeDecryptDownloadRef.current = false;
     return () => {
       pendingDecryptPassphraseRef.current = '';
+      activeDecryptDownloadRef.current = false;
       activeUploadAbortRef.current?.();
       activeUploadAbortRef.current = null;
     };
@@ -564,8 +568,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         } else if (status === 'exhausted') {
           es.close();
           setPreviewTarget(null);
-          if (downloadStartedRef.current) {
-            setDownloadStarted((prev) => prev || 'completed');
+          if (downloadStartedRef.current || activeDecryptDownloadRef.current) {
+            if (downloadStartedRef.current) {
+              setDownloadStarted((prev) => prev || 'completed');
+            }
             setMeta((prev) =>
               prev
                 ? {
@@ -690,6 +696,20 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
       const query = params.toString();
       const base = serverUrl(`/api/share/${encodeURIComponent(token)}/download`);
+      return query ? `${base}?${query}` : base;
+    },
+    [accessToken, token]
+  );
+
+  const buildEncryptedHeaderUrl = useCallback(
+    (itemIndex: number | null, approvalToken?: string) => {
+      const params = new URLSearchParams();
+      if (accessToken) params.set('access', accessToken);
+      if (approvalToken) params.set('approval', approvalToken);
+      if (itemIndex !== null) params.set('item', String(itemIndex));
+
+      const query = params.toString();
+      const base = serverUrl(`/api/share/${encodeURIComponent(token)}/encrypted-header`);
       return query ? `${base}?${query}` : base;
     },
     [accessToken, token]
@@ -893,8 +913,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           emptyPassphraseError: t('shareDownload.enterPassphraseError'),
           fallbackDecryptError: t('shareDownload.incorrectPassphraseError'),
           revokeAfterMs: 60_000,
-          fetchCiphertext: async () => {
-            const res = await fetch(buildDownloadUrl(itemIndex, approvalToken), {
+          fetchHeaderPrefix: async () => {
+            const res = await fetch(buildEncryptedHeaderUrl(itemIndex, approvalToken), {
               credentials: 'same-origin',
             });
 
@@ -932,7 +952,61 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
               return DECRYPT_FETCH_ABORT;
             }
 
+            if (res.status === 415) {
+              return DECRYPT_HEADER_UNSUPPORTED;
+            }
+
             if (!res.ok) {
+              throw new Error(t('shareDownload.encryptedDownloadFailed', { status: res.status }));
+            }
+
+            return new Uint8Array(await res.arrayBuffer());
+          },
+          fetchCiphertext: async () => {
+            activeDecryptDownloadRef.current = true;
+            const res = await fetch(buildDownloadUrl(itemIndex, approvalToken), {
+              credentials: 'same-origin',
+            });
+
+            if (res.status === 401) {
+              activeDecryptDownloadRef.current = false;
+              setVerified(false);
+              setPinError(t('shareDownload.pinRequired'));
+              setPinErrorIsFallback(false);
+              return DECRYPT_FETCH_ABORT;
+            }
+
+            if (res.status === 403) {
+              activeDecryptDownloadRef.current = false;
+              setPassphrase('');
+              setApprovalFeedback(t('shareDownload.hostApprovalRequired'));
+              setApprovalFeedbackIsFallback(false);
+              return DECRYPT_FETCH_ABORT;
+            }
+
+            if (res.status === 410 || res.status === 404) {
+              activeDecryptDownloadRef.current = false;
+              setPassphrase('');
+              const errBody = await res.json().catch(() => ({}));
+              const resolved = translateShareError(
+                locale,
+                errBody.errorCode,
+                { waitSeconds: errBody.waitSeconds ?? '' },
+                errBody.error,
+                'shareDownload.linkInactive'
+              );
+              setMeta(null);
+              setErrorState({
+                status: (errBody.status as ShareErrorStatus) || (res.status === 404 ? 'not_found' : 'expired'),
+                message: resolved.text,
+                mode: resolveShareErrorMode(errBody.mode, meta.mode, errBody.error || resolved.text),
+                isFallback: resolved.isFallback,
+              });
+              return DECRYPT_FETCH_ABORT;
+            }
+
+            if (!res.ok) {
+              activeDecryptDownloadRef.current = false;
               throw new Error(t('shareDownload.encryptedDownloadFailed', { status: res.status }));
             }
 
@@ -948,12 +1022,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           },
         });
       } finally {
+        activeDecryptDownloadRef.current = false;
         if (itemIndex !== null) {
           setDecryptingItemIndex((prev) => (prev === itemIndex ? null : prev));
         }
       }
     },
-    [buildDownloadUrl, decryptAndSave, locale, meta, setPassphrase, t, token]
+    [buildDownloadUrl, buildEncryptedHeaderUrl, decryptAndSave, locale, meta, setPassphrase, t, token]
   );
 
   const handleDecryptAndSave = async (e: React.SubmitEvent<HTMLFormElement>) => {
