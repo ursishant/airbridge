@@ -458,4 +458,206 @@ describe('Pairing events SSE stream and explicit approval status', () => {
       await new Promise((resolve) => srv.close(resolve));
     }
   });
+
+  it('delivers terminal expired event immediately on SSE connect when a non-approved, non-denied device is no longer pending', async () => {
+    rotateSessions();
+    const broadcasts = [];
+    const expiredDeviceId = 'dev_sse_connect_expired';
+    const stateStore = createMockStateStore({
+      pendingApprovalRequests: [
+        {
+          id: expiredDeviceId,
+          name: 'Expired Guest',
+          ip: '127.0.0.1',
+          requestedAt: Date.now() - PENDING_APPROVAL_TTL_MS - 5_000,
+          sessionId: 'sess_expired_connect',
+        },
+      ],
+    });
+    const router = createOfficeRouter({
+      stateStore,
+      broadcast: (msg) => broadcasts.push(msg),
+      sseHeartbeatIntervalMs: 60_000,
+      approvalExpirySweepIntervalMs: 0,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api/office', router);
+
+    const srv = http.createServer(app);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const { port } = srv.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    let peerStream = null;
+    try {
+      const peerToken = issueDeviceToken(expiredDeviceId);
+      peerStream = await openSseStream(baseUrl, '/api/office/pairing-events', {
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': peerToken,
+      });
+      assert.equal(peerStream.statusCode, 200);
+      await peerStream.waitFor(() =>
+        peerStream.events.some(
+          (e) =>
+            e.event === 'approval_resolved' &&
+            e.data?.status === 'expired' &&
+            e.data?.expired === true &&
+            e.data?.approved === false,
+        ),
+      );
+      const expiredEvents = peerStream.events.filter(
+        (e) => e.event === 'approval_resolved' && e.data?.status === 'expired',
+      );
+      assert.equal(expiredEvents.length, 1);
+      assert.equal(stateStore.getState().pendingApprovalRequests.length, 0);
+      assert.ok(
+        broadcasts.some(
+          (msg) =>
+            msg.type === 'device_approval_resolved' &&
+            msg.deviceId === expiredDeviceId &&
+            msg.approved === false &&
+            msg.status === 'expired' &&
+            msg.expired === true,
+        ),
+      );
+    } finally {
+      peerStream?.close();
+      router.stopApprovalExpirySweep?.();
+      srv.closeAllConnections?.();
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it('checks pending expiry on SSE heartbeat ticks and pushes expired over SSE and WebSocket', async () => {
+    rotateSessions();
+    const broadcasts = [];
+    const peerId = 'dev_sse_heartbeat_expired';
+    const stateStore = createMockStateStore({
+      pendingApprovalRequests: [
+        {
+          id: peerId,
+          name: 'Heartbeat Guest',
+          ip: '127.0.0.1',
+          requestedAt: Date.now(),
+          sessionId: 'sess_hb_expire',
+        },
+      ],
+    });
+    const router = createOfficeRouter({
+      stateStore,
+      broadcast: (msg) => broadcasts.push(msg),
+      sseHeartbeatIntervalMs: 40,
+      pendingApprovalTtlMs: 90,
+      approvalExpirySweepIntervalMs: 0,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api/office', router);
+
+    const srv = http.createServer(app);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const { port } = srv.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    let peerStream = null;
+    try {
+      const peerToken = issueDeviceToken(peerId);
+      peerStream = await openSseStream(baseUrl, '/api/office/pairing-events', {
+        'x-airbridge-simulated-peer': '1',
+        'x-airbridge-device-token': peerToken,
+      });
+      assert.equal(peerStream.statusCode, 200);
+      await peerStream.waitFor(() => peerStream.comments.includes('connected'));
+      assert.equal(
+        peerStream.events.some((e) => e.event === 'approval_resolved'),
+        false,
+      );
+
+      await peerStream.waitFor(
+        () =>
+          peerStream.events.some(
+            (e) =>
+              e.event === 'approval_resolved' &&
+              e.data?.deviceId === peerId &&
+              e.data?.status === 'expired' &&
+              e.data?.expired === true &&
+              e.data?.approved === false,
+          ),
+        1500,
+      );
+
+      assert.equal(stateStore.getState().pendingApprovalRequests.length, 0);
+      assert.ok(
+        broadcasts.some(
+          (msg) =>
+            msg.type === 'device_approval_resolved' &&
+            msg.deviceId === peerId &&
+            msg.approved === false &&
+            msg.status === 'expired' &&
+            msg.expired === true,
+        ),
+      );
+    } finally {
+      peerStream?.close();
+      router.stopApprovalExpirySweep?.();
+      srv.closeAllConnections?.();
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it('broadcasts device_approval_resolved expired via periodic sweep even with no HTTP or SSE traffic', async () => {
+    rotateSessions();
+    const broadcasts = [];
+    let saveCount = 0;
+    const peerId = 'dev_ws_sweep_expired';
+    const state = {
+      officeSecurity: {
+        enabled: true,
+        pin: '4321',
+        requireApproval: true,
+      },
+      approvedDevices: [],
+      pendingApprovalRequests: [
+        {
+          id: peerId,
+          name: 'WS Only Guest',
+          ip: '127.0.0.1',
+          requestedAt: Date.now() - 200,
+          sessionId: 'sess_ws_sweep',
+        },
+      ],
+    };
+    const stateStore = {
+      getState: () => state,
+      save: async () => {
+        saveCount += 1;
+      },
+    };
+    const router = createOfficeRouter({
+      stateStore,
+      broadcast: (msg) => broadcasts.push(msg),
+      pendingApprovalTtlMs: 50,
+      approvalExpirySweepIntervalMs: 30,
+    });
+
+    try {
+      const deadline = Date.now() + 1500;
+      while (broadcasts.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      assert.equal(state.pendingApprovalRequests.length, 0);
+      assert.ok(saveCount >= 1);
+      assert.deepEqual(broadcasts[0], {
+        type: 'device_approval_resolved',
+        deviceId: peerId,
+        approved: false,
+        status: 'expired',
+        expired: true,
+      });
+    } finally {
+      router.stopApprovalExpirySweep?.();
+    }
+  });
 });

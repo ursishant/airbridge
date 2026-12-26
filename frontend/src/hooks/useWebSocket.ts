@@ -1,4 +1,9 @@
 import { serverUrl } from '../utils/serverUrl';
+import {
+  applyDeviceApprovalResolved,
+  parseApprovalResolution,
+  type ApprovalResolution,
+} from '../utils/approvalResolution';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
@@ -523,6 +528,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const [isOfficeLocked, setIsOfficeLocked] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [officeSecurityEnabled, setOfficeSecurityEnabled] = useState(false);
+  const [approvalResolution, setApprovalResolution] = useState<ApprovalResolution>(null);
+  const clearApprovalResolution = useCallback(() => setApprovalResolution(null), []);
   const defaultRoomSettings: RoomSettings = {
     roomName: 'AirBridge Room',
     maxParticipants: 0,
@@ -1184,6 +1191,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               if (!isEnabled) {
                 isOfficeLockedRef.current = false;
                 setIsOfficeLocked(false);
+                setApprovalResolution(null);
                 if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
                   flushOutboxForDevices(devicesRef.current);
                 }
@@ -1756,32 +1764,33 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
             case 'device_approval_resolved': {
               if (data.deviceId) {
-                setServerInfo((prev) => {
-                  if (!prev) return null;
-                  return {
-                    ...prev,
-                    pendingApprovalRequests: (prev.pendingApprovalRequests || []).filter(r => r.id !== data.deviceId),
-                    approvedDevices: data.approved
-                      ? [...(prev.approvedDevices || []).filter(id => id !== data.deviceId), data.deviceId]
-                      : (prev.approvedDevices || []).filter(id => id !== data.deviceId),
-                  };
-                });
-                if (data.deviceId === myDeviceIdRef.current) {
+                const isMyDevice = data.deviceId === myDeviceIdRef.current;
+                setServerInfo((prev) =>
+                  applyDeviceApprovalResolved(prev, data.deviceId, Boolean(data.approved), isMyDevice)
+                );
+                if (isMyDevice) {
                   if (data.approved) {
                     isOfficeLockedRef.current = false;
                     setIsOfficeLocked(false);
                     setIsAuthenticated(true);
+                    setApprovalResolution(null);
                     void ensureDownloadToken();
                     if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
                       flushOutboxForDevices(devicesRef.current);
                     }
                     showToast('Host Approved Access! Workspace Unlocked');
                   } else {
+                    const resolution = parseApprovalResolution(data);
                     isOfficeLockedRef.current = true;
                     setIsOfficeLocked(true);
                     setIsAuthenticated(false);
                     setDownloadToken('');
-                    showToast('Host Denied Access to this Workspace');
+                    setApprovalResolution(resolution);
+                    showToast(
+                      resolution === 'expired'
+                        ? 'Approval request expired'
+                        : 'Host Denied Access to this Workspace'
+                    );
                   }
                 }
               }
@@ -2388,6 +2397,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
         if (data.pendingApproval) {
           setIsOfficeLocked(true);
+          setApprovalResolution(null);
           showToast('Request sent! Waiting for host approval...');
           return { success: true, pendingApproval: true, message: data.message };
         }
@@ -2395,6 +2405,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         isOfficeLockedRef.current = false;
         setIsOfficeLocked(false);
         setIsAuthenticated(true);
+        setApprovalResolution(null);
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({
             type: 'authenticate',
@@ -3397,6 +3408,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     isOfficeLocked,
     isAuthenticated,
     officeSecurityEnabled,
+    approvalResolution,
+    clearApprovalResolution,
     verifyAndSetOfficePin,
     configureOfficeSecurity,
     clipboardItems,
