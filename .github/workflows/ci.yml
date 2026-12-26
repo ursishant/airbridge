@@ -37,6 +37,9 @@ jobs:
       - name: Check non-frontend syntax
         run: npm run check:syntax
 
+      - name: Check quickstart parity
+        run: npm run check:quickstart
+
       - name: Lint non-frontend JavaScript
         run: npm run lint:non-frontend
 
@@ -194,6 +197,9 @@ jobs:
 
       - name: Run syntax checker tests
         run: node --test scripts/check-syntax.test.mjs
+
+      - name: Run quickstart parity tests
+        run: node --test scripts/check-quickstart-parity.test.mjs
 
       - name: Run release script tests
         run: node --test scripts/release-scripts.test.mjs

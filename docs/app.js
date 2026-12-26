@@ -196,11 +196,14 @@
   }));
 
   // State for full interactive AirBridge sandbox
+  const QS = window.AIRBRIDGE_QUICKSTART;
   const VFILTERS = ['all', 'file', 'folder', 'locked'];
   const DEMO_TABS = ['transfer', 'clipboard', 'chat', 'tools'];
   const TERM_TABS = ['standalone', 'source', 'docker', 'cli'];
+  const TERM_OS_KEYS = QS ? QS.STANDALONE_OS_KEYS : ['macos-arm64', 'macos-x64', 'windows-x64', 'linux-x64'];
   const DL_FILTERS = ['all', 'macos', 'windows', 'linux'];
   let state = null;
+  let detectedOsKey = null;
   function initialState() {
     return {
       encryptNext: false,
@@ -216,6 +219,7 @@
       activeChannel: 'all',
       activeDemoTab: 'transfer',
       activeTermTab: 'standalone',
+      activeTermOs: null,
       dlFilter: 'all',
       qsIp: '192.168.1.10',
       qsPort: '5050',
@@ -264,6 +268,7 @@
     if (typeof s.pin === 'string' && /^\d{4}$/.test(s.pin)) base.pin = s.pin;
     if (DEMO_TABS.includes(s.activeDemoTab)) base.activeDemoTab = s.activeDemoTab;
     if (TERM_TABS.includes(s.activeTermTab)) base.activeTermTab = s.activeTermTab;
+    if (TERM_OS_KEYS.includes(s.activeTermOs)) base.activeTermOs = s.activeTermOs;
     if (DL_FILTERS.includes(s.dlFilter)) base.dlFilter = s.dlFilter;
     if (typeof s.qsIp === 'string' && s.qsIp.trim()) base.qsIp = s.qsIp.trim().slice(0, 48);
     if (typeof s.qsPort === 'string' && s.qsPort.trim()) base.qsPort = s.qsPort.trim().slice(0, 8);
@@ -296,6 +301,7 @@
       activeChannel: state.activeChannel,
       activeDemoTab: state.activeDemoTab,
       activeTermTab: state.activeTermTab,
+      activeTermOs: state.activeTermOs,
       dlFilter: state.dlFilter,
       qsIp: state.qsIp,
       qsPort: state.qsPort,
@@ -681,6 +687,7 @@
       box.value = box.value.replace(/\D/g, '').slice(0, 1);
       state.pin = pinBoxes.map((b) => b.value || '0').join('');
       saveState();
+      if (curTerm === 'cli') setTerm(curTerm, false);
       if (!reduced) { box.classList.remove('is-typed'); void box.offsetWidth; box.classList.add('is-typed'); }
       if (box.value && pinBoxes[idx + 1]) pinBoxes[idx + 1].focus();
     });
@@ -785,7 +792,7 @@
     if (cs) cs.value = '';
     syncControlsFromState();
     renderPeers(); renderVault(); renderClips(); renderChat();
-    setDemoTab('transfer', false); setTerm('standalone', false); updatePairUrl();
+    setDemoTab('transfer', false); setTermOs(detectedOsKey || 'macos-arm64', false); setTerm('standalone', false); updatePairUrl();
     toast('Demo reset');
   });
 
@@ -856,34 +863,51 @@
   }
   document.querySelectorAll('[data-dlfilter]').forEach((b) => b.addEventListener('click', () => applyDlFilter(b.dataset.dlfilter)));
 
-  // Quickstart terminal with live IP/Port
+  // Quickstart terminal with live IP/Port/PIN and OS selector pills
   const termBox = document.getElementById('term-tablist');
   const termSlider = document.getElementById('term-slider');
   const termTabs = Array.from(document.querySelectorAll('.term-tab'));
+  const termOsBar = document.getElementById('term-os-bar');
+  const termOsPills = Array.from(document.querySelectorAll('[data-term-os]'));
   const termCode = document.getElementById('term-code');
   const termNote = document.getElementById('term-note');
   let curTerm = 'standalone';
+  let curTermOs = 'macos-arm64';
   function getCmds() {
     const ip = document.getElementById('qs-ip')?.value.trim() || '192.168.1.10';
     const port = document.getElementById('qs-port')?.value.trim() || '5050';
-    return {
-      standalone: { code: '# macOS (Apple Silicon)\ntar -xf AirBridge-v1.1.0-macos-arm64.tar.xz\n./AirBridge-macos-arm64\n\n# Linux (x64)\ntar -xf AirBridge-v1.1.0-linux-x64.tar.xz\n./AirBridge-linux-x64', note: `Opens on http://${ip}:${port} and saves files to ~/Downloads/AirBridge.` },
-      source: { code: 'git clone https://github.com/ursishant/airbridge.git\ncd airbridge\nnpm start', note: 'Requires Node.js >= 20. Optional macOS service: ./install-service.sh.' },
-      docker: { code: `docker run -d --name airbridge \\\n  --network host \\\n  -e PORT=${port} \\\n  -v "$HOME/Downloads/AirBridge:/app/uploads" \\\n  ghcr.io/ursishant/airbridge:latest`, note: 'Host networking exposes LAN discovery and mDNS automatically.' },
-      cli: { code: `airbridge send ./video.mp4 --url http://${ip}:${port}\nairbridge clipboard "https://example.com"\nairbridge peers --url http://${ip}:${port} --pin ${state.pin}`, note: 'Uses your live Room PIN, IP, and port from the sandbox above.' },
-    };
+    return QS.buildQuickstartCommands({ ip, port, pin: state.pin, os: curTermOs });
+  }
+  function setTermOs(osKey, persist = true) {
+    curTermOs = TERM_OS_KEYS.includes(osKey) ? osKey : 'macos-arm64';
+    if (persist) {
+      state.activeTermOs = curTermOs;
+      saveState();
+    }
+    termOsPills.forEach((pill) => {
+      const m = pill.dataset.termOs === curTermOs;
+      pill.classList.toggle('is-active', m);
+      pill.setAttribute('aria-pressed', String(m));
+    });
+    if (curTerm === 'standalone') {
+      const e = getCmds().standalone;
+      termCode.textContent = e.code;
+      termNote.textContent = e.note;
+    }
   }
   function setTerm(k, persist = true) {
     curTerm = TERM_TABS.includes(k) ? k : 'standalone';
     state.activeTermTab = curTerm;
     const e = getCmds()[curTerm];
     termCode.textContent = e.code; termNote.textContent = e.note;
+    if (termOsBar) termOsBar.hidden = curTerm !== 'standalone';
     let active = null;
     termTabs.forEach((t) => { const m = t.dataset.term === curTerm; t.classList.toggle('is-active', m); t.setAttribute('aria-selected', String(m)); if (m) active = t; });
     if (persist) saveState();
     if (active) slide(termBox, termSlider, active);
   }
   termTabs.forEach((t) => t.addEventListener('click', () => setTerm(t.dataset.term)));
+  termOsPills.forEach((p) => p.addEventListener('click', () => setTermOs(p.dataset.termOs, true)));
   document.getElementById('qs-ip')?.addEventListener('input', (e) => { state.qsIp = e.target.value.trim() || '192.168.1.10'; saveState(); setTerm(curTerm, false); updatePairUrl(); });
   document.getElementById('qs-port')?.addEventListener('input', (e) => { state.qsPort = e.target.value.trim() || '5050'; saveState(); setTerm(curTerm, false); updatePairUrl(); });
   document.getElementById('copy-term')?.addEventListener('click', async () => {
@@ -1030,6 +1054,8 @@
   }
   detectVisitorOs().then((osKey) => {
     if (!osKey || !DL[osKey]) return;
+    detectedOsKey = osKey;
+    if (!state.activeTermOs) setTermOs(osKey, false);
     document.getElementById('hero-dl-label').textContent = DL[osKey][0];
     document.getElementById('hero-dl-btn').href = DL[osKey][2];
     const ctaLbl = document.getElementById('cta-dl-label');
@@ -1063,6 +1089,7 @@
   syncControlsFromState();
   renderPeers(); renderVault(); renderClips(); renderChat();
   setDemoTab(state.activeDemoTab, false);
+  setTermOs(state.activeTermOs || 'macos-arm64', false);
   setTerm(state.activeTermTab, false);
   updatePairUrl();
   function syncSliders() {

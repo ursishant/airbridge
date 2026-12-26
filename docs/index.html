@@ -31,7 +31,7 @@
         }
       } catch (e) {}
     </script>
-    <link rel="stylesheet" href="styles.css?v=full5" />
+    <link rel="stylesheet" href="styles.css?v=full6" />
   </head>
   <body>
     <a href="#main" class="skip-link">Skip to main content</a>
@@ -557,6 +557,12 @@
               <span id="copy-label">Copy</span>
             </button>
           </div>
+          <div class="term-os-bar" id="term-os-bar" role="group" aria-label="Standalone operating system">
+            <button type="button" class="term-os-pill is-active" data-term-os="macos-arm64" aria-pressed="true">macOS (Apple Silicon)</button>
+            <button type="button" class="term-os-pill" data-term-os="macos-x64" aria-pressed="false">macOS (Intel)</button>
+            <button type="button" class="term-os-pill" data-term-os="windows-x64" aria-pressed="false">Windows</button>
+            <button type="button" class="term-os-pill" data-term-os="linux-x64" aria-pressed="false">Linux (x64)</button>
+          </div>
           <pre class="term-body" tabindex="0"><code id="term-code"></code><span class="term-cursor" aria-hidden="true"></span></pre>
           <p class="term-note" id="term-note"></p>
         </div>
@@ -685,6 +691,7 @@
       <button type="button" class="toast-undo" id="toast-undo" hidden>Undo</button>
     </div>
 
-    <script src="app.js?v=full5" defer></script>
+    <script src="quickstart-commands.js?v=full6" defer></script>
+    <script src="app.js?v=full6" defer></script>
   </body>
 </html>
