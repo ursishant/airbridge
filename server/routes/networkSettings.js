@@ -23,6 +23,7 @@ function createNetworkSettingsRouter(options) {
     bandwidthLimiter = null,
     autostart = defaultAutostart,
     onAutostartUpdated = null,
+    onNetworkSettingsSaved = null,
   } = options;
 
   function getActiveRuntime(req) {
@@ -105,7 +106,14 @@ function createNetworkSettingsRouter(options) {
       detail: `HTTP ${validation.settings.httpPort}, HTTPS ${validation.settings.httpsEnabled ? validation.settings.httpsPort : 'disabled'}, filter ${validation.settings.interfaceFilterMode}, speed ${rateDetail}`,
     });
 
-    if (typeof broadcast === 'function') {
+    let handledByMonitor = false;
+    if (typeof onNetworkSettingsSaved === 'function') {
+      try {
+        handledByMonitor = Boolean(onNetworkSettingsSaved());
+      } catch {}
+    }
+
+    if (!handledByMonitor && typeof broadcast === 'function') {
       broadcast({
         type: 'network_settings_updated',
         primaryIp: net.primaryIp,

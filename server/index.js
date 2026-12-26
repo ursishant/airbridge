@@ -60,6 +60,7 @@ const {
   clearClipboardHistory,
 } = require('./lib/clipboardMutations');
 const { createMdnsResponder } = require('./lib/mdnsResponder');
+const { createNetworkMonitor } = require('./lib/networkMonitor');
 const { createServerLifecycleManager } = require('./lib/serverLifecycle');
 const { createHostBatteryProvider } = require('./lib/hostBattery');
 const {
@@ -2586,11 +2587,16 @@ const requireOfficeAuthForFiles = createRequireOfficeAuth(
   },
 );
 
+let networkMonitor = null;
+
 const mdnsResponder = createMdnsResponder({
   getNetworkIps,
   getHttpPort: () => activeHttpPort,
   getHttpsPort: () => activeHttpsPort,
   getDisplayName: () => getSanitizedHostname(),
+  onNetworkInterface: () => {
+    networkMonitor?.checkNow();
+  },
 });
 
 const sharedInfoOptions = {
@@ -2642,6 +2648,31 @@ const trayController = createTrayController({
   getHostToken: () => BOOT_HOST_SECRET,
 });
 
+networkMonitor = createNetworkMonitor({
+  getNetworkIps,
+  getHttpPort: () => activeHttpPort,
+  getHttpsPort: () => activeHttpsPort,
+  onChange: (snapshot) => {
+    broadcast({
+      type: 'network_settings_updated',
+      primaryIp: snapshot.primaryIp,
+      allIps: snapshot.allIps,
+      url: snapshot.url,
+      httpsUrl: snapshot.httpsUrl,
+    });
+    try {
+      trayController.scheduleRefresh();
+    } catch {}
+    try {
+      if (mdnsResponder.isActive()) {
+        mdnsResponder.refresh();
+      } else {
+        mdnsResponder.retryNow();
+      }
+    } catch {}
+  },
+});
+
 const serverLifecycle = createServerLifecycleManager({
   app,
   server,
@@ -2684,6 +2715,9 @@ const serverLifecycle = createServerLifecycleManager({
     } catch {}
   },
   onStop: async () => {
+    try {
+      networkMonitor.stop();
+    } catch {}
     try {
       trayController.stop();
     } catch {}
@@ -2739,6 +2773,7 @@ app.use(
     onAutostartUpdated: (enabled) => {
       trayController.setAutostartEnabled(enabled);
     },
+    onNetworkSettingsSaved: () => networkMonitor.checkNow(),
   }),
 );
 
@@ -3878,6 +3913,9 @@ server.on('close', () => {
   if (serverLifecycle.isRebinding()) {
     return;
   }
+  try {
+    networkMonitor.stop();
+  } catch {}
   mdnsResponder.stop().catch(() => {});
   if (writtenRuntimeTokenPort !== null) {
     try {
@@ -3899,6 +3937,9 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
   const handleShutdownSignal = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    try {
+      networkMonitor.stop();
+    } catch {}
     try {
       trayController.stop();
     } catch {}
@@ -3934,6 +3975,7 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
     server.listen(PORT, '0.0.0.0', () => {
       const net = getNetworkIps();
       mdnsResponder.start();
+      networkMonitor.start();
       const localHostname = mdnsResponder.localHostname;
       const allIpAddrs = [
         net.primaryIp,
@@ -4083,4 +4125,5 @@ module.exports = {
   },
   ensureSelfSignedCert,
   createOsClipboardPoller,
+  networkMonitor,
 };

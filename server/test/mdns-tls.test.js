@@ -420,6 +420,187 @@ describe('mDNS responder lifecycle', () => {
 
     await responder.stop();
   });
+
+  it('recovers from mdns socket errors with bounded exponential backoff and resumes answering queries', async () => {
+    const { factory, created } = createMockMdnsFactory();
+    const errors = [];
+    const responder = createMdnsResponder({
+      hostname: 'Studio-Mac.local',
+      getNetworkIps: () => ({
+        primaryIp: '192.168.1.42',
+        allIps: [{ address: '192.168.1.42' }],
+      }),
+      getHttpPort: () => 5050,
+      getHttpsPort: () => null,
+      pollIntervalMs: 0,
+      retryInitialDelayMs: 15,
+      retryMaxDelayMs: 35,
+      createMdns: factory,
+      onError: (err) => errors.push(err.code || err.message),
+    });
+
+    assert.equal(responder.start(), true);
+    assert.equal(created.length, 1);
+    created[0].emit('ready');
+    assert.equal(responder.isActive(), true);
+
+    // Emit transient socket error (e.g. sleep-wake / Wi-Fi drop)
+    const err1 = new Error('ENETUNREACH');
+    err1.code = 'ENETUNREACH';
+    created[0].emit('error', err1);
+
+    assert.equal(responder.isActive(), false);
+    assert.equal(created[0].destroyed, true);
+    assert.equal(responder.getStatus().retrying, true);
+    assert.equal(responder.getStatus().retryAttempts, 1);
+
+    // Wait for first backoff retry (~15ms)
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(created.length, 2);
+
+    // Fail the second socket before ready to verify backoff increments
+    const err2 = new Error('EADDRNOTAVAIL');
+    err2.code = 'EADDRNOTAVAIL';
+    created[1].emit('error', err2);
+    assert.equal(responder.getStatus().retrying, true);
+    assert.equal(responder.getStatus().retryAttempts, 2);
+
+    // Wait for second backoff retry (~30ms)
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    assert.equal(created.length, 3);
+
+    // Third socket succeeds
+    created[2].emit('ready');
+    assert.equal(responder.isActive(), true);
+    assert.equal(responder.getStatus().retrying, false);
+    assert.equal(responder.getStatus().retryAttempts, 0);
+    assert.deepEqual(errors, ['ENETUNREACH', 'EADDRNOTAVAIL']);
+
+    // Resumes answering .local queries
+    created[2].emit('query', {
+      questions: [{ name: 'studio-mac.local', type: 'A' }],
+    });
+    const lastAnswer =
+      created[2].responses[created[2].responses.length - 1].packet.answers[0];
+    assert.equal(lastAnswer.type, 'A');
+    assert.equal(lastAnswer.data, '192.168.1.42');
+
+    await responder.stop();
+  });
+
+  it('recovers from startup bind errors and supports immediate retryNow() when valid IPv4 returns', async () => {
+    const { factory, created } = createMockMdnsFactory();
+    let shouldThrow = true;
+    let activeIp = '127.0.0.1';
+
+    const responder = createMdnsResponder({
+      hostname: 'Studio-Mac.local',
+      getNetworkIps: () => ({
+        primaryIp: activeIp,
+        allIps: activeIp ? [{ address: activeIp }] : [],
+      }),
+      getHttpPort: () => 5050,
+      getHttpsPort: () => null,
+      pollIntervalMs: 0,
+      retryInitialDelayMs: 5000,
+      retryMaxDelayMs: 30000,
+      createMdns: (opts) => {
+        if (shouldThrow) {
+          const err = new Error('bind EADDRNOTAVAIL');
+          err.code = 'EADDRNOTAVAIL';
+          throw err;
+        }
+        return factory(opts);
+      },
+    });
+
+    // Startup bind error returns false and enters backoff
+    assert.equal(responder.start(), false);
+    assert.equal(responder.isActive(), false);
+    assert.equal(responder.getStatus().retrying, true);
+
+    // retryNow() skips when no valid non-loopback IPv4 is available
+    shouldThrow = false;
+    assert.equal(responder.retryNow(), false);
+    assert.equal(created.length, 0);
+
+    // Valid IPv4 returns -> retryNow() immediately rebinds without waiting 5s
+    activeIp = '192.168.1.88';
+    assert.equal(responder.retryNow(), true);
+    assert.equal(created.length, 1);
+    created[0].emit('ready');
+    assert.equal(responder.isActive(), true);
+    assert.equal(responder.getStatus().retrying, false);
+
+    // Disabled responder (DISABLE_MDNS=1) never retries
+    const disabledResponder = createMdnsResponder({
+      hostname: 'Studio-Mac.local',
+      getNetworkIps: () => ({
+        primaryIp: '192.168.1.88',
+        allIps: [{ address: '192.168.1.88' }],
+      }),
+      disabled: true,
+      createMdns: factory,
+    });
+    assert.equal(disabledResponder.start(), false);
+    assert.equal(disabledResponder.retryNow(), false);
+    await disabledResponder.stop();
+
+    await responder.stop();
+  });
+
+  it('cancels pending retry timer idempotently when stop() is called during backoff', async () => {
+    const { factory, created } = createMockMdnsFactory();
+    const responder = createMdnsResponder({
+      hostname: 'Studio-Mac.local',
+      getNetworkIps: () => ({
+        primaryIp: '192.168.1.42',
+        allIps: [{ address: '192.168.1.42' }],
+      }),
+      pollIntervalMs: 0,
+      retryInitialDelayMs: 25,
+      retryMaxDelayMs: 100,
+      createMdns: factory,
+    });
+
+    responder.start();
+    created[0].emit('ready');
+    created[0].emit('error', new Error('transient'));
+    assert.equal(responder.getStatus().retrying, true);
+
+    await responder.stop();
+    await responder.stop(); // idempotent
+    assert.equal(responder.getStatus().retrying, false);
+    assert.equal(responder.getStatus().retryAttempts, 0);
+
+    // Wait past retryInitialDelayMs to verify no retry occurs after stop()
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(created.length, 1);
+  });
+
+  it('invokes onNetworkInterface callback when multicast-dns emits networkInterface', async () => {
+    const { factory, created } = createMockMdnsFactory();
+    let ifaceEventCount = 0;
+    const responder = createMdnsResponder({
+      hostname: 'Studio-Mac.local',
+      getNetworkIps: () => ({
+        primaryIp: '192.168.1.42',
+        allIps: [{ address: '192.168.1.42' }],
+      }),
+      pollIntervalMs: 0,
+      createMdns: factory,
+      onNetworkInterface: () => {
+        ifaceEventCount += 1;
+      },
+    });
+
+    responder.start();
+    created[0].emit('ready');
+    created[0].emit('networkInterface');
+    assert.equal(ifaceEventCount, 1);
+
+    await responder.stop();
+  });
 });
 
 describe('TLS certificate .local SANs', () => {
