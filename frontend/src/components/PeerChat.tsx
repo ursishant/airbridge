@@ -46,7 +46,7 @@ import { LinkifiedText } from './LinkifiedText';
 import { ExternalOpenLink } from './ExternalOpenLink';
 import { copyToClipboard, extractFilesFromClipboardData } from '../utils/clipboard';
 import { appendAuthQueryParams, getAuthHeaders } from '../utils/device';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import { extractFirstSafeUrl } from '../utils/urlLinks';
 import { useTabList } from '../hooks/useTabList';
 import { useFocusTransition } from '../hooks/useFocusTransition';
@@ -187,6 +187,7 @@ interface PeerChatProps {
   activeChannelId?: string;
   onSelectChannel?: (channelId: string) => void;
   unreadByChannel?: Record<string, number>;
+  onDraggingFilesChange?: (isDragging: boolean) => void;
   chatDensity?: ChatDensity;
   showTimestamps?: boolean;
   sendWithCtrlEnter?: boolean;
@@ -228,6 +229,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   activeChannelId: controlledChannelId,
   onSelectChannel,
   unreadByChannel = {},
+  onDraggingFilesChange,
   chatDensity = 'comfortable',
   showTimestamps = true,
   sendWithCtrlEnter = false,
@@ -253,6 +255,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   );
   const [editingOutboxText, setEditingOutboxText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [isDeferredStarterDraft, setIsDeferredStarterDraft] = useState(false);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
   const [uncontrolledChannelId, setUncontrolledChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
   const [dismissedChannelIds, setDismissedChannelIds] = useState<Set<string>>(() => new Set());
@@ -766,12 +769,28 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     fileInputRef.current?.click();
   };
 
+  useEffect(() => {
+    const clearThreadDrag = () => {
+      dragCounterRef.current = 0;
+      setIsDraggingFiles(false);
+      onDraggingFilesChange?.(false);
+    };
+    window.addEventListener('dragend', clearThreadDrag);
+    window.addEventListener('blur', clearThreadDrag);
+    return () => {
+      window.removeEventListener('dragend', clearThreadDrag);
+      window.removeEventListener('blur', clearThreadDrag);
+      onDraggingFilesChange?.(false);
+    };
+  }, [onDraggingFilesChange]);
+
   const handleThreadDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
     if (!e.dataTransfer?.types?.includes('Files')) return;
     e.preventDefault();
     e.stopPropagation();
     dragCounterRef.current += 1;
     setIsDraggingFiles(true);
+    onDraggingFilesChange?.(true);
   };
 
   const handleThreadDragOver = (e: React.DragEvent<HTMLDivElement>) => {
@@ -787,6 +806,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
     if (dragCounterRef.current === 0) {
       setIsDraggingFiles(false);
+      onDraggingFilesChange?.(false);
     }
   };
 
@@ -796,6 +816,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
     e.stopPropagation();
     dragCounterRef.current = 0;
     setIsDraggingFiles(false);
+    onDraggingFilesChange?.(false);
     try {
       const scanned = await scanDataTransferItems(e.dataTransfer.items);
       if (scanned.length > 0) {
@@ -1165,6 +1186,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       )}
 
       <div
+        data-testid="peer-chat-dropzone"
         className="ab-card relative overflow-hidden flex flex-col h-[calc(100dvh-185px)] sm:h-[68dvh] min-h-[360px] max-h-[680px]"
         onDragEnter={handleThreadDragEnter}
         onDragOver={handleThreadDragOver}
@@ -1173,6 +1195,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
       >
         {isDraggingFiles && (
           <div
+            data-testid="peer-chat-drag-overlay"
             className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 backdrop-blur-xs pointer-events-none"
             style={{
               background: 'color-mix(in srgb, var(--surface) 88%, transparent)',
@@ -1505,6 +1528,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                       type="button"
                       onClick={() => {
                         setInputText('Hello from ' + deviceName);
+                        setIsDeferredStarterDraft(true);
                         composerInputRef.current?.focus();
                       }}
                       className="ab-btn ab-btn-ghost h-8 px-3 text-xs rounded-full"
@@ -1747,7 +1771,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                     <button
                                       type="button"
                                       onClick={openPreview}
-                                      className={`block w-full text-start overflow-hidden bg-black/5 dark:bg-black/20 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                                      className="block w-full text-start overflow-hidden bg-black/5 dark:bg-black/20 ab-focus-inset"
                                       aria-label={`${t('common.preview')}: ${att.name}`}
                                     >
                                       <img
@@ -1956,7 +1980,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                                 className={`apple-press min-w-6 min-h-6 p-1 inline-flex items-center justify-center shrink-0 rounded transition-opacity ${
                                   isCopied
                                     ? 'opacity-100'
-                                    : 'opacity-65 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100'
+                                    : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100'
                                 }`}
                                 style={{ color: isCopied ? 'var(--status-success-text)' : 'var(--text-tertiary)' }}
                                 title={t('common.copy')}
@@ -2342,8 +2366,19 @@ export const PeerChat: React.FC<PeerChatProps> = ({
               ref={composerInputRef}
               id={composerInputId}
               rows={1}
+              lang={
+                isDeferredStarterDraft && inputText.startsWith('Hello from ')
+                  ? /* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)
+                  : undefined
+              }
               value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setInputText(next);
+                if (isDeferredStarterDraft && !next.startsWith('Hello from ')) {
+                  setIsDeferredStarterDraft(false);
+                }
+              }}
               onPaste={(e) => {
                 const pastedFiles = extractFilesFromClipboardData(e.clipboardData);
                 if (pastedFiles.length > 0) {

@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useRef } from 'react';
-import { m, useMotionValue, animate, useReducedMotion } from 'framer-motion';
+import { m, useMotionValue, animate, useReducedMotionConfig } from 'framer-motion';
 
 interface SlidingIndicatorProps {
   activeKey: string | number;
@@ -36,7 +36,7 @@ export const SlidingIndicator: React.FC<SlidingIndicatorProps> = ({
   const indicatorRef = useRef<HTMLDivElement>(null);
   const hasSnappedRef = useRef(false);
   const prevKeyRef = useRef<string | number>(activeKey);
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useReducedMotionConfig();
 
   const x = useMotionValue(0);
   const y = useMotionValue(0);

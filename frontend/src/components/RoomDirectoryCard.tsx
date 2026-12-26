@@ -119,6 +119,7 @@ export interface RoomDirectoryCardProps {
   excludeDeviceId?: string;
   selectedTargetIds?: string[];
   hoveredTargetPeerId?: string | null;
+  isGlobalDragging?: boolean;
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
   onMessagePeer?: (deviceId: string) => void;
@@ -149,6 +150,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   excludeDeviceId,
   selectedTargetIds = [],
   hoveredTargetPeerId = null,
+  isGlobalDragging = false,
   onToggleTargetDevice,
   onClearTargetDevices,
   onMessagePeer,
@@ -455,6 +457,8 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             time: formatLastSeen(entry.lastSeenAt, undefined, locale),
           });
 
+    const isGlobalDropTarget = Boolean(isGlobalDragging && entry.isOnline && !isDropHover && !isTargeted);
+
     const rowBg = isDropHover || isTargeted
       ? 'var(--accent-soft)'
       : entry.isOnline
@@ -463,7 +467,11 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
     const rowBorder = isDropHover || isTargeted
       ? 'var(--accent)'
-      : 'var(--border)';
+      : isGlobalDropTarget
+        ? 'color-mix(in srgb, var(--accent) 55%, transparent)'
+        : 'var(--border)';
+
+    const rowBorderStyle = !entry.isOnline || isGlobalDropTarget ? 'dashed' : 'solid';
 
     const mainContent = (
       <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -527,8 +535,14 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             ) : null}
           </div>
           <p
-            className="text-[11px] truncate"
-            style={{ color: entry.isOnline ? 'var(--text-secondary)' : 'var(--text-tertiary)' }}
+            className={`text-[11px] truncate ${isDropHover ? 'font-medium' : ''}`}
+            style={{
+              color: isDropHover
+                ? 'var(--accent)'
+                : entry.isOnline
+                  ? 'var(--text-secondary)'
+                  : 'var(--text-tertiary)',
+            }}
           >
             {statusLine}
           </p>
@@ -546,13 +560,17 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             delete rowRefs.current[entry.deviceId];
           }
         }}
+        data-peer-drop-target={entry.isOnline ? entry.deviceId : undefined}
+        data-drop-hover={isDropHover ? 'true' : undefined}
+        data-global-drop-ready={isGlobalDropTarget ? 'true' : undefined}
         onDragOver={entry.isOnline && onPeerDragOver ? (e) => onPeerDragOver(e, entry.deviceId) : undefined}
         onDragLeave={entry.isOnline && onPeerDragLeave ? (e) => onPeerDragLeave(e, entry.deviceId) : undefined}
         onDrop={entry.isOnline && onPeerDrop ? (e) => onPeerDrop(e, entry.deviceId) : undefined}
         className={`relative flex flex-col gap-2 p-3 rounded-xl transition-colors ${isMenuOpen ? 'z-20' : ''}`}
         style={{
           background: rowBg,
-          border: `1px ${entry.isOnline ? 'solid' : 'dashed'} ${rowBorder}`,
+          border: `1px ${rowBorderStyle} ${rowBorder}`,
+          boxShadow: isDropHover ? '0 0 0 1px var(--accent)' : undefined,
         }}
       >
         <div className="flex items-center justify-between gap-2.5">

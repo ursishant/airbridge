@@ -21,6 +21,42 @@ export interface UpdateStatusInfo {
   isStandalone?: boolean;
   releaseUrl?: string | null;
   checkedAt?: string | null;
+  cooldownRemainingMs?: number | null;
+}
+
+export function isUpdateStatusActive(
+  status: UpdateStatusState | string | null | undefined
+): boolean {
+  return status === 'checking' || status === 'downloading';
+}
+
+export function shouldStopUpdateStatusPoll(
+  status: UpdateStatusState | string | null | undefined
+): boolean {
+  return !isUpdateStatusActive(status);
+}
+
+export function getCooldownRemainingSeconds(
+  cooldownRemainingMs: number | null | undefined
+): number {
+  if (
+    typeof cooldownRemainingMs !== 'number' ||
+    !Number.isFinite(cooldownRemainingMs) ||
+    cooldownRemainingMs <= 0
+  ) {
+    return 0;
+  }
+  return Math.ceil(cooldownRemainingMs / 1000);
+}
+
+export function getRemainingCooldownSecondsFromDeadline(
+  deadlineMs: number | null | undefined,
+  nowMs: number = Date.now()
+): number {
+  if (typeof deadlineMs !== 'number' || !Number.isFinite(deadlineMs)) {
+    return 0;
+  }
+  return getCooldownRemainingSeconds(deadlineMs - nowMs);
 }
 
 export type TranslateFn = (

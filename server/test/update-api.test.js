@@ -389,4 +389,230 @@ describe('Update status and manual check API', () => {
       await new Promise((resolve) => srv.close(resolve));
     }
   });
+
+  it('enforces host-only, lifecycle, standalone, and ready guards on POST /api/update/apply-restart', async () => {
+    let status = {
+      currentVersion: '1.1.0',
+      latestVersion: '1.2.0',
+      downloadedVersion: '1.2.0',
+      status: 'ready',
+      enabled: true,
+      isStandalone: true,
+    };
+    let isRebinding = false;
+    let isStopping = false;
+    let stopCalls = 0;
+    let spawnCalls = 0;
+
+    const router = createInfoRouter(
+      makeBaseRouterOptions({
+        getUpdateStatus: () => ({ ...status }),
+        serverLifecycle: {
+          isRebinding: () => isRebinding,
+          isStopping: () => isStopping,
+          stop: async () => {
+            stopCalls += 1;
+            return { ok: true, stopped: true };
+          },
+        },
+        spawnImpl: () => {
+          spawnCalls += 1;
+          return { unref() {} };
+        },
+      }),
+    );
+
+    const srv = createTestServer(router);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+    const hostHeaders = {
+      'Content-Type': 'application/json',
+      'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+    };
+
+    try {
+      // Non-host peer -> 403
+      const peerRes = await fetch(`${baseUrl}/api/update/apply-restart`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: '{}',
+      });
+      assert.equal(peerRes.status, 403);
+
+      // Missing host token -> 403
+      const unauthRes = await fetch(`${baseUrl}/api/update/apply-restart`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(unauthRes.status, 403);
+
+      // Lifecycle rebinding -> 409
+      isRebinding = true;
+      const rebindingRes = await fetch(`${baseUrl}/api/update/apply-restart`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(rebindingRes.status, 409);
+      isRebinding = false;
+
+      // Lifecycle stopping -> 409
+      isStopping = true;
+      const stoppingRes = await fetch(`${baseUrl}/api/update/apply-restart`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(stoppingRes.status, 409);
+      isStopping = false;
+
+      // Non-standalone build -> 400
+      status = { ...status, isStandalone: false };
+      const nonStandaloneRes = await fetch(
+        `${baseUrl}/api/update/apply-restart`,
+        {
+          method: 'POST',
+          headers: hostHeaders,
+          body: '{}',
+        },
+      );
+      assert.equal(nonStandaloneRes.status, 400);
+
+      // Standalone but not ready -> 409
+      status = { ...status, isStandalone: true, status: 'downloading' };
+      const notReadyRes = await fetch(`${baseUrl}/api/update/apply-restart`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(notReadyRes.status, 409);
+
+      assert.equal(stopCalls, 0);
+      assert.equal(spawnCalls, 0);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it('returns 503 when serverLifecycle is unavailable on POST /api/update/apply-restart', async () => {
+    const router = createInfoRouter(
+      makeBaseRouterOptions({
+        getUpdateStatus: () => ({
+          status: 'ready',
+          isStandalone: true,
+        }),
+      }),
+    );
+
+    const srv = createTestServer(router);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+
+    try {
+      const res = await fetch(`${baseUrl}/api/update/apply-restart`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        },
+        body: '{}',
+      });
+      assert.equal(res.status, 503);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it('stops listeners before spawning detached relaunch on POST /api/update/apply-restart', async () => {
+    const events = [];
+    let unrefCalled = false;
+    let spawnInvocation = null;
+    let resolveSpawned;
+    const spawnedPromise = new Promise((resolve) => {
+      resolveSpawned = resolve;
+    });
+
+    const router = createInfoRouter(
+      makeBaseRouterOptions({
+        getUpdateStatus: () => ({
+          currentVersion: '1.1.0',
+          latestVersion: '1.2.0',
+          downloadedVersion: '1.2.0',
+          status: 'ready',
+          enabled: true,
+          isStandalone: true,
+        }),
+        execPath: '/opt/airbridge/airbridge',
+        relaunchArgs: [
+          '--no-tray',
+          '--airbridge-internal-auto-update-worker',
+          '--hidden',
+        ],
+        serverLifecycle: {
+          isRebinding: () => false,
+          isStopping: () => false,
+          stop: async () => {
+            events.push('stop:start');
+            await new Promise((r) => setTimeout(r, 15));
+            events.push('stop:done');
+            return { ok: true, stopped: true };
+          },
+        },
+        spawnImpl: (cmd, args, opts) => {
+          events.push('spawn');
+          spawnInvocation = { cmd, args, opts };
+          resolveSpawned();
+          return {
+            unref: () => {
+              unrefCalled = true;
+            },
+          };
+        },
+      }),
+    );
+
+    const srv = createTestServer(router);
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+    const hostHeaders = {
+      'Content-Type': 'application/json',
+      'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+    };
+
+    try {
+      const res = await fetch(`${baseUrl}/api/update/apply-restart`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.deepEqual(data, { success: true, restarting: true });
+
+      // Duplicate request while scheduled -> 409
+      const dupRes = await fetch(`${baseUrl}/api/update/apply-restart`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: '{}',
+      });
+      assert.equal(dupRes.status, 409);
+
+      await spawnedPromise;
+      assert.deepEqual(events, ['stop:start', 'stop:done', 'spawn']);
+      assert.equal(spawnInvocation.cmd, '/opt/airbridge/airbridge');
+      assert.deepEqual(spawnInvocation.args, ['--no-tray', '--hidden']);
+      assert.equal(spawnInvocation.opts.detached, true);
+      assert.equal(spawnInvocation.opts.stdio, 'ignore');
+      assert.equal(spawnInvocation.opts.windowsHide, true);
+      assert.equal(spawnInvocation.opts.env.AUTO_OPEN, 'false');
+      assert.equal(spawnInvocation.opts.env.AIRBRIDGE_NO_AUTO_OPEN, '1');
+      assert.equal(unrefCalled, true);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
 });
