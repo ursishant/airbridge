@@ -53,7 +53,7 @@ test('passes on valid JS/CJS/MJS files', (t) => {
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
   const output = runCheck(tmpDir);
-  assert.match(output, /Syntax check passed: 5 JS\/CJS\/MJS file\(s\)/);
+  assert.equal(output.trim(), 'Syntax check passed: 5 JS/CJS/MJS file(s).');
 });
 
 test('skips generated build outputs and node_modules', (t) => {
@@ -70,7 +70,7 @@ test('skips generated build outputs and node_modules', (t) => {
   writeFile(tmpDir, 'frontend/dist/index.js', 'const broken = ;\n');
 
   const output = runCheck(tmpDir);
-  assert.match(output, /Syntax check passed: 5 JS\/CJS\/MJS file\(s\)/);
+  assert.equal(output.trim(), 'Syntax check passed: 5 JS/CJS/MJS file(s).');
 });
 
 test('fails on syntax errors in bin, server, scripts, or tools/tray-helper', (t) => {

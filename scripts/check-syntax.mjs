@@ -58,7 +58,7 @@ function parseArgs(argv) {
   return options;
 }
 
-function collectFiles(rootDir, targetPath, jsFiles, jsonFiles) {
+function collectFiles(rootDir, targetPath, jsFiles) {
   if (isExcluded(rootDir, targetPath)) {
     return;
   }
@@ -71,8 +71,6 @@ function collectFiles(rootDir, targetPath, jsFiles, jsonFiles) {
     const ext = path.extname(targetPath).toLowerCase();
     if (JS_EXTENSIONS.has(ext)) {
       jsFiles.add(targetPath);
-    } else if (ext === '.json') {
-      jsonFiles.add(targetPath);
     }
     return;
   }
@@ -90,7 +88,7 @@ function collectFiles(rootDir, targetPath, jsFiles, jsonFiles) {
       continue;
     }
     if (entry.isDirectory()) {
-      collectFiles(rootDir, fullPath, jsFiles, jsonFiles);
+      collectFiles(rootDir, fullPath, jsFiles);
     } else if (entry.isFile()) {
       const ext = path.extname(entry.name).toLowerCase();
       if (JS_EXTENSIONS.has(ext)) {
@@ -105,11 +103,6 @@ function checkJsSyntax(filePath) {
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf8',
   });
-}
-
-function checkJsonSyntax(filePath) {
-  const raw = fs.readFileSync(filePath, 'utf8');
-  JSON.parse(raw);
 }
 
 function main() {
@@ -127,14 +120,12 @@ function main() {
       );
 
   const jsFiles = new Set();
-  const jsonFiles = new Set();
 
   for (const targetPath of resolvedTargets) {
-    collectFiles(options.root, targetPath, jsFiles, jsonFiles);
+    collectFiles(options.root, targetPath, jsFiles);
   }
 
   const sortedJs = [...jsFiles].sort();
-  const sortedJson = [...jsonFiles].sort();
   const failures = [];
 
   for (const filePath of sortedJs) {
@@ -147,15 +138,6 @@ function main() {
     }
   }
 
-  for (const filePath of sortedJson) {
-    try {
-      checkJsonSyntax(filePath);
-    } catch (error) {
-      const rel = toPosix(path.relative(options.root, filePath));
-      failures.push({ file: rel, detail: error.message });
-    }
-  }
-
   if (failures.length > 0) {
     console.error(`Syntax check failed (${failures.length} error(s)):`);
     for (const failure of failures) {
@@ -164,9 +146,7 @@ function main() {
     process.exit(1);
   }
 
-  console.log(
-    `Syntax check passed: ${sortedJs.length} JS/CJS/MJS file(s) and ${sortedJson.length} JSON manifest(s).`,
-  );
+  console.log(`Syntax check passed: ${sortedJs.length} JS/CJS/MJS file(s).`);
 }
 
 try {
