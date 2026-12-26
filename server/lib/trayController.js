@@ -16,6 +16,37 @@ const DEFAULT_POLL_INTERVAL_MS = 5000;
 const DEFAULT_FALLBACK_POLL_INTERVAL_MS = 60000;
 const DEFAULT_REFRESH_DEBOUNCE_MS = 50;
 const REQUEST_TIMEOUT_MS = 3000;
+const DEFAULT_FEEDBACK_DURATION_MS = 6000;
+
+const ACTION_FAILURE_MESSAGES = {
+  open_dashboard: 'Failed to open AirBridge',
+  copy_lan_url: 'Failed to copy LAN URL',
+  copy_room_pin: 'Failed to copy Room PIN',
+  toggle_autostart: 'Failed to update Launch at Startup',
+  restart_server: 'Failed to restart server',
+  quit_airbridge: 'Failed to quit AirBridge',
+};
+
+function sanitizeLogDetail(errOrMessage, secrets = []) {
+  let raw = '';
+  if (errOrMessage instanceof Error) {
+    raw = errOrMessage.message || errOrMessage.name || 'Error';
+  } else if (typeof errOrMessage === 'string') {
+    raw = errOrMessage;
+  } else if (errOrMessage !== null && errOrMessage !== undefined) {
+    raw = String(errOrMessage);
+  }
+  let cleaned = raw.replace(/\s+/g, ' ').trim();
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length > 0) {
+      cleaned = cleaned.split(secret).join('[redacted]');
+    }
+  }
+  if (cleaned.length > 200) {
+    cleaned = `${cleaned.slice(0, 197)}...`;
+  }
+  return cleaned || null;
+}
 
 function isTruthyEnv(value) {
   if (typeof value !== 'string') return false;
@@ -163,6 +194,7 @@ function buildTrayMenuModel({
   autostartEnabled = false,
   restarting = false,
   port = 5050,
+  feedbackMessage = null,
 } = {}) {
   const safePort = normalizePort(info?.port) || normalizePort(port) || 5050;
   const lanUrl =
@@ -177,16 +209,33 @@ function buildTrayMenuModel({
     ? Math.max(0, info.connectedCount)
     : 0;
   const officeSecurityEnabled = Boolean(info?.officeSecurity?.enabled);
+  const roomPin =
+    typeof info?.officeSecurity?.pin === 'string' &&
+    info.officeSecurity.pin.length > 0
+      ? info.officeSecurity.pin
+      : null;
+
+  let normalizedFeedback =
+    typeof feedbackMessage === 'string' && feedbackMessage.trim()
+      ? feedbackMessage.trim()
+      : null;
+  if (normalizedFeedback && roomPin) {
+    normalizedFeedback = normalizedFeedback.split(roomPin).join('[redacted]');
+  }
 
   const peerLabel = connectedCount === 1 ? '1 peer' : `${connectedCount} peers`;
   const statusLabel = restarting
     ? 'AirBridge Restarting...'
-    : 'AirBridge Running';
+    : normalizedFeedback
+      ? `AirBridge — ${normalizedFeedback}`
+      : 'AirBridge Running';
 
   // Never include the room PIN in the top-level tooltip or menu item labels.
   const tooltip = restarting
     ? 'AirBridge — Restarting...'
-    : `AirBridge — Running (${lanUrl}, ${peerLabel})`;
+    : normalizedFeedback
+      ? `AirBridge — ${normalizedFeedback}`
+      : `AirBridge — Running (${lanUrl}, ${peerLabel})`;
 
   const items = [
     { type: 'item', id: 'status_header', label: statusLabel, enabled: false },
@@ -274,14 +323,71 @@ function defaultOpenUrl(
   openBrowserUrl(url, { platform, execFile });
 }
 
-function defaultWriteClipboard(
+function runClipboardCommand(spawn, cmd, args, text, opts, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      resolve(Boolean(ok));
+    };
+
+    let child;
+    try {
+      child = spawn(cmd, args, opts);
+    } catch {
+      finish(false);
+      return;
+    }
+
+    if (!child || !child.stdin || typeof child.stdin.end !== 'function') {
+      finish(false);
+      return;
+    }
+
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        try {
+          child.kill?.('SIGTERM');
+        } catch {}
+        finish(false);
+      }, timeoutMs);
+      timer.unref?.();
+    }
+
+    child.unref?.();
+    child.on?.('error', () => finish(false));
+    child.stdin?.on?.('error', () => finish(false));
+    child.on?.('close', (code, signal) => finish(code === 0 && !signal));
+    child.on?.('exit', (code, signal) => finish(code === 0 && !signal));
+
+    try {
+      child.stdin.end(text, 'utf8');
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+async function defaultWriteClipboard(
   text,
-  { platform = process.platform, env = process.env, spawn = defaultSpawn } = {},
+  {
+    platform = process.platform,
+    env = process.env,
+    spawn = defaultSpawn,
+    timeoutMs = 3000,
+  } = {},
 ) {
   if (typeof text !== 'string' || text.length === 0) return false;
   if (platform === 'darwin' || platform === 'win32') {
-    writeOsClipboard(text, { platform, env, spawn });
-    return true;
+    return Boolean(
+      await writeOsClipboard(text, { platform, env, spawn, timeoutMs }),
+    );
   }
   if (platform === 'linux') {
     const hasWayland =
@@ -304,27 +410,20 @@ function defaultWriteClipboard(
           { cmd: 'xsel', args: ['--clipboard', '--input'] },
         ];
 
-    const tryCandidate = (index) => {
-      if (index >= candidates.length) return;
-      const { cmd, args } = candidates[index];
-      try {
-        const child = spawn(cmd, args, {
-          env,
-          stdio: ['pipe', 'ignore', 'ignore'],
-        });
-        child.unref?.();
-        child.on?.('error', () => {
-          tryCandidate(index + 1);
-        });
-        child.stdin?.on?.('error', () => {});
-        child.stdin?.end(text, 'utf8');
-      } catch {
-        tryCandidate(index + 1);
+    for (const { cmd, args } of candidates) {
+      const ok = await runClipboardCommand(
+        spawn,
+        cmd,
+        args,
+        text,
+        { env, stdio: ['pipe', 'ignore', 'ignore'] },
+        timeoutMs,
+      );
+      if (ok) {
+        return true;
       }
-    };
-
-    tryCandidate(0);
-    return true;
+    }
+    return false;
   }
   return false;
 }
@@ -409,6 +508,7 @@ function createTrayController(options = {}) {
     argv = process.argv.slice(2),
     projectRoot = path.resolve(__dirname, '../..'),
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+    feedbackDurationMs = DEFAULT_FEEDBACK_DURATION_MS,
     fallbackPollIntervalMs,
     refreshDebounceMs = DEFAULT_REFRESH_DEBOUNCE_MS,
     getStateSnapshot = null,
@@ -435,6 +535,7 @@ function createTrayController(options = {}) {
 
   let child = null;
   let pollTimer = null;
+  let feedbackTimer = null;
   let debounceTimer = null;
   let retryTimer = null;
   let stopped = false;
@@ -448,6 +549,7 @@ function createTrayController(options = {}) {
   let currentPort = normalizePort(getPort()) || 5050;
   let lastInfo = null;
   let autostartEnabled = false;
+  let feedbackMessage = null;
   let stdoutBuffer = '';
   let lastSentPayload = '';
 
@@ -459,6 +561,59 @@ function createTrayController(options = {}) {
         logger.warn(`[AirBridge Tray] ${message}`);
       }
     } catch {}
+  }
+
+  function warnActionFailure(actionId, reason, detail = null) {
+    try {
+      if (logger && typeof logger.warn === 'function') {
+        const parts = [`action=${actionId}`, `reason=${reason}`];
+        if (detail) {
+          parts.push(`detail=${detail}`);
+        }
+        logger.warn(`[AirBridge Tray] Action failed (${parts.join(', ')})`);
+      }
+    } catch {}
+  }
+
+  function clearFeedback({ push = false } = {}) {
+    if (feedbackTimer) {
+      clearTimeout(feedbackTimer);
+      feedbackTimer = null;
+    }
+    if (feedbackMessage !== null) {
+      feedbackMessage = null;
+      if (push && !stopped) {
+        pushMenuUpdate();
+      }
+    }
+  }
+
+  function setFeedback(message) {
+    if (feedbackTimer) {
+      clearTimeout(feedbackTimer);
+      feedbackTimer = null;
+    }
+    feedbackMessage =
+      typeof message === 'string' && message.trim() ? message.trim() : null;
+    if (!stopped) {
+      pushMenuUpdate();
+    }
+    if (
+      feedbackMessage &&
+      Number.isFinite(feedbackDurationMs) &&
+      feedbackDurationMs > 0
+    ) {
+      feedbackTimer = setTimeout(() => {
+        feedbackTimer = null;
+        if (feedbackMessage !== null) {
+          feedbackMessage = null;
+          if (!stopped) {
+            pushMenuUpdate();
+          }
+        }
+      }, feedbackDurationMs);
+      feedbackTimer.unref?.();
+    }
   }
 
   function getActivePort() {
@@ -512,6 +667,7 @@ function createTrayController(options = {}) {
       autostartEnabled,
       restarting,
       port: getActivePort(),
+      feedbackMessage,
     });
     sendCommand({
       type: 'update',
@@ -655,6 +811,7 @@ function createTrayController(options = {}) {
   async function handleAction(actionId) {
     if (stopped || typeof actionId !== 'string') return;
     const port = getActivePort();
+    let token = null;
 
     try {
       if (actionId === 'open_dashboard') {
@@ -675,10 +832,20 @@ function createTrayController(options = {}) {
           if (!stopped) {
             pushMenuUpdate();
           }
-          writeClipboardImpl(verifiedUrl, { platform, env, spawn: spawnImpl });
+          const copied = await writeClipboardImpl(verifiedUrl, {
+            platform,
+            env,
+            spawn: spawnImpl,
+          });
+          if (!copied) {
+            warnActionFailure(actionId, 'clipboard_write_failed');
+            setFeedback(ACTION_FAILURE_MESSAGES.copy_lan_url);
+            return;
+          }
+          clearFeedback({ push: true });
           return;
         }
-        const token = readTokenForPort(port);
+        token = readTokenForPort(port);
         const infoRes = await requestLocalApi({
           port,
           method: 'GET',
@@ -699,7 +866,17 @@ function createTrayController(options = {}) {
             pushMenuUpdate();
           }
         }
-        writeClipboardImpl(verifiedUrl, { platform, env, spawn: spawnImpl });
+        const copied = await writeClipboardImpl(verifiedUrl, {
+          platform,
+          env,
+          spawn: spawnImpl,
+        });
+        if (!copied) {
+          warnActionFailure(actionId, 'clipboard_write_failed');
+          setFeedback(ACTION_FAILURE_MESSAGES.copy_lan_url);
+          return;
+        }
+        clearFeedback({ push: true });
         return;
       }
 
@@ -707,50 +884,86 @@ function createTrayController(options = {}) {
         if (hasInProcessSnapshot) {
           const snapshot = await readInProcessSnapshot();
           if (
-            snapshot &&
-            snapshot.officeSecurity &&
-            snapshot.officeSecurity.enabled &&
-            typeof snapshot.officeSecurity.pin === 'string' &&
-            snapshot.officeSecurity.pin.length > 0
+            !snapshot ||
+            !snapshot.officeSecurity ||
+            !snapshot.officeSecurity.enabled ||
+            typeof snapshot.officeSecurity.pin !== 'string' ||
+            snapshot.officeSecurity.pin.length === 0
           ) {
-            writeClipboardImpl(snapshot.officeSecurity.pin, {
-              platform,
-              env,
-              spawn: spawnImpl,
-            });
+            warnActionFailure(actionId, 'room_pin_unavailable');
+            setFeedback('Room PIN unavailable');
+            return;
           }
+          const copied = await writeClipboardImpl(snapshot.officeSecurity.pin, {
+            platform,
+            env,
+            spawn: spawnImpl,
+          });
+          if (!copied) {
+            warnActionFailure(actionId, 'clipboard_write_failed');
+            setFeedback(ACTION_FAILURE_MESSAGES.copy_room_pin);
+            return;
+          }
+          clearFeedback({ push: true });
           return;
         }
-        const token = readTokenForPort(port);
+        token = readTokenForPort(port);
+        if (!token) {
+          warnActionFailure(actionId, 'missing_host_token');
+          setFeedback('Host auth token unavailable');
+          return;
+        }
         const infoRes = await requestLocalApi({
           port,
           method: 'GET',
           pathname: '/api/info',
           token,
         });
+        if (!infoRes || !infoRes.ok || !infoRes.data) {
+          warnActionFailure(
+            actionId,
+            'api_error',
+            `status=${infoRes?.status || 0}`,
+          );
+          setFeedback(ACTION_FAILURE_MESSAGES.copy_room_pin);
+          return;
+        }
         if (
-          infoRes &&
-          infoRes.ok &&
-          infoRes.data &&
-          infoRes.data.officeSecurity &&
-          infoRes.data.officeSecurity.enabled &&
-          typeof infoRes.data.officeSecurity.pin === 'string' &&
-          infoRes.data.officeSecurity.pin.length > 0
+          !infoRes.data.officeSecurity ||
+          !infoRes.data.officeSecurity.enabled ||
+          typeof infoRes.data.officeSecurity.pin !== 'string' ||
+          infoRes.data.officeSecurity.pin.length === 0
         ) {
-          lastInfo = infoRes.data;
-          writeClipboardImpl(infoRes.data.officeSecurity.pin, {
+          warnActionFailure(actionId, 'room_pin_unavailable');
+          setFeedback('Room PIN unavailable');
+          return;
+        }
+        lastInfo = infoRes.data;
+        const copied = await writeClipboardImpl(
+          infoRes.data.officeSecurity.pin,
+          {
             platform,
             env,
             spawn: spawnImpl,
-          });
+          },
+        );
+        if (!copied) {
+          warnActionFailure(actionId, 'clipboard_write_failed');
+          setFeedback(ACTION_FAILURE_MESSAGES.copy_room_pin);
+          return;
         }
+        clearFeedback({ push: true });
         return;
       }
 
-      const token = readTokenForPort(port);
+      token = readTokenForPort(port);
 
       if (actionId === 'toggle_autostart') {
-        if (!token) return;
+        if (!token) {
+          warnActionFailure(actionId, 'missing_host_token');
+          setFeedback('Host auth token unavailable');
+          return;
+        }
         let currentEnabled = autostartEnabled;
         try {
           const statusRes = await requestLocalApi({
@@ -771,17 +984,30 @@ function createTrayController(options = {}) {
           token,
           body: { enabled: !currentEnabled },
         });
-        if (toggleRes && toggleRes.ok && toggleRes.data) {
-          autostartEnabled = Boolean(toggleRes.data.enabled);
-          autostartLoaded = true;
-          pushMenuUpdate();
+        if (!toggleRes || !toggleRes.ok || !toggleRes.data) {
+          warnActionFailure(
+            actionId,
+            'api_error',
+            `status=${toggleRes?.status || 0}`,
+          );
+          setFeedback(ACTION_FAILURE_MESSAGES.toggle_autostart);
+          return;
         }
+        autostartEnabled = Boolean(toggleRes.data.enabled);
+        autostartLoaded = true;
+        clearFeedback();
+        pushMenuUpdate();
         return;
       }
 
       if (actionId === 'restart_server') {
-        if (!token) return;
+        if (!token) {
+          warnActionFailure(actionId, 'missing_host_token');
+          setFeedback('Host auth token unavailable');
+          return;
+        }
         restarting = true;
+        clearFeedback();
         pushMenuUpdate();
         const restartRes = await requestLocalApi({
           port,
@@ -790,6 +1016,16 @@ function createTrayController(options = {}) {
           token,
           body: {},
         });
+        if (!restartRes || !restartRes.ok) {
+          restarting = false;
+          warnActionFailure(
+            actionId,
+            'api_error',
+            `status=${restartRes?.status || 0}`,
+          );
+          setFeedback(ACTION_FAILURE_MESSAGES.restart_server);
+          return;
+        }
         const nextPort = normalizePort(
           restartRes?.data?.targetRuntime?.httpPort,
         );
@@ -809,17 +1045,38 @@ function createTrayController(options = {}) {
       }
 
       if (actionId === 'quit_airbridge') {
-        if (!token) return;
-        await requestLocalApi({
+        if (!token) {
+          warnActionFailure(actionId, 'missing_host_token');
+          setFeedback('Host auth token unavailable');
+          return;
+        }
+        const stopRes = await requestLocalApi({
           port,
           method: 'POST',
           pathname: '/api/network-settings/stop',
           token,
           body: {},
         });
+        if (!stopRes || !stopRes.ok) {
+          warnActionFailure(
+            actionId,
+            'api_error',
+            `status=${stopRes?.status || 0}`,
+          );
+          setFeedback(ACTION_FAILURE_MESSAGES.quit_airbridge);
+        }
       }
-    } catch {
+    } catch (err) {
       // Never propagate tray action errors into the server process.
+      if (actionId === 'restart_server') {
+        restarting = false;
+      }
+      warnActionFailure(
+        actionId,
+        'unexpected_error',
+        sanitizeLogDetail(err, [token, lastInfo?.officeSecurity?.pin]),
+      );
+      setFeedback(ACTION_FAILURE_MESSAGES[actionId] || 'Tray action failed');
     }
   }
 
@@ -929,6 +1186,10 @@ function createTrayController(options = {}) {
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
+    }
+    if (feedbackTimer) {
+      clearTimeout(feedbackTimer);
+      feedbackTimer = null;
     }
     if (debounceTimer) {
       clearTimeout(debounceTimer);
