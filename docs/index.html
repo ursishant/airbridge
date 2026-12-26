@@ -1,0 +1,842 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AirBridge | Open-Source Local Wi-Fi File Transfer &amp; Clipboard Sync</title>
+    <meta
+      name="description"
+      content="High-speed offline LAN file transfer, 10GB+ recursive folder beaming, live clipboard sync, peer chat, and optional AES-256-GCM encryption for Windows, macOS, Android, iOS, and Linux. Zero client installs, zero cloud relays."
+    />
+    <meta name="theme-color" content="#09090B" />
+    <link rel="icon" type="image/png" href="screenshots/app-icon.png" />
+    <link rel="canonical" href="https://ursishant.github.io/airbridge/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://ursishant.github.io/airbridge/" />
+    <meta
+      property="og:title"
+      content="AirBridge | Move anything across every device on your Wi-Fi"
+    />
+    <meta
+      property="og:description"
+      content="Open-source AirDrop alternative with zero client app installs, 10GB+ folder beaming, live clipboard sync, peer chat, and Room PIN protection."
+    />
+    <meta
+      property="og:image"
+      content="https://ursishant.github.io/airbridge/brand/github-repo-card@2x.png"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="AirBridge | Open-Source AirDrop Alternative"
+    />
+    <meta
+      name="twitter:description"
+      content="Offline local Wi-Fi file transfer, folder beaming, live clipboard sync, and peer chat across Windows, macOS, Android, iOS, and Linux."
+    />
+    <meta
+      name="twitter:image"
+      content="https://ursishant.github.io/airbridge/brand/github-repo-card@2x.png"
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a href="#main" class="skip-link">Skip to main content</a>
+
+    <div class="ambient-grid" aria-hidden="true"></div>
+    <div class="ambient-glow ambient-glow-top" aria-hidden="true"></div>
+
+    <header class="site-header" id="top">
+      <nav class="nav-shell" aria-label="Primary navigation">
+        <a href="#top" class="brand" aria-label="AirBridge home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 1000 1000" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path
+                d="M 160 290 C 160 245, 185 225, 225 225 L 425 272 C 455 278, 470 295, 470 325 L 470 435 C 440 448, 412 460, 385 470 L 385 390 C 385 370, 375 358, 355 352 L 270 330 C 250 325, 245 338, 245 358 L 245 642 C 245 662, 250 675, 270 670 L 355 648 C 375 642, 385 630, 385 610 L 385 530 C 412 520, 440 512, 470 510 L 470 675 C 470 705, 455 722, 425 728 L 225 775 C 185 775, 160 755, 160 710 Z"
+                fill="currentColor"
+              />
+              <path
+                d="M 840 290 C 840 245, 815 225, 775 225 L 575 272 C 545 278, 530 295, 530 325 L 530 435 C 560 448, 588 460, 615 470 L 615 390 C 615 370, 625 358, 645 352 L 730 330 C 750 325, 755 338, 755 358 L 755 642 C 755 662, 750 675, 730 670 L 645 648 C 625 642, 615 630, 615 610 L 615 530 C 588 520, 560 512, 530 510 L 530 675 C 530 705, 545 722, 575 728 L 775 775 C 815 775, 840 755, 840 710 Z"
+                fill="currentColor"
+              />
+            </svg>
+          </span>
+          <span class="brand-name">AirBridge</span>
+          <span class="version-pill">v1.1.0</span>
+        </a>
+
+        <div class="nav-links" id="nav-links">
+          <a href="#quickstart">Quickstart</a>
+          <a href="#features">Features</a>
+          <a href="#architecture">Architecture</a>
+          <a href="#downloads">Downloads</a>
+          <a href="#faq">FAQ</a>
+        </div>
+
+        <div class="nav-actions">
+          <button
+            type="button"
+            class="icon-btn"
+            id="theme-toggle"
+            aria-label="Switch to light mode"
+            title="Switch to light mode"
+          >
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+          </button>
+
+          <a
+            href="https://github.com/ursishant/airbridge"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="icon-btn"
+            aria-label="AirBridge on GitHub"
+            title="AirBridge on GitHub"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+            </svg>
+          </a>
+
+          <a href="#downloads" class="btn btn-primary btn-sm nav-cta">Download</a>
+
+          <button
+            type="button"
+            class="icon-btn mobile-menu-btn"
+            id="mobile-menu-toggle"
+            aria-label="Toggle navigation menu"
+            aria-expanded="false"
+            aria-controls="mobile-drawer"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
+          </button>
+        </div>
+      </nav>
+
+      <div class="mobile-drawer" id="mobile-drawer" hidden>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#features">Features</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#downloads">Downloads</a>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/ursishant/airbridge" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- Hero -->
+      <section class="hero container">
+        <div class="hero-copy">
+          <div class="status-badge reveal">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span>Open Source · Apache-2.0 · 100% Local LAN</span>
+          </div>
+
+          <h1 class="hero-title reveal">
+            Move anything across<br />
+            <span class="accent-text">every device</span> on your <span class="nowrap">Wi-Fi.</span>
+          </h1>
+
+          <p class="hero-lead reveal">
+            High-speed offline file transfer, 10GB+ recursive folder beaming, live text and image
+            clipboard sync, and peer chat for Windows, macOS, Android, iOS, and Linux. Zero client
+            app installs. Zero cloud relays.
+          </p>
+
+          <div class="hero-actions reveal">
+            <a href="#downloads" class="btn btn-primary btn-lg" id="hero-download-cta">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span id="hero-download-label">Download v1.1.0</span>
+            </a>
+            <a href="#quickstart" class="btn btn-secondary btn-lg">
+              <span>Quickstart</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="4 17 10 11 4 5" />
+                <line x1="12" y1="19" x2="20" y2="19" />
+              </svg>
+            </a>
+            <a
+              href="https://github.com/ursishant/airbridge"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-ghost btn-lg"
+            >
+              <span>Star on GitHub</span>
+            </a>
+          </div>
+
+          <div class="os-strip reveal" aria-label="Supported platforms">
+            <span>macOS</span>
+            <span class="dot-sep" aria-hidden="true"></span>
+            <span>Windows</span>
+            <span class="dot-sep" aria-hidden="true"></span>
+            <span>Linux</span>
+            <span class="dot-sep" aria-hidden="true"></span>
+            <span>Android</span>
+            <span class="dot-sep" aria-hidden="true"></span>
+            <span>iOS</span>
+          </div>
+        </div>
+
+        <!-- Interactive Screenshot Stage -->
+        <div class="showcase reveal" id="showcase">
+          <div class="showcase-tabs" role="tablist" aria-label="AirBridge interface views">
+            <button type="button" role="tab" aria-selected="true" data-shot="desktop-dark" class="shot-tab is-active">
+              Desktop Dark
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-shot="desktop-light" class="shot-tab">
+              Desktop Light
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-shot="dynamic-island" class="shot-tab">
+              Dynamic Island
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-shot="security" class="shot-tab">
+              Room PIN
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-shot="chat" class="shot-tab">
+              Peer Chat
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-shot="mobile" class="shot-tab">
+              Mobile
+            </button>
+          </div>
+
+          <div class="browser-frame">
+            <div class="browser-chrome" aria-hidden="true">
+              <div class="traffic-lights">
+                <span></span>
+                <span></span>
+                <span></span>
+              </div>
+              <div class="address-bar">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                <span id="frame-url">http://192.168.1.41:5050</span>
+              </div>
+              <div class="chrome-status">
+                <span class="pulse-dot small"></span>
+                <span>LAN Ready</span>
+              </div>
+            </div>
+
+            <div class="frame-viewport" id="frame-viewport">
+              <img
+                id="showcase-image"
+                src="screenshots/desktop-dark.png"
+                alt="AirBridge Dark Mode UI showing Dynamic Island and local Wi-Fi file dropzone"
+                width="1280"
+                height="800"
+                decoding="async"
+              />
+            </div>
+          </div>
+          <p class="showcase-caption" id="showcase-caption">
+            Theme-adaptive Dynamic Island hub with drag-and-drop vault, live upload metrics, and instant LAN pairing.
+          </p>
+        </div>
+
+        <!-- Specs Strip -->
+        <div class="metrics-grid reveal">
+          <div class="metric-card">
+            <div class="metric-value">19.1 MB</div>
+            <div class="metric-label">Smallest standalone archive (macOS ARM64)</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value">10 GB+</div>
+            <div class="metric-label">Resumable chunked transfers and nested folders</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value">0</div>
+            <div class="metric-label">Cloud relays, accounts, or phone apps required</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value">8</div>
+            <div class="metric-label">Built-in languages including full Arabic RTL</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Terminal Quickstart -->
+      <section class="section container" id="quickstart">
+        <div class="section-head reveal">
+          <p class="eyebrow">QUICKSTART</p>
+          <h2>Up and running in under 30 seconds.</h2>
+          <p class="section-desc">
+            Launch a single standalone binary with zero Node.js setup, run from source, deploy in
+            Docker, or script transfers from the CLI.
+          </p>
+        </div>
+
+        <div class="terminal-card reveal">
+          <div class="terminal-bar">
+            <div class="terminal-tabs" role="tablist" aria-label="Quickstart methods">
+              <button type="button" role="tab" aria-selected="true" data-term="standalone" class="term-tab is-active">
+                Standalone
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-term="source" class="term-tab">
+                Source
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-term="docker" class="term-tab">
+                Docker
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-term="cli" class="term-tab">
+                CLI
+              </button>
+            </div>
+            <button type="button" class="copy-btn" id="copy-terminal" aria-label="Copy command">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+              </svg>
+              <span id="copy-terminal-label">Copy</span>
+            </button>
+          </div>
+          <pre class="terminal-body" tabindex="0"><code id="terminal-code"></code></pre>
+          <p class="terminal-note" id="terminal-note"></p>
+        </div>
+      </section>
+
+      <!-- Features Bento Grid -->
+      <section class="section container" id="features">
+        <div class="section-head reveal">
+          <p class="eyebrow">CAPABILITIES</p>
+          <h2>Built for mixed-OS teams and power users.</h2>
+          <p class="section-desc">
+            Every workflow you miss between macOS, Windows, Linux, Android, and iOS, running locally
+            over your own Wi-Fi or Ethernet.
+          </p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="bento-card bento-wide reveal">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="7" rx="1" />
+                <rect x="14" y="3" width="7" height="7" rx="1" />
+                <rect x="14" y="14" width="7" height="7" rx="1" />
+                <rect x="3" y="14" width="7" height="7" rx="1" />
+              </svg>
+            </div>
+            <h3>Zero Client App Install</h3>
+            <p>
+              Scan the QR code with any iPhone or Android camera, or open the local LAN IP or
+              <code>.local</code> address in any browser. Phones and laptops join instantly without
+              downloading an app or creating an account.
+            </p>
+          </article>
+
+          <article class="bento-card reveal">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
+              </svg>
+            </div>
+            <h3>10GB+ Folder Beaming</h3>
+            <p>
+              Drag nested directories with 1,000+ files intact. Resumable parallel chunking handles
+              multi-gigabyte archives without browser memory crashes, plus on-demand streaming ZIP
+              downloads.
+            </p>
+          </article>
+
+          <article class="bento-card reveal">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect width="8" height="4" x="8" y="2" rx="1" ry="1" />
+                <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+              </svg>
+            </div>
+            <h3>Live Text &amp; Image Clipboard</h3>
+            <p>
+              Sync UTF-8 text, links, code snippets, and screenshots (PNG, JPEG, WebP, GIF) over
+              WebSockets with real-time search, preview lightbox, and one-tap copy.
+            </p>
+          </article>
+
+          <article class="bento-card reveal">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+              </svg>
+            </div>
+            <h3>Broadcast &amp; 1:1 Peer Chat</h3>
+            <p>
+              Switch between Room Broadcast and private 1:1 direct channels with file attachments,
+              unread badges, copyable snippets, and Ring or Ping device controls.
+            </p>
+          </article>
+
+          <article class="bento-card bento-wide reveal">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              </svg>
+            </div>
+            <h3>Office Room PIN &amp; Host Approval</h3>
+            <p>
+              Built for shared office and co-working Wi-Fi. Enforce a 4-digit Room PIN with
+              constant-time verification, HMAC-signed <code>httpOnly</code> session cookies, host
+              approval whitelists, targeted peer-only files, and brute-force rate limiting.
+            </p>
+          </article>
+
+          <article class="bento-card reveal">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+            </div>
+            <h3>Optional Browser E2EE</h3>
+            <p>
+              Encrypt payloads client-side with <code>PBKDF2-SHA256</code> (310,000 iterations) and
+              <code>AES-256-GCM</code> before transfer, paired with streaming Web Worker
+              <code>SHA-256</code> verification.
+            </p>
+          </article>
+
+          <article class="bento-card reveal">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+              </svg>
+            </div>
+            <h3>Scoped Share Links</h3>
+            <p>
+              Generate expiring, PIN-protected download links and guest upload dropboxes with caps,
+              host approval queues, and per-item bundle decryption.
+            </p>
+          </article>
+
+          <article class="bento-card reveal">
+            <div class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <path d="M2 12h20" />
+                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+              </svg>
+            </div>
+            <h3>Quick Look &amp; 8 Locales</h3>
+            <p>
+              Preview images with zoom, video and audio streams, PDFs, and code files in-browser.
+              Full WCAG 2.2 AA contrast and RTL Arabic layout support.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <!-- Architecture Flow -->
+      <section class="section container" id="architecture">
+        <div class="section-head reveal">
+          <p class="eyebrow">ARCHITECTURE</p>
+          <h2>Strictly local. Wire-speed core.</h2>
+          <p class="section-desc">
+            Every byte flows directly between devices over your local router or switch. Nothing
+            leaves your subnet or touches a third-party server.
+          </p>
+        </div>
+
+        <div class="arch-card reveal">
+          <svg
+            class="arch-svg"
+            viewBox="0 0 960 360"
+            role="img"
+            aria-label="Architecture diagram showing Windows, macOS, Android/iOS, and Linux devices connecting directly over Local Wi-Fi / LAN into the AirBridge Node.js core with zero cloud relays."
+          >
+            <defs>
+              <linearGradient id="coreGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="currentColor" stop-opacity="0.09" />
+                <stop offset="100%" stop-color="currentColor" stop-opacity="0.02" />
+              </linearGradient>
+            </defs>
+
+            <!-- Subnet boundary -->
+            <rect x="20" y="20" width="920" height="320" rx="22" class="arch-boundary" />
+            <text x="44" y="50" class="arch-zone-label">LOCAL WI-FI / ETHERNET SUBNET  ·  ZERO CLOUD RELAYS</text>
+
+            <!-- Links -->
+            <path id="link-win" d="M 244 118 C 318 118, 318 175, 390 175" class="arch-link" />
+            <path id="link-mac" d="M 244 252 C 318 252, 318 205, 390 205" class="arch-link" />
+            <path id="link-mob" d="M 716 118 C 642 118, 642 175, 570 175" class="arch-link" />
+            <path id="link-lin" d="M 716 252 C 642 252, 642 205, 570 205" class="arch-link" />
+
+            <!-- Animated data packets -->
+            <circle r="4.5" class="arch-packet">
+              <animateMotion dur="2.6s" repeatCount="indefinite" path="M 244 118 C 318 118, 318 175, 390 175" />
+            </circle>
+            <circle r="4.5" class="arch-packet packet-delay-1">
+              <animateMotion dur="2.9s" repeatCount="indefinite" path="M 244 252 C 318 252, 318 205, 390 205" />
+            </circle>
+            <circle r="4.5" class="arch-packet packet-delay-2">
+              <animateMotion dur="2.5s" repeatCount="indefinite" path="M 570 175 C 642 175, 642 118, 716 118" />
+            </circle>
+            <circle r="4.5" class="arch-packet packet-delay-3">
+              <animateMotion dur="3.1s" repeatCount="indefinite" path="M 716 252 C 642 252, 642 205, 570 205" />
+            </circle>
+
+            <!-- Left Devices -->
+            <g class="arch-node">
+              <rect x="44" y="84" width="200" height="68" rx="14" class="arch-box" />
+              <text x="64" y="114" class="arch-node-title">Windows PC</text>
+              <text x="64" y="135" class="arch-node-sub">Host or Browser · Explorer</text>
+            </g>
+
+            <g class="arch-node">
+              <rect x="44" y="218" width="200" height="68" rx="14" class="arch-box" />
+              <text x="64" y="248" class="arch-node-title">MacBook</text>
+              <text x="64" y="269" class="arch-node-sub">Host or Browser · Finder</text>
+            </g>
+
+            <!-- Core Hub -->
+            <g class="arch-core">
+              <rect x="390" y="96" width="180" height="186" rx="18" class="arch-core-box" />
+              <text x="480" y="128" text-anchor="middle" class="arch-core-title">AirBridge Core</text>
+              <text x="480" y="150" text-anchor="middle" class="arch-core-sub">Port 5050 / 5443 TLS</text>
+              <line x1="414" y1="166" x2="546" y2="166" class="arch-divider" />
+              <text x="480" y="189" text-anchor="middle" class="arch-core-item">Express + WS Mesh</text>
+              <text x="480" y="212" text-anchor="middle" class="arch-core-item">Chunked Streamer</text>
+              <text x="480" y="235" text-anchor="middle" class="arch-core-item">Room PIN &amp; HMAC</text>
+              <text x="480" y="258" text-anchor="middle" class="arch-core-item">CWE-22 Vault Guard</text>
+            </g>
+
+            <!-- Right Devices -->
+            <g class="arch-node">
+              <rect x="716" y="84" width="200" height="68" rx="14" class="arch-box" />
+              <text x="736" y="114" class="arch-node-title">Android / iPhone</text>
+              <text x="736" y="135" class="arch-node-sub">QR Join · Safari / Chrome</text>
+            </g>
+
+            <g class="arch-node">
+              <rect x="716" y="218" width="200" height="68" rx="14" class="arch-box" />
+              <text x="736" y="248" class="arch-node-title">Linux / CLI</text>
+              <text x="736" y="269" class="arch-node-sub">Standalone · Docker · CLI</text>
+            </g>
+          </svg>
+
+          <div class="stack-row">
+            <div>
+              <span class="stack-key">Frontend</span>
+              <span class="stack-val">React 19, TypeScript, Tailwind CSS, Framer Motion</span>
+            </div>
+            <div>
+              <span class="stack-key">Backend</span>
+              <span class="stack-val">Node.js 20+, Express, WebSocket, Multer, Archiver</span>
+            </div>
+            <div>
+              <span class="stack-key">Security</span>
+              <span class="stack-val">CSWSH origin gate, timingSafeEqual PIN, sandbox CSP</span>
+            </div>
+            <div>
+              <span class="stack-key">Storage</span>
+              <span class="stack-val">~/Downloads/AirBridge (direct disk, no cloud bucket)</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Downloads -->
+      <section class="section container" id="downloads">
+        <div class="section-head reveal">
+          <p class="eyebrow">STANDALONE RELEASES · v1.1.0</p>
+          <h2>No Node.js setup required.</h2>
+          <p class="section-desc">
+            Download the prebuilt single-file binary for your host machine, extract, and launch.
+            Your phones and other computers connect straight from their browser.
+          </p>
+        </div>
+
+        <div class="download-grid">
+          <a
+            href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-arm64.tar.xz"
+            class="download-card reveal"
+            data-os="macos-arm64"
+          >
+            <div class="dl-top">
+              <span class="dl-os">macOS (Apple Silicon)</span>
+              <span class="dl-badge" data-badge="macos-arm64" hidden>Recommended</span>
+            </div>
+            <div class="dl-meta">arm64 · M1 / M2 / M3 / M4</div>
+            <div class="dl-file">AirBridge-v1.1.0-macos-arm64.tar.xz</div>
+            <div class="dl-bottom">
+              <span class="dl-size">19.1 MB</span>
+              <span class="dl-action">Download</span>
+            </div>
+          </a>
+
+          <a
+            href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-macos-x64.tar.xz"
+            class="download-card reveal"
+            data-os="macos-x64"
+          >
+            <div class="dl-top">
+              <span class="dl-os">macOS (Intel)</span>
+              <span class="dl-badge" data-badge="macos-x64" hidden>Recommended</span>
+            </div>
+            <div class="dl-meta">x86_64 · macOS 12+</div>
+            <div class="dl-file">AirBridge-v1.1.0-macos-x64.tar.xz</div>
+            <div class="dl-bottom">
+              <span class="dl-size">21.2 MB</span>
+              <span class="dl-action">Download</span>
+            </div>
+          </a>
+
+          <a
+            href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-windows-x64.zip"
+            class="download-card reveal"
+            data-os="windows-x64"
+          >
+            <div class="dl-top">
+              <span class="dl-os">Windows (64-bit)</span>
+              <span class="dl-badge" data-badge="windows-x64" hidden>Recommended</span>
+            </div>
+            <div class="dl-meta">x64 · Windows 10 / 11</div>
+            <div class="dl-file">AirBridge-v1.1.0-windows-x64.zip</div>
+            <div class="dl-bottom">
+              <span class="dl-size">26.1 MB</span>
+              <span class="dl-action">Download</span>
+            </div>
+          </a>
+
+          <a
+            href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/AirBridge-v1.1.0-linux-x64.tar.xz"
+            class="download-card reveal"
+            data-os="linux-x64"
+          >
+            <div class="dl-top">
+              <span class="dl-os">Linux (x64)</span>
+              <span class="dl-badge" data-badge="linux-x64" hidden>Recommended</span>
+            </div>
+            <div class="dl-meta">x86_64 · Ubuntu / Debian / Fedora / Arch</div>
+            <div class="dl-file">AirBridge-v1.1.0-linux-x64.tar.xz</div>
+            <div class="dl-bottom">
+              <span class="dl-size">23.3 MB</span>
+              <span class="dl-action">Download</span>
+            </div>
+          </a>
+        </div>
+
+        <div class="release-links reveal">
+          <a
+            href="https://github.com/ursishant/airbridge/releases/download/v1.1.0/SHA256SUMS.txt"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Verify SHA256SUMS.txt
+          </a>
+          <span class="dot-sep" aria-hidden="true"></span>
+          <a
+            href="https://github.com/ursishant/airbridge/releases"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Browse all GitHub Releases
+          </a>
+        </div>
+      </section>
+
+      <!-- Comparison Table -->
+      <section class="section container" id="comparison">
+        <div class="section-head reveal">
+          <p class="eyebrow">COMPARISON</p>
+          <h2>How AirBridge stacks up.</h2>
+        </div>
+
+        <div class="table-wrap reveal" tabindex="0" role="region" aria-label="Feature comparison table">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>Feature</th>
+                <th class="col-highlight">AirBridge</th>
+                <th>AirDrop</th>
+                <th>LocalSend</th>
+                <th>PairDrop</th>
+                <th>Cloud Drive</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>All 5 Platforms</td>
+                <td class="col-highlight is-yes">Yes</td>
+                <td>Apple only</td>
+                <td>Yes</td>
+                <td>Yes</td>
+                <td>Yes</td>
+              </tr>
+              <tr>
+                <td>Client App Required</td>
+                <td class="col-highlight is-yes">None (QR)</td>
+                <td>Built-in</td>
+                <td>Every device</td>
+                <td>None</td>
+                <td>App / login</td>
+              </tr>
+              <tr>
+                <td>100% Offline LAN</td>
+                <td class="col-highlight is-yes">Yes</td>
+                <td>Yes</td>
+                <td>Yes</td>
+                <td>Self-host only</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td>Folder Hierarchy + ZIP</td>
+                <td class="col-highlight is-yes">1,000+ files</td>
+                <td>Flattened</td>
+                <td>Yes</td>
+                <td>Limited</td>
+                <td>Via cloud</td>
+              </tr>
+              <tr>
+                <td>Live Text + Image Clipboard</td>
+                <td class="col-highlight is-yes">Yes</td>
+                <td>Apple only</td>
+                <td>Text only</td>
+                <td>No</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td>Office PIN + Host Approval</td>
+                <td class="col-highlight is-yes">Yes</td>
+                <td>Contacts</td>
+                <td>Optional PIN</td>
+                <td>Rooms</td>
+                <td>Accounts</td>
+              </tr>
+              <tr>
+                <td>Peer Chat &amp; Share Links</td>
+                <td class="col-highlight is-yes">Yes</td>
+                <td>No</td>
+                <td>Link mode</td>
+                <td>No</td>
+                <td>Links only</td>
+              </tr>
+              <tr>
+                <td>Optional AES-256-GCM E2EE</td>
+                <td class="col-highlight is-yes">Yes</td>
+                <td>TLS / BLE</td>
+                <td>TLS</td>
+                <td>WebRTC DTLS</td>
+                <td>Varies</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- FAQ -->
+      <section class="section container" id="faq">
+        <div class="section-head reveal">
+          <p class="eyebrow">FAQ</p>
+          <h2>Common questions.</h2>
+        </div>
+
+        <div class="faq-list reveal">
+          <details class="faq-item" open>
+            <summary>Does AirBridge work without an internet connection?</summary>
+            <p>
+              Yes. AirBridge operates 100% locally over your Wi-Fi router, office LAN switch, or
+              phone hotspot. No files ever leave your local network or pass through cloud servers.
+            </p>
+          </details>
+
+          <details class="faq-item">
+            <summary>Do phones or other laptops need to install an app?</summary>
+            <p>
+              No. Run AirBridge on one host machine (standalone binary, Docker, or Node.js) and scan
+              the QR code from any phone camera or open the LAN URL in Chrome, Safari, Edge, Brave,
+              or Firefox.
+            </p>
+          </details>
+
+          <details class="faq-item">
+            <summary>What is the maximum file or folder size?</summary>
+            <p>
+              The resumable parallel chunked pipeline streams individual files and nested folders up
+              to 10GB+ without buffering entire payloads into browser memory.
+            </p>
+          </details>
+
+          <details class="faq-item">
+            <summary>Is it safe on shared office or co-working Wi-Fi?</summary>
+            <p>
+              Yes. Turn on Office Room Protection in the Dynamic Island header to require a 4-digit
+              PIN and optional Host Approval before peers on the same subnet can access files, chat,
+              or clipboard sync. You can also enable optional client-side AES-256-GCM encryption.
+            </p>
+          </details>
+
+          <details class="faq-item">
+            <summary>Can I sync screenshots and images via clipboard?</summary>
+            <p>
+              Yes. Both UTF-8 text snippets and clipboard images (PNG, JPEG, WebP, GIF) sync in
+              real time across connected devices with search, preview, and per-item deletion.
+            </p>
+          </details>
+
+          <details class="faq-item">
+            <summary>How is AirBridge different from LocalSend or PairDrop?</summary>
+            <p>
+              Unlike LocalSend, receiving devices do not need a native app installed. Unlike hosted
+              PairDrop instances, AirBridge runs offline on your own machine and includes recursive
+              folder beaming, image clipboard sync, peer chat, Room PIN protection, scoped share
+              links, and a terminal CLI.
+            </p>
+          </details>
+        </div>
+      </section>
+
+      <!-- Final CTA -->
+      <section class="section container">
+        <div class="cta-banner reveal">
+          <h2>Ready to ditch cables and cloud uploads?</h2>
+          <p>
+            Free, Apache-2.0 open source, and built to stay out of your way on every OS in your
+            room.
+          </p>
+          <div class="cta-actions">
+            <a href="#downloads" class="btn btn-primary btn-lg">Download v1.1.0</a>
+            <a
+              href="https://github.com/ursishant/airbridge"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-secondary btn-lg"
+            >
+              View Source on GitHub
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer container">
+      <div class="footer-left">
+        <span class="footer-brand">AirBridge</span>
+        <span class="footer-note">Apache-2.0 License · Open-source local Wi-Fi continuity</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/ursishant/airbridge" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/ursishant/airbridge/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/ursishant/airbridge/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
+        <a href="https://github.com/ursishant/airbridge/blob/main/ACCESSIBILITY.md" target="_blank" rel="noopener noreferrer">Accessibility</a>
+        <a href="https://github.com/ursishant/airbridge/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contributing</a>
+      </div>
+    </footer>
+
+    <div class="sr-only" role="status" aria-live="polite" id="live-status"></div>
+    <script src="app.js" defer></script>
+  </body>
+</html>
