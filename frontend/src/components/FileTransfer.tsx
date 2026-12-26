@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import type { CollisionPolicy, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
 import { useTabList } from '../hooks/useTabList';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import type { VaultAsyncStatus, VaultFileItem } from '../hooks/useVaultFiles';
 import { AsyncStateNotice } from './AsyncStateNotice';
 import { requestHostAction } from '../utils/hostActions';
@@ -39,6 +40,7 @@ import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
 import {
   indexVaultFiles,
   filterIndexedVaultFiles,
+  localizeClassificationLabel,
   type VaultFileClassification,
   type VaultFilterCategory,
 } from '../utils/fileClassification';
@@ -94,7 +96,6 @@ import { useActiveDownloadForKey, useTransferActions } from '../hooks/useTransfe
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import type { ShowToastOptions } from '../hooks/useWebSocket';
-import { DeferredEnglishText } from './DeferredEnglishText';
 
 export interface TransferTimingRecord {
   kind: 'upload' | 'download';
@@ -377,6 +378,7 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
   } = props;
   const { t } = useTranslation();
   const { file, classification, isDirectory, isEncrypted, canPreview } = entry;
+  const displayTypeLabel = localizeClassificationLabel(classification.label, t);
   const {
     handleToggleSelect,
     handleOpenFolder,
@@ -433,7 +435,7 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
                 {isEncrypted ? (
                   <span>{t('fileTransfer.encryptedLabel')}</span>
                 ) : (
-                  <DeferredEnglishText>{classification.label}</DeferredEnglishText>
+                  <span>{displayTypeLabel}</span>
                 )}
                 <span>·</span>
                 {isDirectory ? (
@@ -470,7 +472,7 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
                   </>
                 ) : (
                   <>
-                    <DeferredEnglishText>{classification.label}</DeferredEnglishText>
+                    <span>{displayTypeLabel}</span>
                     <span>·</span>
                     {isDirectory ? (
                       <span className="truncate">
@@ -546,6 +548,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
     gridImageKey,
     canRequestThumbnail,
   } = entry;
+  const displayTypeLabel = localizeClassificationLabel(classification.label, t);
 
   const {
     handleToggleSelect,
@@ -609,7 +612,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
             className="pointer-events-none absolute bottom-2 end-2 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-black/65 text-white backdrop-blur-sm"
             aria-hidden="true"
           >
-            {classification.label}
+            {displayTypeLabel}
           </span>
         </InteractiveSurface>
       ) : isVideoFile ? (
@@ -651,7 +654,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
             className="pointer-events-none absolute bottom-2 end-2 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-black/65 text-white backdrop-blur-sm"
             aria-hidden="true"
           >
-            {classification.label}
+            {displayTypeLabel}
           </span>
         </InteractiveSurface>
       ) : (
@@ -689,7 +692,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
             className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full"
             style={{ background: 'var(--surface)', color: 'var(--text-tertiary)', border: '1px solid var(--border)' }}
           >
-            {classification.label}
+            {displayTypeLabel}
           </span>
         </InteractiveSurface>
       )}
@@ -713,7 +716,7 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
             </p>
           )}
           <p className="text-[11px] font-mono tabular-nums mt-0.5 truncate" style={{ color: 'var(--text-tertiary)' }}>
-            <DeferredEnglishText>{classification.label}</DeferredEnglishText> ·{' '}
+            <span>{displayTypeLabel}</span> ·{' '}
             {isDirectory
               ? `${t('fileTransfer.itemsCount', { count: file.fileCount || 0 })} · ${formatByteCount(file.size)}`
               : formatByteCount(file.size)}
@@ -833,6 +836,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [showSnippetModal, setShowSnippetModal] = useState(false);
   const [isVaultMenuOpen, setIsVaultMenuOpen] = useState(false);
   const vaultMenuRef = useRef<HTMLDivElement | null>(null);
+  const vaultMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const { scheduleFocus } = useFocusTransition();
   const canCreateSnippet = Boolean(serverInfo?.isHost) || roomSettings?.allowUploads !== false;
 
   useEffect(() => {
@@ -844,7 +849,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
         setIsVaultMenuOpen(false);
+        scheduleFocus(() => vaultMenuTriggerRef.current);
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -853,7 +861,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isVaultMenuOpen]);
+  }, [isVaultMenuOpen, scheduleFocus]);
 
   const openSingleShareModal = useCallback((item: ShareLinkTarget) => {
     setShareModalConfig({ mode: 'send', items: [item] });
@@ -1526,6 +1534,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
           {/* Compact Options Popover for secondary controls (Finder, Receive Link, Auto-Save, Collisions) */}
           <div ref={vaultMenuRef} className="relative">
             <button
+              ref={vaultMenuTriggerRef}
               type="button"
               onClick={() => setIsVaultMenuOpen((prev) => !prev)}
               aria-expanded={isVaultMenuOpen}

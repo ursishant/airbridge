@@ -14,12 +14,16 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { AccessibleRangeSlider } from './AccessibleRangeSlider';
 import { AsyncStateNotice } from './AsyncStateNotice';
+import { CompactButton } from './CompactButton';
 import { ScrollableRegion } from './ScrollableRegion';
 import { isAbortError } from '../utils/abortError';
 import { appendRetryNonce, preflightPreviewUrl } from '../utils/previewPreflight';
 import type { PreviewKind } from '../utils/filePreview';
 import { useTranslation } from '../i18n';
+import { useAnnouncer } from '../hooks/useAnnouncer';
+import { useScopedShortcuts } from '../hooks/useScopedShortcuts';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 
 export interface MediaPreviewSurfaceProps {
@@ -59,6 +63,8 @@ interface VideoPreviewPlayerProps {
   onError: () => void;
 }
 
+const SEEK_ANNOUNCE_DEBOUNCE_MS = 200;
+
 const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   src,
   retryNonce,
@@ -66,12 +72,16 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   onError,
 }) => {
   const { t } = useTranslation();
+  const { announcePolite } = useAnnouncer();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
+  const seekAnnounceTimerRef = useRef<number | null>(null);
   const onReadyRef = useRef(onReady);
   const onErrorRef = useRef(onError);
   const readySignaledRef = useRef(false);
+  const isPipRef = useRef(false);
+  const isFullscreenRef = useRef(false);
 
   useEffect(() => {
     onReadyRef.current = onReady;
@@ -86,6 +96,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [loop, setLoop] = useState(false);
+  const [isPip, setIsPip] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pulseState, setPulseState] = useState<'play' | 'pause' | null>(null);
 
@@ -110,16 +121,28 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       if (pulseTimerRef.current !== null) {
         window.clearTimeout(pulseTimerRef.current);
       }
+      if (seekAnnounceTimerRef.current !== null) {
+        window.clearTimeout(seekAnnounceTimerRef.current);
+      }
     };
   }, []);
 
   useEffect(() => {
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const active = Boolean(document.fullscreenElement);
+      if (active !== isFullscreenRef.current) {
+        isFullscreenRef.current = active;
+        setIsFullscreen(active);
+        announcePolite(
+          active
+            ? t('filePreview.statusFullscreenEntered')
+            : t('filePreview.statusFullscreenExited')
+        );
+      }
     };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+  }, [announcePolite, t]);
 
   const togglePlay = useCallback(() => {
     const vid = videoRef.current;
@@ -127,20 +150,32 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     if (vid.paused || vid.ended) {
       void vid.play().catch(() => {});
       flashPulse('play');
+      announcePolite(t('filePreview.statusPlaying'));
     } else {
       vid.pause();
       flashPulse('pause');
+      announcePolite(t('filePreview.statusPaused'));
     }
-  }, [flashPulse]);
+  }, [announcePolite, flashPulse, t]);
 
-  const seekBy = useCallback((delta: number) => {
-    const vid = videoRef.current;
-    if (!vid) return;
-    const max = Number.isFinite(vid.duration) ? vid.duration : 0;
-    const next = Math.max(0, Math.min(max, vid.currentTime + delta));
-    vid.currentTime = next;
-    setCurrentTime(next);
-  }, []);
+  const seekBy = useCallback(
+    (delta: number) => {
+      const vid = videoRef.current;
+      if (!vid) return;
+      const max = Number.isFinite(vid.duration) ? vid.duration : 0;
+      const next = Math.max(0, Math.min(max, vid.currentTime + delta));
+      vid.currentTime = next;
+      setCurrentTime(next);
+      if (seekAnnounceTimerRef.current !== null) {
+        window.clearTimeout(seekAnnounceTimerRef.current);
+      }
+      seekAnnounceTimerRef.current = window.setTimeout(() => {
+        announcePolite(t('filePreview.statusSeeked', { time: formatMediaTime(next) }));
+        seekAnnounceTimerRef.current = null;
+      }, SEEK_ANNOUNCE_DEBOUNCE_MS);
+    },
+    [announcePolite, t]
+  );
 
   const toggleMute = useCallback(() => {
     const vid = videoRef.current;
@@ -152,7 +187,8 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       vid.volume = 0.7;
       setVolume(0.7);
     }
-  }, []);
+    announcePolite(next ? t('filePreview.statusMuted') : t('filePreview.statusUnmuted'));
+  }, [announcePolite, t]);
 
   const handleVolumeChange = (nextVal: number) => {
     const vid = videoRef.current;
@@ -177,6 +213,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     const nextRate = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length];
     vid.playbackRate = nextRate;
     setPlaybackRate(nextRate);
+    announcePolite(t('filePreview.statusSpeed', { rate: `${nextRate}x` }));
   };
 
   const toggleLoop = () => {
@@ -185,6 +222,7 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     const next = !loop;
     vid.loop = next;
     setLoop(next);
+    announcePolite(next ? t('filePreview.statusLoopOn') : t('filePreview.statusLoopOff'));
   };
 
   const togglePip = async () => {
@@ -193,8 +231,18 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     try {
       if (document.pictureInPictureElement) {
         await document.exitPictureInPicture();
+        if (isPipRef.current) {
+          isPipRef.current = false;
+          setIsPip(false);
+          announcePolite(t('filePreview.statusPipExited'));
+        }
       } else {
         await vid.requestPictureInPicture();
+        if (!isPipRef.current) {
+          isPipRef.current = true;
+          setIsPip(true);
+          announcePolite(t('filePreview.statusPipEntered'));
+        }
       }
     } catch {
       // Ignore PiP rejection if browser disallows it
@@ -207,48 +255,60 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
+        if (isFullscreenRef.current) {
+          isFullscreenRef.current = false;
+          setIsFullscreen(false);
+          announcePolite(t('filePreview.statusFullscreenExited'));
+        }
       } else if (typeof el.requestFullscreen === 'function') {
         await el.requestFullscreen();
+        if (!isFullscreenRef.current) {
+          isFullscreenRef.current = true;
+          setIsFullscreen(true);
+          announcePolite(t('filePreview.statusFullscreenEntered'));
+        }
       }
     } catch {
       // Ignore fullscreen rejection
     }
-  }, []);
+  }, [announcePolite, t]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target;
-      if (
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement ||
-        (target instanceof HTMLElement && target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const key = e.key.toLowerCase();
-      if (key === ' ' || key === 'k') {
-        if (key === ' ' && target instanceof HTMLButtonElement) return;
+  useScopedShortcuts({
+    containerRef,
+    shortcuts: {
+      ' ': (e) => {
+        const target = e.target;
+        if (
+          target instanceof HTMLElement &&
+          (target.tagName === 'BUTTON' || Boolean(target.closest('button')))
+        ) {
+          return;
+        }
         e.preventDefault();
         togglePlay();
-      } else if (key === 'm') {
+      },
+      k: (e) => {
+        e.preventDefault();
+        togglePlay();
+      },
+      m: (e) => {
         e.preventDefault();
         toggleMute();
-      } else if (key === 'f') {
+      },
+      f: (e) => {
         e.preventDefault();
         void toggleFullscreen();
-      } else if (key === 'j') {
+      },
+      j: (e) => {
         e.preventDefault();
         seekBy(-10);
-      } else if (key === 'l') {
+      },
+      l: (e) => {
         e.preventDefault();
         seekBy(10);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [seekBy, toggleFullscreen, toggleMute, togglePlay]);
+      },
+    },
+  });
 
   const syncDuration = useCallback((vid: HTMLVideoElement | null) => {
     if (!vid) return;
@@ -311,6 +371,20 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     const handleError = () => {
       onErrorRef.current();
     };
+    const handleEnterPip = () => {
+      if (!isPipRef.current) {
+        isPipRef.current = true;
+        setIsPip(true);
+        announcePolite(t('filePreview.statusPipEntered'));
+      }
+    };
+    const handleLeavePip = () => {
+      if (isPipRef.current) {
+        isPipRef.current = false;
+        setIsPip(false);
+        announcePolite(t('filePreview.statusPipExited'));
+      }
+    };
 
     const readyEvents = [
       'loadedmetadata',
@@ -330,6 +404,8 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     vid.addEventListener('progress', updateBuffered);
     vid.addEventListener('volumechange', handleVolume);
     vid.addEventListener('error', handleError);
+    vid.addEventListener('enterpictureinpicture', handleEnterPip);
+    vid.addEventListener('leavepictureinpicture', handleLeavePip);
 
     // Close the cached/fast-autoplay race where metadata or playback already started before effect commit
     if (vid.readyState >= 1 || vid.currentTime > 0 || (!vid.paused && !vid.ended)) {
@@ -347,16 +423,32 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       vid.removeEventListener('progress', updateBuffered);
       vid.removeEventListener('volumechange', handleVolume);
       vid.removeEventListener('error', handleError);
+      vid.removeEventListener('enterpictureinpicture', handleEnterPip);
+      vid.removeEventListener('leavepictureinpicture', handleLeavePip);
     };
-  }, [src, retryNonce, syncDuration, updateBuffered]);
+  }, [src, retryNonce, syncDuration, updateBuffered, announcePolite, t]);
 
-  const playedPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const bufferedPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+  const wholeCurrentSeconds = Math.floor(Math.max(0, currentTime));
+  const wholeDurationSeconds = Math.floor(Math.max(0, duration));
+  const timelineValueText = t('filePreview.seekValueText', {
+    current: formatMediaTime(wholeCurrentSeconds),
+    total: formatMediaTime(wholeDurationSeconds),
+  });
+  const effectiveVolume = isMuted ? 0 : volume;
+  const volumeValueText = t('filePreview.volumeValueText', {
+    percent: Math.round(effectiveVolume * 100),
+  });
+  const rateText = `${playbackRate}x`;
 
   return (
     <div
       ref={containerRef}
-      className={`w-full h-full flex flex-col items-center justify-center gap-3 ${
+      role="region"
+      aria-label={t('filePreview.videoPlayerRegion')}
+      tabIndex={-1}
+      data-testid="video-preview-player"
+      className={`w-full h-full flex flex-col items-center justify-center gap-3 focus:outline-none ab-focus-inset ${
         isFullscreen ? 'bg-black p-4' : 'p-3 sm:p-4'
       }`}
     >
@@ -369,7 +461,10 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           autoPlay
           playsInline
           preload="metadata"
-          onClick={togglePlay}
+          onClick={() => {
+            containerRef.current?.focus({ preventScroll: true });
+            togglePlay();
+          }}
           onDoubleClick={() => void toggleFullscreen()}
           onLoadedMetadata={(e) => {
             const vid = e.currentTarget;
@@ -428,94 +523,86 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
       {/* Dedicated control dock below the video frame */}
       <div className="w-full max-w-2xl shrink-0 rounded-2xl bg-[#16161A]/95 border border-white/10 px-3.5 py-2.5 space-y-2 shadow-xl">
         {/* Interactive timeline scrubber */}
-        <div className="relative h-4 flex items-center group">
-          <div className="relative w-full h-1.5 rounded-full bg-white/40 overflow-hidden pointer-events-none">
-            <div
-              className="absolute left-0 top-0 h-full rounded-full bg-white/25 transition-[width] duration-150"
-              style={{ width: `${bufferedPct}%` }}
-            />
-            <div
-              className="absolute left-0 top-0 h-full rounded-full"
-              style={{ width: `${playedPct}%`, background: '#60A5FA' }}
-            />
-          </div>
-          <span
-            className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full shadow-md transition-transform group-hover:scale-125"
-            style={{ left: `${playedPct}%`, background: '#60A5FA' }}
-            aria-hidden="true"
-          />
-          <input
-            type="range"
-            min={0}
-            max={duration > 0 ? duration : 0}
-            step={0.1}
-            value={Math.min(currentTime, duration > 0 ? duration : 0)}
-            onChange={(e) => handleSeek(Number(e.target.value))}
-            aria-label={t('filePreview.seekVideo')}
-            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-          />
-        </div>
+        <AccessibleRangeSlider
+          min={0}
+          max={duration > 0 ? duration : 0}
+          step={0.1}
+          value={Math.min(currentTime, duration > 0 ? duration : 0)}
+          bufferedPercent={bufferedPct}
+          onChange={handleSeek}
+          aria-label={t('filePreview.seekVideo')}
+          aria-valuetext={timelineValueText}
+          data-testid="video-timeline-slider"
+          className="w-full"
+        />
 
         {/* Transport buttons & metadata */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
+            <CompactButton
+              variant="icon"
+              insetFocus
               onClick={togglePlay}
               aria-label={isPlaying ? t('filePreview.pause') : t('filePreview.play')}
               title={isPlaying ? t('filePreview.pause') : t('filePreview.play')}
-              className="apple-press w-8 h-8 rounded-full flex items-center justify-center bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] transition-colors shrink-0"
+              className="apple-press w-8 h-8 !rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] transition-colors shrink-0"
             >
               {isPlaying ? (
                 <Pause className="w-3.5 h-3.5" aria-hidden="true" />
               ) : (
                 <Play className="w-3.5 h-3.5 translate-x-[1px]" aria-hidden="true" />
               )}
-            </button>
+            </CompactButton>
 
-            <button
-              type="button"
+            <CompactButton
+              variant="icon"
+              insetFocus
               onClick={() => seekBy(-10)}
               aria-label={t('filePreview.skipBack')}
               title={t('filePreview.skipBack')}
-              className="apple-press w-7 h-7 rounded-full flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+              className="apple-press w-7 h-7 !rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+            </CompactButton>
 
-            <button
-              type="button"
+            <CompactButton
+              variant="icon"
+              insetFocus
               onClick={() => seekBy(10)}
               aria-label={t('filePreview.skipForward')}
               title={t('filePreview.skipForward')}
-              className="apple-press w-7 h-7 rounded-full flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+              className="apple-press w-7 h-7 !rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
             >
               <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+            </CompactButton>
 
-            <button
-              type="button"
+            <CompactButton
+              variant="icon"
+              insetFocus
               onClick={toggleMute}
               aria-label={isMuted || volume === 0 ? t('filePreview.unmute') : t('filePreview.mute')}
               title={isMuted || volume === 0 ? t('filePreview.unmute') : t('filePreview.mute')}
-              className="apple-press w-7 h-7 rounded-full flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+              className="apple-press w-7 h-7 !rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
             >
               {isMuted || volume === 0 ? (
                 <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
               ) : (
                 <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-            </button>
+            </CompactButton>
 
-            <input
-              type="range"
+            <AccessibleRangeSlider
               min={0}
               max={1}
               step={0.05}
-              value={isMuted ? 0 : volume}
-              onChange={(e) => handleVolumeChange(Number(e.target.value))}
+              value={effectiveVolume}
+              onChange={handleVolumeChange}
               aria-label={t('filePreview.volume')}
-              className="hidden sm:block w-14 h-1 accent-[var(--accent)] cursor-pointer"
+              aria-valuetext={volumeValueText}
+              trackHeightClassName="h-1"
+              thumbSize="sm"
+              data-testid="video-volume-slider"
+              className="hidden sm:flex w-16"
             />
 
             <span className="ms-1 font-mono text-[11px] tabular-nums text-zinc-300 whitespace-nowrap">
@@ -524,56 +611,65 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
           </div>
 
           <div className="flex items-center gap-1">
-            <button
-              type="button"
+            <CompactButton
+              variant="pill"
+              insetFocus
               onClick={cycleSpeed}
-              aria-label={t('filePreview.speed')}
+              aria-label={t('filePreview.speedAriaLabel', { rate: rateText })}
               title={t('filePreview.speed')}
-              className="apple-press h-7 px-2 rounded-full text-[11px] font-mono font-semibold tabular-nums text-zinc-200 bg-white/[0.06] hover:bg-white/15 border border-white/10 transition-colors"
+              className="apple-press h-7 px-2 !rounded-full text-[11px] font-mono font-semibold tabular-nums text-zinc-200 bg-white/[0.06] hover:bg-white/15 border border-white/10 transition-colors"
             >
-              {playbackRate}x
-            </button>
+              {rateText}
+            </CompactButton>
 
-            <button
-              type="button"
+            <CompactButton
+              variant="icon"
+              insetFocus
               onClick={toggleLoop}
               aria-pressed={loop}
               aria-label={t('filePreview.loop')}
               title={t('filePreview.loop')}
-              className={`apple-press w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
+              className={`apple-press w-7 h-7 !rounded-full transition-colors ${
                 loop
                   ? 'bg-white/15 text-[#60A5FA]'
                   : 'text-zinc-300 hover:text-white hover:bg-white/10'
               }`}
             >
               <Repeat className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+            </CompactButton>
 
             {canPip && (
-              <button
-                type="button"
+              <CompactButton
+                variant="icon"
+                insetFocus
                 onClick={() => void togglePip()}
+                aria-pressed={isPip}
                 aria-label={t('filePreview.pip')}
                 title={t('filePreview.pip')}
-                className="apple-press w-7 h-7 rounded-full flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+                className={`apple-press w-7 h-7 !rounded-full transition-colors ${
+                  isPip
+                    ? 'bg-white/15 text-[#60A5FA]'
+                    : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                }`}
               >
                 <PictureInPicture2 className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+              </CompactButton>
             )}
 
-            <button
-              type="button"
+            <CompactButton
+              variant="icon"
+              insetFocus
               onClick={() => void toggleFullscreen()}
               aria-label={isFullscreen ? t('filePreview.exitFullscreen') : t('filePreview.fullscreen')}
               title={isFullscreen ? t('filePreview.exitFullscreen') : t('filePreview.fullscreen')}
-              className="apple-press w-7 h-7 rounded-full flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+              className="apple-press w-7 h-7 !rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
             >
               {isFullscreen ? (
                 <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
               ) : (
                 <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-            </button>
+            </CompactButton>
           </div>
         </div>
       </div>

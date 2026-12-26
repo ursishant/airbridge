@@ -36,6 +36,7 @@ import {
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { useTabList } from '../hooks/useTabList';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import { hasOpenModal } from '../hooks/useModalFocusTrap';
 import {
   M3AirDropIcon,
@@ -193,6 +194,8 @@ export const Header: React.FC<HeaderProps> = ({
   const leftToggleRef = useRef<HTMLButtonElement | null>(null);
   const rightToggleRef = useRef<HTMLButtonElement | null>(null);
   const lastToggleTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const editNameButtonRef = useRef<HTMLButtonElement | null>(null);
+  const { scheduleFocus } = useFocusTransition();
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
   const {
@@ -294,6 +297,7 @@ export const Header: React.FC<HeaderProps> = ({
     if (tempName.trim()) {
       onUpdateName(tempName.trim());
       setIsEditingName(false);
+      scheduleFocus(() => editNameButtonRef.current);
     }
   };
 
@@ -447,6 +451,15 @@ export const Header: React.FC<HeaderProps> = ({
       <header className="fixed top-3 inset-x-0 z-40 flex justify-center pointer-events-none px-3 sm:px-4">
         <m.div
           initial={false}
+          onBlur={(e) => {
+            if (!isExpanded) return;
+            const relatedTarget = e.relatedTarget as Node | null;
+            if (!relatedTarget) return;
+            if (e.currentTarget.contains(relatedTarget)) return;
+            if (hasOpenModal()) return;
+            setIsExpanded(false);
+            setIsEditingName(false);
+          }}
           animate={{
             borderRadius: isExpanded ? 26 : 21,
             boxShadow: isExpanded
@@ -826,7 +839,10 @@ export const Header: React.FC<HeaderProps> = ({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setIsEditingName(false)}
+                                onClick={() => {
+                                  setIsEditingName(false);
+                                  scheduleFocus(() => editNameButtonRef.current);
+                                }}
                                 className={`p-1.5 rounded-lg ${islandSoftBg} ${islandMuted}`}
                                 title={t('common.cancel')}
                                 aria-label={t('common.cancel')}
@@ -838,6 +854,7 @@ export const Header: React.FC<HeaderProps> = ({
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="font-display text-sm font-bold truncate">{deviceName}</span>
                               <button
+                                ref={editNameButtonRef}
                                 type="button"
                                 onClick={() => {
                                   setTempName(deviceName);

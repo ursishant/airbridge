@@ -35,6 +35,7 @@ import {
   formatShareRequestActionText,
   formatShareRequestAnnouncement,
 } from '../src/utils/shareApprovalQueue.ts';
+import { localizeClassificationLabel } from '../src/utils/fileClassification.ts';
 
 describe('i18n core locale resolution & typed catalogs', () => {
   it('ships all 8 core locales with matching metadata', () => {
@@ -480,6 +481,14 @@ describe('i18n core locale resolution & typed catalogs', () => {
       assert.ok(
         downloadAria.includes(visibleDownload),
         `${locale}: ShareDownloadPage download aria-label "${downloadAria}" must contain visible "${visibleDownload}"`
+      );
+
+      const visibleUnlock = translate(locale, 'shareDownload.unlock');
+      const unlockAria = translate(locale, 'shareDownload.unlockItemAria', { name: 'report.pdf' });
+
+      assert.ok(
+        unlockAria.includes(visibleUnlock),
+        `${locale}: ShareDownloadPage unlock aria-label "${unlockAria}" must contain visible "${visibleUnlock}"`
       );
     }
   });
@@ -991,12 +1000,27 @@ describe('i18n core locale resolution & typed catalogs', () => {
     const folderSrc = readSrc('../src/components/FolderBrowser.tsx');
     assert.ok(folderSrc.includes("folderBrowser.searchClearedSingle"));
     assert.ok(folderSrc.includes("folderBrowser.searchNoMatches"));
-    assert.ok(folderSrc.includes('DeferredEnglishText'));
+    assert.ok(folderSrc.includes('localizeClassificationLabel'));
 
     const fileTransferSrc = readSrc('../src/components/FileTransfer.tsx');
     assert.ok(fileTransferSrc.includes("t('fileTransfer.filterAll'"));
     assert.ok(fileTransferSrc.includes("t('fileTransfer.deleteFolderTitle')"));
-    assert.ok(fileTransferSrc.includes('DeferredEnglishText'));
+    assert.ok(fileTransferSrc.includes('localizeClassificationLabel'));
+
+    for (const locale of SUPPORTED_LOCALES) {
+      await loadLocaleCatalog(locale);
+      const tLocale = (key: TranslationKey) => translate(locale, key);
+      const folderLabel = localizeClassificationLabel('FOLDER', tLocale);
+      const fileLabel = localizeClassificationLabel('FILE', tLocale);
+      assert.ok(folderLabel.length > 0);
+      assert.ok(fileLabel.length > 0);
+      if (locale !== 'en') {
+        assert.notEqual(folderLabel, 'FOLDER');
+        assert.notEqual(fileLabel, 'FILE');
+      }
+      assert.equal(localizeClassificationLabel('PDF', tLocale), 'PDF');
+      assert.equal(localizeClassificationLabel('PNG', tLocale), 'PNG');
+    }
 
     const vaultActionSrc = readSrc('../src/components/VaultItemActionBar.tsx');
     assert.ok(vaultActionSrc.includes("t('vaultItem.decryptAndSave')"));

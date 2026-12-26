@@ -21,7 +21,7 @@ import {
 } from '../utils/vaultItemActions';
 import { isAbortError } from '../utils/abortError';
 import { isPreviewableFile } from '../utils/filePreview';
-import { classifyVaultFile } from '../utils/fileClassification';
+import { classifyVaultFile, localizeClassificationLabel } from '../utils/fileClassification';
 import { getAuthHeaders } from '../utils/device';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import type { TransferJob } from '../utils/transferManager';
@@ -30,7 +30,6 @@ import { formatByteCount, formatDurationMs } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import type { ShowToastOptions, ToastInfo } from '../hooks/useWebSocket';
-import { DeferredEnglishText } from './DeferredEnglishText';
 import {
   shouldRefreshFolderForFileDeleted,
   shouldRefreshFolderForFilesArrived,
@@ -269,7 +268,7 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
               {isEncrypted ? (
                 <span>{t('fileTransfer.encryptedLabel')}</span>
               ) : (
-                <DeferredEnglishText>{typeLabel}</DeferredEnglishText>
+                <span>{localizeClassificationLabel(typeLabel, t)}</span>
               )}
               <span>·</span>
               <span>{formatByteCount(entry.size)}</span>
@@ -313,7 +312,7 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
                 </>
               ) : (
                 <>
-                  <DeferredEnglishText>{typeLabel}</DeferredEnglishText>
+                  <span>{localizeClassificationLabel(typeLabel, t)}</span>
                   <span>·</span>
                   <span>{formatByteCount(entry.size)}</span>
                 </>
