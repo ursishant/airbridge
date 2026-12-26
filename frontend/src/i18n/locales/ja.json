@@ -1081,6 +1081,8 @@
   "vaultDecrypt.downloadingProgressAria": "暗号化ファイルのダウンロード進捗",
   "vaultDecrypt.decryptingValueText": "ファイルを復号中",
   "vaultDecrypt.downloadingValueText": "ダウンロード中",
+  "vaultDecrypt.saveDecryptedFile": "復号したファイルを保存",
+  "vaultDecrypt.readyToSave": "{name} のロックを解除しました — 保存できます。",
   "shareLink.incomingRequestUpload": "{device} からの新しいアップロードリクエスト",
   "shareLink.incomingRequestUploadWithDetail": "{device} からの新しいアップロードリクエスト（{detail}）",
   "shareLink.incomingRequestDownload": "{device} からの新しいダウンロードリクエスト",

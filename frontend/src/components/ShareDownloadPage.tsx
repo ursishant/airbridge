@@ -84,7 +84,6 @@ import {
   stripEncryptedExtension,
 } from '../utils/e2ee';
 import {
-  acquireSaveFileHandle,
   DECRYPT_FETCH_ABORT,
   DECRYPT_HEADER_UNSUPPORTED,
   useEncryptedFileDecrypt,
@@ -207,10 +206,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     decryptProgress,
     decryptError,
     setDecryptError,
+    pendingSave,
     webCryptoReady,
     httpsSwitchUrl,
     hasCachedCiphertext,
     cancelDecrypt,
+    discardPendingSave,
+    savePendingDecryptedFile,
     decryptAndSave,
   } = useEncryptedFileDecrypt({
     httpsPort: meta?.httpsPort,
@@ -886,12 +888,24 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     [buildDownloadUrl, downloadStarted, isPreflighting, locale, meta, t, token]
   );
 
+  const handleSavePendingDecryptedFile = useCallback(async () => {
+    try {
+      await savePendingDecryptedFile();
+    } finally {
+      activeDecryptDownloadRef.current = false;
+    }
+  }, [savePendingDecryptedFile]);
+
+  const handleDiscardPendingSave = useCallback(() => {
+    activeDecryptDownloadRef.current = false;
+    discardPendingSave();
+  }, [discardPendingSave]);
+
   const decryptAndSaveWithUrl = useCallback(
     async (
       activePassphrase: string,
       approvalToken?: string,
-      itemIndex: number | null = null,
-      fileHandle?: FileSystemFileHandle | null
+      itemIndex: number | null = null
     ) => {
       if (!meta) return;
       const itemMeta =
@@ -904,14 +918,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         setDecryptingItemIndex(itemIndex);
       }
 
+      let awaitingSave = false;
       try {
-        await decryptAndSave({
+        const result = await decryptAndSave({
           cacheKey,
           fallbackName,
           fallbackTotalBytes,
           passphrase: activePassphrase,
           clearPassphraseOnSuccess: itemIndex === null,
-          fileHandle,
           emptyPassphraseError: t('shareDownload.enterPassphraseError'),
           fallbackDecryptError: t('shareDownload.incorrectPassphraseError'),
           revokeAfterMs: 60_000,
@@ -1025,8 +1039,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             }
           },
         });
+        awaitingSave = result.status === 'awaiting_save';
       } finally {
-        activeDecryptDownloadRef.current = false;
+        if (!awaitingSave) {
+          activeDecryptDownloadRef.current = false;
+        }
         if (itemIndex !== null) {
           setDecryptingItemIndex((prev) => (prev === itemIndex ? null : prev));
         }
@@ -1055,11 +1072,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       });
       return;
     }
-    const pickerResult = await acquireSaveFileHandle(stripEncryptedExtension(meta.name));
-    if (pickerResult.status === 'aborted') {
-      return;
-    }
-    await decryptAndSaveWithUrl(passphrase, undefined, null, pickerResult.handle);
+    await decryptAndSaveWithUrl(passphrase, undefined, null);
   };
 
   const handleConfirmApprovedDecrypt = async () => {
@@ -1070,19 +1083,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       setDecryptError(t('shareDownload.enterPassphraseError'));
       return;
     }
-    const approvedItem =
-      approvedDecrypt.itemIndex !== null
-        ? (meta.items.find((entry) => entry.index === approvedDecrypt.itemIndex) ?? null)
-        : null;
-    const suggestedName = stripEncryptedExtension(approvedItem ? approvedItem.name : meta.name);
-    const pickerResult = await acquireSaveFileHandle(suggestedName);
-    if (pickerResult.status === 'aborted') {
-      return;
-    }
     const { approvalToken, itemIndex } = approvedDecrypt;
     setApprovedDecrypt(null);
     pendingDecryptPassphraseRef.current = '';
-    await decryptAndSaveWithUrl(activePass, approvalToken, itemIndex, pickerResult.handle);
+    await decryptAndSaveWithUrl(activePass, approvalToken, itemIndex);
   };
 
   const handleDecryptBundleItem = async (
@@ -1110,11 +1114,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       });
       return;
     }
-    const pickerResult = await acquireSaveFileHandle(stripEncryptedExtension(item.name));
-    if (pickerResult.status === 'aborted') {
-      return;
-    }
-    await decryptAndSaveWithUrl(passphrase, undefined, item.index, pickerResult.handle);
+    await decryptAndSaveWithUrl(passphrase, undefined, item.index);
   };
 
   const executeGuestUpload = useCallback(
@@ -2530,6 +2530,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   isDecrypting={decryptStage !== 'idle'}
                   decryptStage={decryptStage}
                   decryptProgress={decryptProgress}
+                  pendingSave={pendingSave}
+                  onSavePending={() => void handleSavePendingDecryptedFile()}
+                  onDiscardPending={handleDiscardPendingSave}
                   errorMessage={decryptError || approvalFeedback || null}
                   errorLang={getFallbackLang(locale, !decryptError && approvalFeedbackIsFallback)}
                   onSubmit={(e) => void handleDecryptAndSave(e)}
@@ -3008,6 +3011,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                         isSingleUseCompleted
                                       }
                                       onClick={() => {
+                                        handleDiscardPendingSave();
                                         setExpandedEncryptItemIndex(item.index);
                                         setDecryptError('');
                                         setApprovalFeedback('');
@@ -3067,32 +3071,54 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                                       {t('common.cancel')}
                                     </button>
                                   )}
-                                  <button
-                                    type="submit"
-                                    disabled={
-                                      decryptStage !== 'idle' ||
-                                      isRequestingAccess ||
-                                      !passphrase ||
-                                      isSingleUseCompleted
-                                    }
-                                    className="ab-btn ab-btn-success h-9 px-3.5 text-xs whitespace-nowrap shrink-0"
-                                    data-testid={`share-bundle-unlock-submit-${item.index}`}
-                                  >
-                                    {isThisItemDecrypting || isRequestingAccess ? (
-                                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                                    ) : (
-                                      <LockOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                                    )}
-                                    <span>
-                                      {isThisItemDecrypting
-                                        ? decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
-                                          ? t('shareDownload.decrypting')
-                                          : t('shareDownload.downloadingEncrypted')
-                                        : isRequestingAccess
-                                          ? t('shareDownload.waitingApproval')
-                                          : t('shareDownload.unlockAndSave')}
-                                    </span>
-                                  </button>
+                                  {pendingSave && !isThisItemDecrypting ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={handleDiscardPendingSave}
+                                        className="ab-btn ab-btn-ghost h-9 px-3 text-xs whitespace-nowrap shrink-0"
+                                        data-testid={`share-bundle-discard-pending-${item.index}`}
+                                      >
+                                        {t('common.cancel')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleSavePendingDecryptedFile()}
+                                        className="ab-btn ab-btn-success h-9 px-3.5 text-xs whitespace-nowrap shrink-0"
+                                        data-testid={`share-bundle-save-pending-${item.index}`}
+                                      >
+                                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                                        <span>{t('vaultDecrypt.saveDecryptedFile')}</span>
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="submit"
+                                      disabled={
+                                        decryptStage !== 'idle' ||
+                                        isRequestingAccess ||
+                                        !passphrase ||
+                                        isSingleUseCompleted
+                                      }
+                                      className="ab-btn ab-btn-success h-9 px-3.5 text-xs whitespace-nowrap shrink-0"
+                                      data-testid={`share-bundle-unlock-submit-${item.index}`}
+                                    >
+                                      {isThisItemDecrypting || isRequestingAccess ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                                      ) : (
+                                        <LockOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                                      )}
+                                      <span>
+                                        {isThisItemDecrypting
+                                          ? decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
+                                            ? t('shareDownload.decrypting')
+                                            : t('shareDownload.downloadingEncrypted')
+                                          : isRequestingAccess
+                                            ? t('shareDownload.waitingApproval')
+                                            : t('shareDownload.unlockAndSave')}
+                                      </span>
+                                    </button>
+                                  )}
                                 </div>
 
                                 {isThisItemDecrypting && (

@@ -1081,6 +1081,8 @@
   "vaultDecrypt.downloadingProgressAria": "تقدم تنزيل الملف المشفر",
   "vaultDecrypt.decryptingValueText": "جارٍ فك تشفير الملف",
   "vaultDecrypt.downloadingValueText": "جارٍ التنزيل",
+  "vaultDecrypt.saveDecryptedFile": "حفظ الملف المفكوك التشفير",
+  "vaultDecrypt.readyToSave": "تم فتح {name} — جاهز للحفظ.",
   "shareLink.incomingRequestUpload": "طلب رفع جديد من {device}",
   "shareLink.incomingRequestUploadWithDetail": "طلب رفع جديد من {device} لـ {detail}",
   "shareLink.incomingRequestDownload": "طلب تنزيل جديد من {device}",

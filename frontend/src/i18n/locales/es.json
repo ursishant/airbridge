@@ -1081,6 +1081,8 @@
   "vaultDecrypt.downloadingProgressAria": "Progreso de descarga del archivo cifrado",
   "vaultDecrypt.decryptingValueText": "Descifrando archivo",
   "vaultDecrypt.downloadingValueText": "Descargando",
+  "vaultDecrypt.saveDecryptedFile": "Guardar archivo descifrado",
+  "vaultDecrypt.readyToSave": "{name} desbloqueado — listo para guardar.",
   "shareLink.incomingRequestUpload": "Nueva solicitud de subida de {device}",
   "shareLink.incomingRequestUploadWithDetail": "Nueva solicitud de subida de {device} para {detail}",
   "shareLink.incomingRequestDownload": "Nueva solicitud de descarga de {device}",

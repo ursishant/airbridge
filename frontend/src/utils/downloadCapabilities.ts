@@ -1,3 +1,5 @@
+export const DESKTOP_DISK_MIN_SIZE = 64 * 1024 * 1024; // 64MB threshold for direct disk write when available
+
 export function isMobileDevice(): boolean {
   return (
     typeof navigator !== 'undefined' &&

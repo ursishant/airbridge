@@ -923,8 +923,11 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     decryptStage,
     decryptProgress,
     decryptError,
+    pendingSave: pendingDecryptSave,
     webCryptoReady,
     httpsSwitchUrl,
+    discardPendingSave: discardPendingDecryptSave,
+    savePendingDecryptedFile,
     reset: resetDecrypt,
     decryptAndSave,
   } = useEncryptedFileDecrypt({
@@ -1298,7 +1301,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       cacheKey: target.path,
       fallbackName: target.name,
       fallbackTotalBytes: target.size,
-      acquireSaveHandleInGesture: true,
       emptyPassphraseError: 'Enter the passphrase used to encrypt this file.',
       fetchCiphertext: async (signal) => {
         const dlToken = await ensureDownloadToken().catch(() => '');
@@ -2251,6 +2253,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             decryptStage={decryptStage}
             decryptProgress={decryptProgress}
             decryptError={decryptError}
+            pendingSave={pendingDecryptSave}
+            onSavePending={() => void savePendingDecryptedFile()}
+            onDiscardPending={discardPendingDecryptSave}
             onSubmit={handleDecryptAndSave}
             onClose={closeDecryptModal}
           />

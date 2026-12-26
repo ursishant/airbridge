@@ -399,17 +399,18 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     };
 
     try {
+      const largeSize = 64 * 1024 * 1024;
       const harness = createHarness();
       const okRes = await hookMod.executeEncryptedFileDecrypt(
         {
           cacheKey: 'abenc2-disk-ok',
           fallbackName: encryptedFile.name,
-          fallbackTotalBytes: encryptedBytes.byteLength,
+          fallbackTotalBytes: largeSize,
           passphrase: 'disk-pass',
           fetchCiphertext: async () =>
             new Response(encryptedBytes, {
               status: 200,
-              headers: { 'content-length': String(encryptedBytes.byteLength) },
+              headers: { 'content-length': String(largeSize) },
             }),
         },
         harness.callbacks
@@ -448,12 +449,12 @@ describe('useEncryptedFileDecrypt pipeline', () => {
         {
           cacheKey: 'abenc2-disk-tamper',
           fallbackName: encryptedFile.name,
-          fallbackTotalBytes: tampered.byteLength,
+          fallbackTotalBytes: largeSize,
           passphrase: 'disk-pass',
           fetchCiphertext: async () =>
             new Response(tampered, {
               status: 200,
-              headers: { 'content-length': String(tampered.byteLength) },
+              headers: { 'content-length': String(largeSize) },
             }),
         },
         harness.callbacks
@@ -746,17 +747,18 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       });
 
       try {
+        const largeSize = 64 * 1024 * 1024;
         const harness = createHarness();
         const res = await hookMod.executeEncryptedFileDecrypt(
           {
             cacheKey: `abenc2-picker-sw-${errName}`,
             fallbackName: encryptedFile.name,
-            fallbackTotalBytes: encryptedBytes.byteLength,
+            fallbackTotalBytes: largeSize,
             passphrase: 'picker-sw-pass',
             fetchCiphertext: async () =>
               new Response(encryptedBytes, {
                 status: 200,
-                headers: { 'content-length': String(encryptedBytes.byteLength) },
+                headers: { 'content-length': String(largeSize) },
               }),
           },
           harness.callbacks
@@ -832,17 +834,18 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     });
 
     try {
+      const largeSize = 64 * 1024 * 1024;
       const harness = createHarness();
       const res = await hookMod.executeEncryptedFileDecrypt(
         {
           cacheKey: 'abenc2-picker-blob-fallback',
           fallbackName: encryptedFile.name,
-          fallbackTotalBytes: encryptedBytes.byteLength,
+          fallbackTotalBytes: largeSize,
           passphrase: 'picker-blob-pass',
           fetchCiphertext: async () =>
             new Response(encryptedBytes, {
               status: 200,
-              headers: { 'content-length': String(encryptedBytes.byteLength) },
+              headers: { 'content-length': String(largeSize) },
             }),
         },
         harness.callbacks
@@ -958,17 +961,18 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     });
 
     try {
+      const largeSize = 64 * 1024 * 1024;
       const harness = createHarness();
       const res = await hookMod.executeEncryptedFileDecrypt(
         {
           cacheKey: 'abenc2-picker-abort',
           fallbackName: encryptedFile.name,
-          fallbackTotalBytes: encryptedBytes.byteLength,
+          fallbackTotalBytes: largeSize,
           passphrase: 'abort-pass',
           fetchCiphertext: async () =>
             new Response(cancellableStream, {
               status: 200,
-              headers: { 'content-length': String(encryptedBytes.byteLength) },
+              headers: { 'content-length': String(largeSize) },
             }),
         },
         harness.callbacks
@@ -1269,18 +1273,19 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     };
 
     try {
+      const largeSize = 64 * 1024 * 1024;
       const harness = createHarness();
       const res = await hookMod.executeEncryptedFileDecrypt(
         {
           cacheKey: 'abenc2-disk-abort',
           fallbackName: encryptedFile.name,
-          fallbackTotalBytes: encryptedBytes.byteLength,
+          fallbackTotalBytes: largeSize,
           passphrase: 'disk-cancel-pass',
           signal: controller.signal,
           fetchCiphertext: async () =>
             new Response(cancellableStream, {
               status: 200,
-              headers: { 'content-length': String(encryptedBytes.byteLength) },
+              headers: { 'content-length': String(largeSize) },
             }),
         },
         harness.callbacks
@@ -1786,7 +1791,7 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     assert.equal(createdAnchors.length, 0);
   });
 
-  it('acquireSaveHandleInGesture invokes showSaveFilePicker before fetchCiphertext and aborts on cancel', async () => {
+  it('runs fetchCiphertext and passphrase verification before showSaveFilePicker and never invokes picker on wrong passphrase or HTTP error', async () => {
     const events: string[] = [];
     const mockHandle = {
       async createWritable() {
@@ -1798,60 +1803,95 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       },
     } as unknown as FileSystemFileHandle;
 
-    let pickerShouldAbort = true;
+    let pickerCalls = 0;
     let suggestedNameSeen = '';
     const originalWindow = (globalThis as any).window;
+    const originalNavigator = (globalThis as any).navigator;
     (globalThis as any).window = {
       ...(originalWindow || {}),
       showSaveFilePicker: async (opts?: { suggestedName?: string }) => {
+        pickerCalls++;
         suggestedNameSeen = opts?.suggestedName ?? '';
         events.push('picker');
-        if (pickerShouldAbort) {
-          const err = new Error('User cancelled');
-          err.name = 'AbortError';
-          throw err;
-        }
         return mockHandle;
       },
     };
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        userActivation: { isActive: true },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const originalFile = new File([new TextEncoder().encode('hello verified')], 'verified-report.pdf', {
+      type: 'application/pdf',
+    });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'secret', 4096);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+    const largeSize = 64 * 1024 * 1024;
 
     try {
       const harness = createHarness();
-      const aborted = await hookMod.executeEncryptedFileDecrypt(
+
+      // 1. Wrong passphrase must NEVER invoke showSaveFilePicker
+      const wrongPass = await hookMod.executeEncryptedFileDecrypt(
         {
-          cacheKey: 'gesture-opt-abort',
-          fallbackName: 'report.pdf.abenc',
-          passphrase: 'secret',
-          acquireSaveHandleInGesture: true,
+          cacheKey: 'verify-order-wrong-pass',
+          fallbackName: 'outer-name.pdf.abenc',
+          fallbackTotalBytes: largeSize,
+          passphrase: 'wrong-secret',
           fetchCiphertext: async () => {
             events.push('fetch');
-            return new Response(new Uint8Array(0));
+            return new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(largeSize) },
+            });
           },
         },
         harness.callbacks
       );
 
-      assert.equal(aborted.status, 'aborted');
-      assert.equal(suggestedNameSeen, 'report.pdf');
-      assert.deepEqual(events, ['picker']);
+      assert.equal(wrongPass.status, 'error');
+      assert.equal(pickerCalls, 0, 'Wrong passphrase must never open showSaveFilePicker');
+      assert.deepEqual(events, ['fetch']);
 
-      // When picker succeeds, picker runs before fetchCiphertext
-      pickerShouldAbort = false;
+      // 2. HTTP error during fetchCiphertext must NEVER invoke showSaveFilePicker
       events.length = 0;
-      const originalFile = new File([new TextEncoder().encode('hello gesture')], 'report.pdf', {
-        type: 'application/pdf',
-      });
-      const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'secret', 4096);
-      const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
-      const ok = await hookMod.executeEncryptedFileDecrypt(
+      const httpErr = await hookMod.executeEncryptedFileDecrypt(
         {
-          cacheKey: 'gesture-opt-ok',
-          fallbackName: 'report.pdf.abenc',
+          cacheKey: 'verify-order-http-err',
+          fallbackName: 'outer-name.pdf.abenc',
+          fallbackTotalBytes: largeSize,
           passphrase: 'secret',
-          acquireSaveHandleInGesture: true,
           fetchCiphertext: async () => {
             events.push('fetch');
-            return new Response(encryptedBytes);
+            throw new Error('Failed to fetch encrypted file (404)');
+          },
+        },
+        harness.callbacks
+      );
+      assert.equal(httpErr.status, 'error');
+      assert.equal(pickerCalls, 0, 'HTTP fetch error must never open showSaveFilePicker');
+      assert.deepEqual(events, ['fetch']);
+
+      // 3. Correct passphrase on >= 64 MB file runs fetch & Frame 0 auth BEFORE showSaveFilePicker
+      //    and passes the authenticated decrypted filename (not fallbackName) to the picker.
+      events.length = 0;
+      const ok = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'verify-order-ok',
+          fallbackName: 'outer-name.pdf.abenc',
+          fallbackTotalBytes: largeSize,
+          passphrase: 'secret',
+          fetchCiphertext: async () => {
+            events.push('fetch');
+            return new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(largeSize) },
+            });
           },
         },
         harness.callbacks
@@ -1861,9 +1901,293 @@ describe('useEncryptedFileDecrypt pipeline', () => {
       if (ok.status === 'success') {
         assert.equal(ok.deliveryMode, 'direct_disk');
       }
-      assert.deepEqual(events, ['picker', 'fetch']);
+      assert.equal(suggestedNameSeen, 'verified-report.pdf');
+      assert.deepEqual(events, ['fetch', 'picker']);
     } finally {
       (globalThis as any).window = originalWindow;
+      if (originalNavigator === undefined) {
+        delete (globalThis as any).navigator;
+      } else {
+        Object.defineProperty(globalThis, 'navigator', {
+          value: originalNavigator,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  });
+
+  it('skips showSaveFilePicker for files below 64 MB and downloads via Blob without OS save dialog', async () => {
+    let pickerCalls = 0;
+    const originalWindow = (globalThis as any).window;
+    const originalNavigator = (globalThis as any).navigator;
+    (globalThis as any).window = {
+      ...(originalWindow || {}),
+      showSaveFilePicker: async () => {
+        pickerCalls++;
+        throw new Error('showSaveFilePicker must not be called for files smaller than 64 MB');
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        userActivation: { isActive: true },
+        serviceWorker: { controller: null },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const payload = new TextEncoder().encode('small encrypted file content');
+    const originalFile = new File([payload], 'notes.txt', { type: 'text/plain' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'small-pass', 4096);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    try {
+      const harness = createHarness();
+      const res = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'small-file-no-picker',
+          fallbackName: encryptedFile.name,
+          fallbackTotalBytes: encryptedBytes.byteLength,
+          passphrase: 'small-pass',
+          fetchCiphertext: async () =>
+            new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(encryptedBytes.byteLength) },
+            }),
+        },
+        harness.callbacks
+      );
+
+      assert.equal(res.status, 'success');
+      if (res.status === 'success') {
+        assert.equal(res.deliveryMode, 'blob');
+        assert.equal(res.decrypted.name, 'notes.txt');
+        assert.deepEqual(res.decrypted.bytes, payload);
+      }
+      assert.equal(pickerCalls, 0, 'Files smaller than 64 MB must not open showSaveFilePicker');
+      assert.equal(createdAnchors.length, 1);
+      assert.equal(createdAnchors[0].download, 'notes.txt');
+    } finally {
+      (globalThis as any).window = originalWindow;
+      if (originalNavigator === undefined) {
+        delete (globalThis as any).navigator;
+      } else {
+        Object.defineProperty(globalThis, 'navigator', {
+          value: originalNavigator,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  });
+
+  it('holds verified ABENC2 stream when >= 64 MB and userActivation expired, then saves or cleans up via executePendingDecryptedSave', async () => {
+    const chunkSize = 4096;
+    const payload = new Uint8Array(chunkSize * 6 + 123);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 23) & 0xff;
+    const originalFile = new File([payload], 'archive-large.tar', { type: 'application/x-tar' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'pending-pass', chunkSize);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+    const largeSize = 64 * 1024 * 1024;
+
+    const originalWindow = (globalThis as any).window;
+    const originalNavigator = (globalThis as any).navigator;
+
+    let pickerCalls = 0;
+    let suggestedName = '';
+    let pickerMode: 'ok' | 'abort' | 'write_error' = 'ok';
+    const writtenChunks: Uint8Array[] = [];
+    let writableClosed = false;
+    let writableAborted = false;
+
+    (globalThis as any).window = {
+      async showSaveFilePicker(opts?: { suggestedName?: string }) {
+        pickerCalls++;
+        suggestedName = opts?.suggestedName ?? '';
+        if (pickerMode === 'abort') {
+          const err = new Error('User cancelled');
+          err.name = 'AbortError';
+          throw err;
+        }
+        return {
+          async createWritable() {
+            return {
+              async write(chunk: Uint8Array) {
+                if (pickerMode === 'write_error') {
+                  throw new Error('Disk full');
+                }
+                writtenChunks.push(chunk.slice());
+              },
+              async close() {
+                writableClosed = true;
+              },
+              async abort() {
+                writableAborted = true;
+              },
+            };
+          },
+        };
+      },
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        userActivation: { isActive: false },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      // 1. Activation expired -> holds stream in awaiting_save without calling picker or re-fetching
+      let fetchCalls = 0;
+      let heldSession: import('../src/hooks/useEncryptedFileDecrypt.ts').PendingDecryptedSaveSession | null = null;
+      const harness = createHarness();
+      const firstRes = await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'pending-save-ok',
+          fallbackName: 'outer.tar.abenc',
+          fallbackTotalBytes: largeSize,
+          passphrase: 'pending-pass',
+          fetchCiphertext: async () => {
+            fetchCalls++;
+            return new Response(encryptedBytes, {
+              status: 200,
+              headers: { 'content-length': String(largeSize) },
+            });
+          },
+        },
+        {
+          ...harness.callbacks,
+          setPendingSave: (session) => {
+            heldSession = session;
+          },
+        }
+      );
+
+      assert.equal(firstRes.status, 'awaiting_save');
+      if (firstRes.status === 'awaiting_save') {
+        assert.equal(firstRes.name, 'archive-large.tar');
+      }
+      assert.equal(pickerCalls, 0);
+      assert.equal(fetchCalls, 1);
+      assert.ok(heldSession, 'Expected pending save session to be held');
+
+      // Clicking "Save decrypted file" opens picker with verified name and streams without re-fetching
+      const saveRes = await hookMod.executePendingDecryptedSave(heldSession!, harness.callbacks);
+      assert.equal(saveRes.status, 'success');
+      if (saveRes.status === 'success') {
+        assert.equal(saveRes.deliveryMode, 'direct_disk');
+        assert.equal(saveRes.totalBytes, payload.byteLength);
+      }
+      assert.equal(fetchCalls, 1, 'Must not issue duplicate GET request');
+      assert.equal(pickerCalls, 1);
+      assert.equal(suggestedName, 'archive-large.tar');
+      assert.equal(writableClosed, true);
+      assert.equal(writableAborted, false);
+      const merged = new Uint8Array(writtenChunks.reduce((sum, c) => sum + c.byteLength, 0));
+      let off = 0;
+      for (const c of writtenChunks) {
+        merged.set(c, off);
+        off += c.byteLength;
+      }
+      assert.deepEqual(merged, payload);
+
+      // 2. Cancelling post-verification save dialog cancels the held ABENC2 stream cleanly
+      let streamCancelled = false;
+      let offset = 0;
+      const makeStream = () => {
+        streamCancelled = false;
+        offset = 0;
+        return new ReadableStream<Uint8Array>({
+          pull(ctrl) {
+            if (offset >= encryptedBytes.byteLength) {
+              ctrl.close();
+              return;
+            }
+            const nextEnd = Math.min(encryptedBytes.byteLength, offset + chunkSize);
+            ctrl.enqueue(encryptedBytes.subarray(offset, nextEnd));
+            offset = nextEnd;
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+      };
+
+      heldSession = null;
+      await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'pending-save-cancel',
+          fallbackName: 'outer.tar.abenc',
+          fallbackTotalBytes: largeSize,
+          passphrase: 'pending-pass',
+          fetchCiphertext: async () =>
+            new Response(makeStream(), {
+              status: 200,
+              headers: { 'content-length': String(largeSize) },
+            }),
+        },
+        {
+          ...harness.callbacks,
+          setPendingSave: (session) => {
+            heldSession = session;
+          },
+        }
+      );
+      pickerMode = 'abort';
+      const abortRes = await hookMod.executePendingDecryptedSave(heldSession!, harness.callbacks);
+      assert.equal(abortRes.status, 'aborted');
+      assert.equal(streamCancelled, true, 'Cancelling post-verification picker must cancel held stream');
+
+      // 3. Stream write error after createWritable() calls writable.abort() and cancels held stream
+      heldSession = null;
+      writableClosed = false;
+      writableAborted = false;
+      await hookMod.executeEncryptedFileDecrypt(
+        {
+          cacheKey: 'pending-save-write-err',
+          fallbackName: 'outer.tar.abenc',
+          fallbackTotalBytes: largeSize,
+          passphrase: 'pending-pass',
+          fetchCiphertext: async () =>
+            new Response(makeStream(), {
+              status: 200,
+              headers: { 'content-length': String(largeSize) },
+            }),
+        },
+        {
+          ...harness.callbacks,
+          setPendingSave: (session) => {
+            heldSession = session;
+          },
+        }
+      );
+      pickerMode = 'write_error';
+      const errRes = await hookMod.executePendingDecryptedSave(heldSession!, harness.callbacks);
+      assert.equal(errRes.status, 'error');
+      assert.equal(writableClosed, false, 'Write error must never close writable');
+      assert.equal(writableAborted, true, 'Write error must call writable.abort()');
+      assert.equal(streamCancelled, true, 'Write error must cancel held stream');
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window = originalWindow;
+      }
+      if (originalNavigator === undefined) {
+        delete (globalThis as any).navigator;
+      } else {
+        Object.defineProperty(globalThis, 'navigator', {
+          value: originalNavigator,
+          configurable: true,
+          writable: true,
+        });
+      }
     }
   });
 

@@ -1081,6 +1081,8 @@
   "vaultDecrypt.downloadingProgressAria": "加密文件下载进度",
   "vaultDecrypt.decryptingValueText": "正在解密文件",
   "vaultDecrypt.downloadingValueText": "正在下载",
+  "vaultDecrypt.saveDecryptedFile": "保存解密后的文件",
+  "vaultDecrypt.readyToSave": "已解锁 {name} — 可以保存。",
   "shareLink.incomingRequestUpload": "来自 {device} 的新上传请求",
   "shareLink.incomingRequestUploadWithDetail": "来自 {device} 的新上传请求：{detail}",
   "shareLink.incomingRequestDownload": "来自 {device} 的新下载请求",

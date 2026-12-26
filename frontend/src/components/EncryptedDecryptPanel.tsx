@@ -1,8 +1,9 @@
 import React from 'react';
+import { Download, LockOpen } from 'lucide-react';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { PassphraseInput } from './PassphraseInput';
 import { ProgressBar } from './ProgressBar';
-import type { DecryptStage } from '../hooks/useEncryptedFileDecrypt';
+import type { DecryptStage, PendingDecryptedSaveInfo } from '../hooks/useEncryptedFileDecrypt';
 import type { DownloadProgress } from '../utils/e2ee';
 import { formatByteCount } from '../utils/formatDuration';
 import { useTranslation } from '../i18n';
@@ -17,6 +18,9 @@ export interface EncryptedDecryptPanelProps {
   isDecrypting: boolean;
   decryptStage: DecryptStage;
   decryptProgress: DownloadProgress | null;
+  pendingSave?: PendingDecryptedSaveInfo | null;
+  onSavePending?: () => void;
+  onDiscardPending?: () => void;
   errorMessage: string | null;
   errorLang?: string;
   onSubmit: (e: React.SubmitEvent<HTMLFormElement>) => void;
@@ -43,6 +47,9 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
   isDecrypting,
   decryptStage,
   decryptProgress,
+  pendingSave,
+  onSavePending,
+  onDiscardPending,
   errorMessage,
   errorLang,
   onSubmit,
@@ -191,7 +198,46 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
         {errorMessage}
       </LiveStatusRegion>
 
-      {formActions}
+      {pendingSave && onSavePending && !isDecrypting ? (
+        <div
+          className="rounded-xl p-3 space-y-2.5"
+          style={{
+            background: surfaceBackground,
+            border: '1px solid var(--border)',
+          }}
+          data-testid={`${testIdPrefix}-ready`}
+        >
+          <div className="flex items-center gap-2 text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+            <LockOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--success)' }} aria-hidden="true" />
+            <span className="truncate">
+              {t('vaultDecrypt.readyToSave', { name: pendingSave.name })}
+            </span>
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            {onDiscardPending && (
+              <button
+                type="button"
+                onClick={onDiscardPending}
+                className="ab-btn ab-btn-ghost h-9 px-3 text-xs"
+                data-testid={`${testIdPrefix}-discard-pending`}
+              >
+                {t('common.cancel')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onSavePending}
+              className="ab-btn ab-btn-success h-9 px-4 text-xs flex-1"
+              data-testid={`${testIdPrefix}-save-pending`}
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t('vaultDecrypt.saveDecryptedFile')}</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        formActions
+      )}
       {formFooter}
     </form>
   );
