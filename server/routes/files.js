@@ -3831,6 +3831,8 @@ function createFilesRouter(options) {
       expectedType = null,
       wrongTypeMessage = 'Invalid target type',
       symlinkDetailPrefix = 'Vault path blocked',
+      realRoot = null,
+      verifiedDirs = null,
     } = {},
   ) {
     let reqPath;
@@ -3866,6 +3868,8 @@ function createFilesRouter(options) {
     }
     const canonical = await canonicalizeVaultPathAsync(ROOT, fullPath, {
       includeStat: true,
+      realRoot,
+      verifiedDirs,
     });
     if (!canonical.ok) {
       if (canonical.symlinkBlocked) {
@@ -4596,45 +4600,59 @@ function createFilesRouter(options) {
         });
       }
 
-      const results = await mapWithConcurrency(
-        rawPaths,
+      const parsedPaths = [];
+      const uniqueNormalizedPaths = [];
+      const seenNormalizedPaths = new Set();
+
+      for (const rawPath of rawPaths) {
+        if (typeof rawPath !== 'string' || !rawPath.trim()) {
+          return res.status(400).json({
+            error: 'Each requested path must be a non-empty string',
+          });
+        }
+
+        const normalizedRaw = rawPath.trim().replace(/\\/g, '/');
+        const segments = normalizedRaw.split('/');
+        if (
+          normalizedRaw.includes('\0') ||
+          normalizedRaw.startsWith('/') ||
+          /^[a-zA-Z]:/.test(normalizedRaw) ||
+          segments.some((seg) => seg === '..')
+        ) {
+          return res.status(403).json({
+            error: 'Forbidden',
+          });
+        }
+
+        parsedPaths.push({ rawPath, normalizedRaw });
+        if (!seenNormalizedPaths.has(normalizedRaw)) {
+          seenNormalizedPaths.add(normalizedRaw);
+          uniqueNormalizedPaths.push(normalizedRaw);
+        }
+      }
+
+      const ROOT = path.resolve(resolveUploadsDir());
+      const realRoot = await resolveVaultRealRootAsync(ROOT);
+      const verifiedDirs = new Set();
+
+      const uniqueResults = await mapWithConcurrency(
+        uniqueNormalizedPaths,
         BATCH_FS_CONCURRENCY,
-        async (rawPath) => {
-          if (typeof rawPath !== 'string' || !rawPath.trim()) {
-            return {
-              ok: false,
-              status: 400,
-              error: 'Each requested path must be a non-empty string',
-            };
-          }
-
-          const normalizedRaw = rawPath.trim().replace(/\\/g, '/');
-          const segments = normalizedRaw.split('/');
-          if (
-            normalizedRaw.includes('\0') ||
-            normalizedRaw.startsWith('/') ||
-            /^[a-zA-Z]:/.test(normalizedRaw) ||
-            segments.some((seg) => seg === '..')
-          ) {
-            return {
-              ok: false,
-              status: 403,
-              error: 'Forbidden',
-            };
-          }
-
+        async (normalizedRaw) => {
           const resolved = await resolveSafeVaultEntry(req, normalizedRaw, {
             alreadyDecoded: true,
             invalidPathMessage: 'Forbidden',
             notFoundMessage: 'File not found',
             symlinkDetailPrefix: 'Stat path blocked',
+            realRoot,
+            verifiedDirs,
           });
           if (!resolved.ok) {
             if (resolved.status === 404) {
               return {
+                normalizedRaw,
                 ok: true,
-                entry: {
-                  path: rawPath,
+                meta: {
                   exists: false,
                   isDirectory: false,
                   size: 0,
@@ -4642,6 +4660,7 @@ function createFilesRouter(options) {
               };
             }
             return {
+              normalizedRaw,
               ok: false,
               status: resolved.status,
               error: resolved.error,
@@ -4651,6 +4670,7 @@ function createFilesRouter(options) {
           const access = isClientPermittedForFile(req, resolved.relFromUploads);
           if (!access.permitted) {
             return {
+              normalizedRaw,
               ok: false,
               status: 403,
               error: access.reason || 'Forbidden',
@@ -4660,6 +4680,7 @@ function createFilesRouter(options) {
           const st = resolved.stat;
           if (st.isSymbolicLink()) {
             return {
+              normalizedRaw,
               ok: false,
               status: 403,
               error: 'Forbidden',
@@ -4668,9 +4689,9 @@ function createFilesRouter(options) {
 
           const isDirectory = st.isDirectory();
           return {
+            normalizedRaw,
             ok: true,
-            entry: {
-              path: rawPath,
+            meta: {
               exists: true,
               isDirectory,
               size: st.isFile() ? st.size : 0,
@@ -4679,13 +4700,24 @@ function createFilesRouter(options) {
         },
       );
 
-      for (const item of results) {
+      const resultsByPath = new Map();
+      for (const item of uniqueResults) {
+        resultsByPath.set(item.normalizedRaw, item);
+      }
+
+      const entries = [];
+      for (const { rawPath, normalizedRaw } of parsedPaths) {
+        const item = resultsByPath.get(normalizedRaw);
         if (!item.ok) {
           return res.status(item.status).json({ error: item.error });
         }
+        entries.push({
+          path: rawPath,
+          ...item.meta,
+        });
       }
 
-      return res.json({ entries: results.map((item) => item.entry) });
+      return res.json({ entries });
     } catch (err) {
       console.error('[File Stat Error]:', err);
       if (!res.headersSent) {

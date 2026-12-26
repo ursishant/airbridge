@@ -243,4 +243,273 @@ describe('POST /api/files/stat batch metadata endpoint', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('deduplicates normalized paths and caches ancestor dirs and vault root across nested batch stat requests', async () => {
+    const nestedDir = path.join(
+      uploadsDir,
+      'batch-nested',
+      'lvl1',
+      'lvl2',
+      'lvl3',
+    );
+    fs.mkdirSync(nestedDir, { recursive: true });
+
+    const uniquePaths = [];
+    const expectedSizeByNormalized = new Map();
+    for (let i = 0; i < 20; i++) {
+      const name = `item_${String(i).padStart(2, '0')}.txt`;
+      const content = `payload-${i}-${'x'.repeat(i)}`;
+      fs.writeFileSync(path.join(nestedDir, name), content, 'utf8');
+      const rel = `batch-nested/lvl1/lvl2/lvl3/${name}`;
+      uniquePaths.push(rel);
+      expectedSizeByNormalized.set(rel, Buffer.byteLength(content, 'utf8'));
+    }
+
+    const requestPaths = [
+      ...uniquePaths,
+      uniquePaths[3],
+      uniquePaths[7].replace(/\//g, '\\'),
+      `  ${uniquePaths[11]}  `,
+      `  ${uniquePaths[15].replace(/\//g, '\\')}\t`,
+      'batch-nested/lvl1/lvl2/lvl3/missing.txt',
+      'batch-nested\\lvl1\\lvl2\\lvl3\\missing.txt',
+    ];
+
+    const server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+    const origLstat = fs.promises.lstat;
+    const origRealpath = fs.promises.realpath;
+    const origRealpathNative = fs.realpath.native;
+    let lstatCount = 0;
+    let realpathCount = 0;
+
+    fs.promises.lstat = async (...args) => {
+      lstatCount += 1;
+      return origLstat.apply(fs.promises, args);
+    };
+    fs.promises.realpath = async (...args) => {
+      realpathCount += 1;
+      return origRealpath.apply(fs.promises, args);
+    };
+    fs.realpath.native = (...args) => {
+      realpathCount += 1;
+      return origRealpathNative.apply(fs.realpath, args);
+    };
+
+    try {
+      const res = await fetch(`${baseUrl}/api/files/stat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: requestPaths }),
+      });
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.entries.length, requestPaths.length);
+
+      for (let i = 0; i < requestPaths.length; i++) {
+        const raw = requestPaths[i];
+        const normalized = raw.trim().replace(/\\/g, '/');
+        const expectedSize = expectedSizeByNormalized.get(normalized);
+        if (expectedSize !== undefined) {
+          assert.deepEqual(data.entries[i], {
+            path: raw,
+            exists: true,
+            isDirectory: false,
+            size: expectedSize,
+          });
+        } else {
+          assert.deepEqual(data.entries[i], {
+            path: raw,
+            exists: false,
+            isDirectory: false,
+            size: 0,
+          });
+        }
+      }
+
+      // 4 shared ancestor dirs + 20 unique existing leaf files + 1 unique missing leaf = 25 lstats (vs 130 unoptimized)
+      assert.equal(
+        lstatCount,
+        25,
+        `Expected 25 deduplicated lstat calls, got ${lstatCount}`,
+      );
+      // 1 hoisted root realpath + 20 unique existing leaf realpaths + 1 ancestor realpath for missing leaf = 22 (vs 52 unoptimized)
+      assert.equal(
+        realpathCount,
+        22,
+        `Expected 22 deduplicated realpath calls, got ${realpathCount}`,
+      );
+    } finally {
+      fs.promises.lstat = origLstat;
+      fs.promises.realpath = origRealpath;
+      fs.realpath.native = origRealpathNative;
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('keeps 403 status for nested symlink escapes, hidden segments, and unauthorized targeted files in deduplicated batches', async () => {
+    const secSubDir = path.join(uploadsDir, 'sec-nested', 'sub');
+    const secHiddenDir = path.join(uploadsDir, 'sec-nested', '.hidden');
+    fs.mkdirSync(secSubDir, { recursive: true });
+    fs.mkdirSync(secHiddenDir, { recursive: true });
+    fs.writeFileSync(path.join(secSubDir, 'ok.txt'), 'ok', 'utf8');
+    fs.writeFileSync(path.join(secHiddenDir, 'secret.txt'), 'hidden', 'utf8');
+    fs.writeFileSync(
+      path.join(secSubDir, 'targeted.txt'),
+      'peer-a-only',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(outsideDir, 'nested-outside.txt'),
+      'outside',
+      'utf8',
+    );
+
+    const dirLink = path.join(uploadsDir, 'sec-nested', 'link-out');
+    try {
+      fs.unlinkSync(dirLink);
+    } catch {}
+    fs.symlinkSync(outsideDir, dirLink);
+
+    stateStore.setTargetedFile('sec-nested/sub/targeted.txt', {
+      recipientIds: ['dev_peer_a'],
+      senderDeviceId: 'dev_sender',
+    });
+
+    const server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+    try {
+      const symlinkRes = await fetch(`${baseUrl}/api/files/stat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paths: [
+            'sec-nested/sub/ok.txt',
+            'sec-nested/link-out/nested-outside.txt',
+            'sec-nested\\link-out\\nested-outside.txt',
+          ],
+        }),
+      });
+      assert.equal(symlinkRes.status, 403);
+
+      const hiddenRes = await fetch(`${baseUrl}/api/files/stat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paths: ['sec-nested/sub/ok.txt', 'sec-nested/.hidden/secret.txt'],
+        }),
+      });
+      assert.equal(hiddenRes.status, 403);
+
+      const unauthPeerRes = await fetch(`${baseUrl}/api/files/stat`, {
+        method: 'POST',
+        headers: peerHeaders('dev_peer_b'),
+        body: JSON.stringify({
+          paths: [
+            'sec-nested/sub/ok.txt',
+            'sec-nested/sub/targeted.txt',
+            '  sec-nested\\sub\\targeted.txt  ',
+          ],
+        }),
+      });
+      assert.equal(unauthPeerRes.status, 403);
+
+      const authPeerRes = await fetch(`${baseUrl}/api/files/stat`, {
+        method: 'POST',
+        headers: peerHeaders('dev_peer_a'),
+        body: JSON.stringify({
+          paths: [
+            'sec-nested/sub/ok.txt',
+            'sec-nested/sub/targeted.txt',
+            '  sec-nested\\sub\\targeted.txt  ',
+          ],
+        }),
+      });
+      assert.equal(authPeerRes.status, 200);
+      const authData = await authPeerRes.json();
+      assert.deepEqual(authData.entries, [
+        {
+          path: 'sec-nested/sub/ok.txt',
+          exists: true,
+          isDirectory: false,
+          size: 2,
+        },
+        {
+          path: 'sec-nested/sub/targeted.txt',
+          exists: true,
+          isDirectory: false,
+          size: 11,
+        },
+        {
+          path: '  sec-nested\\sub\\targeted.txt  ',
+          exists: true,
+          isDirectory: false,
+          size: 11,
+        },
+      ]);
+    } finally {
+      stateStore.removeTargetedFile('sec-nested/sub/targeted.txt');
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('handles missing vault root cleanly while preserving status codes for hidden and traversal paths', async () => {
+    const backupUploadsDir = path.join(TEST_ROOT_DIR, 'uploads-backup');
+    fs.renameSync(uploadsDir, backupUploadsDir);
+
+    const server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+    try {
+      const missingRes = await fetch(`${baseUrl}/api/files/stat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paths: ['notes.txt', 'docs/missing.txt', 'docs\\missing.txt'],
+        }),
+      });
+      assert.equal(missingRes.status, 200);
+      const missingData = await missingRes.json();
+      assert.deepEqual(missingData.entries, [
+        { path: 'notes.txt', exists: false, isDirectory: false, size: 0 },
+        {
+          path: 'docs/missing.txt',
+          exists: false,
+          isDirectory: false,
+          size: 0,
+        },
+        {
+          path: 'docs\\missing.txt',
+          exists: false,
+          isDirectory: false,
+          size: 0,
+        },
+      ]);
+
+      const hiddenRes = await fetch(`${baseUrl}/api/files/stat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: ['.env'] }),
+      });
+      assert.equal(hiddenRes.status, 403);
+
+      const traversalRes = await fetch(`${baseUrl}/api/files/stat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: ['../secret.txt'] }),
+      });
+      assert.equal(traversalRes.status, 403);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+      fs.renameSync(backupUploadsDir, uploadsDir);
+    }
+  });
 });
