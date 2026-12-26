@@ -1261,5 +1261,18 @@
   "filePreview.pip": "Picture in picture",
   "filePreview.fullscreen": "Fullscreen",
   "filePreview.exitFullscreen": "Exit fullscreen",
+  "filePreview.seekValueText": "{current} of {total}",
+  "filePreview.announcedPlaying": "Playing",
+  "filePreview.announcedPaused": "Paused",
+  "filePreview.announcedSeeked": "Seeked to {time}",
+  "filePreview.announcedMuted": "Muted",
+  "filePreview.announcedUnmuted": "Unmuted",
+  "filePreview.announcedSpeed": "Playback speed {rate}",
+  "filePreview.announcedLoopOn": "Loop enabled",
+  "filePreview.announcedLoopOff": "Loop disabled",
+  "filePreview.announcedPipOn": "Entered picture in picture",
+  "filePreview.announcedPipOff": "Exited picture in picture",
+  "filePreview.announcedFullscreenOn": "Entered fullscreen",
+  "filePreview.announcedFullscreenOff": "Exited fullscreen",
   "fileTransfer.moreOptions": "More vault options"
 }

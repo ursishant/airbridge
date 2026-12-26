@@ -1261,5 +1261,18 @@
   "filePreview.pip": "ピクチャーインピクチャー",
   "filePreview.fullscreen": "全画面",
   "filePreview.exitFullscreen": "全画面を終了",
+  "filePreview.seekValueText": "{current} / {total}",
+  "filePreview.announcedPlaying": "再生中",
+  "filePreview.announcedPaused": "一時停止中",
+  "filePreview.announcedSeeked": "{time} に移動しました",
+  "filePreview.announcedMuted": "ミュートしました",
+  "filePreview.announcedUnmuted": "ミュートを解除しました",
+  "filePreview.announcedSpeed": "再生速度 {rate}",
+  "filePreview.announcedLoopOn": "ループを有効にしました",
+  "filePreview.announcedLoopOff": "ループを無効にしました",
+  "filePreview.announcedPipOn": "ピクチャーインピクチャーを開始しました",
+  "filePreview.announcedPipOff": "ピクチャーインピクチャーを終了しました",
+  "filePreview.announcedFullscreenOn": "全画面表示にしました",
+  "filePreview.announcedFullscreenOff": "全画面表示を終了しました",
   "fileTransfer.moreOptions": "その他のオプション"
 }

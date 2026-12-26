@@ -1261,5 +1261,18 @@
   "filePreview.pip": "Bild in Bild",
   "filePreview.fullscreen": "Vollbild",
   "filePreview.exitFullscreen": "Vollbild beenden",
+  "filePreview.seekValueText": "{current} von {total}",
+  "filePreview.announcedPlaying": "Wiedergabe gestartet",
+  "filePreview.announcedPaused": "Pausiert",
+  "filePreview.announcedSeeked": "Gesprungen zu {time}",
+  "filePreview.announcedMuted": "Stummgeschaltet",
+  "filePreview.announcedUnmuted": "Ton eingeschaltet",
+  "filePreview.announcedSpeed": "Wiedergabetempo {rate}",
+  "filePreview.announcedLoopOn": "Endlosschleife aktiviert",
+  "filePreview.announcedLoopOff": "Endlosschleife deaktiviert",
+  "filePreview.announcedPipOn": "Bild in Bild aktiviert",
+  "filePreview.announcedPipOff": "Bild in Bild beendet",
+  "filePreview.announcedFullscreenOn": "Vollbild aktiviert",
+  "filePreview.announcedFullscreenOff": "Vollbild beendet",
   "fileTransfer.moreOptions": "Weitere Optionen"
 }

@@ -1261,5 +1261,18 @@
   "filePreview.pip": "صورة داخل صورة",
   "filePreview.fullscreen": "ملء الشاشة",
   "filePreview.exitFullscreen": "الخروج من ملء الشاشة",
+  "filePreview.seekValueText": "{current} من {total}",
+  "filePreview.announcedPlaying": "قيد التشغيل",
+  "filePreview.announcedPaused": "متوقف مؤقتاً",
+  "filePreview.announcedSeeked": "تم الانتقال إلى {time}",
+  "filePreview.announcedMuted": "تم كتم الصوت",
+  "filePreview.announcedUnmuted": "تم إلغاء كتم الصوت",
+  "filePreview.announcedSpeed": "سرعة التشغيل {rate}",
+  "filePreview.announcedLoopOn": "تم تفعيل التكرار",
+  "filePreview.announcedLoopOff": "تم إيقاف التكرار",
+  "filePreview.announcedPipOn": "تم الدخول إلى صورة داخل صورة",
+  "filePreview.announcedPipOff": "تم الخروج من صورة داخل صورة",
+  "filePreview.announcedFullscreenOn": "تم تفعيل ملء الشاشة",
+  "filePreview.announcedFullscreenOff": "تم الخروج من ملء الشاشة",
   "fileTransfer.moreOptions": "خيارات إضافية"
 }

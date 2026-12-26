@@ -1261,5 +1261,18 @@
   "filePreview.pip": "पिक्चर इन पिक्चर",
   "filePreview.fullscreen": "फुलस्क्रीन",
   "filePreview.exitFullscreen": "फुलस्क्रीन बंद करें",
+  "filePreview.seekValueText": "{total} में से {current}",
+  "filePreview.announcedPlaying": "चल रहा है",
+  "filePreview.announcedPaused": "रुका हुआ है",
+  "filePreview.announcedSeeked": "{time} पर पहुंचा",
+  "filePreview.announcedMuted": "म्यूट किया गया",
+  "filePreview.announcedUnmuted": "अनम्यूट किया गया",
+  "filePreview.announcedSpeed": "प्लेबैक स्पीड {rate}",
+  "filePreview.announcedLoopOn": "लूप चालू किया गया",
+  "filePreview.announcedLoopOff": "लूप बंद किया गया",
+  "filePreview.announcedPipOn": "पिक्चर इन पिक्चर चालू किया गया",
+  "filePreview.announcedPipOff": "पिक्चर इन पिक्चर बंद किया गया",
+  "filePreview.announcedFullscreenOn": "फुलस्क्रीन चालू किया गया",
+  "filePreview.announcedFullscreenOff": "फुलस्क्रीन बंद किया गया",
   "fileTransfer.moreOptions": "और विकल्प"
 }
