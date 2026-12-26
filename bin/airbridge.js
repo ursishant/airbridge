@@ -1498,6 +1498,16 @@ async function runCli(argv, io = {}) {
           concurrency: parsed.concurrency,
           pin: target.pin,
           name: parsed.sender || 'AirBridge CLI',
+          decrypt: parsed.decrypt,
+          keepEncrypted: parsed.keepEncrypted,
+          passphrase: parsed.passphrase,
+          passphraseEnv: parsed.passphraseEnv,
+          passphraseFile: parsed.passphraseFile,
+          env,
+          cwd,
+          stdin,
+          stderr,
+          promptPassphrase: io.promptPassphrase || undefined,
           fetchImpl: effectiveFetchImpl,
           WebSocketImpl: io.WebSocketImpl || undefined,
           tlsOptions: wsTlsOptions,
@@ -1529,6 +1539,7 @@ async function runCli(argv, io = {}) {
             localPath,
             size,
             renamed,
+            decrypted,
             sender,
             senderDeviceId,
           }) => {
@@ -1543,24 +1554,27 @@ async function runCli(argv, io = {}) {
                   localPath,
                   size,
                   renamed,
+                  ...(decrypted ? { decrypted: true } : {}),
                   sender,
                   senderDeviceId,
                 })}\n`,
               );
             } else {
-              const namePart = renamed
-                ? `${remotePath} -> ${relLocal}`
-                : remotePath;
+              const namePart =
+                renamed || (decrypted && relLocal !== remotePath)
+                  ? `${remotePath} -> ${relLocal}`
+                  : remotePath;
+              const statusSuffix = decrypted ? ', decrypted' : '';
               const fromPart = sender ? ` from ${sender}` : '';
               stdout.write(
-                `Received ${namePart} (${formatBytes(size)})${fromPart}\n`,
+                `Received ${namePart} (${formatBytes(size)}${statusSuffix})${fromPart}\n`,
               );
             }
             if (parsed.notify) {
               const { sendDesktopNotification } = require('./lib/notify');
               sendDesktopNotification(
                 'AirBridge',
-                `Received ${renamed ? relLocal : remotePath} (${formatBytes(size)})`,
+                `Received ${renamed || decrypted ? relLocal : remotePath} (${formatBytes(size)})`,
               ).catch(() => {});
             }
           },
@@ -1843,6 +1857,34 @@ async function runCli(argv, io = {}) {
         throw new Error('At least one file or folder path is required.');
       }
 
+      let encryptPassphrase = null;
+      if (parsed.encrypt) {
+        const hasNonInteractivePassphrase = Boolean(
+          parsed.passphrase || parsed.passphraseEnv || parsed.passphraseFile,
+        );
+        if (isStdinMode && !hasNonInteractivePassphrase) {
+          throw new Error(
+            'Cannot prompt for an encryption passphrase when reading piped stdin. Provide --passphrase-env, --passphrase-file, or --passphrase.',
+          );
+        }
+        const { resolvePassphrase } = require('./lib/e2ee');
+        encryptPassphrase = await resolvePassphrase({
+          passphrase: parsed.passphrase,
+          passphraseEnv: parsed.passphraseEnv,
+          passphraseFile: parsed.passphraseFile,
+          env,
+          cwd,
+          promptPassphrase: io.promptPassphrase || undefined,
+          stdin,
+          stderr,
+          signal: io.signal || null,
+          promptLabel: 'Enter encryption passphrase: ',
+          nonInteractiveError:
+            'Passphrase required to encrypt with --encrypt in non-interactive mode. Provide --passphrase-env, --passphrase-file, or --passphrase.',
+          emptyPassphraseError: 'Passphrase is required to encrypt',
+        });
+      }
+
       const combinedExcludePatterns = [...(parsed.exclude || [])];
       for (const excludeFile of parsed.excludeFiles || []) {
         const resolvedExcludeFile = path.resolve(cwd, excludeFile);
@@ -1895,6 +1937,11 @@ async function runCli(argv, io = {}) {
               chunkSizeBytes: io.chunkSizeBytes,
               concurrency: parsed.concurrency,
               throttleBytesPerSec: parsed.throttleBytesPerSec,
+              encrypt: parsed.encrypt,
+              passphrase: encryptPassphrase,
+              ...(io.abencChunkSize !== undefined
+                ? { abencChunkSize: io.abencChunkSize }
+                : {}),
             });
           } else {
             const resolvedPaths = parsed.paths.map((rawPath) =>
@@ -1902,6 +1949,7 @@ async function runCli(argv, io = {}) {
             );
             const hostToken =
               !io.disableLocalStage &&
+              !parsed.encrypt &&
               !parsed.throttleBytesPerSec &&
               !parsed.resume &&
               isLoopbackHost(target.host)
@@ -1960,6 +2008,11 @@ async function runCli(argv, io = {}) {
                 smallBatchMaxBytes: io.smallBatchMaxBytes,
                 maxInflightSmallBatches: io.maxInflightSmallBatches,
                 highWaterMark: io.highWaterMark,
+                encrypt: parsed.encrypt,
+                passphrase: encryptPassphrase,
+                ...(io.abencChunkSize !== undefined
+                  ? { abencChunkSize: io.abencChunkSize }
+                  : {}),
                 resume: parsed.resume,
                 ...(io.maxChunkRetries !== undefined
                   ? { maxChunkRetries: io.maxChunkRetries }

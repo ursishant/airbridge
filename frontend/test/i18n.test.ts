@@ -481,6 +481,14 @@ describe('i18n core locale resolution & typed catalogs', () => {
         downloadAria.includes(visibleDownload),
         `${locale}: ShareDownloadPage download aria-label "${downloadAria}" must contain visible "${visibleDownload}"`
       );
+
+      const visibleUnlock = translate(locale, 'shareDownload.unlock');
+      const unlockAria = translate(locale, 'shareDownload.unlockItemAria', { name: 'report.pdf' });
+
+      assert.ok(
+        unlockAria.includes(visibleUnlock),
+        `${locale}: ShareDownloadPage unlock aria-label "${unlockAria}" must contain visible "${visibleUnlock}"`
+      );
     }
   });
 

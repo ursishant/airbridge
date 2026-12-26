@@ -629,6 +629,35 @@ describe('useEncryptedFileDecrypt pipeline', () => {
     }
   });
 
+  it('preserves passphrase when clearPassphraseOnSuccess is false', async () => {
+    const payload = new TextEncoder().encode('Bundle item 1 plaintext');
+    const originalFile = new File([payload], 'Q4_Financials.pdf', { type: 'application/pdf' });
+    const encryptedFile = await e2eeMod.encryptFileAesGcm(originalFile, 'bundle-pass', 4096);
+    const encryptedBytes = new Uint8Array(await encryptedFile.arrayBuffer());
+
+    const harness = createHarness();
+    const res = await hookMod.executeEncryptedFileDecrypt(
+      {
+        cacheKey: 'tok-bundle:item:0',
+        fallbackName: 'Q4_Financials.pdf.abenc',
+        fallbackTotalBytes: encryptedBytes.byteLength,
+        passphrase: 'bundle-pass',
+        clearPassphraseOnSuccess: false,
+        fetchCiphertext: async () =>
+          new Response(encryptedBytes, {
+            status: 200,
+            headers: { 'content-length': String(encryptedBytes.byteLength) },
+          }),
+      },
+      harness.callbacks
+    );
+
+    assert.equal(res.status, 'success');
+    assert.equal(harness.passphraseCleared, 0, 'Bundle item decrypt must keep session passphrase for subsequent items');
+    assert.equal(createdAnchors.length, 1);
+    assert.equal(createdAnchors[0].download, 'Q4_Financials.pdf');
+  });
+
   it('falls back to Service Worker streaming when showSaveFilePicker rejects with SecurityError or NotAllowedError', async () => {
     const chunkSize = 4096;
     const payload = new Uint8Array(chunkSize * 2 + 256);

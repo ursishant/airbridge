@@ -199,7 +199,7 @@ describe('CLI --rename and watch/receive argument parsing', () => {
     assert.match(stderr2.getText(), /Cannot combine --rename with --resume/);
   });
 
-  it('rejects --throttle and E2EE decryption flags with watch/receive and clarifies help text', async () => {
+  it('rejects --throttle with watch/receive and clarifies help text', async () => {
     const rejectedCases = [
       {
         args: ['watch', '--throttle', '500k'],
@@ -214,24 +214,8 @@ describe('CLI --rename and watch/receive argument parsing', () => {
         pattern: /Cannot use --throttle with "watch".*airbridge get/s,
       },
       {
-        args: ['watch', '--decrypt'],
-        pattern: /Cannot use --decrypt with "watch".*airbridge get/s,
-      },
-      {
-        args: ['watch', '--keep-encrypted'],
-        pattern: /Cannot use --keep-encrypted with "watch".*airbridge get/s,
-      },
-      {
-        args: ['watch', '--passphrase', 's3cr3t'],
-        pattern: /Cannot use --passphrase with "watch".*airbridge get/s,
-      },
-      {
-        args: ['watch', '--passphrase-env', 'AIRBRIDGE_PASS'],
-        pattern: /Cannot use --passphrase-env with "watch".*airbridge get/s,
-      },
-      {
-        args: ['receive', '--passphrase-file', './pass.txt'],
-        pattern: /Cannot use --passphrase-file with "watch".*airbridge get/s,
+        args: ['watch', '--encrypt'],
+        pattern: /--encrypt is only supported with "send"/,
       },
     ];
 
@@ -245,12 +229,8 @@ describe('CLI --rename and watch/receive argument parsing', () => {
         pattern: /Cannot use --throttle with "watch".*airbridge get/s,
       },
       {
-        args: ['watch', '--passphrase-env', 'AIRBRIDGE_PASS'],
-        pattern: /Cannot use --passphrase-env with "watch".*airbridge get/s,
-      },
-      {
-        args: ['watch', '--decrypt'],
-        pattern: /Cannot use --decrypt with "watch".*airbridge get/s,
+        args: ['watch', '--encrypt'],
+        pattern: /--encrypt is only supported with "send"/,
       },
     ]) {
       const stderr = createCaptureStream();
@@ -262,13 +242,27 @@ describe('CLI --rename and watch/receive argument parsing', () => {
       assert.match(stderr.getText(), pattern);
     }
 
+    // Watch supports E2EE decryption flags
+    const watchDecryptParsed = parseArgs(
+      ['watch', '--decrypt', '--passphrase-env', 'AIRBRIDGE_PASS'],
+      {},
+    );
+    assert.equal(watchDecryptParsed.command, 'watch');
+    assert.equal(watchDecryptParsed.decrypt, true);
+    assert.equal(watchDecryptParsed.passphraseEnv, 'AIRBRIDGE_PASS');
+
+    const watchKeepParsed = parseArgs(['watch', '--keep-encrypted'], {});
+    assert.equal(watchKeepParsed.command, 'watch');
+    assert.equal(watchKeepParsed.keepEncrypted, true);
+
     const help = getHelpText();
     assert.match(help, /--throttle <rate>\s+.*for "send"\/"get"/);
-    assert.match(help, /--decrypt\s+.*with "get"/);
-    assert.match(help, /--keep-encrypted\s+.*\(with "get"\)/);
-    assert.match(help, /--passphrase <passphrase>\s+.*with "get"/);
-    assert.match(help, /--passphrase-env <var>\s+.*\(with "get"\)/);
-    assert.match(help, /--passphrase-file <path>\s+.*\(with "get"\)/);
+    assert.match(help, /--encrypt\s+.*ABENC2/);
+    assert.match(help, /--decrypt\s+.*ABENC1\/ABENC2/);
+    assert.match(help, /--keep-encrypted\s+.*for "get"\/"watch"/);
+    assert.match(help, /--passphrase <passphrase>\s+.*encrypting\/decrypting/);
+    assert.match(help, /--passphrase-env <var>\s+.*encryption\/decryption/);
+    assert.match(help, /--passphrase-file <path>\s+.*encryption\/decryption/);
   });
 });
 
