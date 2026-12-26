@@ -43,6 +43,7 @@ npm run test:a11y-flows
 npm run test:incoming-modal
 npm run test:command-palette
 npm run test:pairing-stage
+npm run test:drag-drop
 ```
 
 - `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json`, `tsconfig.node.json`, and `tsconfig.test.json`).
@@ -57,6 +58,7 @@ npm run test:pairing-stage
 - `npm run test:incoming-modal`: Runs the Playwright suite for `IncomingTransferModal` (`contrast` job in CI).
 - `npm run test:command-palette`: Runs the Playwright suite for `CommandPaletteModal` sub-menus, ring picker, and non-host `OfficeSecuritySettingsModal` guards (`contrast` job in CI).
 - `npm run test:pairing-stage`: Runs the Playwright suite for `FirstRunPairingStage` and `DevicePairingQR` 6-digit pairing codes, TLS fingerprint, and guided recovery drawer (`contrast` job in CI).
+- `npm run test:drag-drop`: Runs the Playwright suite for `DragDropPortal` visibility, peer-chat dropzone handoff, and window blur cleanup (`contrast` job in CI).
 
 ### Server (`server/`)
 
