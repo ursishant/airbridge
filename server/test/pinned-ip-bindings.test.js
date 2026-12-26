@@ -248,6 +248,117 @@ describe('Persist and Pin IP Bindings for Targeted Recipients', () => {
     assert.equal(store.getKnownDeviceIps().has(pinnedId), false);
   });
 
+  it('computes pinned recipient IDs lazily in registerActiveDeviceIp with zero scans on warm calls and at most one scan on eviction or persistence', () => {
+    const dir = path.join(TEST_ROOT_DIR, 'lazy-pinned-scan');
+    const store = new StateStore({ appDataDir: dir });
+    bindDeviceRegistryStateStore(store);
+
+    const pinnedId = 'dev_lazy_pinned';
+    const warmId = 'dev_lazy_warm';
+    store.setTargetedFile('lazy_secret.txt', {
+      recipientIds: [pinnedId],
+      maxDownloads: 5,
+      downloadCount: 0,
+      expiresAt: Date.now() + 60000,
+    });
+
+    let scanCount = 0;
+    let saveCount = 0;
+    const origGetActiveTargetedRecipientIds =
+      store.getActiveTargetedRecipientIds.bind(store);
+    const origSave = store.save.bind(store);
+
+    store.getActiveTargetedRecipientIds = (...args) => {
+      scanCount += 1;
+      return origGetActiveTargetedRecipientIds(...args);
+    };
+    store.save = (...args) => {
+      saveCount += 1;
+      return origSave(...args);
+    };
+
+    // Initial cold registration of warmId triggers at most 1 scan (persistence or eviction+persistence)
+    assert.equal(registerActiveDeviceIp(warmId, '10.55.0.10'), true);
+    assert.ok(scanCount <= 1, `expected at most 1 scan, got ${scanCount}`);
+    assert.equal(saveCount, 0);
+
+    // Warm calls (while online and after disconnect/reconnect) must perform 0 scans
+    scanCount = 0;
+    for (let i = 0; i < 50; i++) {
+      assert.equal(registerActiveDeviceIp(warmId, '10.55.0.10'), true);
+    }
+    unregisterActiveDeviceIp(warmId, '10.55.0.10');
+    assert.equal(registerActiveDeviceIp(warmId, '10.55.0.10'), true);
+    assert.equal(scanCount, 0);
+    assert.equal(saveCount, 0);
+
+    // Fill to capacity so the next new device triggers both eviction and persistence in one call
+    for (let i = 0; i < 1005; i++) {
+      const fillerId = `dev_lazy_filler_${i}`;
+      assert.equal(registerActiveDeviceIp(fillerId, '10.55.1.1'), true);
+      unregisterActiveDeviceIp(fillerId, '10.55.1.1');
+    }
+
+    // Eviction + persistence for a new pinned device must scan at most once and persist
+    scanCount = 0;
+    saveCount = 0;
+    assert.equal(registerActiveDeviceIp(pinnedId, '10.55.0.20'), true);
+    assert.equal(scanCount, 1);
+    assert.equal(saveCount, 1);
+
+    // Warm call for the pinned device must perform 0 scans and 0 saves
+    scanCount = 0;
+    saveCount = 0;
+    assert.equal(registerActiveDeviceIp(pinnedId, '10.55.0.20'), true);
+    assert.equal(scanCount, 0);
+    assert.equal(saveCount, 0);
+
+    // allowHostOverride adding a new IP to an existing pinned device lazily fetches pinnedIds once and saves
+    scanCount = 0;
+    saveCount = 0;
+    assert.equal(
+      registerActiveDeviceIp(pinnedId, '10.55.0.21', {
+        allowHostOverride: true,
+      }),
+      true,
+    );
+    assert.equal(scanCount, 1);
+    assert.equal(saveCount, 1);
+
+    // Warm call on the newly added IP performs 0 scans
+    scanCount = 0;
+    saveCount = 0;
+    assert.equal(registerActiveDeviceIp(pinnedId, '10.55.0.21'), true);
+    assert.equal(scanCount, 0);
+    assert.equal(saveCount, 0);
+
+    // When boundStateStore has no save function, mutating an existing device via allowHostOverride performs 0 scans
+    let noSaveScanCount = 0;
+    bindDeviceRegistryStateStore({
+      getKnownDeviceIps: () => new Map(),
+      getActiveTargetedRecipientIds: () => {
+        noSaveScanCount += 1;
+        return new Set([pinnedId]);
+      },
+      setKnownDeviceIp: () => true,
+      removeKnownDeviceIp: () => true,
+    });
+    assert.equal(
+      registerActiveDeviceIp(pinnedId, '10.55.0.22', {
+        allowHostOverride: true,
+      }),
+      true,
+    );
+    assert.equal(noSaveScanCount, 0);
+
+    unregisterActiveDeviceIp(warmId, '10.55.0.10');
+    unregisterActiveDeviceIp(pinnedId, '10.55.0.20');
+    unregisterActiveDeviceIp(pinnedId, '10.55.0.21');
+    unregisterActiveDeviceIp(pinnedId, '10.55.0.22');
+    bindDeviceRegistryStateStore(store);
+    store.removeTargetedFile('lazy_secret.txt');
+  });
+
   it('prunes stale unreferenced bindings on expiry while preserving bindings referenced by another file or active socket', () => {
     const dir = path.join(TEST_ROOT_DIR, 'prune-expiry');
     const store = new StateStore({ appDataDir: dir });

@@ -376,11 +376,12 @@ function registerActiveDeviceIp(deviceId, ip, options = {}) {
   }
   ips.add(cleanIp);
 
-  const pinnedIds = getPinnedRecipientIds();
+  let pinnedIds = null;
   let known = knownDeviceIps.get(cleanId);
   let knownMutated = false;
   if (!known) {
     if (knownDeviceIps.size >= MAX_KNOWN_DEVICE_IPS) {
+      pinnedIds = getPinnedRecipientIds();
       let evictKey = null;
       // Prefer evicting the oldest offline, unpinned deviceId first
       for (const candidateKey of knownDeviceIps.keys()) {
@@ -435,8 +436,13 @@ function registerActiveDeviceIp(deviceId, ip, options = {}) {
     typeof boundStateStore.setKnownDeviceIp === 'function'
   ) {
     boundStateStore.setKnownDeviceIp(cleanId, cleanIp);
-    if (pinnedIds.has(cleanId) && typeof boundStateStore.save === 'function') {
-      boundStateStore.save();
+    if (typeof boundStateStore.save === 'function') {
+      if (pinnedIds === null) {
+        pinnedIds = getPinnedRecipientIds();
+      }
+      if (pinnedIds.has(cleanId)) {
+        boundStateStore.save();
+      }
     }
   }
   return true;
