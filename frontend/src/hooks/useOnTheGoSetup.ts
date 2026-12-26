@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { TranslationKey, TranslationParams } from '../i18n/types.ts';
 
-export type DesktopOs = 'macos' | 'windows' | 'linux';
+export type DesktopOs = 'macos' | 'windows' | 'linux' | 'linux-arm64';
 export type MobileOs = 'android' | 'ios';
 export type OnTheGoMode = 'install' | 'hotspot' | 'usb';
 export type OnTheGoTab = OnTheGoMode;
@@ -30,7 +30,7 @@ export interface StorageLike {
 export interface NavigatorLike {
   userAgent?: string;
   platform?: string;
-  userAgentData?: { platform?: string };
+  userAgentData?: { platform?: string; architecture?: string };
   standalone?: boolean;
 }
 
@@ -66,7 +66,8 @@ export const RELEASES_LATEST_URL = 'https://github.com/ursishant/airbridge/relea
 export const DESKTOP_OS_OPTIONS: readonly { id: DesktopOs; label: string; shortLabel: string }[] = [
   { id: 'macos', label: 'macOS', shortLabel: 'Mac' },
   { id: 'windows', label: 'Windows', shortLabel: 'Windows PC' },
-  { id: 'linux', label: 'Linux', shortLabel: 'Linux PC' },
+  { id: 'linux', label: 'Linux (x64)', shortLabel: 'Linux PC' },
+  { id: 'linux-arm64', label: 'Linux (ARM64)', shortLabel: 'Linux ARM64' },
 ];
 
 export const MOBILE_OS_OPTIONS: readonly { id: MobileOs; label: string; shortLabel: string }[] = [
@@ -123,7 +124,7 @@ export const DESKTOP_BINARY_INFO: Record<DesktopOs, DesktopBinaryInfo> = {
   },
   linux: {
     os: 'linux',
-    label: 'Linux',
+    label: 'Linux (x64)',
     shortLabel: 'Linux PC',
     buttonLabelKey: 'onTheGo.downloadBinary',
     buttonLabelParams: { os: 'Linux', size: '~23 MB' },
@@ -131,9 +132,19 @@ export const DESKTOP_BINARY_INFO: Record<DesktopOs, DesktopBinaryInfo> = {
     sizeLabel: '~23 MB',
     releaseUrl: RELEASES_LATEST_URL,
   },
+  'linux-arm64': {
+    os: 'linux-arm64',
+    label: 'Linux (ARM64)',
+    shortLabel: 'Linux ARM64',
+    buttonLabelKey: 'onTheGo.downloadBinary',
+    buttonLabelParams: { os: 'Linux ARM64', size: '~22 MB' },
+    archiveName: 'AirBridge-v<version>-linux-arm64.tar.xz',
+    sizeLabel: '~22 MB',
+    releaseUrl: RELEASES_LATEST_URL,
+  },
 };
 
-const VALID_DESKTOP_OS = new Set<string>(['macos', 'windows', 'linux']);
+const VALID_DESKTOP_OS = new Set<string>(['macos', 'windows', 'linux', 'linux-arm64']);
 const VALID_MOBILE_OS = new Set<string>(['android', 'ios']);
 const VALID_MODES = new Set<string>(['install', 'hotspot', 'usb']);
 
@@ -174,7 +185,14 @@ export function detectDevicePair(nav?: NavigatorLike): {
     desktopOs = 'macos';
     detectedPlatform = 'desktop';
   } else if (raw.includes('linux') || ua.includes('linux')) {
-    desktopOs = 'linux';
+    const archHint = (source.userAgentData?.architecture || '').toLowerCase();
+    const platform = (source.platform || '').toLowerCase();
+    const isArm64 =
+      archHint === 'arm' ||
+      archHint === 'arm64' ||
+      /(aarch64|arm64)/.test(ua) ||
+      /(aarch64|arm64)/.test(platform);
+    desktopOs = isArm64 ? 'linux-arm64' : 'linux';
     detectedPlatform = 'desktop';
   }
 
@@ -378,7 +396,11 @@ function buildInstallSteps(desktopOs: DesktopOs, mobileOs: MobileOs): StepDescri
     ],
     linux: [
       { textKey: 'onTheGo.stepInstallLinux1', textParams: { archive } },
-      { textKey: 'onTheGo.stepInstallLinux2' },
+      { textKey: 'onTheGo.stepInstallLinux2', textParams: { binary: 'AirBridge-linux-x64' } },
+    ],
+    'linux-arm64': [
+      { textKey: 'onTheGo.stepInstallLinux1', textParams: { archive } },
+      { textKey: 'onTheGo.stepInstallLinux2', textParams: { binary: 'AirBridge-linux-arm64' } },
     ],
   };
 
@@ -406,6 +428,7 @@ function buildHotspotSteps(desktopOs: DesktopOs, mobileOs: MobileOs): StepDescri
     macos: { textKey: 'onTheGo.stepHotspotConnectMac' },
     windows: { textKey: 'onTheGo.stepHotspotConnectWin' },
     linux: { textKey: 'onTheGo.stepHotspotConnectLinux' },
+    'linux-arm64': { textKey: 'onTheGo.stepHotspotConnectLinux' },
   };
 
   const launchHostStep: StepDescriptor = {
@@ -434,6 +457,7 @@ function buildUsbSteps(desktopOs: DesktopOs, mobileOs: MobileOs): StepDescriptor
       macos: { textKey: 'onTheGo.stepUsbAndroidHostMac' },
       windows: { textKey: 'onTheGo.stepUsbAndroidHostWin' },
       linux: { textKey: 'onTheGo.stepUsbAndroidHostLinux' },
+      'linux-arm64': { textKey: 'onTheGo.stepUsbAndroidHostLinux' },
     };
     return [
       cableStep,
@@ -448,11 +472,13 @@ function buildUsbSteps(desktopOs: DesktopOs, mobileOs: MobileOs): StepDescriptor
     macos: { textKey: 'onTheGo.stepUsbIosCableMac' },
     windows: { textKey: 'onTheGo.stepUsbIosCableWin' },
     linux: { textKey: 'onTheGo.stepUsbIosCableLinux' },
+    'linux-arm64': { textKey: 'onTheGo.stepUsbIosCableLinux' },
   };
   const iosHostStep: Record<DesktopOs, StepDescriptor> = {
     macos: { textKey: 'onTheGo.stepUsbIosHostMac' },
     windows: { textKey: 'onTheGo.stepUsbIosHostWin' },
     linux: { textKey: 'onTheGo.stepUsbIosHostLinux' },
+    'linux-arm64': { textKey: 'onTheGo.stepUsbIosHostLinux' },
   };
   return [
     iosCableStep[desktopOs],

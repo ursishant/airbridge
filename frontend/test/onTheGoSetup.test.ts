@@ -62,6 +62,68 @@ describe('useOnTheGoSetup state, persistence, and device-pair instructions', () 
     );
   });
 
+  it('auto-detects Linux ARM64 from userAgent, platform, or userAgentData architecture and falls back to linux x64', () => {
+    assert.deepEqual(
+      detectDevicePair({ userAgent: 'Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36' }),
+      { desktopOs: 'linux-arm64', mobileOs: 'android', detectedPlatform: 'desktop' }
+    );
+    assert.deepEqual(
+      detectDevicePair({
+        userAgent: 'Mozilla/5.0 (X11; Linux) AppleWebKit/537.36',
+        platform: 'Linux arm64',
+      }),
+      { desktopOs: 'linux-arm64', mobileOs: 'android', detectedPlatform: 'desktop' }
+    );
+    assert.deepEqual(
+      detectDevicePair({
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+        userAgentData: { platform: 'Linux', architecture: 'arm' },
+      }),
+      { desktopOs: 'linux-arm64', mobileOs: 'android', detectedPlatform: 'desktop' }
+    );
+    assert.deepEqual(
+      detectDevicePair({
+        userAgent: 'Mozilla/5.0 (X11; Linux) AppleWebKit/537.36',
+        platform: '',
+      }),
+      { desktopOs: 'linux', mobileOs: 'android', detectedPlatform: 'desktop' }
+    );
+  });
+
+  it('persists linux-arm64 selection across reloads and keeps saved linux selection valid', () => {
+    const storage = createMemoryStorage();
+    const armState = {
+      desktopOs: 'linux-arm64' as const,
+      mobileOs: 'android' as const,
+      mode: 'install' as const,
+      step: 2 as const,
+      hasConfirmedPair: true,
+      checkedSteps: { 'linux-arm64:android:install:1': true },
+    };
+    assert.equal(saveOnTheGoWizardState(armState, storage), true);
+    const reloadedArm = loadOnTheGoWizardState(storage, {
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+    });
+    assert.equal(reloadedArm.desktopOs, 'linux-arm64');
+    assert.equal(reloadedArm.checkedSteps['linux-arm64:android:install:1'], true);
+
+    const legacyLinuxStorage = createMemoryStorage({
+      [ON_THE_GO_STORAGE_KEY]: JSON.stringify({
+        desktopOs: 'linux',
+        mobileOs: 'ios',
+        mode: 'hotspot',
+        step: 2,
+        hasConfirmedPair: true,
+        checkedSteps: {},
+      }),
+    });
+    const reloadedLegacy = loadOnTheGoWizardState(legacyLinuxStorage, {
+      userAgent: 'Mozilla/5.0 (X11; Linux aarch64)',
+    });
+    assert.equal(reloadedLegacy.desktopOs, 'linux');
+    assert.equal(reloadedLegacy.mobileOs, 'ios');
+  });
+
   it('persists wizard state to localStorage and auto-advances confirmed returning users to Step 2', () => {
     const storage = createMemoryStorage();
     const initial = createDefaultWizardState(
@@ -210,13 +272,13 @@ describe('useOnTheGoSetup state, persistence, and device-pair instructions', () 
     );
   });
 
-  it('provides complete, contradiction-free checklists for all 18 desktop x mobile x mode combinations', async () => {
+  it('provides complete, contradiction-free checklists for all 24 desktop x mobile x mode combinations', async () => {
     await loadLocaleCatalog('en');
     const desktops: DesktopOs[] = DESKTOP_OS_OPTIONS.map((o) => o.id);
     const mobiles: MobileOs[] = MOBILE_OS_OPTIONS.map((o) => o.id);
     const modes: OnTheGoMode[] = MODE_OPTIONS.map((o) => o.id);
 
-    assert.equal(desktops.length * mobiles.length * modes.length, 18);
+    assert.equal(desktops.length * mobiles.length * modes.length, 24);
 
     for (const desktopOs of desktops) {
       for (const mobileOs of mobiles) {
@@ -247,7 +309,7 @@ describe('useOnTheGoSetup state, persistence, and device-pair instructions', () 
             );
           }
           // No Linux contradictions on macOS/Windows
-          if (desktopOs !== 'linux') {
+          if (desktopOs !== 'linux' && desktopOs !== 'linux-arm64') {
             assert.equal(
               combinedText.includes('chmod') || combinedText.includes('linux'),
               false,
@@ -281,5 +343,12 @@ describe('useOnTheGoSetup state, persistence, and device-pair instructions', () 
         }
       }
     }
+    const armInstall = getPairChecklist('linux-arm64', 'android', 'install');
+    assert.equal(armInstall.binary.sizeLabel, '~22 MB');
+    assert.ok(armInstall.binary.archiveName.includes('linux-arm64'));
+    const armStep1 = translate('en', armInstall.steps[0].textKey, armInstall.steps[0].textParams);
+    const armStep2 = translate('en', armInstall.steps[1].textKey, armInstall.steps[1].textParams);
+    assert.ok(armStep1.includes('linux-arm64'), `Expected linux-arm64 archive in step 1: ${armStep1}`);
+    assert.ok(armStep2.includes('AirBridge-linux-arm64'), `Expected AirBridge-linux-arm64 in step 2: ${armStep2}`);
   });
 });

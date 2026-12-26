@@ -1037,7 +1037,7 @@
   "onTheGo.stepInstallWin1": "نزّل {archive} لنظام Windows.",
   "onTheGo.stepInstallWin2": "فك الضغط وشغّل AirBridge (انقر على مزيد من المعلومات ← التشغيل على أي حال إذا ظهر SmartScreen).",
   "onTheGo.stepInstallLinux1": "نزّل {archive} لنظام Linux.",
-  "onTheGo.stepInstallLinux2": "فك الضغط وشغّل chmod +x AirBridge-linux-x64 && ./AirBridge-linux-x64 في الطرفية.",
+  "onTheGo.stepInstallLinux2": "فك الضغط وشغّل chmod +x {binary} && ./{binary} في الطرفية.",
   "onTheGo.stepInstallAndroid1": "افتح رابط الشبكة المحلية المعروض في Chrome أو Samsung Internet على هاتف Android.",
   "onTheGo.stepInstallAndroid2": "اضغط على قائمة المتصفح (⋮) ← تثبيت التطبيق أو الإضافة إلى الشاشة الرئيسية للوصول من قائمة المشاركة.",
   "onTheGo.stepInstallIos1": "افتح رابط الشبكة المحلية المعروض في Safari على جهاز iPhone.",

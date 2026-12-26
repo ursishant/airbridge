@@ -1037,7 +1037,7 @@
   "onTheGo.stepInstallWin1": "Lade {archive} für Windows herunter.",
   "onTheGo.stepInstallWin2": "Entpacke und starte AirBridge (klicke bei SmartScreen auf Weitere Informationen -> Trotzdem ausführen).",
   "onTheGo.stepInstallLinux1": "Lade {archive} für Linux herunter.",
-  "onTheGo.stepInstallLinux2": "Entpacke die Datei und führe chmod +x AirBridge-linux-x64 && ./AirBridge-linux-x64 im Terminal aus.",
+  "onTheGo.stepInstallLinux2": "Entpacke die Datei und führe chmod +x {binary} && ./{binary} im Terminal aus.",
   "onTheGo.stepInstallAndroid1": "Öffne die angezeigte LAN-URL in Chrome oder Samsung Internet auf deinem Android-Smartphone.",
   "onTheGo.stepInstallAndroid2": "Tippe auf das Browsermenü (⋮) -> App installieren oder Zum Startbildschirm hinzufügen für den Teilen-Dialog.",
   "onTheGo.stepInstallIos1": "Öffne die angezeigte LAN-URL in Safari auf deinem iPhone.",

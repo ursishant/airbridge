@@ -1037,7 +1037,7 @@
   "onTheGo.stepInstallWin1": "下载适用于 Windows 的 {archive}。",
   "onTheGo.stepInstallWin2": "解压并启动 AirBridge（若 SmartScreen 提示，请点击更多信息 -> 仍要运行）。",
   "onTheGo.stepInstallLinux1": "下载适用于 Linux 的 {archive}。",
-  "onTheGo.stepInstallLinux2": "解压并在终端中运行 chmod +x AirBridge-linux-x64 && ./AirBridge-linux-x64。",
+  "onTheGo.stepInstallLinux2": "解压并在终端中运行 chmod +x {binary} && ./{binary}。",
   "onTheGo.stepInstallAndroid1": "在 Android 手机上使用 Chrome 或 Samsung Internet 打开显示的局域网地址。",
   "onTheGo.stepInstallAndroid2": "点击浏览器菜单（⋮）-> 安装应用或添加到主屏幕，以便在分享菜单中使用。",
   "onTheGo.stepInstallIos1": "在 iPhone 上使用 Safari 打开显示的局域网地址。",
