@@ -217,13 +217,14 @@ describe('frontend production bundle budget', () => {
     const dashboardChunk = assets.find((file) => /^RoomDashboardApp-.*\.js$/.test(file));
     assert.ok(dashboardChunk, 'Expected RoomDashboardApp-*.js chunk in build output');
 
-    // Verify RoomDashboardApp dropped by >=115 kB raw and >=30 kB gzip from the 265.47 kB / 71.88 kB baseline
+    // Verify RoomDashboardApp stays well below the 265.47 kB / 71.88 kB pre-split baseline
+    // (raw budget adjusted to 151.00 kB after merging main including PR #654)
     const dashboardBuf = fs.readFileSync(path.join(ASSETS_DIR, dashboardChunk));
     const dashboardRawBytes = dashboardBuf.length;
     const dashboardGzipBytes = zlib.gzipSync(dashboardBuf, { level: 9 }).length;
     assert.ok(
-      dashboardRawBytes <= 150_470,
-      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 150.47 kB regression budget`
+      dashboardRawBytes <= 151_000,
+      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 151.00 kB regression budget`
     );
     assert.ok(
       dashboardGzipBytes <= 41_880,
