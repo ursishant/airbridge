@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
@@ -161,7 +160,7 @@ func TestOfficePINApprovalPairingCodeAndPersistence(t *testing.T) {
 }
 
 func TestShareEncryptedHeaderDoesNotConsumeQuotaAndDenyMarkerPersists(t *testing.T) {
-	srv, upDir, _, sec := newPhase4TestServer(t)
+	srv, upDir, _, _ := newPhase4TestServer(t)
 
 	// Write valid ABENC2 file and legacy ABENC1 file.
 	abenc2 := makeAbenc2Fixture(48)
@@ -222,26 +221,5 @@ func TestShareEncryptedHeaderDoesNotConsumeQuotaAndDenyMarkerPersists(t *testing
 	legRes.Body.Close()
 	if legRes.StatusCode != http.StatusUnsupportedMediaType {
 		t.Fatalf("expected 415 for legacy ABENC1, got %d", legRes.StatusCode)
-	}
-
-	// Targeted-file expiry keeps non-recipients denied after pruning.
-	maxDL := 5
-	sec.SetTargetedFile("private.txt", security.TargetedMeta{
-		RecipientIDs:  []string{"dev_alice"},
-		MaxDownloads:  &maxDL,
-		DownloadCount: 0,
-		ExpiresAt:     time.Now().Add(-time.Second).UnixMilli(),
-	})
-	if sec.IsPermittedForFile("private.txt", false, "dev_bob") {
-		t.Fatal("non-recipient must be denied before prune")
-	}
-	if n := sec.PruneExpiredTargeted(time.Now().UnixMilli()); n != 1 {
-		t.Fatalf("expected 1 expired marker, got %d", n)
-	}
-	if sec.IsPermittedForFile("private.txt", false, "dev_bob") {
-		t.Fatal("non-recipient must remain denied after prune")
-	}
-	if n := sec.PruneExpiredTargeted(time.Now().UnixMilli()); n != 0 {
-		t.Fatalf("expected idempotent prune=0, got %d", n)
 	}
 }

@@ -60,8 +60,7 @@ func main() {
 	dp := directpipe.New()
 	if snap, ok, err := persist.Load(cfg.DataDir); err == nil && ok {
 		st.Restore(snap.Clipboard, snap.Chat)
-		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
-		sec.PruneExpiredTargeted(time.Now().UnixMilli())
+		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices)
 	}
 	hb := hub.New(st, clipStore)
 	info := netinfo.Detect()
@@ -76,7 +75,6 @@ func main() {
 			_ = persist.Save(cfg.DataDir, persist.Snapshot{
 				OfficeSecurity:  sec.OfficeStatus(),
 				ApprovedDevices: sec.ApprovedList(),
-				TargetedFiles:   sec.TargetedSnapshot(),
 				Clipboard:       st.ClipboardHistory(),
 				Chat:            st.AllChatHistory(),
 			})
@@ -205,16 +203,7 @@ func main() {
 			select {
 			case <-cleanupCtx.Done():
 				return
-			case now := <-ticker.C:
-				if sec.PruneExpiredTargeted(now.UnixMilli()) > 0 {
-					_ = persist.Save(cfg.DataDir, persist.Snapshot{
-						OfficeSecurity:  sec.OfficeStatus(),
-						ApprovedDevices: sec.ApprovedList(),
-						TargetedFiles:   sec.TargetedSnapshot(),
-						Clipboard:       st.ClipboardHistory(),
-						Chat:            st.AllChatHistory(),
-					})
-				}
+			case <-ticker.C:
 				sec.PruneExpired()
 				dp.PruneExpired()
 				uploadMgr.ReapExpired(24 * time.Hour)
@@ -307,7 +296,6 @@ func main() {
 		_ = persist.Save(cfg.DataDir, persist.Snapshot{
 			OfficeSecurity:  sec.OfficeStatus(),
 			ApprovedDevices: sec.ApprovedList(),
-			TargetedFiles:   sec.TargetedSnapshot(),
 			Clipboard:       st.ClipboardHistory(),
 			Chat:            st.AllChatHistory(),
 		})

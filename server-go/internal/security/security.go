@@ -49,13 +49,6 @@ type AuditEvent struct {
 	Detail    string `json:"detail"`
 }
 
-type TargetedMeta struct {
-	RecipientIDs  []string `json:"recipientIds"`
-	MaxDownloads  *int     `json:"maxDownloads"`
-	DownloadCount int      `json:"downloadCount"`
-	ExpiresAt     int64    `json:"expiresAt"`
-}
-
 type pairingCode struct {
 	code      string
 	expiresAt time.Time
@@ -68,7 +61,7 @@ type rateWindow struct {
 }
 
 // Manager provides HMAC cookie signing, Office PIN/approval enforcement,
-// single-use pairing codes, rate limiting, audit logging, and targeted-file deny markers.
+// single-use pairing codes, rate limiting, and audit logging.
 type Manager struct {
 	secret     []byte
 	hostSecret string
@@ -80,7 +73,6 @@ type Manager struct {
 	revokedAt        map[string]int64
 	pending          map[string]PendingRequest
 	denied           map[string]time.Time
-	targeted         map[string]TargetedMeta
 	audit            []AuditEvent
 	codes            map[string]pairingCode
 	limiters         map[string]map[string]rateWindow
@@ -105,7 +97,6 @@ func New() *Manager {
 		revokedAt:        make(map[string]int64),
 		pending:          make(map[string]PendingRequest),
 		denied:           make(map[string]time.Time),
-		targeted:         make(map[string]TargetedMeta),
 		audit:            make([]AuditEvent, 0, 32),
 		codes:            make(map[string]pairingCode),
 		limiters:         make(map[string]map[string]rateWindow),
@@ -114,13 +105,6 @@ func New() *Manager {
 
 func (m *Manager) HostSecret() string {
 	return m.hostSecret
-}
-
-func (m *Manager) VerifyHostToken(raw string) bool {
-	if raw == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(raw), []byte(m.hostSecret)) == 1
 }
 
 func (m *Manager) signRaw(payload string) string {
@@ -281,7 +265,7 @@ func (m *Manager) ConfigureOffice(enabled, requireApproval bool, pin string) Off
 	return m.office
 }
 
-func (m *Manager) RestoreOffice(cfg OfficeConfig, approved []string, targeted map[string]TargetedMeta) {
+func (m *Manager) RestoreOffice(cfg OfficeConfig, approved []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if cfg.SessionVersion < 1 {
@@ -296,10 +280,6 @@ func (m *Manager) RestoreOffice(cfg OfficeConfig, approved []string, targeted ma
 		if id != "" {
 			m.approved[id] = struct{}{}
 		}
-	}
-	m.targeted = make(map[string]TargetedMeta, len(targeted))
-	for k, v := range targeted {
-		m.targeted[k] = v
 	}
 }
 
@@ -580,79 +560,6 @@ func (m *Manager) AuditLog() []AuditEvent {
 	out := make([]AuditEvent, len(m.audit))
 	copy(out, m.audit)
 	return out
-}
-
-func (m *Manager) SetTargetedFile(relPath string, meta TargetedMeta) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.targeted[relPath] = meta
-}
-
-func (m *Manager) GetTargetedFile(relPath string) (TargetedMeta, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	v, ok := m.targeted[relPath]
-	return v, ok
-}
-
-func (m *Manager) TargetedSnapshot() map[string]TargetedMeta {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make(map[string]TargetedMeta, len(m.targeted))
-	for k, v := range m.targeted {
-		out[k] = v
-	}
-	return out
-}
-
-// PruneExpiredTargeted replaces expired records with empty deny markers so
-// non-recipient peers stay denied even after routine cleanup.
-func (m *Manager) PruneExpiredTargeted(nowMs int64) int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	expired := 0
-	for key, meta := range m.targeted {
-		if meta.ExpiresAt > 0 && meta.ExpiresAt <= nowMs {
-			isDenyMarker := len(meta.RecipientIDs) == 0 && meta.MaxDownloads == nil && meta.DownloadCount == 0
-			if !isDenyMarker {
-				m.targeted[key] = TargetedMeta{
-					RecipientIDs:  []string{},
-					MaxDownloads:  nil,
-					DownloadCount: 0,
-					ExpiresAt:     meta.ExpiresAt,
-				}
-				expired++
-			}
-		}
-	}
-	return expired
-}
-
-func (m *Manager) IsPermittedForFile(relPath string, isHost bool, devID string) bool {
-	if isHost {
-		return true
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	meta, ok := m.targeted[relPath]
-	if !ok {
-		return true
-	}
-	if meta.ExpiresAt > 0 && meta.ExpiresAt <= time.Now().UnixMilli() {
-		return false
-	}
-	if meta.MaxDownloads != nil && meta.DownloadCount >= *meta.MaxDownloads {
-		return false
-	}
-	if len(meta.RecipientIDs) == 0 {
-		return false
-	}
-	for _, id := range meta.RecipientIDs {
-		if id == devID {
-			return true
-		}
-	}
-	return false
 }
 
 func GeneratePIN() string {
