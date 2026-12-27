@@ -691,6 +691,80 @@ function createOsClipboardWatcher({
   };
 }
 
+function getOsClipboardCapabilities({
+  platform = process.platform,
+  env = process.env,
+} = {}) {
+  if (platform === 'darwin') {
+    return {
+      supported: true,
+      canRead: true,
+      canWrite: true,
+      canReadImage: true,
+      canWriteImage: true,
+      watchMode: 'watcher',
+      displayServer: '',
+      readTool: 'pbpaste',
+      writeTool: 'pbcopy',
+      missingTools: [],
+      hint: '',
+    };
+  }
+  if (platform === 'win32') {
+    return {
+      supported: true,
+      canRead: true,
+      canWrite: true,
+      canReadImage: true,
+      canWriteImage: true,
+      watchMode: 'watcher',
+      displayServer: '',
+      readTool: 'powershell',
+      writeTool: 'powershell',
+      missingTools: [],
+      hint: '',
+    };
+  }
+  if (platform === 'linux') {
+    const safeEnv = env && typeof env === 'object' ? env : {};
+    const hasWayland =
+      typeof safeEnv.WAYLAND_DISPLAY === 'string' &&
+      safeEnv.WAYLAND_DISPLAY.trim() !== '';
+    const hasX11 =
+      typeof safeEnv.DISPLAY === 'string' && safeEnv.DISPLAY.trim() !== '';
+    const displayServer = hasWayland ? 'wayland' : hasX11 ? 'x11' : 'headless';
+    return {
+      supported: false,
+      canRead: false,
+      canWrite: false,
+      canReadImage: false,
+      canWriteImage: false,
+      watchMode: 'none',
+      displayServer,
+      readTool: '',
+      writeTool: '',
+      missingTools: [],
+      hint:
+        displayServer === 'headless'
+          ? 'No Linux display server detected (WAYLAND_DISPLAY or DISPLAY is unset).'
+          : 'Host OS clipboard sync on Linux requires the AirBridge Go server (with wl-clipboard on Wayland or xclip/xsel on X11).',
+    };
+  }
+  return {
+    supported: false,
+    canRead: false,
+    canWrite: false,
+    canReadImage: false,
+    canWriteImage: false,
+    watchMode: 'none',
+    displayServer: '',
+    readTool: '',
+    writeTool: '',
+    missingTools: [],
+    hint: 'Host OS clipboard sync is not supported on this platform.',
+  };
+}
+
 module.exports = {
   buildMacUtf8Env,
   parseMacClipboardImageClass,
@@ -702,4 +776,5 @@ module.exports = {
   readOsClipboardImage,
   writeOsClipboardImage,
   createOsClipboardWatcher,
+  getOsClipboardCapabilities,
 };

@@ -14,6 +14,7 @@ import (
 
 	"github.com/ursishant/airbridge/server-go/internal/config"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/osclip"
 	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
 
@@ -346,5 +347,88 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		if payload["error"] != "This action is not available on this server." {
 			t.Fatalf("%s %s: unexpected error message: %#v", tc.method, tc.path, payload)
 		}
+	}
+}
+
+func TestInfoOSClipboardCapabilities(t *testing.T) {
+	base := t.TempDir()
+	store, err := vault.Open(filepath.Join(base, "uploads"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: filepath.Join(base, "uploads"), Version: "1.2.0"}
+
+	cases := []struct {
+		name          string
+		netInfo       netinfo.Info
+		watcher       *osclip.Watcher
+		wantSupported bool
+		wantWatchMode string
+		wantReadTool  string
+		wantWriteTool string
+	}{
+		{
+			name:          "macos",
+			netInfo:       netinfo.Info{PrimaryIP: "127.0.0.1", Hostname: "mac-host", IsMac: true},
+			watcher:       osclip.New(osclip.Config{Platform: "darwin"}),
+			wantSupported: true,
+			wantWatchMode: "watcher",
+			wantReadTool:  "pbpaste",
+			wantWriteTool: "pbcopy",
+		},
+		{
+			name:          "windows",
+			netInfo:       netinfo.Info{PrimaryIP: "127.0.0.1", Hostname: "win-host", IsWindows: true},
+			watcher:       osclip.New(osclip.Config{Platform: "windows"}),
+			wantSupported: true,
+			wantWatchMode: "watcher",
+			wantReadTool:  "powershell",
+			wantWriteTool: "powershell",
+		},
+		{
+			name:          "linux headless",
+			netInfo:       netinfo.Info{PrimaryIP: "127.0.0.1", Hostname: "linux-host", IsLinux: true},
+			watcher:       osclip.New(osclip.Config{Platform: "linux"}),
+			wantSupported: false,
+			wantWatchMode: "none",
+			wantReadTool:  "",
+			wantWriteTool: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "linux headless" {
+				t.Setenv("WAYLAND_DISPLAY", "")
+				t.Setenv("DISPLAY", "")
+				tc.watcher = osclip.New(osclip.Config{Platform: "linux"})
+			}
+			srv := httptest.NewServer(New(cfg, store, tc.netInfo, Options{OSClip: tc.watcher}).Handler())
+			defer srv.Close()
+
+			res, err := http.Get(srv.URL + "/api/info")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != http.StatusOK {
+				t.Fatalf("expected 200, got %d", res.StatusCode)
+			}
+			var payload struct {
+				OSClipboard osclip.Capabilities `json:"osClipboard"`
+			}
+			if err := json.NewDecoder(res.Body).Decode(&payload); err != nil {
+				t.Fatal(err)
+			}
+			got := payload.OSClipboard
+			if got.Supported != tc.wantSupported || got.WatchMode != tc.wantWatchMode || got.ReadTool != tc.wantReadTool || got.WriteTool != tc.wantWriteTool {
+				t.Fatalf("unexpected osClipboard payload: %+v", got)
+			}
+			if tc.name == "linux headless" && (got.DisplayServer != "headless" || got.Hint == "") {
+				t.Fatalf("expected headless displayServer and hint, got %+v", got)
+			}
+		})
 	}
 }

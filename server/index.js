@@ -52,6 +52,7 @@ const {
   readOsClipboardImage,
   writeOsClipboardImage,
   createOsClipboardWatcher,
+  getOsClipboardCapabilities,
 } = require('./lib/osClipboard');
 const { createClipboardImageStore } = require('./lib/clipboardImages');
 const {
@@ -2498,9 +2499,12 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 let lastSyncedOsClip = '';
 let lastSyncedOsClipImageHash = '';
 
+const osClipboardCapabilities = getOsClipboardCapabilities();
+
 let osClipboardPoller = null;
-if (process.env.NODE_ENV !== 'test') {
+if (process.env.NODE_ENV !== 'test' && osClipboardCapabilities.canRead) {
   osClipboardPoller = createOsClipboardPoller({
+    enabled: osClipboardCapabilities.canRead,
     readOsClipboard,
     readOsClipboardImage,
     getOsClipboardImageSignature,

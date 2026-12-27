@@ -20,6 +20,7 @@ const {
 } = require('../middleware/auth');
 const { getLocalCertInfo, getTlsStatus } = require('../security');
 const { getLocalHostname } = require('../lib/mdnsResponder');
+const { getOsClipboardCapabilities } = require('../lib/osClipboard');
 
 function normalizeTlsStatus(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -138,7 +139,26 @@ function createServerInfoBuilder(options) {
     getSanitizedDownloadsDir,
     getUniqueDevices,
     getPublicUrlInfo: getPublicUrlInfoOpt,
+    getOsClipboardCapabilities: getOsClipboardCapabilitiesOpt,
+    env: envOpt,
   } = options;
+
+  function resolveOsClipboardCapabilities() {
+    if (typeof getOsClipboardCapabilitiesOpt === 'function') {
+      return getOsClipboardCapabilitiesOpt();
+    }
+    const platform = isMac
+      ? 'darwin'
+      : isWindows
+        ? 'win32'
+        : isLinux
+          ? 'linux'
+          : process.platform;
+    return getOsClipboardCapabilities({
+      platform,
+      env: envOpt || process.env,
+    });
+  }
 
   return function buildServerInfo({
     req,
@@ -267,6 +287,7 @@ function createServerInfoBuilder(options) {
         ? connectedCount
         : getUniqueDevices().length,
       roomSettings: safeState.roomSettings || { ...DEFAULT_ROOM_SETTINGS },
+      osClipboard: resolveOsClipboardCapabilities(),
       officeSecurity: {
         enabled: isSecEnabled,
         requiresAuth: isSecEnabled && !isAuthed,

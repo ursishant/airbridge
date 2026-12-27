@@ -298,6 +298,7 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 		"officeSecurity":       officeOut,
 		"skipClientUploadHash": true,
 		"capabilities":         s.serverCapabilities(),
+		"osClipboard":          s.osClipboardCapabilities(),
 	}
 	if s.httpsPort > 0 {
 		out["httpsPort"] = s.httpsPort
@@ -334,6 +335,22 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"openFirewall":       false,
 		"openInFinder":       false,
 	}
+}
+
+func (s *Server) osClipboardCapabilities() osclip.Capabilities {
+	if s.osclip != nil {
+		return s.osclip.Capabilities()
+	}
+	platform := ""
+	switch {
+	case s.net.IsMac:
+		platform = "darwin"
+	case s.net.IsWindows:
+		platform = "windows"
+	case s.net.IsLinux:
+		platform = "linux"
+	}
+	return osclip.New(osclip.Config{Platform: platform}).Capabilities()
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {

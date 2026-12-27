@@ -11,7 +11,9 @@ const {
   writeOsClipboard,
   readOsClipboardImage,
   createOsClipboardWatcher,
+  getOsClipboardCapabilities,
 } = require('../lib/osClipboard');
+const { createServerInfoBuilder } = require('../routes/info');
 
 // Valid 1x1 PNG bytes
 const TINY_PNG = Buffer.from(
@@ -460,5 +462,93 @@ describe('createOsClipboardWatcher', () => {
     assert.equal(watcher.isRunning(), false);
     assert.equal(exits.length, 1);
     assert.ok(exits[0].error instanceof Error);
+  });
+});
+
+describe('osClipboard capability reporting in /api/info', () => {
+  function makeBuilder({
+    isMac = false,
+    isWindows = false,
+    isLinux = false,
+    env = {},
+  }) {
+    return createServerInfoBuilder({
+      getNetworkIps: () => ({ primaryIp: '127.0.0.1', allIps: ['127.0.0.1'] }),
+      PORT: 5050,
+      getHttpPort: () => 5050,
+      getHttpsPort: () => null,
+      getCertInfo: () => null,
+      getTlsStatus: () => ({ status: 'disabled' }),
+      getMdnsInfo: () => ({ localHostname: 'test.local', active: false }),
+      getSanitizedHostname: () => 'test-host',
+      isWindows,
+      isMac,
+      isLinux,
+      getSanitizedDownloadsDir: () => '/tmp/uploads',
+      getUniqueDevices: () => [],
+      getPublicUrlInfo: () => null,
+      env,
+    });
+  }
+
+  it('reports full watcher capabilities on macOS and Windows', () => {
+    const macInfo = makeBuilder({ isMac: true })({ req: null, state: {} });
+    assert.deepEqual(macInfo.osClipboard, {
+      supported: true,
+      canRead: true,
+      canWrite: true,
+      canReadImage: true,
+      canWriteImage: true,
+      watchMode: 'watcher',
+      displayServer: '',
+      readTool: 'pbpaste',
+      writeTool: 'pbcopy',
+      missingTools: [],
+      hint: '',
+    });
+
+    const winInfo = makeBuilder({ isWindows: true })({ req: null, state: {} });
+    assert.deepEqual(winInfo.osClipboard, {
+      supported: true,
+      canRead: true,
+      canWrite: true,
+      canReadImage: true,
+      canWriteImage: true,
+      watchMode: 'watcher',
+      displayServer: '',
+      readTool: 'powershell',
+      writeTool: 'powershell',
+      missingTools: [],
+      hint: '',
+    });
+  });
+
+  it('reports Linux Wayland, X11, and headless display server diagnostics accurately', () => {
+    const waylandInfo = makeBuilder({
+      isLinux: true,
+      env: { WAYLAND_DISPLAY: 'wayland-0' },
+    })({ req: null, state: {} });
+    assert.equal(waylandInfo.osClipboard.supported, false);
+    assert.equal(waylandInfo.osClipboard.canRead, false);
+    assert.equal(waylandInfo.osClipboard.canWrite, false);
+    assert.equal(waylandInfo.osClipboard.watchMode, 'none');
+    assert.equal(waylandInfo.osClipboard.displayServer, 'wayland');
+    assert.match(waylandInfo.osClipboard.hint, /AirBridge Go server/);
+
+    const x11Info = makeBuilder({
+      isLinux: true,
+      env: { DISPLAY: ':0' },
+    })({ req: null, state: {} });
+    assert.equal(x11Info.osClipboard.supported, false);
+    assert.equal(x11Info.osClipboard.displayServer, 'x11');
+    assert.match(x11Info.osClipboard.hint, /AirBridge Go server/);
+
+    const headlessCaps = getOsClipboardCapabilities({
+      platform: 'linux',
+      env: {},
+    });
+    assert.equal(headlessCaps.supported, false);
+    assert.equal(headlessCaps.displayServer, 'headless');
+    assert.match(headlessCaps.hint, /No Linux display server detected/);
   });
 });

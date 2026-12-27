@@ -1,6 +1,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { createOsClipboardPoller } = require('../lib/osClipboardPoller');
+const { getOsClipboardCapabilities } = require('../lib/osClipboard');
 
 function createFakeTimers() {
   let now = 0;
@@ -739,5 +740,52 @@ describe('OS Clipboard Poller', () => {
 
     poller.stop();
     assert.equal(timers.getPendingCount(), 0);
+  });
+
+  it('schedules zero polling timers and spawns zero reads on Linux when host read support is disabled', async () => {
+    const timers = createFakeTimers();
+    let textSpawns = 0;
+    let imageSigSpawns = 0;
+    const linuxCaps = getOsClipboardCapabilities({
+      platform: 'linux',
+      env: { DISPLAY: ':0' },
+    });
+    assert.equal(linuxCaps.canRead, false);
+
+    const poller = createOsClipboardPoller({
+      enabled: linuxCaps.canRead,
+      readOsClipboard: async () => {
+        textSpawns++;
+        return 'should-never-read';
+      },
+      getOsClipboardImageSignature: async () => {
+        imageSigSpawns++;
+        return 'sig';
+      },
+      clipboardWatcher: null,
+      stateStore: {
+        getState: () => ({ roomSettings: { allowClipboard: true } }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: () => {},
+      pollIntervalMs: 900,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      seedOnStart: true,
+    });
+
+    await poller.start();
+    poller.refresh();
+    await poller.pollOnce();
+    await timers.advanceBy(10000);
+
+    assert.equal(textSpawns, 0);
+    assert.equal(imageSigSpawns, 0);
+    assert.equal(timers.getPendingCount(), 0);
+    assert.equal(poller.isWatching(), false);
+    assert.equal(poller.isUsingFallbackPolling(), false);
+
+    poller.stop();
   });
 });

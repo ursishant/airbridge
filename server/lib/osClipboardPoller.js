@@ -37,6 +37,7 @@ function createOsClipboardPoller({
   clearTimeoutFn = clearTimeout,
   nowFn = Date.now,
   seedOnStart = true,
+  enabled = true,
 }) {
   let internalLastSynced = '';
   const readLastSynced = getLastSyncedOsClip || (() => internalLastSynced);
@@ -76,6 +77,7 @@ function createOsClipboardPoller({
 
   function canWatch() {
     return (
+      enabled &&
       started &&
       !stopped &&
       seedSettled &&
@@ -99,7 +101,7 @@ function createOsClipboardPoller({
   }
 
   function scheduleNext() {
-    if (stopped) return;
+    if (!enabled || stopped) return;
     if (clipboardWatcher && fallbackToPolling && !canWatch()) return;
     if (timer !== null) return;
     timer = setTimeoutFn(() => {
@@ -344,7 +346,7 @@ function createOsClipboardPoller({
   }
 
   async function pollOnce() {
-    if (stopped) return;
+    if (!enabled || stopped) return;
     try {
       if (connectedClients.size === 0) return;
       if (!isClipboardAllowed()) return;
@@ -365,6 +367,10 @@ function createOsClipboardPoller({
   function start() {
     if (started || stopped) return Promise.resolve();
     started = true;
+    if (!enabled) {
+      seedSettled = true;
+      return Promise.resolve();
+    }
 
     const seedPromise =
       seedOnStart && isClipboardAllowed()
