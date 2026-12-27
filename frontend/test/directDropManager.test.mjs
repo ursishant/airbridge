@@ -62,7 +62,6 @@ function HarnessApp() {
     React.createElement('h1', { className: 'text-base font-semibold mb-4' }, 'DirectDropManager Harness'),
     React.createElement(DirectDropManager, {
       myDeviceName: 'Test Mac',
-      httpPort: null,
       sendDirectSignal,
       pendingSend,
       onClearPendingSend,
