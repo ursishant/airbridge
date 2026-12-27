@@ -310,10 +310,13 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       inviteTimerRef.current = window.setTimeout(() => {
         inviteTimerRef.current = null;
         if (activeSessionRef.current !== sessionId) return;
+        transferAbortRef.current?.abort();
+        transferAbortRef.current = null;
         cleanupTransport();
         sendFileRef.current = null;
         queueRef.current = null;
         activeSessionRef.current = '';
+        activePeerRef.current = '';
         setState((prev) =>
           prev.role === 'sending' && prev.mode === 'negotiating' && prev.sessionId === sessionId
             ? {
@@ -753,10 +756,13 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       const type = String(data.type || '');
 
       if (type === 'direct_signal_error') {
+        transferAbortRef.current?.abort();
+        transferAbortRef.current = null;
         cleanupTransport();
         sendFileRef.current = null;
         queueRef.current = null;
         activeSessionRef.current = '';
+        activePeerRef.current = '';
         setState((prev) => (prev.role === 'idle' ? prev : { ...prev, mode: 'error', error: 'Peer is offline' }));
         return;
       }
