@@ -23,10 +23,13 @@ func (s *Server) registerDesktopControlRoutes() {
 }
 
 func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error": "Only the host machine can customize room settings",
 		})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 
@@ -140,10 +143,13 @@ func trimRunes(s string, max int) string {
 }
 
 func (s *Server) handleVaultDestination(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error": "Only the host machine can change the save folder",
 		})
+		return
+	}
+	if !requireJSONContentType(w, r) {
 		return
 	}
 
@@ -393,19 +399,25 @@ func validateWritableDestinationDir(rawPath, configuredUploadsDir string) (strin
 }
 
 func (s *Server) handleOpenInFinder(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error": "Only the host machine can reveal files in local file manager",
 		})
+		return
+	}
+	hasBody, ok := requireOptionalJSONContentType(w, r)
+	if !ok {
 		return
 	}
 
 	var body struct {
 		Filename string `json:"filename"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
-		return
+	if hasBody {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+			return
+		}
 	}
 
 	rawFilename := strings.TrimSpace(body.Filename)

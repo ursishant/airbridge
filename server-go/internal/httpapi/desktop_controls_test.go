@@ -88,15 +88,24 @@ func postJSON(t *testing.T, url string, payload any, extraHeaders map[string]str
 
 func TestRoomSettingsValidationPersistenceBroadcastAndCapacity(t *testing.T) {
 	srv, _, dataDir := newDesktopControlsTestServer(t, nil)
+	hostTok := fetchHostToken(t, srv.URL)
+	hostHeaders := map[string]string{"X-AirBridge-Host-Token": hostTok}
 
-	// 1. Non-host peer is rejected with 403.
+	// 1. Non-host peer and loopback without host token are rejected with 403.
 	res := postJSON(t, srv.URL+"/api/office/room-settings", map[string]any{
 		"roomName":        "Hacked Room",
 		"maxParticipants": 1,
-	}, map[string]string{"X-Airbridge-Simulated-Peer": "1"})
+	}, map[string]string{"X-Airbridge-Simulated-Peer": "1", "X-AirBridge-Host-Token": hostTok})
 	res.Body.Close()
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for non-host room-settings, got %d", res.StatusCode)
+	}
+	res = postJSON(t, srv.URL+"/api/office/room-settings", map[string]any{
+		"roomName": "Missing Token",
+	}, nil)
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for room-settings without host token, got %d", res.StatusCode)
 	}
 
 	// 2. Invalid maxParticipants and collisionPolicy return 400.
@@ -107,7 +116,7 @@ func TestRoomSettingsValidationPersistenceBroadcastAndCapacity(t *testing.T) {
 		{"collisionPolicy": "destroy"},
 	}
 	for _, bad := range badPayloads {
-		r := postJSON(t, srv.URL+"/api/office/room-settings", bad, nil)
+		r := postJSON(t, srv.URL+"/api/office/room-settings", bad, hostHeaders)
 		r.Body.Close()
 		if r.StatusCode != http.StatusBadRequest {
 			t.Fatalf("expected 400 for payload %#v, got %d", bad, r.StatusCode)
@@ -130,7 +139,7 @@ func TestRoomSettingsValidationPersistenceBroadcastAndCapacity(t *testing.T) {
 		"allowClipboard":       false,
 		"collisionPolicy":      "overwrite",
 		"requireReceiveReview": true,
-	}, nil)
+	}, hostHeaders)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 updating room settings, got %d", res.StatusCode)
 	}
@@ -194,7 +203,7 @@ func TestRoomSettingsValidationPersistenceBroadcastAndCapacity(t *testing.T) {
 	}
 
 	// Increasing maxParticipants to 5 allows a new peer to join.
-	res = postJSON(t, srv.URL+"/api/office/room-settings", map[string]any{"maxParticipants": 5}, nil)
+	res = postJSON(t, srv.URL+"/api/office/room-settings", map[string]any{"maxParticipants": 5}, hostHeaders)
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 raising maxParticipants, got %d", res.StatusCode)
@@ -207,15 +216,24 @@ func TestRoomSettingsValidationPersistenceBroadcastAndCapacity(t *testing.T) {
 
 func TestVaultDestinationSwitchValidationPersistenceAndConcurrency(t *testing.T) {
 	srv, origUploads, dataDir := newDesktopControlsTestServer(t, nil)
+	hostTok := fetchHostToken(t, srv.URL)
+	hostHeaders := map[string]string{"X-AirBridge-Host-Token": hostTok}
 	nextDir := t.TempDir()
 
-	// 1. Non-host rejected with 403.
+	// 1. Non-host and missing host token rejected with 403.
 	res := postJSON(t, srv.URL+"/api/vault/destination", map[string]any{
 		"destination": nextDir,
-	}, map[string]string{"X-Airbridge-Simulated-Peer": "1"})
+	}, map[string]string{"X-Airbridge-Simulated-Peer": "1", "X-AirBridge-Host-Token": hostTok})
 	res.Body.Close()
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for non-host vault destination, got %d", res.StatusCode)
+	}
+	res = postJSON(t, srv.URL+"/api/vault/destination", map[string]any{
+		"destination": nextDir,
+	}, nil)
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for vault destination without host token, got %d", res.StatusCode)
 	}
 
 	// 2. Invalid destinations rejected with 400.
@@ -239,7 +257,7 @@ func TestVaultDestinationSwitchValidationPersistenceAndConcurrency(t *testing.T)
 		invalidCases = append(invalidCases, "/etc")
 	}
 	for _, badPath := range invalidCases {
-		r := postJSON(t, srv.URL+"/api/vault/destination", map[string]any{"destination": badPath}, nil)
+		r := postJSON(t, srv.URL+"/api/vault/destination", map[string]any{"destination": badPath}, hostHeaders)
 		r.Body.Close()
 		if r.StatusCode != http.StatusBadRequest {
 			t.Fatalf("expected 400 for invalid destination %q, got %d", badPath, r.StatusCode)
@@ -290,7 +308,7 @@ func TestVaultDestinationSwitchValidationPersistenceAndConcurrency(t *testing.T)
 	// Swap destination concurrently with uploads.
 	swapRes := postJSON(t, srv.URL+"/api/vault/destination", map[string]any{
 		"destination": nextDir,
-	}, nil)
+	}, hostHeaders)
 	if swapRes.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(swapRes.Body)
 		swapRes.Body.Close()
@@ -385,6 +403,8 @@ func TestOpenInFinderConfinementAndCommands(t *testing.T) {
 	}
 
 	srv, uploads, _ := newDesktopControlsTestServer(t, mockReveal)
+	hostTok := fetchHostToken(t, srv.URL)
+	hostHeaders := map[string]string{"X-AirBridge-Host-Token": hostTok}
 
 	// Prepare a file, nested directory, outside file, and symlink escapes inside uploads.
 	if err := os.MkdirAll(filepath.Join(uploads, "docs"), 0o755); err != nil {
@@ -405,17 +425,23 @@ func TestOpenInFinderConfinementAndCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Non-host rejected with 403.
+	// 1. Non-host and missing host token rejected with 403.
 	res := postJSON(t, srv.URL+"/api/open-in-finder", map[string]any{"filename": "docs/report.pdf"}, map[string]string{
 		"X-Airbridge-Simulated-Peer": "1",
+		"X-AirBridge-Host-Token":     hostTok,
 	})
 	res.Body.Close()
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for non-host open-in-finder, got %d", res.StatusCode)
 	}
+	res = postJSON(t, srv.URL+"/api/open-in-finder", map[string]any{"filename": "docs/report.pdf"}, nil)
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for open-in-finder without host token, got %d", res.StatusCode)
+	}
 
 	// 2. Empty filename reveals vault root directory.
-	res = postJSON(t, srv.URL+"/api/open-in-finder", map[string]any{}, nil)
+	res = postJSON(t, srv.URL+"/api/open-in-finder", map[string]any{}, hostHeaders)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 for root reveal, got %d", res.StatusCode)
 	}
@@ -425,7 +451,7 @@ func TestOpenInFinderConfinementAndCommands(t *testing.T) {
 	}
 
 	// 3. Valid file inside vault reveals exact file path.
-	res = postJSON(t, srv.URL+"/api/open-in-finder", map[string]any{"filename": "docs/report.pdf"}, nil)
+	res = postJSON(t, srv.URL+"/api/open-in-finder", map[string]any{"filename": "docs/report.pdf"}, hostHeaders)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 for file reveal, got %d", res.StatusCode)
 	}
@@ -442,7 +468,7 @@ func TestOpenInFinderConfinementAndCommands(t *testing.T) {
 	}
 
 	// 4. Valid directory inside vault reveals directory with isDir=true.
-	res = postJSON(t, srv.URL+"/api/open-in-finder", map[string]any{"filename": "docs"}, nil)
+	res = postJSON(t, srv.URL+"/api/open-in-finder", map[string]any{"filename": "docs"}, hostHeaders)
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK || lastTarget != filepath.Join(uploads, "docs") || !lastIsDir {
 		t.Fatalf("expected directory reveal 200 target=%q isDir=true, got status=%d target=%q isDir=%v",
@@ -450,7 +476,7 @@ func TestOpenInFinderConfinementAndCommands(t *testing.T) {
 	}
 
 	// 5. Missing file returns 404.
-	res = postJSON(t, srv.URL+"/api/open-in-finder", map[string]any{"filename": "docs/missing.txt"}, nil)
+	res = postJSON(t, srv.URL+"/api/open-in-finder", map[string]any{"filename": "docs/missing.txt"}, hostHeaders)
 	res.Body.Close()
 	if res.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 for missing file reveal, got %d", res.StatusCode)
@@ -467,7 +493,7 @@ func TestOpenInFinderConfinementAndCommands(t *testing.T) {
 		"escape-dir/secret.txt",
 	}
 	for _, bad := range blocked {
-		r := postJSON(t, srv.URL+"/api/open-in-finder", map[string]any{"filename": bad}, nil)
+		r := postJSON(t, srv.URL+"/api/open-in-finder", map[string]any{"filename": bad}, hostHeaders)
 		r.Body.Close()
 		if r.StatusCode != http.StatusForbidden {
 			t.Fatalf("expected 403 blocking %q, got %d", bad, r.StatusCode)
