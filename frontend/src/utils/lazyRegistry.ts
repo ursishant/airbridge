@@ -119,6 +119,12 @@ export const LazyVaultDecryptModal = createLazyComponent(() =>
   import('../components/VaultDecryptModal.tsx').then((m) => ({ default: m.VaultDecryptModal }))
 );
 
+export const LazyProtocolSwitchModal = createLazyComponent(() =>
+  import('../components/ProtocolSwitchModal.tsx').then((m) => ({
+    default: m.ProtocolSwitchModal,
+  }))
+);
+
 export const LazyHeaderCustomizeTab = createLazyComponent(() =>
   import('../components/HeaderCustomizeTab.tsx').then((m) => ({ default: m.HeaderCustomizeTab }))
 );

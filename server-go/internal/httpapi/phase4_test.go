@@ -245,3 +245,92 @@ func TestShareEncryptedHeaderDoesNotConsumeQuotaAndDenyMarkerPersists(t *testing
 		t.Fatalf("expected idempotent prune=0, got %d", n)
 	}
 }
+
+func TestOfficeSessionHandoff(t *testing.T) {
+	srv, _, _, sec := newPhase4TestServer(t)
+
+	// Enable Office Security with PIN so unauthenticated peers are blocked from creating handoffs.
+	cfgRes, _ := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":false,"pin":"4829"}`))
+	cfgRes.Body.Close()
+	if cfgRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 configure, got %d", cfgRes.StatusCode)
+	}
+
+	// Unauthenticated peer cannot create handoff (401).
+	unauthReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/session-handoff", strings.NewReader(`{"deviceId":"dev_unauth"}`))
+	unauthReq.Header.Set("Content-Type", "application/json")
+	unauthReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	unauthRes, _ := http.DefaultClient.Do(unauthReq)
+	unauthRes.Body.Close()
+	if unauthRes.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated handoff create, got %d", unauthRes.StatusCode)
+	}
+
+	// Verify PIN as peer to get a valid session token.
+	pinReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Pixel"}`))
+	pinReq.Header.Set("Content-Type", "application/json")
+	pinReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	pinReq.Header.Set("X-Device-Id", "dev_pixel")
+	pinRes, _ := http.DefaultClient.Do(pinReq)
+	var pinOut struct {
+		Token    string `json:"token"`
+		DeviceID string `json:"deviceId"`
+	}
+	_ = json.NewDecoder(pinRes.Body).Decode(&pinOut)
+	pinRes.Body.Close()
+	if pinRes.StatusCode != http.StatusOK || pinOut.Token == "" {
+		t.Fatalf("expected 200 verify-pin with token, got %d", pinRes.StatusCode)
+	}
+
+	// Authenticated peer creates handoff; forged hostToken must be stripped.
+	createBody := `{"sessionToken":"` + pinOut.Token + `","deviceToken":"` + sec.SignDeviceToken("dev_pixel") + `","hostToken":"forged","deviceId":"dev_pixel","deviceName":"Pixel","directAutoAccept":"[{\"id\":\"p1\"}]","directTrust":"[{\"id\":\"p1\"}]"}`
+	createReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/session-handoff", strings.NewReader(createBody))
+	createReq.Header.Set("Content-Type", "application/json")
+	createReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	createReq.Header.Set("Authorization", "Bearer "+pinOut.Token)
+	createRes, _ := http.DefaultClient.Do(createReq)
+	var createOut struct {
+		Code        string `json:"code"`
+		ExpiresInMs int64  `json:"expiresInMs"`
+	}
+	_ = json.NewDecoder(createRes.Body).Decode(&createOut)
+	createRes.Body.Close()
+	if createRes.StatusCode != http.StatusOK || createOut.Code == "" || createOut.ExpiresInMs != 30000 {
+		t.Fatalf("expected 200 handoff code with 30000ms ttl, got %d code=%q ttl=%d", createRes.StatusCode, createOut.Code, createOut.ExpiresInMs)
+	}
+
+	// Redeem succeeds without auth header on target origin.
+	redeemReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/session-handoff/redeem", strings.NewReader(`{"code":"`+createOut.Code+`"}`))
+	redeemReq.Header.Set("Content-Type", "application/json")
+	redeemReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	redeemRes, _ := http.DefaultClient.Do(redeemReq)
+	var redeemOut struct {
+		Payload security.SessionHandoffPayload `json:"payload"`
+	}
+	_ = json.NewDecoder(redeemRes.Body).Decode(&redeemOut)
+	redeemRes.Body.Close()
+	if redeemRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 redeem, got %d", redeemRes.StatusCode)
+	}
+	if redeemOut.Payload.DeviceID != "dev_pixel" || redeemOut.Payload.SessionToken != pinOut.Token || redeemOut.Payload.HostToken != "" || redeemOut.Payload.DirectTrust != `[{"id":"p1"}]` {
+		t.Fatalf("unexpected redeemed payload: %+v", redeemOut.Payload)
+	}
+
+	// Replay fails with 404.
+	replayReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/session-handoff/redeem", strings.NewReader(`{"code":"`+createOut.Code+`"}`))
+	replayReq.Header.Set("Content-Type", "application/json")
+	replayRes, _ := http.DefaultClient.Do(replayReq)
+	replayRes.Body.Close()
+	if replayRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on second redemption, got %d", replayRes.StatusCode)
+	}
+
+	// Direct security.Manager check for IP mismatch (403) and >30s expiry (410).
+	ipCode, _ := sec.CreateSessionHandoff("::ffff:192.168.1.50", security.SessionHandoffPayload{DeviceID: "dev_ip"}, security.SessionHandoffTTL)
+	if _, st := sec.ConsumeSessionHandoff(ipCode, "192.168.1.99"); st != "ip_mismatch" {
+		t.Fatalf("expected ip_mismatch, got %s", st)
+	}
+	if _, st := sec.ConsumeSessionHandoffAt(ipCode, "192.168.1.50", time.Now().Add(31*time.Second)); st != "expired" {
+		t.Fatalf("expected expired after 31s, got %s", st)
+	}
+}

@@ -4,7 +4,9 @@ export interface AutoAcceptPeerPref {
   addedAt: number;
 }
 
-const STORAGE_KEY = 'airbridge_direct_auto_accept_v1';
+export const DIRECT_AUTO_ACCEPT_STORAGE_KEY = 'airbridge_direct_auto_accept_v1';
+export const LEGACY_DIRECT_TRUST_STORAGE_KEY = 'airbridge_direct_trust_v1';
+const STORAGE_KEY = DIRECT_AUTO_ACCEPT_STORAGE_KEY;
 export const DIRECT_PREFS_CHANGED_EVENT = 'airbridge_direct_prefs_changed';
 
 function isRecord(value: unknown): value is Record<string, unknown> {

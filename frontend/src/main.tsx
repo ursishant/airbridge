@@ -12,6 +12,7 @@ import {
 } from './i18n/locale.ts'
 
 const BOOTSTRAP_CATALOG_TIMEOUT_MS = 5000
+const BOOTSTRAP_HANDOFF_TIMEOUT_MS = 4000
 
 async function loadWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timerId: ReturnType<typeof setTimeout> | undefined
@@ -30,6 +31,15 @@ async function loadWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promi
 }
 
 async function bootstrap(): Promise<void> {
+  if (typeof window !== 'undefined' && window.location.hash.includes('ab_handoff=')) {
+    try {
+      const mod = await import('./utils/sessionHandoff.ts')
+      await loadWithTimeout(mod.redeemPendingSessionHandoff(), BOOTSTRAP_HANDOFF_TIMEOUT_MS)
+    } catch {
+      // Never block app startup if handoff redemption fails or times out.
+    }
+  }
+
   void import('./utils/opfsStaging')
     .then((mod) => mod.cleanupOrphanedOpfsStagingFiles())
     .catch(() => {})

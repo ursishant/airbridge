@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,9 +22,11 @@ const (
 	DeviceCookieName  = "airbridge_device"
 	SessionCookieName = "airbridge_session"
 	MaxAuditEntries   = 200
-	MaxPendingGlobal  = 50
-	MaxPendingPerIP   = 3
-	PendingTTL        = 15 * time.Minute
+	MaxPendingGlobal   = 50
+	MaxPendingPerIP    = 3
+	PendingTTL         = 15 * time.Minute
+	SessionHandoffTTL  = 30 * time.Second
+	MaxSessionHandoffs = 256
 )
 
 type OfficeConfig struct {
@@ -62,6 +65,24 @@ type pairingCode struct {
 	used      bool
 }
 
+type SessionHandoffPayload struct {
+	SessionToken     string `json:"sessionToken"`
+	DeviceToken      string `json:"deviceToken"`
+	HostToken        string `json:"hostToken"`
+	DeviceID         string `json:"deviceId"`
+	DeviceName       string `json:"deviceName"`
+	DirectAutoAccept string `json:"directAutoAccept"`
+	DirectTrust      string `json:"directTrust"`
+}
+
+type sessionHandoff struct {
+	ip             string
+	payload        SessionHandoffPayload
+	sessionVersion int
+	createdAt      time.Time
+	expiresAt      time.Time
+}
+
 type rateWindow struct {
 	count   int
 	resetAt time.Time
@@ -83,6 +104,7 @@ type Manager struct {
 	targeted         map[string]TargetedMeta
 	audit            []AuditEvent
 	codes            map[string]pairingCode
+	handoffs         map[string]sessionHandoff
 	limiters         map[string]map[string]rateWindow
 }
 
@@ -108,6 +130,7 @@ func New() *Manager {
 		targeted:         make(map[string]TargetedMeta),
 		audit:            make([]AuditEvent, 0, 32),
 		codes:            make(map[string]pairingCode),
+		handoffs:         make(map[string]sessionHandoff),
 		limiters:         make(map[string]map[string]rateWindow),
 	}
 }
@@ -271,6 +294,7 @@ func (m *Manager) ConfigureOffice(enabled, requireApproval bool, pin string) Off
 	if prevEnabled != enabled || prevApproval != requireApproval || m.office.PIN != prevPIN {
 		m.office.SessionVersion++
 		m.approvedSessions = make(map[string]struct{})
+		m.handoffs = make(map[string]sessionHandoff)
 	}
 	m.office.Enabled = enabled
 	m.office.RequireApproval = requireApproval
@@ -672,4 +696,93 @@ func isFourDigitPIN(s string) bool {
 		}
 	}
 	return true
+}
+
+func normalizeHandoffIP(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if ip := net.ParseIP(trimmed); ip != nil {
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String()
+		}
+		return strings.ToLower(ip.String())
+	}
+	return strings.ToLower(strings.TrimPrefix(trimmed, "::ffff:"))
+}
+
+func (m *Manager) CreateSessionHandoff(clientIP string, payload SessionHandoffPayload, ttl time.Duration) (string, int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := time.Now()
+	for k, entry := range m.handoffs {
+		if !now.Before(entry.expiresAt) || entry.sessionVersion != m.office.SessionVersion {
+			delete(m.handoffs, k)
+		}
+	}
+
+	if ttl <= 0 || ttl > SessionHandoffTTL {
+		ttl = SessionHandoffTTL
+	}
+	if ttl < time.Second {
+		ttl = time.Second
+	}
+
+	if len(m.handoffs) >= MaxSessionHandoffs {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, entry := range m.handoffs {
+			if oldestKey == "" || entry.createdAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = entry.createdAt
+			}
+		}
+		if oldestKey != "" {
+			delete(m.handoffs, oldestKey)
+		}
+	}
+
+	raw := make([]byte, 32)
+	_, _ = rand.Read(raw)
+	code := base64.RawURLEncoding.EncodeToString(raw)
+
+	m.handoffs[code] = sessionHandoff{
+		ip:             normalizeHandoffIP(clientIP),
+		payload:        payload,
+		sessionVersion: m.office.SessionVersion,
+		createdAt:      now,
+		expiresAt:      now.Add(ttl),
+	}
+	return code, ttl.Milliseconds()
+}
+
+func (m *Manager) ConsumeSessionHandoff(code, clientIP string) (SessionHandoffPayload, string) {
+	return m.ConsumeSessionHandoffAt(code, clientIP, time.Now())
+}
+
+func (m *Manager) ConsumeSessionHandoffAt(code, clientIP string, now time.Time) (SessionHandoffPayload, string) {
+	cleanCode := strings.TrimSpace(code)
+	if cleanCode == "" {
+		return SessionHandoffPayload{}, "not_found"
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	entry, ok := m.handoffs[cleanCode]
+	if !ok {
+		return SessionHandoffPayload{}, "not_found"
+	}
+	if !now.Before(entry.expiresAt) || entry.sessionVersion != m.office.SessionVersion {
+		delete(m.handoffs, cleanCode)
+		return SessionHandoffPayload{}, "expired"
+	}
+	normIP := normalizeHandoffIP(clientIP)
+	if entry.ip == "" || normIP == "" || entry.ip != normIP {
+		return SessionHandoffPayload{}, "ip_mismatch"
+	}
+	delete(m.handoffs, cleanCode)
+	return entry.payload, "ok"
 }

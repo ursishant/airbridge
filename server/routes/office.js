@@ -6,6 +6,8 @@ const {
 } = require('../lib/collisionPolicy');
 const {
   isHostRequest,
+  DEVICE_TOKEN_COOKIE,
+  getCookie,
   recordFailedPinAttempt,
   resetPinAttempts,
   getPinLockoutInfo,
@@ -18,12 +20,15 @@ const {
   issuePairingCode,
   getActivePairingCode,
   consumePairingCode,
+  createSessionHandoff,
+  consumeSessionHandoff,
   getNormalizedRemoteAddress,
   getClientDeviceId,
   extractVerifiedSession,
   extractVerifiedDeviceToken,
   generateDeviceId,
   issueDeviceToken,
+  verifyDeviceToken,
   setDeviceIdentityCookie,
   isDeviceIdBoundToOtherIp,
   verifySessionToken,
@@ -1371,6 +1376,107 @@ function createOfficeRouter(options) {
       removed: rawDeviceId,
       roomDirectory,
     });
+  });
+
+  function sanitizeHandoffString(value, maxLen) {
+    if (typeof value !== 'string') return '';
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    return trimmed.slice(0, maxLen);
+  }
+
+  // Create a short-lived, single-use, IP-bound session handoff record for protocol switching
+  router.post('/session-handoff', redeemTicketLimiter, (req, res) => {
+    const state = stateStore.getState();
+    if (!isAuthorizedRequest(req, state)) {
+      return res
+        .status(401)
+        .json({ error: 'Office Space authorization required' });
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const cookieHeader = req.headers && req.headers.cookie;
+    const isHost = isHostRequest(req);
+
+    const rawSessionToken =
+      sanitizeHandoffString(body.sessionToken, 2048) ||
+      sanitizeHandoffString(getCookie(cookieHeader, 'airbridge_session'), 2048);
+    const rawDeviceToken =
+      sanitizeHandoffString(body.deviceToken, 2048) ||
+      sanitizeHandoffString(getCookie(cookieHeader, DEVICE_TOKEN_COOKIE), 2048);
+    const rawHostToken = isHost
+      ? sanitizeHandoffString(body.hostToken, 512)
+      : '';
+
+    const payload = {
+      sessionToken: rawSessionToken,
+      deviceToken: rawDeviceToken,
+      hostToken: rawHostToken,
+      deviceId: sanitizeHandoffString(body.deviceId, MAX_DEVICE_ID_LENGTH),
+      deviceName: sanitizeHandoffString(
+        body.deviceName,
+        MAX_DEVICE_NAME_LENGTH,
+      ),
+      directAutoAccept: sanitizeHandoffString(body.directAutoAccept, 8192),
+      directTrust: sanitizeHandoffString(body.directTrust, 8192),
+    };
+
+    const clientIp = getNormalizedRemoteAddress(req);
+    const { code, expiresInMs } = createSessionHandoff(clientIp, payload);
+
+    res.set('Cache-Control', 'no-store');
+    return res.json({
+      code,
+      expiresInMs,
+    });
+  });
+
+  // Redeem a short-lived, single-use, IP-bound session handoff code on the target origin
+  router.post('/session-handoff/redeem', redeemTicketLimiter, (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    if (!code) {
+      return res.status(400).json({ error: 'Handoff code is required' });
+    }
+
+    const clientIp = getNormalizedRemoteAddress(req);
+    const result = consumeSessionHandoff(code, clientIp);
+    res.set('Cache-Control', 'no-store');
+
+    if (result.status === 'not_found') {
+      return res
+        .status(404)
+        .json({ error: 'Handoff code not found or already used' });
+    }
+    if (result.status === 'expired') {
+      return res.status(410).json({ error: 'Handoff code expired' });
+    }
+    if (result.status === 'ip_mismatch') {
+      return res
+        .status(403)
+        .json({ error: 'Handoff code is bound to another IP address' });
+    }
+
+    const payload = result.payload || {};
+    if (
+      payload.sessionToken &&
+      isCurrentSession(verifySessionToken(payload.sessionToken))
+    ) {
+      res.cookie('airbridge_session', payload.sessionToken, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: Boolean(req.secure),
+        path: '/',
+        maxAge: 24 * 60 * 60 * 1000,
+      });
+    }
+    if (payload.deviceToken && verifyDeviceToken(payload.deviceToken)) {
+      setDeviceIdentityCookie(res, payload.deviceToken, {
+        secure: Boolean(req.secure),
+      });
+    }
+
+    return res.json({ payload });
   });
 
   return router;

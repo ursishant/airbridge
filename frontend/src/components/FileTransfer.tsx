@@ -1,5 +1,5 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState, useMemo, useEffect, useCallback, useRef, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef, useSyncExternalStore, Suspense } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Download,
@@ -58,6 +58,7 @@ import {
   LazyActiveLinksDrawer,
   LazyFilePreviewModal,
   LazyFolderBrowser,
+  LazyProtocolSwitchModal,
   LazyShareLinkModal,
   LazyTextSnippetModal,
   LazyVaultDecryptModal,
@@ -67,6 +68,7 @@ import {
 
 const FilePreviewModal = LazyFilePreviewModal.Component;
 const FolderBrowser = LazyFolderBrowser.Component;
+const ProtocolSwitchModal = LazyProtocolSwitchModal.Component;
 const ShareLinkModal = LazyShareLinkModal.Component;
 const ActiveLinksDrawer = LazyActiveLinksDrawer.Component;
 const TextSnippetModal = LazyTextSnippetModal.Component;
@@ -82,8 +84,9 @@ import {
   buildGridThumbnailPath,
   getGridImageKey,
 } from '../utils/thumbnailGuard';
-import { isEncryptedPayloadFilename } from '../utils/e2ee';
+import { buildHttpsSwitchUrl, isEncryptedPayloadFilename } from '../utils/e2ee';
 import { buildHttpFastModeUrl } from '../utils/directPrefs';
+import { getActiveTransferCount, subscribeActiveTransferCount } from '../utils/transferGuard';
 import { useEncryptedFileDecrypt } from '../hooks/useEncryptedFileDecrypt';
 import {
   getMobileSaveHint,
@@ -819,6 +822,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     [activeShareLinks]
   );
   const [isActiveLinksOpen, setIsActiveLinksOpen] = useState(false);
+  const [protocolSwitchPrompt, setProtocolSwitchPrompt] = useState<{
+    mode: 'http' | 'https';
+    targetUrl: string;
+  } | null>(null);
+  const activeTransferCount = useSyncExternalStore(
+    subscribeActiveTransferCount,
+    getActiveTransferCount,
+    () => 0
+  );
+  const hasActiveTransfers = activeTransferCount > 0;
   const [localPreviewFile, setLocalPreviewFile] = useState<VaultFileItem | null>(null);
   const previewFile =
     onPreviewFileChange !== undefined ? (controlledPreviewFile ?? null) : localPreviewFile;
@@ -1717,20 +1730,54 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
                     {(() => {
                       const httpFastUrl = buildHttpFastModeUrl(serverInfo?.port);
-                      if (!httpFastUrl) return null;
+                      const httpsReturnUrl =
+                        typeof window !== 'undefined' && window.location.protocol === 'http:'
+                          ? buildHttpsSwitchUrl(serverInfo?.httpsPort)
+                          : null;
+                      const switchTarget = httpFastUrl
+                        ? { mode: 'http' as const, url: httpFastUrl }
+                        : httpsReturnUrl
+                          ? { mode: 'https' as const, url: httpsReturnUrl }
+                          : null;
+                      if (!switchTarget) return null;
+                      const isHttpTarget = switchTarget.mode === 'http';
                       return (
-                        <a
-                          href={httpFastUrl}
+                        <button
+                          type="button"
+                          data-testid={
+                            isHttpTarget ? 'vault-fast-mode-http-btn' : 'vault-return-https-btn'
+                          }
                           lang={/* H58_DEFERRED_EN */ deferredEnLang}
-                          className={VAULT_MENU_BETWEEN_CLASS}
+                          disabled={hasActiveTransfers}
+                          onClick={() => {
+                            if (getActiveTransferCount() > 0) return;
+                            setIsVaultMenuOpen(false);
+                            setProtocolSwitchPrompt({
+                              mode: switchTarget.mode,
+                              targetUrl: switchTarget.url,
+                            });
+                          }}
+                          className={`${VAULT_MENU_BETWEEN_CLASS} disabled:opacity-50 disabled:cursor-not-allowed`}
                           style={{ color: 'var(--accent)' }}
-                          title="Switch to plain HTTP on this LAN to skip TLS overhead for trusted transfers"
+                          title={
+                            hasActiveTransfers
+                              ? 'Finish active transfers before switching protocols'
+                              : isHttpTarget
+                                ? 'Switch to plain HTTP on this LAN to skip TLS overhead for trusted transfers'
+                                : 'Return to encrypted HTTPS to restore TLS protection and WebCrypto features'
+                          }
                         >
                           <span className="inline-flex items-center gap-2.5 min-w-0">
-                            <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                            <span className="truncate">Fast mode (HTTP)</span>
+                            {isHttpTarget ? (
+                              <Zap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            )}
+                            <span className="truncate">
+                              {isHttpTarget ? 'Fast mode (HTTP)' : 'Return to HTTPS'}
+                            </span>
                           </span>
-                        </a>
+                        </button>
                       );
                     })()}
                   </div>
@@ -2251,6 +2298,27 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         onConfirm={executeBulkDelete}
         onClose={() => setShowBulkConfirm(false)}
       />
+
+      {protocolSwitchPrompt && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              title={
+                protocolSwitchPrompt.mode === 'http'
+                  ? 'Switch to HTTP fast mode?'
+                  : 'Return to HTTPS?'
+              }
+              onClose={() => setProtocolSwitchPrompt(null)}
+            />
+          }
+        >
+          <ProtocolSwitchModal
+            mode={protocolSwitchPrompt.mode}
+            targetUrl={protocolSwitchPrompt.targetUrl}
+            onClose={() => setProtocolSwitchPrompt(null)}
+          />
+        </Suspense>
+      )}
 
       {decryptTarget && (
         <Suspense

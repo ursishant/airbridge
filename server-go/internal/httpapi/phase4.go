@@ -23,6 +23,8 @@ func (s *Server) registerPhase4Routes() {
 	s.mux.HandleFunc("POST /api/office/kick-device", s.handleOfficeKickDevice)
 	s.mux.HandleFunc("POST /api/office/pairing-code", s.handleOfficePairingCode)
 	s.mux.HandleFunc("POST /api/office/redeem-code", s.handleOfficeRedeemCode)
+	s.mux.HandleFunc("POST /api/office/session-handoff", s.handleOfficeCreateSessionHandoff)
+	s.mux.HandleFunc("POST /api/office/session-handoff/redeem", s.handleOfficeRedeemSessionHandoff)
 	s.mux.HandleFunc("GET /api/office/security-audit", s.handleOfficeAudit)
 
 	s.mux.HandleFunc("POST /api/share-links", s.handleShareCreate)
@@ -47,6 +49,7 @@ func (s *Server) requiresAuthPath(p string) bool {
 	}
 	if strings.HasPrefix(p, "/api/office/verify-pin") ||
 		strings.HasPrefix(p, "/api/office/redeem-code") ||
+		p == "/api/office/session-handoff/redeem" ||
 		strings.HasPrefix(p, "/api/office/approval-status") ||
 		strings.HasPrefix(p, "/api/share/") {
 		return false
@@ -619,4 +622,113 @@ func writeShareErr(w http.ResponseWriter, err error) {
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Share error"})
 	}
+}
+
+func sanitizeHandoffField(raw string, maxLen int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if len(trimmed) > maxLen {
+		return trimmed[:maxLen]
+	}
+	return trimmed
+}
+
+func (s *Server) handleOfficeCreateSessionHandoff(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if !isLoopbackRequest(r) && !s.sec.AllowRate("session_handoff", ip, 20, time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many session handoff requests. Try again shortly."})
+		return
+	}
+
+	var body security.SessionHandoffPayload
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 24*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+			return
+		}
+	}
+
+	isHost := isLoopbackRequest(r) || s.sec.VerifyHostToken(strings.TrimSpace(r.Header.Get("x-airbridge-host-token")))
+
+	sessionToken := sanitizeHandoffField(body.SessionToken, 2048)
+	if sessionToken == "" {
+		sessionToken = sanitizeHandoffField(security.ExtractSessionToken(r), 2048)
+	}
+	deviceToken := sanitizeHandoffField(body.DeviceToken, 2048)
+	if deviceToken == "" {
+		if c, err := r.Cookie(security.DeviceCookieName); err == nil {
+			deviceToken = sanitizeHandoffField(c.Value, 2048)
+		}
+	}
+	hostToken := ""
+	if isHost {
+		hostToken = sanitizeHandoffField(body.HostToken, 512)
+	}
+
+	payload := security.SessionHandoffPayload{
+		SessionToken:     sessionToken,
+		DeviceToken:      deviceToken,
+		HostToken:        hostToken,
+		DeviceID:         sanitizeHandoffField(body.DeviceID, 128),
+		DeviceName:       sanitizeHandoffField(body.DeviceName, 64),
+		DirectAutoAccept: sanitizeHandoffField(body.DirectAutoAccept, 8192),
+		DirectTrust:      sanitizeHandoffField(body.DirectTrust, 8192),
+	}
+
+	code, expiresInMs := s.sec.CreateSessionHandoff(ip, payload, security.SessionHandoffTTL)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"code":        code,
+		"expiresInMs": expiresInMs,
+	})
+}
+
+func (s *Server) handleOfficeRedeemSessionHandoff(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if !isLoopbackRequest(r) && !s.sec.AllowRate("session_handoff_redeem", ip, 20, time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many session handoff attempts. Try again shortly."})
+		return
+	}
+
+	var body struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+	code := strings.TrimSpace(body.Code)
+	if code == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Handoff code is required"})
+		return
+	}
+
+	payload, status := s.sec.ConsumeSessionHandoff(code, ip)
+	switch status {
+	case "not_found":
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Handoff code not found or already used"})
+		return
+	case "expired":
+		writeJSON(w, http.StatusGone, map[string]string{"error": "Handoff code expired"})
+		return
+	case "ip_mismatch":
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Handoff code is bound to another IP address"})
+		return
+	}
+
+	if payload.SessionToken != "" {
+		if _, _, ver, _, ok := s.sec.VerifySessionToken(payload.SessionToken); ok && ver == s.sec.OfficeStatus().SessionVersion {
+			s.sec.SetCookie(w, security.SessionCookieName, payload.SessionToken, s.isSecureCookie(r))
+		}
+	}
+	if payload.DeviceToken != "" {
+		if _, ok := s.sec.VerifyDeviceToken(payload.DeviceToken); ok {
+			s.sec.SetCookie(w, security.DeviceCookieName, payload.DeviceToken, s.isSecureCookie(r))
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"payload": payload,
+	})
 }

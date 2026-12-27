@@ -86,6 +86,14 @@ export function getDeviceName(): string {
   return 'Colleague Device';
 }
 
+export function setDeviceName(name: string): void {
+  const clean = (name || '').trim();
+  if (!clean) return;
+  try {
+    localStorage.setItem('airbridge_device_name', clean);
+  } catch {}
+}
+
 export function getOfficePin(): string {
   if (memOfficePin) return memOfficePin;
   try {
@@ -142,7 +150,7 @@ export function setSessionAuthToken(token: string): void {
   } catch {}
 }
 
-function getDeviceAuthToken(): string {
+export function getDeviceAuthToken(): string {
   if (memDeviceToken) return memDeviceToken;
   try {
     return sessionStorage.getItem('airbridge_device_token') || '';

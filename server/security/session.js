@@ -40,6 +40,11 @@ const consumedTickets = new Map();
 const activePairingCodes = new Map();
 const MAX_ACTIVE_PAIRING_CODES = 16;
 const DEFAULT_PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+// Tracks short-lived single-use protocol-switch session handoff records:
+// code -> { ip, payload, authVersion, createdAt, expiresAt }.
+const sessionHandoffs = new Map();
+const SESSION_HANDOFF_TTL_MS = 30 * 1000;
+const MAX_SESSION_HANDOFFS = 256;
 // Tracks per-device session revocation timestamps: deviceId -> revokedAtMs.
 const revokedDevices = new Map();
 let authVersion = 0;
@@ -80,6 +85,7 @@ function rotateSessions() {
   approvedSessions.clear();
   consumedTickets.clear();
   activePairingCodes.clear();
+  sessionHandoffs.clear();
   revokedDevices.clear();
 }
 
@@ -586,6 +592,81 @@ function consumePairingCode(candidateCode) {
   };
 }
 
+function pruneExpiredSessionHandoffs(now = Date.now()) {
+  for (const [code, entry] of sessionHandoffs.entries()) {
+    if (!entry || entry.expiresAt <= now || entry.authVersion !== authVersion) {
+      sessionHandoffs.delete(code);
+    }
+  }
+}
+
+/**
+ * Creates a short-lived (max 30s), single-use, IP-bound session handoff record
+ * for switching between HTTPS and HTTP origins without placing secrets in URLs.
+ */
+function createSessionHandoff(
+  clientIp,
+  payload = {},
+  ttlMs = SESSION_HANDOFF_TTL_MS,
+) {
+  const now = Date.now();
+  pruneExpiredSessionHandoffs(now);
+
+  const safeTtl = Math.max(
+    1000,
+    Math.min(SESSION_HANDOFF_TTL_MS, Number(ttlMs) || SESSION_HANDOFF_TTL_MS),
+  );
+  const code = crypto.randomBytes(32).toString('base64url');
+  const normalizedIp = normalizeTokenIp(clientIp);
+
+  while (sessionHandoffs.size >= MAX_SESSION_HANDOFFS) {
+    const oldestCode = sessionHandoffs.keys().next().value;
+    if (!oldestCode) break;
+    sessionHandoffs.delete(oldestCode);
+  }
+
+  sessionHandoffs.set(code, {
+    ip: normalizedIp,
+    payload: payload && typeof payload === 'object' ? { ...payload } : {},
+    authVersion,
+    createdAt: now,
+    expiresAt: now + safeTtl,
+  });
+
+  return {
+    code,
+    expiresInMs: safeTtl,
+  };
+}
+
+/**
+ * Atomically verifies IP binding, expiration, and single-use consumption of a
+ * session handoff code.
+ */
+function consumeSessionHandoff(code, clientIp, now = Date.now()) {
+  if (typeof code !== 'string' || !code.trim()) {
+    return { status: 'not_found' };
+  }
+  const cleanCode = code.trim();
+  const entry = sessionHandoffs.get(cleanCode);
+  if (!entry) {
+    return { status: 'not_found' };
+  }
+  if (entry.expiresAt <= now || entry.authVersion !== authVersion) {
+    sessionHandoffs.delete(cleanCode);
+    return { status: 'expired' };
+  }
+  const normalizedIp = normalizeTokenIp(clientIp);
+  if (!entry.ip || !normalizedIp || entry.ip !== normalizedIp) {
+    return { status: 'ip_mismatch' };
+  }
+  sessionHandoffs.delete(cleanCode);
+  return {
+    status: 'ok',
+    payload: entry.payload,
+  };
+}
+
 function setSessionApproval(deviceId, sessionId, approved) {
   if (!approved || !sessionId) approvedSessions.delete(deviceId);
   else approvedSessions.set(deviceId, sessionId);
@@ -680,6 +761,9 @@ module.exports = {
   issuePairingCode,
   getActivePairingCode,
   consumePairingCode,
+  SESSION_HANDOFF_TTL_MS,
+  createSessionHandoff,
+  consumeSessionHandoff,
   setSessionApproval,
   isSessionApproved,
   isCurrentSession,
