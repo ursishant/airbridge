@@ -106,17 +106,50 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	oldClean := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(oldRel), "\\", "/"), "/")
+	newClean := strings.TrimPrefix(strings.ReplaceAll(newRel, "\\", "/"), "/")
+	affectedFolders := make([]string, 0, 2)
+	if oldTop := topFolderFromRelativePath(oldClean, isDir); oldTop != "" {
+		affectedFolders = append(affectedFolders, oldTop)
+	}
+	if newTop := topFolderFromRelativePath(newClean, isDir); newTop != "" && (len(affectedFolders) == 0 || affectedFolders[0] != newTop) {
+		affectedFolders = append(affectedFolders, newTop)
+	}
+	isRootDirRename := isDir && !strings.Contains(oldClean, "/")
+	newLeafName := path.Base(newClean)
+
 	s.hub.Broadcast(map[string]any{
-		"type":    "files_renamed",
-		"oldPath": strings.TrimSpace(oldRel),
-		"newPath": newRel,
+		"type":            "vault_changed",
+		"affectedFolders": affectedFolders,
+		"fullRefresh":     isRootDirRename,
+		"renamed": map[string]any{
+			"oldPath":     oldClean,
+			"newPath":     newClean,
+			"name":        newLeafName,
+			"isDirectory": isDir,
+		},
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":     true,
-		"oldPath":     strings.TrimSpace(oldRel),
-		"newPath":     newRel,
+		"oldPath":     oldClean,
+		"newPath":     newClean,
+		"name":        newLeafName,
 		"isDirectory": isDir,
 	})
+}
+
+func topFolderFromRelativePath(relPath string, isDir bool) string {
+	normalized := strings.TrimPrefix(strings.ReplaceAll(relPath, "\\", "/"), "/")
+	if normalized == "" || strings.HasPrefix(normalized, "..") {
+		return ""
+	}
+	if idx := strings.IndexByte(normalized, '/'); idx != -1 {
+		return normalized[:idx]
+	}
+	if isDir {
+		return normalized
+	}
+	return ""
 }
 
 func (s *Server) handlePostDelete(w http.ResponseWriter, r *http.Request) {

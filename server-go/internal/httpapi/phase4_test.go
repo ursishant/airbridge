@@ -1,12 +1,18 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -243,5 +249,323 @@ func TestShareEncryptedHeaderDoesNotConsumeQuotaAndDenyMarkerPersists(t *testing
 	}
 	if n := sec.PruneExpiredTargeted(time.Now().UnixMilli()); n != 0 {
 		t.Fatalf("expected idempotent prune=0, got %d", n)
+	}
+}
+
+func dialTestWSWithHeaders(t *testing.T, serverURL, query string, headers map[string]string) *testWSClient {
+	t.Helper()
+	u, err := url.Parse(serverURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialTimeout("tcp", u.Host, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBytes := make([]byte, 16)
+	_, _ = rand.Read(keyBytes)
+	key := base64.StdEncoding.EncodeToString(keyBytes)
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "GET /%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n", query, u.Host, key)
+	for k, v := range headers {
+		fmt.Fprintf(&sb, "%s: %s\r\n", k, v)
+	}
+	sb.WriteString("\r\n")
+	if _, err := conn.Write([]byte(sb.String())); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("expected 101, got %d", resp.StatusCode)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return &testWSClient{conn: conn, br: br}
+}
+
+func tryReadJSONWithTimeout(c *testWSClient, timeout time.Duration) (map[string]any, error) {
+	_ = c.conn.SetReadDeadline(time.Now().Add(timeout))
+	var hdr [2]byte
+	if _, err := io.ReadFull(c.br, hdr[:]); err != nil {
+		return nil, err
+	}
+	l := uint64(hdr[1] & 0x7F)
+	switch l {
+	case 126:
+		var ext [2]byte
+		if _, err := io.ReadFull(c.br, ext[:]); err != nil {
+			return nil, err
+		}
+		l = uint64(binary.BigEndian.Uint16(ext[:]))
+	case 127:
+		var ext [8]byte
+		if _, err := io.ReadFull(c.br, ext[:]); err != nil {
+			return nil, err
+		}
+		l = binary.BigEndian.Uint64(ext[:])
+	}
+	payload := make([]byte, l)
+	if _, err := io.ReadFull(c.br, payload); err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(payload, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func TestOfficeVerifyPINUsesDeviceNameAndFallbacks(t *testing.T) {
+	srv, _, _, sec := newPhase4TestServer(t)
+
+	cfgRes, _ := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":true,"pin":"4829"}`))
+	cfgRes.Body.Close()
+
+	// 1. Frontend contract: { pin, deviceId, deviceName } without x-device-id header.
+	req1, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","deviceId":"dev_phone","deviceName":"Alice iPhone"}`))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	res1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res1.Body.Close()
+	if res1.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", res1.StatusCode)
+	}
+
+	// 2. Legacy fallback: { pin, deviceId, name }.
+	req2, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","deviceId":"dev_tab","name":"Bob iPad"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	res2, _ := http.DefaultClient.Do(req2)
+	res2.Body.Close()
+	if res2.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", res2.StatusCode)
+	}
+
+	// 3. Default fallback: neither deviceName nor name -> "LAN Device".
+	req3, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","deviceId":"dev_anon"}`))
+	req3.Header.Set("Content-Type", "application/json")
+	req3.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	res3, _ := http.DefaultClient.Do(req3)
+	res3.Body.Close()
+	if res3.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", res3.StatusCode)
+	}
+
+	byID := map[string]string{}
+	for _, p := range sec.PendingList() {
+		byID[p.ID] = p.Name
+	}
+	if byID["dev_phone"] != "Alice iPhone" {
+		t.Fatalf("expected Alice iPhone in pending queue, got %#v", byID)
+	}
+	if byID["dev_tab"] != "Bob iPad" {
+		t.Fatalf("expected Bob iPad fallback in pending queue, got %#v", byID)
+	}
+	if byID["dev_anon"] != "LAN Device" {
+		t.Fatalf("expected LAN Device default in pending queue, got %#v", byID)
+	}
+}
+
+func TestOfficeSecurityUpdateDowngradesPeerAndWSAuthenticate(t *testing.T) {
+	srv, _, _, sec := newPhase4TestServer(t)
+
+	// Connect host and simulated peer while Office Mode is initially disabled.
+	hostWS := dialTestWS(t, srv.URL, "ws?id=host_dev")
+	if m := hostWS.readJSON(t); m["type"] != "init" {
+		t.Fatalf("host expected init, got %v", m["type"])
+	}
+	_ = hostWS.readJSON(t) // devices_update
+
+	peerWS := dialTestWSWithHeaders(t, srv.URL, "ws?id=peer_dev", map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	if m := peerWS.readJSON(t); m["type"] != "init" {
+		t.Fatalf("peer expected init, got %v", m["type"])
+	}
+	_ = peerWS.readJSON(t) // devices_update
+	_ = hostWS.readJSON(t) // devices_update with peer_dev
+
+	// Host enables Office Mode with PIN 4829.
+	cfgRes, err := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":false,"pin":"4829"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgRes.Body.Close()
+
+	// Host receives office_security_updated with reauthenticate: true AND PIN.
+	hostSecMsg := hostWS.readJSON(t)
+	if hostSecMsg["type"] != "office_security_updated" || hostSecMsg["reauthenticate"] != true {
+		t.Fatalf("host expected office_security_updated with reauthenticate=true, got %#v", hostSecMsg)
+	}
+	hostSecObj, _ := hostSecMsg["officeSecurity"].(map[string]any)
+	if hostSecObj["pin"] != "4829" {
+		t.Fatalf("host expected pin 4829, got %#v", hostSecObj)
+	}
+
+	// Peer receives office_security_updated with reauthenticate: true and NO PIN, followed by auth_required.
+	peerSecMsg := peerWS.readJSON(t)
+	if peerSecMsg["type"] != "office_security_updated" || peerSecMsg["reauthenticate"] != true {
+		t.Fatalf("peer expected office_security_updated with reauthenticate=true, got %#v", peerSecMsg)
+	}
+	peerSecObj, _ := peerSecMsg["officeSecurity"].(map[string]any)
+	if _, hasPin := peerSecObj["pin"]; hasPin {
+		t.Fatalf("peer MUST NOT receive plaintext PIN, got %#v", peerSecObj)
+	}
+	authReq := peerWS.readJSON(t)
+	if authReq["type"] != "auth_required" || authReq["officeSecurity"] != true || authReq["clientId"] != "peer_dev" {
+		t.Fatalf("peer expected auth_required, got %#v", authReq)
+	}
+
+	// Room broadcasts must NOT reach the unauthenticated peer, while host still receives them.
+	clipRes, _ := http.Post(srv.URL+"/api/clipboard", "application/json", strings.NewReader(`{"text":"host-secret-clip"}`))
+	clipRes.Body.Close()
+	hostClip := hostWS.readJSON(t)
+	if hostClip["type"] != "clipboard_sync" {
+		t.Fatalf("host expected clipboard_sync, got %#v", hostClip)
+	}
+	if leaked, err := tryReadJSONWithTimeout(peerWS, 150*time.Millisecond); err == nil {
+		t.Fatalf("unauthenticated peer must not receive room events, got %#v", leaked)
+	}
+
+	// Non-authenticate messages from unauthenticated peer get auth_required.
+	peerWS.writeJSON(t, map[string]any{
+		"type":    "clipboard_sync",
+		"payload": map[string]any{"text": "unauthorized-clip"},
+	})
+	gateMsg := peerWS.readJSON(t)
+	if gateMsg["type"] != "auth_required" {
+		t.Fatalf("expected auth_required for unauthenticated message, got %#v", gateMsg)
+	}
+
+	// Mismatched deviceId in authenticate fails with auth_failed.
+	peerWS.writeJSON(t, map[string]any{
+		"type":     "authenticate",
+		"pin":      "4829",
+		"deviceId": "other_dev",
+	})
+	mismatchMsg := peerWS.readJSON(t)
+	if mismatchMsg["type"] != "auth_failed" {
+		t.Fatalf("expected auth_failed on deviceId mismatch, got %#v", mismatchMsg)
+	}
+
+	// Wrong PIN fails with auth_failed.
+	peerWS.writeJSON(t, map[string]any{
+		"type":     "authenticate",
+		"pin":      "0000",
+		"deviceId": "peer_dev",
+	})
+	badPinMsg := peerWS.readJSON(t)
+	if badPinMsg["type"] != "auth_failed" {
+		t.Fatalf("expected auth_failed on wrong PIN, got %#v", badPinMsg)
+	}
+
+	// Valid PIN unlocks the socket and sends init.
+	peerWS.writeJSON(t, map[string]any{
+		"type":     "authenticate",
+		"pin":      "4829",
+		"deviceId": "peer_dev",
+	})
+	unlockedInit := peerWS.readJSON(t)
+	if unlockedInit["type"] != "init" || unlockedInit["clientId"] != "peer_dev" {
+		t.Fatalf("expected init after valid WS authenticate, got %#v", unlockedInit)
+	}
+	_ = peerWS.readJSON(t) // devices_update
+	_ = hostWS.readJSON(t) // devices_update
+
+	// Unlocked peer receives room broadcasts again.
+	clipRes2, _ := http.Post(srv.URL+"/api/clipboard", "application/json", strings.NewReader(`{"text":"after-unlock"}`))
+	clipRes2.Body.Close()
+	peerClip := peerWS.readJSON(t)
+	if peerClip["type"] != "clipboard_sync" {
+		t.Fatalf("unlocked peer expected clipboard_sync, got %#v", peerClip)
+	}
+	_ = hostWS.readJSON(t)
+
+	// Obtain a valid session token, then rotate PIN + enable requireApproval.
+	oldTok := sec.SignSessionToken("peer_dev", security.NewSessionID(), sec.OfficeStatus().SessionVersion)
+	rotRes, _ := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":true,"pin":"9191"}`))
+	rotRes.Body.Close()
+	_ = hostWS.readJSON(t) // office_security_updated
+
+	peerRot := peerWS.readJSON(t)
+	if peerRot["type"] != "office_security_updated" || peerRot["reauthenticate"] != true {
+		t.Fatalf("peer expected office_security_updated on PIN rotation, got %#v", peerRot)
+	}
+	peerRotAuth := peerWS.readJSON(t)
+	if peerRotAuth["type"] != "auth_required" || peerRotAuth["requiresApproval"] != true {
+		t.Fatalf("peer expected auth_required with requiresApproval=true, got %#v", peerRotAuth)
+	}
+
+	// Old session token from prior SessionVersion is rejected.
+	peerWS.writeJSON(t, map[string]any{
+		"type":     "authenticate",
+		"token":    oldTok,
+		"deviceId": "peer_dev",
+	})
+	staleMsg := peerWS.readJSON(t)
+	if staleMsg["type"] != "auth_failed" {
+		t.Fatalf("expected auth_failed for rotated session token, got %#v", staleMsg)
+	}
+
+	// PIN-only authenticate under requireApproval returns pending_approval.
+	peerWS.writeJSON(t, map[string]any{
+		"type":     "authenticate",
+		"pin":      "9191",
+		"deviceId": "peer_dev",
+	})
+	pendMsg := peerWS.readJSON(t)
+	if pendMsg["type"] != "pending_approval" {
+		t.Fatalf("expected pending_approval without approved session, got %#v", pendMsg)
+	}
+
+	// Approved session token unlocks the socket under requireApproval.
+	newSid := security.NewSessionID()
+	sec.ApproveSession(newSid)
+	approvedTok := sec.SignSessionToken("peer_dev", newSid, sec.OfficeStatus().SessionVersion)
+	peerWS.writeJSON(t, map[string]any{
+		"type":     "authenticate",
+		"token":    approvedTok,
+		"deviceId": "peer_dev",
+	})
+	appInit := peerWS.readJSON(t)
+	if appInit["type"] != "init" {
+		t.Fatalf("expected init with approved session token, got %#v", appInit)
+	}
+
+	// Verify rate limiting triggers locked=true after repeated attempts.
+	rotRes2, _ := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":false,"pin":"7777"}`))
+	rotRes2.Body.Close()
+	// Drain rotation messages.
+	for i := 0; i < 4; i++ {
+		msg, err := tryReadJSONWithTimeout(peerWS, 150*time.Millisecond)
+		if err != nil {
+			break
+		}
+		if msg["type"] == "auth_required" {
+			break
+		}
+	}
+	gotLocked := false
+	for i := 0; i < 15; i++ {
+		peerWS.writeJSON(t, map[string]any{
+			"type":     "authenticate",
+			"pin":      "0000",
+			"deviceId": "peer_dev",
+		})
+		resp := peerWS.readJSON(t)
+		if resp["type"] == "auth_failed" && resp["locked"] == true {
+			gotLocked = true
+			break
+		}
+	}
+	if !gotLocked {
+		t.Fatalf("expected WS authenticate rate limit to return locked=true")
 	}
 }

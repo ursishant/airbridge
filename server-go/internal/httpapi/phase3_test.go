@@ -228,3 +228,94 @@ func TestParallelChunkUploadPauseResumeMergeAndAbort(t *testing.T) {
 		t.Fatalf("expected 200 abort, got %d", abRes.StatusCode)
 	}
 }
+
+func TestFileRenameBroadcastsVaultChanged(t *testing.T) {
+	srv, upDir := newPhase3TestServer(t)
+	_ = os.WriteFile(filepath.Join(upDir, "alpha.txt"), []byte("hello"), 0o644)
+	_ = os.MkdirAll(filepath.Join(upDir, "docs"), 0o755)
+	_ = os.WriteFile(filepath.Join(upDir, "docs", "note.txt"), []byte("world"), 0o644)
+
+	wsClient := dialTestWS(t, srv.URL, "ws?id=peer_rename")
+	// Consume init and initial devices_update.
+	if m := wsClient.readJSON(t); m["type"] != "init" {
+		t.Fatalf("expected init, got %v", m["type"])
+	}
+	_ = wsClient.readJSON(t)
+
+	readVaultChanged := func() map[string]any {
+		t.Helper()
+		for i := 0; i < 5; i++ {
+			msg := wsClient.readJSON(t)
+			if msg["type"] == "vault_changed" {
+				return msg
+			}
+		}
+		t.Fatalf("did not receive vault_changed event")
+		return nil
+	}
+
+	// 1. Root-level file rename.
+	res, err := http.Post(srv.URL+"/api/files/rename", "application/json", strings.NewReader(`{"path":"alpha.txt","newName":"beta.txt"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 root file rename, got %d", res.StatusCode)
+	}
+	ev := readVaultChanged()
+	if ev["fullRefresh"] != false {
+		t.Fatalf("expected fullRefresh=false for root file rename, got %#v", ev)
+	}
+	if folders, ok := ev["affectedFolders"].([]any); !ok || len(folders) != 0 {
+		t.Fatalf("expected empty affectedFolders for root file rename, got %#v", ev["affectedFolders"])
+	}
+	renamed, _ := ev["renamed"].(map[string]any)
+	if renamed["oldPath"] != "alpha.txt" || renamed["newPath"] != "beta.txt" || renamed["name"] != "beta.txt" || renamed["isDirectory"] != false {
+		t.Fatalf("unexpected renamed metadata: %#v", renamed)
+	}
+
+	// 2. Nested file rename.
+	res2, err := http.Post(srv.URL+"/api/files/rename", "application/json", strings.NewReader(`{"path":"docs/note.txt","newName":"readme.txt"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2.Body.Close()
+	if res2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 nested file rename, got %d", res2.StatusCode)
+	}
+	ev2 := readVaultChanged()
+	if ev2["fullRefresh"] != false {
+		t.Fatalf("expected fullRefresh=false for nested file rename, got %#v", ev2)
+	}
+	folders2, _ := ev2["affectedFolders"].([]any)
+	if len(folders2) != 1 || folders2[0] != "docs" {
+		t.Fatalf("expected affectedFolders=[docs], got %#v", ev2["affectedFolders"])
+	}
+	renamed2, _ := ev2["renamed"].(map[string]any)
+	if renamed2["oldPath"] != "docs/note.txt" || renamed2["newPath"] != "docs/readme.txt" || renamed2["name"] != "readme.txt" || renamed2["isDirectory"] != false {
+		t.Fatalf("unexpected nested renamed metadata: %#v", renamed2)
+	}
+
+	// 3. Root-level folder rename.
+	res3, err := http.Post(srv.URL+"/api/files/rename", "application/json", strings.NewReader(`{"path":"docs","newName":"archive"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res3.Body.Close()
+	if res3.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 folder rename, got %d", res3.StatusCode)
+	}
+	ev3 := readVaultChanged()
+	if ev3["fullRefresh"] != true {
+		t.Fatalf("expected fullRefresh=true for root folder rename, got %#v", ev3)
+	}
+	folders3, _ := ev3["affectedFolders"].([]any)
+	if len(folders3) != 2 || folders3[0] != "docs" || folders3[1] != "archive" {
+		t.Fatalf("expected affectedFolders=[docs archive], got %#v", ev3["affectedFolders"])
+	}
+	renamed3, _ := ev3["renamed"].(map[string]any)
+	if renamed3["oldPath"] != "docs" || renamed3["newPath"] != "archive" || renamed3["name"] != "archive" || renamed3["isDirectory"] != true {
+		t.Fatalf("unexpected folder renamed metadata: %#v", renamed3)
+	}
+}

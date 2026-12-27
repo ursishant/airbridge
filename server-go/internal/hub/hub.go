@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
+	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/ws"
 )
@@ -27,9 +28,11 @@ type RoomDirectoryEntry struct {
 }
 
 type client struct {
-	conn   *ws.Conn
-	isHost bool
-	info   state.DeviceInfo
+	conn          *ws.Conn
+	isHost        bool
+	authenticated bool
+	hasPinAuth    bool
+	info          state.DeviceInfo
 }
 
 type Hub struct {
@@ -39,10 +42,26 @@ type Hub struct {
 	lastDevices        string
 	state              *state.Store
 	clips              *clipimg.Store
+	sec                *security.Manager
+	serverInfoFn       func(isHost bool) map[string]any
 	onClientsChanged   func()
 	onPeerClipboard    func(text string)
 	onHostClipboard    func(text string)
 	onClipboardMutated func()
+}
+
+// SetSecurity attaches the security manager for WebSocket Office security enforcement.
+func (h *Hub) SetSecurity(sec *security.Manager) {
+	h.mu.Lock()
+	h.sec = sec
+	h.mu.Unlock()
+}
+
+// SetServerInfoProvider attaches a callback returning fresh serverInfo payloads for init messages.
+func (h *Hub) SetServerInfoProvider(fn func(isHost bool) map[string]any) {
+	h.mu.Lock()
+	h.serverInfoFn = fn
+	h.mu.Unlock()
 }
 
 // SetClipboardHooks attaches optional OS clipboard sync and persistence hooks.
@@ -69,6 +88,9 @@ func (h *Hub) ConnectedCount() int {
 	defer h.mu.RUnlock()
 	seen := make(map[string]struct{}, len(h.clients))
 	for c := range h.clients {
+		if !c.isHost && !c.authenticated {
+			continue
+		}
 		seen[c.info.ID] = struct{}{}
 	}
 	return len(seen)
@@ -79,6 +101,9 @@ func (h *Hub) Devices() []state.DeviceInfo {
 	defer h.mu.RUnlock()
 	byID := make(map[string]state.DeviceInfo, len(h.clients))
 	for c := range h.clients {
+		if !c.isHost && !c.authenticated {
+			continue
+		}
 		prev, exists := byID[c.info.ID]
 		if !exists || c.info.LastSeen >= prev.LastSeen {
 			byID[c.info.ID] = c.info
@@ -154,23 +179,85 @@ func (h *Hub) evictRoomDirLocked() {
 
 // BroadcastOfficeSecurity sends the Room PIN strictly to host connections while
 // broadcasting the sanitized config (without PIN) to all peer connections.
-func (h *Hub) BroadcastOfficeSecurity(hostCfg, peerCfg any) {
-	hostRaw, err1 := json.Marshal(map[string]any{"type": "office_security_updated", "officeSecurity": hostCfg})
-	peerRaw, err2 := json.Marshal(map[string]any{"type": "office_security_updated", "officeSecurity": peerCfg})
+// When Office security changes and is enabled, non-host peers are downgraded to
+// unauthenticated and prompted with auth_required.
+func (h *Hub) BroadcastOfficeSecurity(hostCfg, peerCfg any, reauthenticate ...bool) {
+	reauth := true
+	if len(reauthenticate) > 0 {
+		reauth = reauthenticate[0]
+	}
+	hostRaw, err1 := json.Marshal(map[string]any{
+		"type":           "office_security_updated",
+		"reauthenticate": reauth,
+		"officeSecurity": hostCfg,
+	})
+	peerRaw, err2 := json.Marshal(map[string]any{
+		"type":           "office_security_updated",
+		"reauthenticate": reauth,
+		"officeSecurity": peerCfg,
+	})
 	if err1 != nil || err2 != nil {
 		return
 	}
-	h.mu.RLock()
-	targets := make([]*client, 0, len(h.clients))
-	for c := range h.clients {
-		targets = append(targets, c)
+
+	isSecEnabled := false
+	requireApproval := false
+	if h.sec != nil {
+		off := h.sec.OfficeStatus()
+		isSecEnabled = off.Enabled
+		requireApproval = off.RequireApproval
+	} else {
+		if cfg, ok := hostCfg.(security.OfficeConfig); ok {
+			isSecEnabled = cfg.Enabled
+			requireApproval = cfg.RequireApproval
+		} else if m, ok := hostCfg.(map[string]any); ok {
+			if en, ok := m["enabled"].(bool); ok {
+				isSecEnabled = en
+			}
+			if ra, ok := m["requireApproval"].(bool); ok {
+				requireApproval = ra
+			}
+		}
 	}
-	h.mu.RUnlock()
-	for _, c := range targets {
-		if c.isHost {
-			_ = c.conn.WriteText(hostRaw)
-		} else {
-			_ = c.conn.WriteText(peerRaw)
+
+	type target struct {
+		c              *client
+		needAuthPrompt bool
+	}
+
+	h.mu.Lock()
+	targets := make([]target, 0, len(h.clients))
+	for c := range h.clients {
+		needAuth := false
+		if isSecEnabled && !c.isHost {
+			if reauth {
+				c.hasPinAuth = false
+				c.authenticated = false
+			} else if !c.hasPinAuth {
+				c.authenticated = false
+			}
+			needAuth = !c.authenticated
+		} else if !isSecEnabled {
+			c.authenticated = true
+		}
+		targets = append(targets, target{c: c, needAuthPrompt: needAuth})
+	}
+	h.lastDevices = ""
+	h.mu.Unlock()
+
+	for _, t := range targets {
+		if t.c.isHost {
+			_ = t.c.conn.WriteText(hostRaw)
+			continue
+		}
+		_ = t.c.conn.WriteText(peerRaw)
+		if t.needAuthPrompt {
+			_ = t.c.conn.WriteJSON(map[string]any{
+				"type":             "auth_required",
+				"officeSecurity":   true,
+				"requiresApproval": requireApproval,
+				"clientId":         t.c.info.ID,
+			})
 		}
 	}
 }
@@ -213,6 +300,9 @@ func (h *Hub) SendToDevice(targetID string, msg any) bool {
 	h.mu.RLock()
 	var targets []*client
 	for c := range h.clients {
+		if !c.isHost && !c.authenticated {
+			continue
+		}
 		if c.info.ID == targetID {
 			targets = append(targets, c)
 		}
@@ -236,6 +326,9 @@ func (h *Hub) RoomDirectory() []RoomDirectoryEntry {
 func (h *Hub) roomDirectoryLocked() []RoomDirectoryEntry {
 	liveByID := make(map[string]state.DeviceInfo, len(h.clients))
 	for c := range h.clients {
+		if !c.isHost && !c.authenticated {
+			continue
+		}
 		prev, exists := liveByID[c.info.ID]
 		if !exists || c.info.LastSeen >= prev.LastSeen {
 			liveByID[c.info.ID] = c.info
@@ -390,6 +483,9 @@ func (h *Hub) Broadcast(msg any) {
 	h.mu.RLock()
 	targets := make([]*client, 0, len(h.clients))
 	for c := range h.clients {
+		if !c.isHost && !c.authenticated {
+			continue
+		}
 		targets = append(targets, c)
 	}
 	h.mu.RUnlock()
@@ -403,6 +499,9 @@ func (h *Hub) BroadcastDevices() {
 	h.mu.Lock()
 	byID := make(map[string]state.DeviceInfo, len(h.clients))
 	for c := range h.clients {
+		if !c.isHost && !c.authenticated {
+			continue
+		}
 		prev, exists := byID[c.info.ID]
 		if !exists || c.info.LastSeen >= prev.LastSeen {
 			byID[c.info.ID] = c.info
@@ -431,6 +530,9 @@ func (h *Hub) BroadcastDevices() {
 	h.lastDevices = key
 	targets := make([]*client, 0, len(h.clients))
 	for c := range h.clients {
+		if !c.isHost && !c.authenticated {
+			continue
+		}
 		targets = append(targets, c)
 	}
 	h.mu.Unlock()
@@ -438,6 +540,44 @@ func (h *Hub) BroadcastDevices() {
 	for _, c := range targets {
 		_ = c.conn.WriteText(raw)
 	}
+}
+
+func (h *Hub) sendInit(c *client, serverInfo map[string]any) {
+	if serverInfo == nil {
+		h.mu.RLock()
+		fn := h.serverInfoFn
+		h.mu.RUnlock()
+		if fn != nil {
+			serverInfo = fn(c.isHost)
+		} else {
+			serverInfo = map[string]any{}
+		}
+	}
+	devs := h.Devices()
+	dir := h.RoomDirectory()
+	rs := h.state.RoomSettings()
+	officeSec, ok := serverInfo["officeSecurity"]
+	if !ok || officeSec == nil {
+		officeSec = map[string]any{
+			"enabled":           false,
+			"requiresAuth":      false,
+			"requireApproval":   false,
+			"isPendingApproval": false,
+		}
+	}
+	_ = c.conn.WriteJSON(map[string]any{
+		"type":             "init",
+		"clientId":         c.info.ID,
+		"deviceInfo":       c.info,
+		"devices":          devs,
+		"roomDirectory":    dir,
+		"chatHistory":      h.state.ChatHistoryFor(c.info.ID),
+		"clipboardHistory": h.state.ClipboardForInit(),
+		"serverInfo":       serverInfo,
+		"isHost":           c.isHost,
+		"roomSettings":     rs,
+		"officeSecurity":   officeSec,
+	})
 }
 
 func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, serverInfo map[string]any) {
@@ -455,45 +595,23 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 	initial.LastSeen = now
 
 	c := &client{
-		conn:   conn,
-		isHost: isHost,
-		info:   initial,
+		conn:          conn,
+		isHost:        isHost,
+		authenticated: true,
+		hasPinAuth:    true,
+		info:          initial,
 	}
 
 	h.mu.Lock()
 	h.clients[c] = struct{}{}
 	h.recordRoomDirLocked(c.info)
-	dir := h.roomDirectoryLocked()
 	onClients := h.onClientsChanged
 	h.mu.Unlock()
 	if onClients != nil {
 		onClients()
 	}
 
-	devs := h.Devices()
-	rs := h.state.RoomSettings()
-	officeSec, ok := serverInfo["officeSecurity"]
-	if !ok || officeSec == nil {
-		officeSec = map[string]any{
-			"enabled":           false,
-			"requiresAuth":      false,
-			"requireApproval":   false,
-			"isPendingApproval": false,
-		}
-	}
-	_ = conn.WriteJSON(map[string]any{
-		"type":             "init",
-		"clientId":         c.info.ID,
-		"deviceInfo":       c.info,
-		"devices":          devs,
-		"roomDirectory":    dir,
-		"chatHistory":      h.state.ChatHistoryFor(c.info.ID),
-		"clipboardHistory": h.state.ClipboardForInit(),
-		"serverInfo":       serverInfo,
-		"isHost":           isHost,
-		"roomSettings":     rs,
-		"officeSecurity":   officeSec,
-	})
+	h.sendInit(c, serverInfo)
 	h.BroadcastDevices()
 
 	defer func() {
@@ -528,6 +646,26 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 	var env wsEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return
+	}
+	if env.Type == "authenticate" {
+		h.handleAuthenticate(c, raw, env.Payload)
+		return
+	}
+	h.mu.RLock()
+	authed := c.isHost || c.authenticated
+	sec := h.sec
+	h.mu.RUnlock()
+	if !authed && sec != nil {
+		off := sec.OfficeStatus()
+		if off.Enabled {
+			_ = c.conn.WriteJSON(map[string]any{
+				"type":             "auth_required",
+				"officeSecurity":   true,
+				"requiresApproval": off.RequireApproval,
+				"clientId":         c.info.ID,
+			})
+			return
+		}
 	}
 	switch env.Type {
 	case "identify":
@@ -888,10 +1026,107 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 	}
 }
 
+func (h *Hub) handleAuthenticate(c *client, raw []byte, payload json.RawMessage) {
+	var p struct {
+		PIN      string `json:"pin"`
+		Token    string `json:"token"`
+		DeviceID string `json:"deviceId"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	if len(payload) > 0 {
+		var sub struct {
+			PIN      string `json:"pin"`
+			Token    string `json:"token"`
+			DeviceID string `json:"deviceId"`
+		}
+		if err := json.Unmarshal(payload, &sub); err == nil {
+			if p.PIN == "" {
+				p.PIN = sub.PIN
+			}
+			if p.Token == "" {
+				p.Token = sub.Token
+			}
+			if p.DeviceID == "" {
+				p.DeviceID = sub.DeviceID
+			}
+		}
+	}
+
+	h.mu.RLock()
+	sec := h.sec
+	h.mu.RUnlock()
+
+	if sec != nil {
+		off := sec.OfficeStatus()
+		if off.Enabled && !c.isHost {
+			if !sec.AllowRate("verify_pin", c.info.IP, 10, time.Minute) {
+				_ = c.conn.WriteJSON(map[string]any{
+					"type":   "auth_failed",
+					"locked": true,
+					"error":  "Too many PIN attempts. Try again shortly.",
+				})
+				return
+			}
+
+			reqDevID := strings.TrimSpace(p.DeviceID)
+			if reqDevID != "" && reqDevID != c.info.ID {
+				sec.LogAudit("ws_auth_device_mismatch", c.info.IP, c.info.ID)
+				_ = c.conn.WriteJSON(map[string]any{
+					"type":  "auth_failed",
+					"error": "Device ID mismatch",
+				})
+				return
+			}
+
+			tok := strings.TrimSpace(p.Token)
+			pin := strings.TrimSpace(p.PIN)
+			_, _, tokApproved, _, tokValid := sec.VerifyActiveSessionToken(tok, c.info.ID)
+			pinValid := pin != "" && sec.VerifyPIN(pin)
+
+			if !tokValid && !pinValid {
+				sec.LogAudit("ws_auth_failed", c.info.IP, c.info.ID)
+				_ = c.conn.WriteJSON(map[string]any{
+					"type":  "auth_failed",
+					"error": "Invalid PIN",
+				})
+				return
+			}
+
+			if off.RequireApproval {
+				if !tokValid || !tokApproved {
+					h.mu.Lock()
+					c.hasPinAuth = true
+					c.authenticated = false
+					h.mu.Unlock()
+					_ = c.conn.WriteJSON(map[string]any{
+						"type":     "pending_approval",
+						"deviceId": c.info.ID,
+						"message":  "Waiting for host approval",
+					})
+					return
+				}
+			}
+		}
+	}
+
+	h.mu.Lock()
+	c.hasPinAuth = true
+	c.authenticated = true
+	c.info.LastSeen = time.Now().UnixMilli()
+	h.lastDevices = ""
+	h.mu.Unlock()
+
+	h.sendInit(c, nil)
+	h.BroadcastDevices()
+}
+
 func (h *Hub) hasOnlineID(id string) bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	for c := range h.clients {
+		if !c.isHost && !c.authenticated {
+			continue
+		}
 		if c.info.ID == id {
 			return true
 		}
@@ -905,6 +1140,9 @@ func (h *Hub) privateTargets(senderID, targetID string) ([]*client, string) {
 	out := make([]*client, 0, 2)
 	name := ""
 	for c := range h.clients {
+		if !c.isHost && !c.authenticated {
+			continue
+		}
 		if c.info.ID == senderID || c.info.ID == targetID {
 			out = append(out, c)
 		}

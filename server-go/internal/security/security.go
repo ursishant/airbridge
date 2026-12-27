@@ -370,6 +370,36 @@ func (m *Manager) IsAuthorized(r *http.Request, isHost bool, devID string) (auth
 	return true, false
 }
 
+// VerifyActiveSessionToken validates a session token against the current Office
+// session version, revocation state, optional device-ID binding, and approval status.
+func (m *Manager) VerifyActiveSessionToken(raw, expectedDeviceID string) (devID, sessionID string, approved, pending, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if strings.TrimSpace(raw) == "" {
+		return "", "", false, false, false
+	}
+	tokDev, sid, ver, iatNs, valid := m.VerifySessionToken(strings.TrimSpace(raw))
+	if !valid || ver != m.office.SessionVersion {
+		return "", "", false, false, false
+	}
+	if expectedDeviceID != "" && tokDev != "" && tokDev != expectedDeviceID {
+		return "", "", false, false, false
+	}
+	if revNs, wasRevoked := m.revokedAt[tokDev]; wasRevoked && iatNs <= revNs {
+		return "", "", false, false, false
+	}
+	if !m.office.RequireApproval {
+		return tokDev, sid, true, false, true
+	}
+	if _, isApp := m.approvedSessions[sid]; isApp {
+		return tokDev, sid, true, false, true
+	}
+	if req, isPend := m.pending[tokDev]; isPend && req.SessionID == sid && time.Since(time.UnixMilli(req.RequestedAt)) <= PendingTTL {
+		return tokDev, sid, false, true, true
+	}
+	return tokDev, sid, false, false, true
+}
+
 // ApprovalStatus returns ("approved"|"pending"|"denied"|"expired"|"none") for a caller.
 func (m *Manager) ApprovalStatus(r *http.Request, isHost bool, devID string) (status string, authed bool) {
 	if isHost {

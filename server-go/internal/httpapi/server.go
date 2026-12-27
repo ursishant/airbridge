@@ -147,6 +147,8 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		mux:            http.NewServeMux(),
 		pubAbs:         pubAbs,
 	}
+	hb.SetSecurity(sec)
+	hb.SetServerInfoProvider(s.serverInfoMap)
 	s.routes()
 	return s
 }
@@ -738,7 +740,7 @@ func (s *Server) handleClipboardImageCopyHost(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can copy images to the host clipboard"})
 		return
 	}
-	if s.clips == nil || s.osclip == nil || !s.osclip.Supported() {
+	if s.clips == nil || s.osclip == nil || !s.osclip.SupportsImageWrite() {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Host clipboard image copy is unavailable"})
 		return
 	}

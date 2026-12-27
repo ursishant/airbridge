@@ -186,6 +186,11 @@ func (w *Watcher) Supported() bool {
 	return w.cfg.Platform == "darwin" || w.cfg.Platform == "windows"
 }
 
+// SupportsImageWrite reports whether WriteImageFile is supported on this platform.
+func (w *Watcher) SupportsImageWrite() bool {
+	return w.Supported() || w.cfg.Platform == "linux"
+}
+
 func (w *Watcher) SetLastText(text string) {
 	w.mu.Lock()
 	w.lastText = text
@@ -222,7 +227,7 @@ func (w *Watcher) Start(ctx context.Context) {
 	w.mu.Unlock()
 
 	go func() {
-		if w.cfg.SeedOnStart && w.canSync() {
+		if w.cfg.SeedOnStart {
 			if txt := w.cfg.readText(); txt != "" {
 				w.SetLastText(txt)
 			}
@@ -474,6 +479,11 @@ func (w *Watcher) WriteImageFile(filePath, mimeType, sha string) error {
 	if sha != "" {
 		w.SetLastImageHash(sha)
 	}
+	if w.cfg.Platform == "linux" {
+		ctx, cancel := context.WithTimeout(context.Background(), DefaultWriteTimout)
+		defer cancel()
+		return writeLinuxImageFile(ctx, filePath, mimeType)
+	}
 	if !w.Supported() {
 		return nil
 	}
@@ -512,6 +522,60 @@ func (w *Watcher) WriteImageFile(filePath, mimeType, sha string) error {
 		`Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $img = [System.Drawing.Image]::FromFile($env:AB_CLIP_IN); try { [System.Windows.Forms.Clipboard]::SetImage($img) } finally { $img.Dispose() }`)
 	cmd.Env = append(os.Environ(), "AB_CLIP_IN="+filePath)
 	return cmd.Run()
+}
+
+func writeLinuxImageFile(ctx context.Context, filePath, mimeType string) error {
+	hasWayland := strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != ""
+	hasX11 := strings.TrimSpace(os.Getenv("DISPLAY")) != ""
+	if !hasWayland && !hasX11 {
+		return errors.New("linux clipboard image copy requires WAYLAND_DISPLAY or DISPLAY")
+	}
+	mt := strings.TrimSpace(mimeType)
+	if mt == "" {
+		mt = "image/png"
+	}
+
+	type clipCandidate struct {
+		name string
+		args []string
+	}
+	var candidates []clipCandidate
+	if hasWayland {
+		candidates = append(candidates,
+			clipCandidate{name: "wl-copy", args: []string{"--type", mt}},
+			clipCandidate{name: "xclip", args: []string{"-selection", "clipboard", "-t", mt, "-i"}},
+		)
+	} else {
+		candidates = append(candidates,
+			clipCandidate{name: "xclip", args: []string{"-selection", "clipboard", "-t", mt, "-i"}},
+		)
+	}
+
+	var lastErr error
+	foundAny := false
+	for _, c := range candidates {
+		binPath, err := exec.LookPath(c.name)
+		if err != nil {
+			continue
+		}
+		foundAny = true
+		f, err := os.Open(filePath)
+		if err != nil {
+			return err
+		}
+		cmd := exec.CommandContext(ctx, binPath, c.args...)
+		cmd.Stdin = f
+		runErr := cmd.Run()
+		_ = f.Close()
+		if runErr == nil {
+			return nil
+		}
+		lastErr = runErr
+	}
+	if !foundAny {
+		return errors.New("neither wl-copy nor xclip is available for Linux clipboard image copy")
+	}
+	return fmt.Errorf("linux clipboard image copy failed: %w", lastErr)
 }
 
 func (w *Watcher) defaultReadText() string {

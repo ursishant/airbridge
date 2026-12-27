@@ -85,11 +85,16 @@ func (s *Server) handleOfficeConfigure(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
 		return
 	}
+	prevCfg := s.sec.OfficeStatus()
 	cfg := s.sec.ConfigureOffice(body.Enabled, body.RequireApproval, body.PIN)
+	securityChanged := prevCfg.Enabled != cfg.Enabled ||
+		prevCfg.RequireApproval != cfg.RequireApproval ||
+		prevCfg.PIN != cfg.PIN ||
+		prevCfg.SessionVersion != cfg.SessionVersion
 	peerCfg := s.sec.OfficeStatusPublic()
 	s.sec.LogAudit("office_configured", clientIP(r), "Office security updated")
 	s.savePersistentState()
-	s.hub.BroadcastOfficeSecurity(cfg, peerCfg)
+	s.hub.BroadcastOfficeSecurity(cfg, peerCfg, securityChanged)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "officeSecurity": cfg})
 }
 
@@ -100,9 +105,11 @@ func (s *Server) handleOfficeVerifyPIN(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		PIN  string `json:"pin"`
-		Name string `json:"name"`
-		OS   string `json:"os"`
+		PIN        string `json:"pin"`
+		DeviceID   string `json:"deviceId"`
+		DeviceName string `json:"deviceName"`
+		Name       string `json:"name"`
+		OS         string `json:"os"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
@@ -116,6 +123,9 @@ func (s *Server) handleOfficeVerifyPIN(w http.ResponseWriter, r *http.Request) {
 
 	devID := s.resolveClientDeviceID(r)
 	if devID == "" {
+		devID = strings.TrimSpace(body.DeviceID)
+	}
+	if devID == "" {
 		devID = state.GenerateID("dev")
 	}
 	if s.verifiedCookieDeviceID(r) == "" {
@@ -127,7 +137,10 @@ func (s *Server) handleOfficeVerifyPIN(w http.ResponseWriter, r *http.Request) {
 	s.sec.SetCookie(w, security.SessionCookieName, token, s.isSecureCookie(r))
 
 	if off.Enabled && off.RequireApproval && !isLoopbackRequest(r) {
-		name := strings.TrimSpace(body.Name)
+		name := strings.TrimSpace(body.DeviceName)
+		if name == "" {
+			name = strings.TrimSpace(body.Name)
+		}
 		if name == "" {
 			name = "LAN Device"
 		}
