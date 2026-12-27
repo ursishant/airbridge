@@ -167,13 +167,123 @@
   const shell = document.getElementById('island-shell');
   const expand = document.getElementById('island-expand');
   const drawer = document.getElementById('island-drawer');
+  function setDrawerOpen(open, restoreFocus = false) {
+    if (!shell || !expand || !drawer) return;
+    const isOpen = Boolean(open);
+    shell.classList.toggle('is-expanded', isOpen);
+    expand.setAttribute('aria-expanded', String(isOpen));
+    drawer.setAttribute('aria-hidden', String(!isOpen));
+    drawer.inert = !isOpen;
+    if (isOpen) {
+      window.requestAnimationFrame(() => syncAllPillGroups());
+    } else if (restoreFocus && expand.isConnected) {
+      expand.focus();
+    }
+  }
   expand?.addEventListener('click', () => {
-    const open = !shell.classList.contains('is-expanded');
-    shell.classList.toggle('is-expanded', open);
-    expand.setAttribute('aria-expanded', String(open));
-    drawer.setAttribute('aria-hidden', String(!open));
-    if (open) window.requestAnimationFrame(() => syncAllPillGroups());
+    setDrawerOpen(!shell.classList.contains('is-expanded'));
   });
+
+  // Shared focus-trap controller for custom div modals
+  const MODAL_BG_SELECTOR = '.skip-link, header#island-header, main#main, footer.footer';
+  const FOCUSABLE_SELECTOR = [
+    'a[href]',
+    'area[href]',
+    'button:not([disabled])',
+    'input:not([disabled]):not([type="hidden"])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    'iframe',
+    'object',
+    'embed',
+    '[contenteditable]',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(', ');
+  let activeModal = null;
+  let modalTriggerEl = null;
+
+  function setBackgroundInert(isInert) {
+    document.querySelectorAll(MODAL_BG_SELECTOR).forEach((el) => {
+      el.inert = isInert;
+      if (isInert) el.setAttribute('aria-hidden', 'true');
+      else el.removeAttribute('aria-hidden');
+    });
+  }
+
+  function isElementVisible(el) {
+    if (el.hidden || el.closest('[hidden], [inert]')) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    return el.getClientRects().length > 0;
+  }
+
+  function getFocusableElements(container) {
+    if (!container) return [];
+    return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(isElementVisible);
+  }
+
+  function handleModalKeydown(e) {
+    if (!activeModal || activeModal.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeModal(activeModal);
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const focusables = getFocusableElements(activeModal);
+    if (!focusables.length) {
+      e.preventDefault();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const current = document.activeElement;
+    if (e.shiftKey) {
+      if (current === first || !activeModal.contains(current)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (current === last || !activeModal.contains(current)) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  function openModal(modalEl, triggerEl) {
+    if (!modalEl) return;
+    if (activeModal && activeModal !== modalEl) {
+      closeModal(activeModal);
+    }
+    modalTriggerEl = triggerEl || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    activeModal = modalEl;
+    modalEl.hidden = false;
+    setBackgroundInert(true);
+    document.addEventListener('keydown', handleModalKeydown);
+    const focusables = getFocusableElements(modalEl);
+    if (focusables.length) {
+      focusables[0].focus();
+    } else {
+      modalEl.setAttribute('tabindex', '-1');
+      modalEl.focus();
+    }
+  }
+
+  function closeModal(modalEl) {
+    const target = modalEl || activeModal;
+    if (!target || target.hidden) return;
+    target.hidden = true;
+    if (activeModal === target) {
+      document.removeEventListener('keydown', handleModalKeydown);
+      setBackgroundInert(false);
+      const restoreTo = modalTriggerEl;
+      activeModal = null;
+      modalTriggerEl = null;
+      if (restoreTo && restoreTo.isConnected && typeof restoreTo.focus === 'function') {
+        restoreTo.focus();
+      }
+    }
+  }
   document.getElementById('theme-toggle')?.addEventListener('click', (e) => {
     const btn = e.currentTarget;
     if (!reduced) { btn.classList.remove('is-spinning'); void btn.offsetWidth; btn.classList.add('is-spinning'); }
@@ -380,7 +490,7 @@
       meta.append(nm, sub);
       const acts = document.createElement('div'); acts.className = 'demo-vactions';
       const pv = document.createElement('button'); pv.type = 'button'; pv.className = 'demo-vact apple-press'; pv.textContent = 'Preview';
-      pv.addEventListener('click', () => openPreview(item));
+      pv.addEventListener('click', () => openPreview(item, pv));
       acts.appendChild(pv);
       if (item.blobUrl) {
         const sv = document.createElement('a'); sv.href = item.blobUrl; sv.download = item.name; sv.className = 'demo-vact apple-press'; sv.style.display = 'inline-flex'; sv.style.alignItems = 'center'; sv.textContent = 'Save';
@@ -401,8 +511,9 @@
     });
   }
 
-  function openPreview(item) {
-    const m = document.getElementById('preview-modal');
+  const previewModal = document.getElementById('preview-modal');
+  function openPreview(item, triggerEl) {
+    const m = previewModal;
     const body = document.getElementById('pv-body');
     document.getElementById('pv-title').textContent = item.name;
     document.getElementById('pv-meta').textContent = `${item.ext} · ${item.size}${item.locked ? ' · Encrypted (AES-256-GCM)' : ''}`;
@@ -414,10 +525,10 @@
     } else {
       body.textContent = item.preview || `Local preview ready for ${item.name} (${item.size}).`;
     }
-    m.hidden = false;
+    openModal(m, triggerEl);
   }
-  document.getElementById('close-pv-modal')?.addEventListener('click', () => { document.getElementById('preview-modal').hidden = true; });
-  document.getElementById('preview-modal')?.addEventListener('click', (e) => { if (e.target.id === 'preview-modal') e.target.hidden = true; });
+  document.getElementById('close-pv-modal')?.addEventListener('click', () => closeModal(previewModal));
+  previewModal?.addEventListener('click', (e) => { if (e.target === previewModal) closeModal(previewModal); });
 
   // Confetti burst inside transfer card on arrival
   function fireDemoConfetti() {
@@ -718,9 +829,14 @@
     document.getElementById('demo-bar-url').textContent = url;
     renderQr(document.getElementById('modal-qr-svg'), url.length + (pairProto === 'https' ? 7 : 3));
   }
-  document.getElementById('open-pair-modal')?.addEventListener('click', () => { updatePairUrl(); pairModal.hidden = false; window.requestAnimationFrame(() => syncAllPillGroups()); });
-  document.getElementById('close-pair-modal')?.addEventListener('click', () => { pairModal.hidden = true; });
-  pairModal?.addEventListener('click', (e) => { if (e.target === pairModal) pairModal.hidden = true; });
+  const openPairBtn = document.getElementById('open-pair-modal');
+  openPairBtn?.addEventListener('click', () => {
+    updatePairUrl();
+    openModal(pairModal, openPairBtn);
+    window.requestAnimationFrame(() => syncAllPillGroups());
+  });
+  document.getElementById('close-pair-modal')?.addEventListener('click', () => closeModal(pairModal));
+  pairModal?.addEventListener('click', (e) => { if (e.target === pairModal) closeModal(pairModal); });
   document.querySelectorAll('[data-pair-mode]').forEach((b) => b.addEventListener('click', () => {
     document.querySelectorAll('[data-pair-mode]').forEach((x) => x.classList.toggle('is-active', x === b));
     syncPillGroup(b.closest('.seg-group'));
@@ -991,9 +1107,10 @@
   // Escape closes modals / drawer
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (!pairModal.hidden) pairModal.hidden = true;
-    else if (!document.getElementById('preview-modal').hidden) document.getElementById('preview-modal').hidden = true;
-    else if (shell.classList.contains('is-expanded')) { shell.classList.remove('is-expanded'); expand.setAttribute('aria-expanded', 'false'); }
+    if (activeModal && !activeModal.hidden) closeModal(activeModal);
+    else if (pairModal && !pairModal.hidden) closeModal(pairModal);
+    else if (previewModal && !previewModal.hidden) closeModal(previewModal);
+    else if (shell?.classList.contains('is-expanded')) setDrawerOpen(false, true);
   });
 
   // Live GitHub star count (gracefully hidden if offline or rate-limited)

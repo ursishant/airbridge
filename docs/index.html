@@ -87,7 +87,7 @@
           </div>
         </div>
 
-        <div class="island-drawer" id="island-drawer" aria-hidden="true">
+        <div class="island-drawer" id="island-drawer" aria-hidden="true" inert>
           <div class="island-drawer-inner">
             <div class="drawer-top">
               <span class="drawer-kicker">Customize Live App &amp; Site</span>
@@ -643,7 +643,7 @@
             </div>
             <button type="button" class="app-btn btn-glass btn-sm apple-press" id="chat-reset">Reset</button>
           </div>
-          <div class="chat-messages" id="chat-messages" aria-live="polite">
+          <div class="chat-messages" id="chat-messages" tabindex="0" role="region" aria-label="FAQ conversation" aria-live="polite">
             <div class="bubble out">Does it work without internet?</div>
             <div class="bubble in">Yes. Everything runs 100% locally over your Wi-Fi router, office switch, or phone hotspot with zero cloud relays.</div>
             <div class="bubble out">Do phones need to install an app?</div>
