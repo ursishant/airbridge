@@ -9,6 +9,79 @@ import { useTranslation } from '../i18n';
 
 export type EncryptedDecryptSurfaceToken = 'var(--surface-alt)' | 'var(--surface)';
 
+export interface EncryptedDecryptProgressProps {
+  decryptStage: DecryptStage;
+  decryptProgress: DownloadProgress | null;
+  trackBackground?: EncryptedDecryptSurfaceToken;
+  testId: string;
+  className?: string;
+  decryptingLabel?: string;
+  downloadingLabel?: string;
+}
+
+export const EncryptedDecryptProgress: React.FC<EncryptedDecryptProgressProps> = ({
+  decryptStage,
+  decryptProgress,
+  trackBackground = 'var(--surface-alt)',
+  testId,
+  className = 'space-y-1.5',
+  decryptingLabel,
+  downloadingLabel,
+}) => {
+  const { t } = useTranslation();
+
+  return (
+    <div className={className}>
+      <div
+        className="flex items-center justify-between text-[11px] font-mono tabular-nums"
+        style={{ color: 'var(--text-secondary)' }}
+      >
+        <span>
+          {decryptStage === 'streaming_decrypt'
+            ? decryptProgress && decryptProgress.percent !== null
+              ? t('vaultDecrypt.decryptingAndSavingPercent', { percent: decryptProgress.percent })
+              : t('vaultDecrypt.decryptingAndSaving')
+            : decryptStage === 'decrypting'
+              ? (decryptingLabel ?? t('vaultDecrypt.decryptingFile'))
+              : decryptProgress && decryptProgress.percent !== null
+                ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
+                : (downloadingLabel ?? t('vaultDecrypt.downloading'))}
+        </span>
+        {(decryptStage === 'downloading' || decryptStage === 'streaming_decrypt') &&
+          decryptProgress && (
+            <span>
+              {decryptProgress.total > 0
+                ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
+                : formatByteCount(decryptProgress.loaded)}
+            </span>
+          )}
+      </div>
+      <ProgressBar
+        value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
+        label={
+          decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
+            ? t('vaultDecrypt.decryptingProgressAria')
+            : t('vaultDecrypt.downloadingProgressAria')
+        }
+        valueText={
+          decryptStage === 'streaming_decrypt'
+            ? decryptProgress && decryptProgress.percent !== null
+              ? t('vaultDecrypt.decryptingAndSavingPercent', { percent: decryptProgress.percent })
+              : t('vaultDecrypt.decryptingAndSavingValueText')
+            : decryptStage === 'decrypting'
+              ? t('vaultDecrypt.decryptingValueText')
+              : decryptProgress && decryptProgress.percent !== null
+                ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
+                : t('vaultDecrypt.downloadingValueText')
+        }
+        trackStyle={{ background: trackBackground }}
+        fillStyle={{ background: 'var(--success)' }}
+        data-testid={testId}
+      />
+    </div>
+  );
+};
+
 export interface EncryptedDecryptPanelProps {
   webCryptoReady: boolean;
   httpsSwitchUrl: string | null;
@@ -130,54 +203,12 @@ export const EncryptedDecryptPanel: React.FC<EncryptedDecryptPanelProps> = ({
       </LiveStatusRegion>
 
       {isDecrypting && (
-        <div className="space-y-1.5">
-          <div
-            className="flex items-center justify-between text-[11px] font-mono tabular-nums"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <span>
-              {decryptStage === 'streaming_decrypt'
-                ? decryptProgress && decryptProgress.percent !== null
-                  ? t('vaultDecrypt.decryptingAndSavingPercent', { percent: decryptProgress.percent })
-                  : t('vaultDecrypt.decryptingAndSaving')
-                : decryptStage === 'decrypting'
-                  ? t('vaultDecrypt.decryptingFile')
-                  : decryptProgress && decryptProgress.percent !== null
-                    ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
-                    : t('vaultDecrypt.downloading')}
-            </span>
-            {(decryptStage === 'downloading' || decryptStage === 'streaming_decrypt') &&
-              decryptProgress && (
-                <span>
-                  {decryptProgress.total > 0
-                    ? `${formatByteCount(decryptProgress.loaded)} / ${formatByteCount(decryptProgress.total)}`
-                    : formatByteCount(decryptProgress.loaded)}
-                </span>
-              )}
-          </div>
-          <ProgressBar
-            value={decryptStage === 'decrypting' ? 100 : (decryptProgress?.percent ?? 15)}
-            label={
-              decryptStage === 'decrypting' || decryptStage === 'streaming_decrypt'
-                ? t('vaultDecrypt.decryptingProgressAria')
-                : t('vaultDecrypt.downloadingProgressAria')
-            }
-            valueText={
-              decryptStage === 'streaming_decrypt'
-                ? decryptProgress && decryptProgress.percent !== null
-                  ? t('vaultDecrypt.decryptingAndSavingPercent', { percent: decryptProgress.percent })
-                  : t('vaultDecrypt.decryptingAndSavingValueText')
-                : decryptStage === 'decrypting'
-                  ? t('vaultDecrypt.decryptingValueText')
-                  : decryptProgress && decryptProgress.percent !== null
-                    ? t('vaultDecrypt.downloadingPercent', { percent: decryptProgress.percent })
-                    : t('vaultDecrypt.downloadingValueText')
-            }
-            trackStyle={{ background: surfaceBackground }}
-            fillStyle={{ background: 'var(--success)' }}
-            data-testid={`${testIdPrefix}-progressbar`}
-          />
-        </div>
+        <EncryptedDecryptProgress
+          decryptStage={decryptStage}
+          decryptProgress={decryptProgress}
+          trackBackground={surfaceBackground}
+          testId={`${testIdPrefix}-progressbar`}
+        />
       )}
 
       <LiveStatusRegion
