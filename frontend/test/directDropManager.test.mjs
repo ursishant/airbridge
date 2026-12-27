@@ -26,6 +26,7 @@ import React, { useCallback, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
+import { loadLocaleCatalog } from '/src/i18n/locale.ts';
 import { DirectDropManager } from '/src/components/DirectDropManager.tsx';
 
 window.__ddSignals = [];
@@ -70,9 +71,11 @@ function HarnessApp() {
   );
 }
 
-createRoot(document.getElementById('root')).render(
-  React.createElement(LazyMotion, { features: domAnimation, strict: true }, React.createElement(HarnessApp))
-);
+loadLocaleCatalog('en').then(() => {
+  createRoot(document.getElementById('root')).render(
+    React.createElement(LazyMotion, { features: domAnimation, strict: true }, React.createElement(HarnessApp))
+  );
+});
 `;
 
 function createHarnessPlugin() {
