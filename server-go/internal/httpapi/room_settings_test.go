@@ -50,12 +50,28 @@ func TestPatchRoomSettingsAuthPersistAndReload(t *testing.T) {
 		t.Fatalf("expected 403 for non-host PATCH /api/room/settings, got %d", peerRes.StatusCode)
 	}
 
-	// 2. Host updates hostClipboardPaused, allowPasswordClips, and roomName.
+	// 2. Loopback request without host token must also be rejected with HTTP 403.
+	noTokReq, err := http.NewRequest(http.MethodPatch, srv.URL+"/api/room/settings", bytes.NewBufferString(`{"hostClipboardPaused":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noTokReq.Header.Set("Content-Type", "application/json")
+	noTokRes, err := http.DefaultClient.Do(noTokReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noTokRes.Body.Close()
+	if noTokRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for missing host token on PATCH /api/room/settings, got %d", noTokRes.StatusCode)
+	}
+
+	// 3. Host with valid host token updates hostClipboardPaused, allowPasswordClips, and roomName.
 	hostReq, err := http.NewRequest(http.MethodPatch, srv.URL+"/api/room/settings", bytes.NewBufferString(`{"roomName":"Privacy Room","hostClipboardPaused":true,"allowPasswordClips":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	hostReq.Header.Set("Content-Type", "application/json")
+	hostReq.Header.Set("X-AirBridge-Host-Token", api.sec.HostSecret())
 	hostRes, err := http.DefaultClient.Do(hostReq)
 	if err != nil {
 		t.Fatal(err)

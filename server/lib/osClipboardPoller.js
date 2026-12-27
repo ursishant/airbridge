@@ -43,6 +43,8 @@ function createOsClipboardPoller({
   nowFn = Date.now,
   seedOnStart = true,
   disableShellPollingFallback = false,
+  enabled = true,
+  lazyPolling = false,
 }) {
   let internalLastSynced = '';
   const readLastSynced = getLastSyncedOsClip || (() => internalLastSynced);
@@ -115,8 +117,9 @@ function createOsClipboardPoller({
   }
 
   function scheduleNext() {
-    if (stopped) return;
-    if (clipboardWatcher && fallbackToPolling && !canWatch()) return;
+    if (stopped || !enabled) return;
+    if (((clipboardWatcher && fallbackToPolling) || lazyPolling) && !canWatch())
+      return;
     if (timer !== null) return;
     timer = setTimeoutFn(() => {
       timer = null;
@@ -354,13 +357,21 @@ function createOsClipboardPoller({
   }
 
   function syncWatcherState() {
-    if (stopped) {
+    if (stopped || !enabled) {
       stopWatcherOnly();
       clearPollTimer();
       return;
     }
-    if (!clipboardWatcher) return;
     if (!started || !seedSettled) return;
+    if (!clipboardWatcher) {
+      if (!lazyPolling) return;
+      if (canWatch()) {
+        scheduleNext();
+      } else {
+        clearPollTimer();
+      }
+      return;
+    }
 
     if (canWatch()) {
       if (fallbackToPolling) {
@@ -465,7 +476,7 @@ function createOsClipboardPoller({
   }
 
   async function pollOnce() {
-    if (stopped) return;
+    if (stopped || !enabled) return;
     try {
       if (connectedClients.size === 0) return;
       if (!isClipboardAllowed()) return;
@@ -476,7 +487,11 @@ function createOsClipboardPoller({
     } finally {
       if (
         !stopped &&
-        (!clipboardWatcher || (fallbackToPolling && canWatch()))
+        enabled &&
+        ((!clipboardWatcher &&
+          !disableShellPollingFallback &&
+          (!lazyPolling || canWatch())) ||
+          (fallbackToPolling && canWatch()))
       ) {
         scheduleNext();
       }
@@ -484,7 +499,7 @@ function createOsClipboardPoller({
   }
 
   function start() {
-    if (started || stopped) return Promise.resolve();
+    if (started || stopped || !enabled) return Promise.resolve();
     started = true;
 
     const seedPromise =
@@ -520,7 +535,7 @@ function createOsClipboardPoller({
     return seedPromise.finally(() => {
       seedSettled = true;
       if (!stopped) {
-        if (clipboardWatcher) {
+        if (clipboardWatcher || lazyPolling) {
           syncWatcherState();
         } else if (!disableShellPollingFallback) {
           scheduleNext();
