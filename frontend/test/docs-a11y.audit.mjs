@@ -313,6 +313,86 @@ async function run() {
       }
     }
 
+    // 8. Modal focus-trap controller, drawer Escape focus restoration, and quickstart focus outlines
+    await page.click('#island-expand');
+    await page.keyboard.press('Escape');
+    const drawerRestoreId = await page.evaluate(() => document.activeElement?.id || null);
+    if (drawerRestoreId !== 'island-expand') {
+      failures.push(`[drawer] Expected Escape to restore focus to #island-expand, got "${drawerRestoreId}"`);
+    }
+
+    const bgSelector = '.skip-link, header#island-header, main#main, footer.footer';
+    await page.click('#open-pair-modal');
+    const pairOpenState = await page.evaluate((sel) => ({
+      hidden: document.getElementById('pair-modal')?.hidden,
+      focusInside: document.getElementById('pair-modal')?.contains(document.activeElement),
+      allBgInert: Array.from(document.querySelectorAll(sel)).every(
+        (el) => el.inert && el.getAttribute('aria-hidden') === 'true',
+      ),
+    }), bgSelector);
+    if (pairOpenState.hidden || !pairOpenState.focusInside || !pairOpenState.allBgInert) {
+      failures.push(`[modal] #pair-modal open state invalid: ${JSON.stringify(pairOpenState)}`);
+    }
+    await page.keyboard.press('Shift+Tab');
+    const pairShiftTabInside = await page.evaluate(() =>
+      Boolean(document.getElementById('pair-modal')?.contains(document.activeElement)),
+    );
+    if (!pairShiftTabInside) {
+      failures.push('[modal] Shift+Tab escaped #pair-modal');
+    }
+    await page.keyboard.press('Escape');
+    const pairCloseState = await page.evaluate((sel) => ({
+      hidden: document.getElementById('pair-modal')?.hidden,
+      activeId: document.activeElement?.id || null,
+      anyBgInert: Array.from(document.querySelectorAll(sel)).some(
+        (el) => el.inert || el.getAttribute('aria-hidden') === 'true',
+      ),
+    }), bgSelector);
+    if (!pairCloseState.hidden || pairCloseState.activeId !== 'open-pair-modal' || pairCloseState.anyBgInert) {
+      failures.push(`[modal] #pair-modal close state invalid: ${JSON.stringify(pairCloseState)}`);
+    }
+
+    await page.click('.vf-btn[data-vfilter="all"]');
+    const firstPreviewBtn = page.locator('#demo-vault button', { hasText: 'Preview' }).first();
+    await firstPreviewBtn.click();
+    const pvOpenState = await page.evaluate((sel) => ({
+      hidden: document.getElementById('preview-modal')?.hidden,
+      focusInside: document.getElementById('preview-modal')?.contains(document.activeElement),
+      allBgInert: Array.from(document.querySelectorAll(sel)).every(
+        (el) => el.inert && el.getAttribute('aria-hidden') === 'true',
+      ),
+    }), bgSelector);
+    if (pvOpenState.hidden || !pvOpenState.focusInside || !pvOpenState.allBgInert) {
+      failures.push(`[modal] #preview-modal open state invalid: ${JSON.stringify(pvOpenState)}`);
+    }
+    await page.keyboard.press('Tab');
+    const pvTabInside = await page.evaluate(() =>
+      Boolean(document.getElementById('preview-modal')?.contains(document.activeElement)),
+    );
+    if (!pvTabInside) {
+      failures.push('[modal] Tab escaped #preview-modal');
+    }
+    await page.keyboard.press('Escape');
+    const pvCloseState = await page.evaluate((sel) => ({
+      hidden: document.getElementById('preview-modal')?.hidden,
+      restoredText: (document.activeElement?.textContent || '').trim(),
+      anyBgInert: Array.from(document.querySelectorAll(sel)).some(
+        (el) => el.inert || el.getAttribute('aria-hidden') === 'true',
+      ),
+    }), bgSelector);
+    if (!pvCloseState.hidden || pvCloseState.restoredText !== 'Preview' || pvCloseState.anyBgInert) {
+      failures.push(`[modal] #preview-modal close state invalid: ${JSON.stringify(pvCloseState)}`);
+    }
+
+    await page.locator('#qs-ip').focus();
+    const qsOutlineStyle = await page.evaluate(() => {
+      const el = document.getElementById('qs-ip');
+      return el ? window.getComputedStyle(el).outlineStyle : 'none';
+    });
+    if (qsOutlineStyle === 'none') {
+      failures.push('[focus] #qs-ip must retain a visible focus outline (outlineStyle was "none")');
+    }
+
     await context.close();
   } finally {
     await browser.close();
