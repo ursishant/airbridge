@@ -56,6 +56,7 @@ interface SessionTransport {
   dc: RTCDataChannel | null;
   xhr: XMLHttpRequest | null;
   abortController: AbortController | null;
+  inviteTimer: number | null;
   fallbackTimer: number | null;
   stallTimer: number | null;
   fallbackTriggered: boolean;
@@ -73,6 +74,7 @@ const MAX_CHUNK_BYTES = 128 * 1024;
 const HIGH_WATER_BYTES = 4 * 1024 * 1024;
 const LOW_WATER_BYTES = 1024 * 1024;
 const PROGRESS_THROTTLE_MS = 100;
+const INVITE_ACCEPT_TIMEOUT_MS = 30000;
 const RTC_CONNECT_TIMEOUT_MS = 5000;
 const PIPE_DIRECT_MIN_BYTES = 32 * 1024 * 1024;
 const QUEUE_ADVANCE_DELAY_MS = 250;
@@ -117,6 +119,7 @@ function createEmptyTransport(key: string): SessionTransport {
     dc: null,
     xhr: null,
     abortController: null,
+    inviteTimer: null,
     fallbackTimer: null,
     stallTimer: null,
     fallbackTriggered: false,
@@ -144,6 +147,7 @@ function triggerAnchorDownload(url: string, filename: string): void {
 
 export interface DirectDropManagerProps {
   myDeviceName: string;
+  inviteTimeoutMs?: number;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -152,6 +156,7 @@ export interface DirectDropManagerProps {
 
 export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
+  inviteTimeoutMs = INVITE_ACCEPT_TIMEOUT_MS,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -194,6 +199,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     if (!key) return;
     const tr = transportsRef.current.get(key);
     if (tr) {
+      if (tr.inviteTimer !== null) {
+        window.clearTimeout(tr.inviteTimer);
+        tr.inviteTimer = null;
+      }
       if (tr.fallbackTimer !== null) {
         window.clearTimeout(tr.fallbackTimer);
         tr.fallbackTimer = null;
@@ -500,9 +509,29 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       if (!sent) {
         showToast('WebSocket disconnected; cannot send direct drop', 'error');
         failOutboundBatch(batchId, fileIndex, 'WebSocket disconnected');
+        return;
       }
+      const tr = getOrCreateTransport(sessionId);
+      if (tr.inviteTimer !== null) {
+        window.clearTimeout(tr.inviteTimer);
+        tr.inviteTimer = null;
+      }
+      const timeoutMs =
+        Number.isFinite(inviteTimeoutMs) && inviteTimeoutMs > 0
+          ? inviteTimeoutMs
+          : INVITE_ACCEPT_TIMEOUT_MS;
+      tr.inviteTimer = window.setTimeout(() => {
+        tr.inviteTimer = null;
+        const match = findOutboundFileBySessionId(cardsRef.current, sessionId);
+        if (!match || match.file.status !== 'negotiating') return;
+        failOutboundBatch(
+          match.batch.id,
+          match.fileIndex,
+          `${match.batch.peerName} did not respond in time. Make sure they are online and try again.`
+        );
+      }, timeoutMs);
     },
-    [applyCards, failOutboundBatch, getOrCreateTransport, sendDirectSignal, showToast]
+    [applyCards, failOutboundBatch, getOrCreateTransport, inviteTimeoutMs, sendDirectSignal, showToast]
   );
 
   useEffect(() => {
@@ -1276,10 +1305,14 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       if (kind === 'accept') {
         const outboundMatch = findOutboundFileBySessionId(cardsRef.current, sessionId);
         if (!outboundMatch) return;
+        const tr = transportsRef.current.get(sessionId);
+        if (tr && tr.inviteTimer !== null) {
+          window.clearTimeout(tr.inviteTimer);
+          tr.inviteTimer = null;
+        }
         const files = batchFilesRef.current.get(outboundMatch.batch.id);
         const file = files?.[outboundMatch.fileIndex];
         if (!file) return;
-
         const receiverIsMobile = Boolean(sig.mobile);
         if (receiverIsMobile || file.size >= PIPE_DIRECT_MIN_BYTES) {
           void startPipeFallbackSender(
