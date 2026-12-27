@@ -336,12 +336,18 @@ async function runTests() {
     await page.evaluate(() => window.dispatchEvent(new DragEvent('dragend')));
     await portal.waitFor({ state: 'detached', timeout: 5000 });
 
-    // Fallback window drop still stages files in Transfer and clears global dragging
+    // Fallback window drop uploads immediately in Transfer and clears global dragging
     await dispatchFileDrag(page, 'window', 'dragenter');
     await portal.waitFor({ state: 'visible', timeout: 5000 });
     await dispatchFileDrag(page, 'window', 'drop', { fileName: 'brand-deck.pdf' });
     await portal.waitFor({ state: 'detached', timeout: 5000 });
-    await page.getByText('brand-deck.pdf').waitFor({ state: 'visible', timeout: 5000 });
+    const uploadSummary = page.getByTestId('last-upload-summary');
+    await uploadSummary.waitFor({ state: 'visible', timeout: 5000 });
+    const uploadSummaryText = await uploadSummary.textContent();
+    assert.ok(
+      uploadSummaryText?.includes('Uploaded brand-deck.pdf'),
+      `Expected upload summary pill to include 'Uploaded brand-deck.pdf', got: ${uploadSummaryText}`
+    );
 
     // 4. Switch to Chat tab and verify DragDropPortal hides while Chat's z-20 overlay is active
     await page.locator('header').getByRole('button', { name: /^Chat$/i }).first().click();

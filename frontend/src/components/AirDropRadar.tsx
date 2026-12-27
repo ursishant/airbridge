@@ -434,6 +434,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
 
           {lastUploadSummary && (
             <div
+              data-testid="last-upload-summary"
               className="mt-4 inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-mono tabular-nums"
               style={{
                 background: 'var(--surface-alt)',
