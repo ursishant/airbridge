@@ -248,6 +248,34 @@ async function run() {
 
       const tray = page.getByTestId('direct-drop-tray');
       await tray.waitFor({ state: 'visible' });
+      assert.equal(
+        await tray.getAttribute('aria-label'),
+        'Direct Drop',
+        'Direct Drop tray must have a distinct ARIA label from the Vault Transfer Queue tray'
+      );
+
+      // Verify non-overlapping positioning on mobile (< md: anchored near top, clear of bottom TransferTray)
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(50);
+      const mobileBox = await tray.boundingBox();
+      assert.ok(mobileBox, 'Direct Drop tray should have a bounding box on mobile');
+      assert.ok(
+        mobileBox.y >= 60 && mobileBox.y + mobileBox.height < 844 - 140,
+        `Expected mobile Direct Drop tray to stay in upper viewport clear of bottom TransferTray, got ${JSON.stringify(mobileBox)}`
+      );
+
+      // Verify non-overlapping positioning on tablet (md 768px: stays within start half, clear of end-docked 25.5rem TransferTray)
+      await page.setViewportSize({ width: 768, height: 800 });
+      await page.waitForTimeout(50);
+      const tabletBox = await tray.boundingBox();
+      assert.ok(tabletBox, 'Direct Drop tray should have a bounding box on tablet');
+      assert.ok(
+        tabletBox.x + tabletBox.width <= 768 - 16 - 408,
+        `Expected tablet Direct Drop tray to stay clear of end-docked 25.5rem TransferTray, got ${JSON.stringify(tabletBox)}`
+      );
+
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.waitForTimeout(50);
 
       const aliceCard = page.getByTestId('direct-drop-card-session:sess-alice-1');
       const bobCard = page.getByTestId('direct-drop-card-session:dp_bob_1');

@@ -1845,9 +1845,9 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
   return (
     <aside
-      aria-label={t('transferTray.title')}
+      aria-label={trayTitle}
       data-testid="direct-drop-tray"
-      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] inset-x-3 md:inset-x-auto md:bottom-4 md:start-4 md:w-[25.5rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto"
+      className="fixed top-[calc(4.75rem+env(safe-area-inset-top))] inset-x-3 md:top-auto md:inset-x-auto md:bottom-4 md:start-4 md:w-[20rem] lg:w-[25.5rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto"
     >
       <div
         className="rounded-2xl shadow-2xl overflow-hidden backdrop-blur-xl transition-colors"
@@ -1912,7 +1912,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             role="region"
             aria-labelledby={trayHeaderId}
             tabIndex={0}
-            className="max-h-[min(60vh,28rem)] overflow-y-auto p-3 space-y-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            className="max-h-[min(40vh,22rem)] md:max-h-[min(60vh,28rem)] overflow-y-auto p-3 space-y-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
             {showBlobMemoryWarning && (
               <div
