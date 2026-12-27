@@ -19,7 +19,7 @@
 #define AB_CLIP_MAX_IMAGE_BYTES (10u * 1024u * 1024u)
 #define AB_CLIP_DEFAULT_POLL_MS 250
 
-static void ab_json_write_escaped(FILE *out, const char *data, size_t len) {
+static inline void ab_json_write_escaped(FILE *out, const char *data, size_t len) {
   static const char hex[] = "0123456789abcdef";
   fputc('"', out);
   for (size_t i = 0; i < len; i++) {
@@ -60,7 +60,7 @@ static void ab_json_write_escaped(FILE *out, const char *data, size_t len) {
   fputc('"', out);
 }
 
-static void ab_base64_write(FILE *out, const uint8_t *data, size_t len) {
+static inline void ab_base64_write(FILE *out, const uint8_t *data, size_t len) {
   static const char b64[] =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   size_t i = 0;
@@ -101,7 +101,7 @@ static void ab_base64_write(FILE *out, const uint8_t *data, size_t len) {
   }
 }
 
-static void ab_emit_ready(const char *platform, const char *backend) {
+static inline void ab_emit_ready(const char *platform, const char *backend) {
   fputs("{\"type\":\"ready\",\"platform\":", stdout);
   ab_json_write_escaped(stdout, platform, strlen(platform));
   fputs(",\"backend\":", stdout);
@@ -110,7 +110,7 @@ static void ab_emit_ready(const char *platform, const char *backend) {
   fflush(stdout);
 }
 
-static void ab_emit_skipped(const char *seq, const char *reason,
+static inline void ab_emit_skipped(const char *seq, const char *reason,
                             const char *marker) {
   fputs("{\"type\":\"skipped\",\"seq\":", stdout);
   ab_json_write_escaped(stdout, seq, strlen(seq));
@@ -124,7 +124,7 @@ static void ab_emit_skipped(const char *seq, const char *reason,
   fflush(stdout);
 }
 
-static void ab_emit_text(const char *seq, const char *text, size_t len) {
+static inline void ab_emit_text(const char *seq, const char *text, size_t len) {
   fputs("{\"type\":\"clipboard\",\"seq\":", stdout);
   ab_json_write_escaped(stdout, seq, strlen(seq));
   fputs(",\"kind\":\"text\",\"text\":", stdout);
@@ -133,7 +133,7 @@ static void ab_emit_text(const char *seq, const char *text, size_t len) {
   fflush(stdout);
 }
 
-static void ab_emit_image(const char *seq, const char *mime_type,
+static inline void ab_emit_image(const char *seq, const char *mime_type,
                           const uint8_t *bytes, size_t len) {
   fputs("{\"type\":\"clipboard\",\"seq\":", stdout);
   ab_json_write_escaped(stdout, seq, strlen(seq));
@@ -145,14 +145,14 @@ static void ab_emit_image(const char *seq, const char *mime_type,
   fflush(stdout);
 }
 
-static void ab_emit_empty(const char *seq) {
+static inline void ab_emit_empty(const char *seq) {
   fputs("{\"type\":\"empty\",\"seq\":", stdout);
   ab_json_write_escaped(stdout, seq, strlen(seq));
   fputs("}\n", stdout);
   fflush(stdout);
 }
 
-static int ab_json_contains_key_true(const char *line, const char *key) {
+static inline int ab_json_contains_key_true(const char *line, const char *key) {
   char pattern[128];
   int n = snprintf(pattern, sizeof(pattern), "\"%s\"", key);
   if (n <= 0 || (size_t)n >= sizeof(pattern)) {
@@ -175,7 +175,7 @@ static int ab_json_contains_key_true(const char *line, const char *key) {
   return -1;
 }
 
-static int ab_json_extract_int(const char *line, const char *key, int *out) {
+static inline int ab_json_extract_int(const char *line, const char *key, int *out) {
   char pattern[128];
   int n = snprintf(pattern, sizeof(pattern), "\"%s\"", key);
   if (n <= 0 || (size_t)n >= sizeof(pattern)) {
@@ -198,7 +198,7 @@ static int ab_json_extract_int(const char *line, const char *key, int *out) {
   return 1;
 }
 
-static int ab_json_cmd_is(const char *line, const char *cmd_name) {
+static inline int ab_json_cmd_is(const char *line, const char *cmd_name) {
   const char *p = strstr(line, "\"cmd\"");
   if (!p) {
     return 0;
