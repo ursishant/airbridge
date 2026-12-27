@@ -260,3 +260,32 @@ func TestDotCachePublicDirServesSpaAndBlocksDotfiles(t *testing.T) {
 		t.Fatalf("expected 404 for /.env inside publicDir, got %d", envRes.StatusCode)
 	}
 }
+
+func TestStaticFallbacksDiskAndPlaceholder(t *testing.T) {
+	store, err := vault.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	info := netinfo.Info{PrimaryIP: "127.0.0.1"}
+
+	// Disk public dir without index.html must return 404 (not placeholder HTML).
+	emptyPublic := t.TempDir()
+	diskAPI := New(config.Config{Version: "1.2.0", Port: 5050, PublicDir: emptyPublic}, store, info)
+	rec := httptest.NewRecorder()
+	diskAPI.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when disk publicDir lacks index.html, got %d", rec.Code)
+	}
+
+	// No publicDir and no embedFS must return placeholder HTML with no-cache.
+	placeholderAPI := New(config.Config{Version: "1.2.0", Port: 5050}, store, info)
+	rec2 := httptest.NewRecorder()
+	placeholderAPI.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), "AirBridge Go Server") {
+		t.Fatalf("expected 200 placeholder HTML, got %d %q", rec2.Code, rec2.Body.String())
+	}
+	if got := rec2.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("expected Cache-Control no-cache on placeholder HTML, got %q", got)
+	}
+}

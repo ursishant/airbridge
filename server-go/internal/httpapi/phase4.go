@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
@@ -54,19 +53,6 @@ func (s *Server) requiresAuthPath(p string) bool {
 	return true
 }
 
-func (s *Server) savePersistentState() {
-	if s.cfg.DataDir == "" {
-		return
-	}
-	_ = persist.Save(s.cfg.DataDir, persist.Snapshot{
-		OfficeSecurity:  s.sec.OfficeStatus(),
-		ApprovedDevices: s.sec.ApprovedList(),
-		TargetedFiles:   s.sec.TargetedSnapshot(),
-		Clipboard:       s.state.ClipboardHistory(),
-		Chat:            s.state.AllChatHistory(),
-	})
-}
-
 func (s *Server) isSecureCookie(r *http.Request) bool {
 	return r.TLS != nil
 }
@@ -88,7 +74,9 @@ func (s *Server) handleOfficeConfigure(w http.ResponseWriter, r *http.Request) {
 	cfg := s.sec.ConfigureOffice(body.Enabled, body.RequireApproval, body.PIN)
 	peerCfg := s.sec.OfficeStatusPublic()
 	s.sec.LogAudit("office_configured", clientIP(r), "Office security updated")
-	s.savePersistentState()
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
 	s.hub.BroadcastOfficeSecurity(cfg, peerCfg)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "officeSecurity": cfg})
 }
@@ -211,7 +199,9 @@ func (s *Server) handleOfficeApproveDevice(w http.ResponseWriter, r *http.Reques
 	devID := strings.TrimSpace(body.DeviceID)
 	s.sec.DecideApproval(devID, approve)
 	s.sec.LogAudit("approval_decision", clientIP(r), devID)
-	s.savePersistentState()
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
 	status := "denied"
 	if approve {
 		status = "approved"
@@ -243,7 +233,9 @@ func (s *Server) handleOfficeKickDevice(w http.ResponseWriter, r *http.Request) 
 	devID := strings.TrimSpace(body.DeviceID)
 	s.sec.RevokeDevice(devID)
 	s.sec.LogAudit("device_kicked", clientIP(r), devID)
-	s.savePersistentState()
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
 	s.hub.KickDevice(devID)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "deviceId": devID})
 }
@@ -292,7 +284,9 @@ func (s *Server) handleOfficeRedeemCode(w http.ResponseWriter, r *http.Request) 
 	// A host-issued single-use 6-digit pairing code grants session approval directly (matching Node).
 	s.sec.ApproveSession(sid)
 	s.sec.DecideApproval(devID, true)
-	s.savePersistentState()
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
 	s.sec.LogAudit("pairing_code_redeemed", ip, devID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":           true,

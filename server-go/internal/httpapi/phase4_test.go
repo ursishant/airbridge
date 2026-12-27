@@ -51,7 +51,24 @@ func newPhase4TestServer(t *testing.T) (*httptest.Server, string, string, *secur
 	hb := hub.New(st, cs)
 	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
 	info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host-mac", LocalHostname: "host-mac.local", OSDisplay: "macOS", IsMac: true}
-	srv := httptest.NewServer(New(cfg, store, info, Options{State: st, Clips: cs, Hub: hb, Uploads: mgr, Security: sec, Shares: sh}).Handler())
+	onStateChange := func() {
+		_ = persist.Save(dataDir, persist.Snapshot{
+			OfficeSecurity:  sec.OfficeStatus(),
+			ApprovedDevices: sec.ApprovedList(),
+			TargetedFiles:   sec.TargetedSnapshot(),
+			Clipboard:       st.ClipboardHistory(),
+			Chat:            st.AllChatHistory(),
+		})
+	}
+	srv := httptest.NewServer(New(cfg, store, info, Options{
+		State:         st,
+		Clips:         cs,
+		Hub:           hb,
+		Uploads:       mgr,
+		Security:      sec,
+		Shares:        sh,
+		OnStateChange: onStateChange,
+	}).Handler())
 	t.Cleanup(srv.Close)
 	return srv, upDir, dataDir, sec
 }

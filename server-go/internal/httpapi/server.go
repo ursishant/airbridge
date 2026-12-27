@@ -886,44 +886,65 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Service worker download stream unavailable", http.StatusNotFound)
 		return
 	}
-	if s.pubAbs == "" {
-		if s.embedFS != nil && s.serveEmbeddedStatic(w, r, s.embedFS) {
-			return
+	if s.pubAbs != "" {
+		if !s.serveStaticFS(w, r, os.DirFS(s.pubAbs)) {
+			http.NotFound(w, r)
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
-		_, _ = io.WriteString(w, "<!doctype html><html><body><h1>AirBridge Go Server</h1><p>Phase 5 API, WebSockets &amp; TLS ready. Pass AIRBRIDGE_PUBLIC_DIR or build with -tags embed_ui to serve the React UI.</p></body></html>")
 		return
 	}
+	if s.embedFS != nil && s.serveStaticFS(w, r, s.embedFS) {
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = io.WriteString(w, "<!doctype html><html><body><h1>AirBridge Go Server</h1><p>Phase 5 API, WebSockets &amp; TLS ready. Pass AIRBRIDGE_PUBLIC_DIR or build with -tags embed_ui to serve the React UI.</p></body></html>")
+}
 
-	// Block dot-prefixed segments inside publicDir while allowing parent dirs like ~/.cache/...
+func (s *Server) serveStaticFS(w http.ResponseWriter, r *http.Request, fsys fs.FS) bool {
+	// Block dot-prefixed segments inside the static root while allowing parent dirs like ~/.cache/...
 	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if rel != "" && rel != "." {
 		for _, seg := range strings.Split(rel, "/") {
 			if strings.HasPrefix(seg, ".") {
 				http.NotFound(w, r)
-				return
+				return true
 			}
 		}
-		full := filepath.Join(s.pubAbs, filepath.FromSlash(rel))
-		if st, err := os.Stat(full); err == nil && !st.IsDir() {
-			if strings.HasPrefix(rel, "assets/") {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else if isNoCacheFile(rel) {
-				w.Header().Set("Cache-Control", "no-cache")
+		if f, err := fsys.Open(rel); err == nil {
+			defer f.Close()
+			if st, statErr := f.Stat(); statErr == nil && !st.IsDir() {
+				if strings.HasPrefix(rel, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else if isNoCacheFile(rel) {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
+				if rs, ok := f.(io.ReadSeeker); ok {
+					http.ServeContent(w, r, path.Base(rel), st.ModTime(), rs)
+				} else {
+					_, _ = io.Copy(w, f)
+				}
+				return true
 			}
-			http.ServeFile(w, r, full)
-			return
 		}
 	}
 
-	indexPath := filepath.Join(s.pubAbs, "index.html")
-	if _, err := os.Stat(indexPath); err != nil {
-		http.NotFound(w, r)
-		return
+	idx, err := fsys.Open("index.html")
+	if err != nil {
+		return false
+	}
+	defer idx.Close()
+	st, err := idx.Stat()
+	if err != nil || st.IsDir() {
+		return false
 	}
 	w.Header().Set("Cache-Control", "no-cache")
-	http.ServeFile(w, r, indexPath)
+	if rs, ok := idx.(io.ReadSeeker); ok {
+		http.ServeContent(w, r, "index.html", st.ModTime(), rs)
+		return true
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.Copy(w, idx)
+	return true
 }
 
 func isNoCacheFile(rel string) bool {
