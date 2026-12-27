@@ -172,6 +172,7 @@
     shell.classList.toggle('is-expanded', open);
     expand.setAttribute('aria-expanded', String(open));
     drawer.setAttribute('aria-hidden', String(!open));
+    drawer.inert = !open;
     if (open) window.requestAnimationFrame(() => syncAllPillGroups());
   });
   document.getElementById('theme-toggle')?.addEventListener('click', (e) => {
@@ -452,10 +453,10 @@
     document.getElementById('demo-xfer-name').textContent = name;
     document.getElementById('demo-xfer-sub').textContent = `${size} · 124 MB/s${locked ? ' · AES-256-GCM' : ' · Local Wi-Fi'}`;
     let p = 10;
-    xferFill.style.width = `${p}%`; xferPct.textContent = `${p}%`;
+    xferFill.style.width = `${p}%`; xferFill.setAttribute('aria-valuenow', String(p)); xferPct.textContent = `${p}%`;
     const t = window.setInterval(() => {
       p = Math.min(100, p + 15);
-      xferFill.style.width = `${p}%`; xferPct.textContent = p >= 100 ? 'Saved' : `${p}%`;
+      xferFill.style.width = `${p}%`; xferFill.setAttribute('aria-valuenow', String(p)); xferPct.textContent = p >= 100 ? 'Saved' : `${p}%`;
       if (p >= 100) {
         window.clearInterval(t);
         state.vault.unshift({ id: `v-${Date.now()}`, name, size, ext, kind, locked, ...(extra || {}) });
@@ -512,7 +513,11 @@
 
   document.querySelectorAll('[data-vfilter]').forEach((b) => b.addEventListener('click', () => {
     state.vaultFilter = b.dataset.vfilter;
-    document.querySelectorAll('[data-vfilter]').forEach((x) => x.classList.toggle('is-active', x === b));
+    document.querySelectorAll('[data-vfilter]').forEach((x) => {
+      const active = x === b;
+      x.classList.toggle('is-active', active);
+      x.setAttribute('aria-pressed', String(active));
+    });
     syncPillGroup(b.closest('.vault-filters'));
     saveState();
     renderVault();
@@ -763,7 +768,11 @@
     });
     const vt = document.getElementById('vault-view-toggle');
     if (vt) vt.textContent = state.vaultGrid ? 'List' : 'Grid';
-    document.querySelectorAll('[data-vfilter]').forEach((x) => x.classList.toggle('is-active', x.dataset.vfilter === state.vaultFilter));
+    document.querySelectorAll('[data-vfilter]').forEach((x) => {
+      const active = x.dataset.vfilter === state.vaultFilter;
+      x.classList.toggle('is-active', active);
+      x.setAttribute('aria-pressed', String(active));
+    });
     const ipInp = document.getElementById('qs-ip');
     const portInp = document.getElementById('qs-port');
     if (ipInp) ipInp.value = state.qsIp;
@@ -799,6 +808,7 @@
       if (document.hidden || bentoPaused) return;
       bentoPct = bentoPct >= 100 ? 10 : bentoPct + 4;
       bentoBar.style.width = `${bentoPct}%`;
+      bentoBar.setAttribute('aria-valuenow', String(bentoPct));
       bentoPctEl.textContent = bentoPct >= 100 ? 'Saved' : `${bentoPct}%`;
       bentoMeta.textContent = bentoPct >= 100 ? '128 MB · Delivered locally' : `128 MB · ${112 + (bentoPct % 14)} MB/s · Local LAN`;
     }, 180);
@@ -806,7 +816,16 @@
   document.getElementById('bento-pause-btn')?.addEventListener('click', (e) => {
     bentoPaused = !bentoPaused; e.target.textContent = bentoPaused ? 'Resume' : 'Pause';
   });
-  document.getElementById('bento-replay-btn')?.addEventListener('click', () => { bentoPct = 0; bentoPaused = false; document.getElementById('bento-pause-btn').textContent = 'Pause'; });
+  document.getElementById('bento-replay-btn')?.addEventListener('click', () => {
+    bentoPct = 0;
+    bentoPaused = false;
+    if (bentoBar) {
+      bentoBar.style.width = '0%';
+      bentoBar.setAttribute('aria-valuenow', '0');
+    }
+    if (bentoPctEl) bentoPctEl.textContent = '0%';
+    document.getElementById('bento-pause-btn').textContent = 'Pause';
+  });
 
   let qrSeed = 11;
   renderQr(document.getElementById('bento-qr-svg'), qrSeed);
@@ -846,7 +865,11 @@
   function applyDlFilter(f, persist = true) {
     const next = DL_FILTERS.includes(f) ? f : 'all';
     state.dlFilter = next;
-    document.querySelectorAll('[data-dlfilter]').forEach((x) => x.classList.toggle('is-active', x.dataset.dlfilter === next));
+    document.querySelectorAll('[data-dlfilter]').forEach((x) => {
+      const active = x.dataset.dlfilter === next;
+      x.classList.toggle('is-active', active);
+      x.setAttribute('aria-pressed', String(active));
+    });
     syncPillGroup(document.getElementById('dl-filters'));
     document.querySelectorAll('.dl-card .vault-row').forEach((r) => { r.hidden = next !== 'all' && r.dataset.osCat !== next; });
     if (persist) {
@@ -993,7 +1016,7 @@
     if (e.key !== 'Escape') return;
     if (!pairModal.hidden) pairModal.hidden = true;
     else if (!document.getElementById('preview-modal').hidden) document.getElementById('preview-modal').hidden = true;
-    else if (shell.classList.contains('is-expanded')) { shell.classList.remove('is-expanded'); expand.setAttribute('aria-expanded', 'false'); }
+    else if (shell.classList.contains('is-expanded')) { shell.classList.remove('is-expanded'); expand.setAttribute('aria-expanded', 'false'); drawer.setAttribute('aria-hidden', 'true'); drawer.inert = true; }
   });
 
   // Live GitHub star count (gracefully hidden if offline or rate-limited)
