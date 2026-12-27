@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,8 +87,20 @@ func (s *Server) handleDirectPipeUpload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	pipeID := strings.TrimSpace(r.PathValue("pipeId"))
-	n, err := s.direct.StreamUpload(pipeID, s.resolveClientDeviceID(r), r.Body)
+	callerID := s.resolveClientDeviceID(r)
+	var targetID string
+	if p, ok := s.direct.Get(pipeID); ok && (p.SenderID == "" || callerID == p.SenderID) {
+		targetID = p.TargetID
+	}
+	n, err := s.direct.StreamUpload(r.Context(), pipeID, callerID, r.Body)
 	if err != nil {
+		if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && targetID != "" && targetID != callerID {
+			s.hub.SendToDevice(targetID, map[string]any{
+				"type":   "direct_pipe_declined",
+				"pipeId": pipeID,
+				"reason": "Sender canceled the transfer",
+			})
+		}
 		writeDirectPipeErr(w, err)
 		return
 	}
@@ -213,15 +226,25 @@ func (s *Server) handleDirectPipeDecline(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	pipeID := strings.TrimSpace(r.PathValue("pipeId"))
-	offer, err := s.direct.Decline(pipeID, s.resolveClientDeviceID(r))
+	callerID := s.resolveClientDeviceID(r)
+	offer, err := s.direct.Decline(pipeID, callerID)
 	if err != nil {
 		writeDirectPipeErr(w, err)
 		return
 	}
-	if offer.SenderID != "" {
+	if callerID != "" && callerID == offer.SenderID {
+		if offer.TargetID != "" && offer.TargetID != callerID {
+			s.hub.SendToDevice(offer.TargetID, map[string]any{
+				"type":   "direct_pipe_declined",
+				"pipeId": offer.PipeID,
+				"reason": "Sender canceled the transfer",
+			})
+		}
+	} else if offer.SenderID != "" && offer.SenderID != callerID {
 		s.hub.SendToDevice(offer.SenderID, map[string]any{
 			"type":   "direct_pipe_declined",
 			"pipeId": offer.PipeID,
+			"reason": "Receiver declined the transfer",
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "pipeId": offer.PipeID})
@@ -237,6 +260,8 @@ func writeDirectPipeErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})
 	case errors.Is(err, directpipe.ErrBusy):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		writeJSON(w, http.StatusRequestTimeout, map[string]string{"error": "Direct pipe upload canceled"})
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Direct pipe error"})
 	}

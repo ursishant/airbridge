@@ -1,6 +1,7 @@
 package directpipe
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -188,7 +189,10 @@ func (m *Manager) BeginDownload(pipeID, callerID string) (Offer, io.ReadCloser, 
 }
 
 // StreamUpload waits for the receiver to accept/open download and copies src straight into the pipe.
-func (m *Manager) StreamUpload(pipeID, callerID string, src io.Reader) (int64, error) {
+func (m *Manager) StreamUpload(ctx context.Context, pipeID, callerID string, src io.Reader) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	p, ok := m.Get(pipeID)
 	if !ok {
 		return 0, ErrNotFound
@@ -215,6 +219,15 @@ func (m *Manager) StreamUpload(pipeID, callerID string, src io.Reader) (int64, e
 	case <-p.receiverReady:
 	case <-p.cancelCh:
 		return 0, ErrDeclined
+	case <-ctx.Done():
+		m.remove(pipeID)
+		p.mu.Lock()
+		p.declined = true
+		p.mu.Unlock()
+		p.cancelOnce.Do(func() { close(p.cancelCh) })
+		_ = p.pw.CloseWithError(ctx.Err())
+		_ = p.pr.CloseWithError(ctx.Err())
+		return 0, ctx.Err()
 	case <-timer.C:
 		m.remove(pipeID)
 		_ = p.pw.CloseWithError(ErrTimeout)

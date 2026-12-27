@@ -4,6 +4,15 @@ import { AccessibleModal } from './AccessibleModal';
 import { useTranslation } from '../i18n';
 import { getAuthHeaders } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
+import { isAbortError } from '../utils/abortError';
+import {
+  attachReceiverChannelHandlers,
+  attachReceiverIceDisconnectHandler,
+  createReceiverSessionLifecycle,
+  shouldTriggerPipeFallback,
+  streamFileOverDataChannelCore,
+  type ReceiverSessionLifecycle,
+} from '../utils/directDropTransport';
 import { withTransferGuard } from '../utils/transferGuard';
 import {
   buildHttpFastModeUrl,
@@ -190,7 +199,15 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const fallbackTriggeredRef = useRef<boolean>(false);
   const pipeXhrRef = useRef<XMLHttpRequest | null>(null);
   const pipeAbortRef = useRef<AbortController | null>(null);
+  const transferAbortRef = useRef<AbortController | null>(null);
   const lastHandledNonceRef = useRef<number>(0);
+
+  const startTransferAbortController = useCallback(() => {
+    transferAbortRef.current?.abort();
+    const ac = new AbortController();
+    transferAbortRef.current = ac;
+    return ac;
+  }, []);
 
   const cleanupTransport = useCallback(() => {
     if (fallbackTimerRef.current !== null) {
@@ -231,6 +248,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   }, []);
 
   const resetAll = useCallback(() => {
+    transferAbortRef.current?.abort();
+    transferAbortRef.current = null;
     cleanupTransport();
     sendFileRef.current = null;
     queueRef.current = null;
@@ -250,6 +269,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         return false;
       }
       const sessionId = makeOpaqueId('dd');
+      startTransferAbortController();
       sendFileRef.current = file;
       activeSessionRef.current = sessionId;
       activePipeIdRef.current = '';
@@ -291,7 +311,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       });
       return true;
     },
-    [sendDirectSignal, showToast]
+    [sendDirectSignal, showToast, startTransferAbortController]
   );
 
   const advanceSendQueue = useCallback(() => {
@@ -313,8 +333,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   }, [sendInviteForQueueItem]);
 
   const startPipeFallbackSender = useCallback(
-    async (peerId: string, peerName: string, file: File) => {
-      if (fallbackTriggeredRef.current) return;
+    async (peerId: string, peerName: string, file: File, signal?: AbortSignal) => {
+      if (!shouldTriggerPipeFallback(signal) || fallbackTriggeredRef.current) return;
       fallbackTriggeredRef.current = true;
       cleanupTransport();
       const q = queueRef.current;
@@ -336,6 +356,18 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       }));
       const ac = new AbortController();
       pipeAbortRef.current = ac;
+      const onTransferAbort = () => {
+        ac.abort();
+        if (pipeXhrRef.current) {
+          try {
+            pipeXhrRef.current.abort();
+          } catch {
+            // ignore abort errors
+          }
+          pipeXhrRef.current = null;
+        }
+      };
+      signal?.addEventListener('abort', onTransferAbort, { once: true });
       try {
         await withTransferGuard(async () => {
           const offerRes = await fetch(serverUrl('/api/direct-pipe/offer'), {
@@ -361,9 +393,20 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           if (!pipeId) {
             throw new Error('Missing live relay pipe ID');
           }
+          if (signal?.aborted || ac.signal.aborted) {
+            void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/decline`), {
+              method: 'POST',
+              headers: getAuthHeaders(),
+            }).catch(() => {});
+            throw new Error('aborted');
+          }
           activePipeIdRef.current = pipeId;
 
           await new Promise<void>((resolve, reject) => {
+            if (signal?.aborted || ac.signal.aborted) {
+              reject(new Error('aborted'));
+              return;
+            }
             const xhr = new XMLHttpRequest();
             pipeXhrRef.current = xhr;
             xhr.open('POST', serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/upload`), true);
@@ -374,7 +417,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               xhr.setRequestHeader(k, v);
             }
             xhr.upload.onprogress = (ev) => {
-              if (serverProgressSeenRef.current) return;
+              if (serverProgressSeenRef.current || signal?.aborted || ac.signal.aborted) return;
               const now = performance.now();
               if (now - lastUiTickRef.current < PROGRESS_THROTTLE_MS && ev.loaded < file.size) {
                 return;
@@ -410,6 +453,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           });
         });
 
+        if (signal?.aborted || ac.signal.aborted) return;
         const totalSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
         const queuedNext = advanceSendQueue();
         setState((prev) => ({
@@ -428,58 +472,45 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           );
         }
       } catch (err) {
-        if (ac.signal.aborted || (err instanceof Error && err.message === 'aborted')) return;
+        if (
+          signal?.aborted ||
+          ac.signal.aborted ||
+          isAbortError(err) ||
+          (err instanceof Error && err.message === 'aborted')
+        ) {
+          return;
+        }
         const msg = err instanceof Error ? err.message : 'Direct transfer failed';
         queueRef.current = null;
         setState((prev) => ({ ...prev, mode: 'error', error: msg }));
+      } finally {
+        signal?.removeEventListener('abort', onTransferAbort);
       }
     },
     [advanceSendQueue, cleanupTransport, myDeviceName, showToast]
   );
 
   const streamFileOverDataChannel = useCallback(
-    async (pc: RTCPeerConnection, dc: RTCDataChannel, file: File) => {
-      const sctpMax = pc.sctp?.maxMessageSize ?? DEFAULT_CHUNK_BYTES;
-      const chunkBytes = sctpMax >= MAX_CHUNK_BYTES ? MAX_CHUNK_BYTES : DEFAULT_CHUNK_BYTES;
+    async (pc: RTCPeerConnection, dc: RTCDataChannel, file: File, signal?: AbortSignal) => {
       const startedAt = performance.now();
       lastUiTickRef.current = 0;
 
-      dc.bufferedAmountLowThreshold = LOW_WATER_BYTES;
-      dc.send(
-        JSON.stringify({
-          kind: 'meta',
-          name: file.name,
-          size: file.size,
-          mime: file.type || 'application/octet-stream',
-        })
-      );
-
-      let offset = 0;
-      while (offset < file.size) {
-        const slabEnd = Math.min(file.size, offset + READ_SLAB_BYTES);
-        const slab = new Uint8Array(await file.slice(offset, slabEnd).arrayBuffer());
-        for (let pos = 0; pos < slab.byteLength; pos += chunkBytes) {
-          if (dc.readyState !== 'open') {
-            throw new Error('P2P channel closed during transfer');
-          }
-          if (dc.bufferedAmount > HIGH_WATER_BYTES) {
-            await new Promise<void>((resolve) => {
-              const onLow = () => {
-                dc.removeEventListener('bufferedamountlow', onLow);
-                resolve();
-              };
-              dc.addEventListener('bufferedamountlow', onLow);
-            });
-          }
-          const sliceEnd = Math.min(slab.byteLength, pos + chunkBytes);
-          dc.send(slab.subarray(pos, sliceEnd));
-          offset += sliceEnd - pos;
-
+      await streamFileOverDataChannelCore({
+        pc,
+        dc,
+        file,
+        signal,
+        readSlabBytes: READ_SLAB_BYTES,
+        defaultChunkBytes: DEFAULT_CHUNK_BYTES,
+        maxChunkBytes: MAX_CHUNK_BYTES,
+        highWaterBytes: HIGH_WATER_BYTES,
+        lowWaterBytes: LOW_WATER_BYTES,
+        onProgress: (curOffset) => {
+          if (signal?.aborted) return;
           const now = performance.now();
-          if (now - lastUiTickRef.current >= PROGRESS_THROTTLE_MS || offset >= file.size) {
+          if (now - lastUiTickRef.current >= PROGRESS_THROTTLE_MS || curOffset >= file.size) {
             lastUiTickRef.current = now;
             const elapsedSec = Math.max(0.001, (now - startedAt) / 1000);
-            const curOffset = offset;
             const speedBps = curOffset / elapsedSec;
             setState((prev) => ({
               ...prev,
@@ -488,10 +519,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               etaSecs: calcEta(file.size, curOffset, speedBps),
             }));
           }
-        }
-      }
+        },
+      });
 
-      dc.send(JSON.stringify({ kind: 'eof' }));
+      if (signal?.aborted) return;
       const totalSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
       const q = queueRef.current;
       const queuedNext = advanceSendQueue();
@@ -515,9 +546,12 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   );
 
   const beginSenderWebRTC = useCallback(
-    async (sessionId: string, peerId: string, peerName: string, file: File) => {
+    async (sessionId: string, peerId: string, peerName: string, file: File, signal?: AbortSignal) => {
+      if (signal?.aborted) return;
       if (typeof RTCPeerConnection === 'undefined') {
-        void startPipeFallbackSender(peerId, peerName, file);
+        if (shouldTriggerPipeFallback(signal)) {
+          void startPipeFallbackSender(peerId, peerName, file, signal);
+        }
         return;
       }
       cleanupTransport();
@@ -529,12 +563,14 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       dcRef.current = dc;
 
       fallbackTimerRef.current = window.setTimeout(() => {
+        if (!shouldTriggerPipeFallback(signal)) return;
         if (dc.readyState !== 'open') {
-          void startPipeFallbackSender(peerId, peerName, file);
+          void startPipeFallbackSender(peerId, peerName, file, signal);
         }
       }, RTC_CONNECT_TIMEOUT_MS);
 
       pc.onicecandidate = (ev) => {
+        if (signal?.aborted) return;
         if (ev.candidate) {
           sendDirectSignal(peerId, {
             kind: 'ice',
@@ -544,97 +580,79 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         }
       };
       pc.oniceconnectionstatechange = () => {
+        if (!shouldTriggerPipeFallback(signal)) return;
         if (pc.iceConnectionState === 'failed') {
-          void startPipeFallbackSender(peerId, peerName, file);
+          void startPipeFallbackSender(peerId, peerName, file, signal);
         }
       };
       dc.onopen = () => {
+        if (signal?.aborted) return;
         if (fallbackTimerRef.current !== null) {
           window.clearTimeout(fallbackTimerRef.current);
           fallbackTimerRef.current = null;
         }
         setState((prev) => ({ ...prev, mode: 'p2p', transferred: 0, speedBps: 0, etaSecs: 0 }));
-        void withTransferGuard(() => streamFileOverDataChannel(pc, dc, file)).catch(() => {
-          void startPipeFallbackSender(peerId, peerName, file);
+        void withTransferGuard(() => streamFileOverDataChannel(pc, dc, file, signal)).catch((err) => {
+          if (!shouldTriggerPipeFallback(signal, err)) return;
+          void startPipeFallbackSender(peerId, peerName, file, signal);
         });
       };
 
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      sendDirectSignal(peerId, {
-        kind: 'rtc_offer',
-        sessionId,
-        sdp: offer,
-      });
+      try {
+        const offer = await pc.createOffer();
+        if (signal?.aborted) return;
+        await pc.setLocalDescription(offer);
+        if (signal?.aborted) return;
+        sendDirectSignal(peerId, {
+          kind: 'rtc_offer',
+          sessionId,
+          sdp: offer,
+        });
+      } catch (err) {
+        if (!shouldTriggerPipeFallback(signal, err)) return;
+        void startPipeFallbackSender(peerId, peerName, file, signal);
+      }
     },
     [cleanupTransport, sendDirectSignal, startPipeFallbackSender, streamFileOverDataChannel]
   );
 
   const attachReceiverChannel = useCallback(
-    (dc: RTCDataChannel) => {
-      dc.binaryType = 'arraybuffer';
+    (dc: RTCDataChannel, lifecycle: ReceiverSessionLifecycle, signal?: AbortSignal) => {
       dcRef.current = dc;
       recvChunksRef.current = [];
       recvBytesRef.current = 0;
       lastUiTickRef.current = 0;
-      dc.onopen = () => {
-        recvStartRef.current = performance.now();
-        setState((prev) => ({
-          ...prev,
-          role: 'receiving',
-          mode: 'p2p',
-          transferred: 0,
-          speedBps: 0,
-          etaSecs: 0,
-        }));
-      };
-      dc.onmessage = (ev) => {
-        if (typeof ev.data === 'string') {
-          try {
-            const msg = JSON.parse(ev.data) as {
-              kind?: string;
-              name?: string;
-              size?: number;
-              mime?: string;
-            };
-            if (msg.kind === 'meta') {
-              recvStartRef.current = performance.now();
-              recvMetaRef.current = {
-                name: msg.name || 'download.bin',
-                size: msg.size || 0,
-                mime: msg.mime || 'application/octet-stream',
-              };
-              setState((prev) => ({
-                ...prev,
-                filename: recvMetaRef.current.name,
-                size: recvMetaRef.current.size,
-                mime: recvMetaRef.current.mime,
-                transferred: 0,
-                speedBps: 0,
-                etaSecs: 0,
-              }));
-            } else if (msg.kind === 'eof') {
-              const totalSec = Math.max(0.001, (performance.now() - recvStartRef.current) / 1000);
-              const blob = new Blob(recvChunksRef.current, { type: recvMetaRef.current.mime });
-              triggerDownload(blob, recvMetaRef.current.name);
-              setState((prev) => ({
-                ...prev,
-                mode: 'done',
-                transferred: recvMetaRef.current.size,
-                speedBps: recvMetaRef.current.size / totalSec,
-                etaSecs: 0,
-              }));
-              showToast(`Received ${recvMetaRef.current.name} directly over LAN P2P`, 'success');
-              cleanupTransport();
-            }
-          } catch {
-            // ignore malformed control frames
-          }
-          return;
-        }
-        if (ev.data instanceof ArrayBuffer) {
-          recvChunksRef.current.push(ev.data);
-          recvBytesRef.current += ev.data.byteLength;
+      attachReceiverChannelHandlers({
+        dc,
+        lifecycle,
+        signal,
+        onOpen: () => {
+          recvStartRef.current = performance.now();
+          setState((prev) => ({
+            ...prev,
+            role: 'receiving',
+            mode: 'p2p',
+            transferred: 0,
+            speedBps: 0,
+            etaSecs: 0,
+          }));
+        },
+        onMeta: (meta) => {
+          recvStartRef.current = performance.now();
+          recvMetaRef.current = meta;
+          setState((prev) => ({
+            ...prev,
+            filename: meta.name,
+            size: meta.size,
+            mime: meta.mime,
+            transferred: 0,
+            speedBps: 0,
+            etaSecs: 0,
+          }));
+        },
+        onChunk: (chunk) => {
+          recvChunksRef.current.push(chunk);
+          recvBytesRef.current += chunk.byteLength;
           const now = performance.now();
           if (now - lastUiTickRef.current >= PROGRESS_THROTTLE_MS) {
             lastUiTickRef.current = now;
@@ -648,8 +666,22 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               etaSecs: calcEta(recvMetaRef.current.size, total, speedBps),
             }));
           }
-        }
-      };
+        },
+        onEof: () => {
+          const totalSec = Math.max(0.001, (performance.now() - recvStartRef.current) / 1000);
+          const blob = new Blob(recvChunksRef.current, { type: recvMetaRef.current.mime });
+          triggerDownload(blob, recvMetaRef.current.name);
+          setState((prev) => ({
+            ...prev,
+            mode: 'done',
+            transferred: recvMetaRef.current.size,
+            speedBps: recvMetaRef.current.size / totalSec,
+            etaSecs: 0,
+          }));
+          showToast(`Received ${recvMetaRef.current.name} directly over LAN P2P`, 'success');
+          cleanupTransport();
+        },
+      });
     },
     [cleanupTransport, showToast]
   );
@@ -755,6 +787,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           batchMatches ||
           trusted
         ) {
+          startTransferAbortController();
           startNativePipeDownload(offer, downloadToken);
           if (trusted && roleRef.current !== 'receiving') {
             showToast(`Auto-accepting ${offer.filename} from ${offer.senderName || 'LAN Device'}`, 'info');
@@ -806,9 +839,32 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       }
 
       if (type === 'direct_pipe_declined') {
+        const pipeId = String(data.pipeId || '');
+        if (pipeId && activePipeIdRef.current && pipeId !== activePipeIdRef.current) return;
+        transferAbortRef.current?.abort();
+        transferAbortRef.current = null;
         cleanupTransport();
         queueRef.current = null;
-        setState((prev) => ({ ...prev, mode: 'error', error: 'Receiver declined the transfer' }));
+        sendFileRef.current = null;
+        activePipeIdRef.current = '';
+        const defaultReason =
+          roleRef.current === 'receiving' || roleRef.current === 'incoming'
+            ? 'Sender canceled the transfer'
+            : 'Receiver declined the transfer';
+        const reason = typeof data.reason === 'string' && data.reason ? data.reason : defaultReason;
+        if (roleRef.current === 'incoming') {
+          activeSessionRef.current = '';
+          activePeerRef.current = '';
+          setAlwaysAcceptChecked(false);
+          setState(INITIAL_STATE);
+          showToast(reason, 'info');
+          return;
+        }
+        setState((prev) =>
+          prev.role === 'idle' || prev.mode === 'done'
+            ? prev
+            : { ...prev, mode: 'error', error: reason, speedBps: 0, etaSecs: 0 }
+        );
         return;
       }
 
@@ -834,6 +890,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const batchMatches = Boolean(batchId && batchId === acceptedBatchIdRef.current);
 
         if (trusted || batchMatches) {
+          startTransferAbortController();
           setState({
             role: 'receiving',
             mode: 'negotiating',
@@ -884,19 +941,55 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       }
 
       if (kind === 'decline' && sessionId === activeSessionRef.current) {
+        transferAbortRef.current?.abort();
+        transferAbortRef.current = null;
         cleanupTransport();
         queueRef.current = null;
+        sendFileRef.current = null;
         setState((prev) => ({ ...prev, mode: 'error', error: `${fromName} declined` }));
+        return;
+      }
+
+      if (kind === 'cancel' && sessionId && sessionId === activeSessionRef.current) {
+        transferAbortRef.current?.abort();
+        transferAbortRef.current = null;
+        cleanupTransport();
+        queueRef.current = null;
+        sendFileRef.current = null;
+        activeSessionRef.current = '';
+        activePipeIdRef.current = '';
+        activePeerRef.current = '';
+        if (roleRef.current === 'incoming') {
+          setAlwaysAcceptChecked(false);
+          setState(INITIAL_STATE);
+          showToast(`${fromName} canceled the transfer`, 'info');
+          return;
+        }
+        setState((prev) =>
+          prev.role === 'idle' || prev.mode === 'done'
+            ? prev
+            : {
+                ...prev,
+                mode: 'error',
+                error: `${fromName} canceled the transfer`,
+                speedBps: 0,
+                etaSecs: 0,
+              }
+        );
         return;
       }
 
       if (kind === 'accept' && sessionId === activeSessionRef.current && sendFileRef.current) {
         const file = sendFileRef.current;
         const receiverIsMobile = Boolean(sig.mobile);
+        const ac =
+          transferAbortRef.current && !transferAbortRef.current.signal.aborted
+            ? transferAbortRef.current
+            : startTransferAbortController();
         if (receiverIsMobile || file.size >= PIPE_DIRECT_MIN_BYTES) {
-          void startPipeFallbackSender(fromId, fromName, file);
+          void startPipeFallbackSender(fromId, fromName, file, ac.signal);
         } else {
-          void beginSenderWebRTC(sessionId, fromId, fromName, file);
+          void beginSenderWebRTC(sessionId, fromId, fromName, file, ac.signal);
         }
         return;
       }
@@ -904,20 +997,54 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       if (kind === 'rtc_offer' && sessionId === activeSessionRef.current) {
         const sdp = sig.sdp as RTCSessionDescriptionInit | undefined;
         if (!sdp || typeof RTCPeerConnection === 'undefined') return;
+        const ac =
+          transferAbortRef.current && !transferAbortRef.current.signal.aborted
+            ? transferAbortRef.current
+            : startTransferAbortController();
+        const lifecycle = createReceiverSessionLifecycle({
+          sessionId,
+          signal: ac.signal,
+          getActiveSessionId: () => activeSessionRef.current,
+          onDisconnect: (reason) => {
+            cleanupTransport();
+            queueRef.current = null;
+            setState((prev) =>
+              prev.role === 'idle' || prev.mode === 'done' || prev.mode === 'error'
+                ? prev
+                : {
+                    ...prev,
+                    mode: 'error',
+                    error: reason,
+                    speedBps: 0,
+                    etaSecs: 0,
+                  }
+            );
+          },
+        });
         const pc = new RTCPeerConnection({ iceServers: [] });
         pcRef.current = pc;
+        attachReceiverIceDisconnectHandler(pc, lifecycle);
         pc.onicecandidate = (ev) => {
+          if (ac.signal.aborted || lifecycle.isSettled()) return;
           if (ev.candidate) {
             sendDirectSignal(fromId, { kind: 'ice', sessionId, candidate: ev.candidate.toJSON() });
           }
         };
-        pc.ondatachannel = (ev) => attachReceiverChannel(ev.channel);
+        pc.ondatachannel = (ev) => attachReceiverChannel(ev.channel, lifecycle, ac.signal);
         void pc
           .setRemoteDescription(sdp)
-          .then(() => pc.createAnswer())
+          .then(() => {
+            if (ac.signal.aborted || lifecycle.isSettled()) return null;
+            return pc.createAnswer();
+          })
           .then(async (ans) => {
+            if (!ans || ac.signal.aborted || lifecycle.isSettled()) return;
             await pc.setLocalDescription(ans);
+            if (ac.signal.aborted || lifecycle.isSettled()) return;
             sendDirectSignal(fromId, { kind: 'rtc_answer', sessionId, sdp: ans });
+          })
+          .catch(() => {
+            lifecycle.notifyDisconnect('Failed to establish P2P connection');
           });
         return;
       }
@@ -940,11 +1067,27 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
     window.addEventListener('airbridge_direct_event', onDirectEvent);
     return () => window.removeEventListener('airbridge_direct_event', onDirectEvent);
-  }, [attachReceiverChannel, beginSenderWebRTC, cleanupTransport, sendDirectSignal, showToast, startPipeFallbackSender]);
+  }, [
+    attachReceiverChannel,
+    beginSenderWebRTC,
+    cleanupTransport,
+    sendDirectSignal,
+    showToast,
+    startPipeFallbackSender,
+    startTransferAbortController,
+  ]);
 
-  useEffect(() => () => cleanupTransport(), [cleanupTransport]);
+  useEffect(
+    () => () => {
+      transferAbortRef.current?.abort();
+      transferAbortRef.current = null;
+      cleanupTransport();
+    },
+    [cleanupTransport]
+  );
 
   const handleAcceptIncoming = useCallback(() => {
+    startTransferAbortController();
     if (alwaysAcceptChecked && state.peerId) {
       setAutoAcceptPeer(state.peerId, state.peerName, true);
       showToast(`Always accepting Direct Drops from ${state.peerName}`, 'success');
@@ -977,17 +1120,37 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       sessionId: state.sessionId,
       mobile: isMobileBrowser(),
     });
-  }, [alwaysAcceptChecked, sendDirectSignal, showToast, state]);
+  }, [alwaysAcceptChecked, sendDirectSignal, showToast, startTransferAbortController, state]);
 
   const handleDeclineIncoming = useCallback(() => {
     if (state.pipeOffer) {
       void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(state.pipeOffer.pipeId)}/decline`), {
         method: 'POST',
         headers: getAuthHeaders(),
-      });
+      }).catch(() => {});
     } else if (state.peerId) {
       sendDirectSignal(state.peerId, { kind: 'decline', sessionId: state.sessionId });
     }
+    resetAll();
+  }, [resetAll, sendDirectSignal, state.peerId, state.pipeOffer, state.sessionId]);
+
+  const handleCancelTransfer = useCallback(() => {
+    const pipeId = activePipeIdRef.current || state.pipeOffer?.pipeId || '';
+    const peerId = activePeerRef.current || state.peerId;
+    const sessionId = activeSessionRef.current || state.sessionId;
+
+    transferAbortRef.current?.abort();
+    transferAbortRef.current = null;
+
+    if (pipeId) {
+      void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/decline`), {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      }).catch(() => {});
+    } else if (peerId && sessionId) {
+      sendDirectSignal(peerId, { kind: 'cancel', sessionId });
+    }
+
     resetAll();
   }, [resetAll, sendDirectSignal, state.peerId, state.pipeOffer, state.sessionId]);
 
@@ -1005,6 +1168,15 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const speedText = formatSpeed(state.speedBps);
   const etaText = state.mode === 'done' || state.mode === 'error' ? '' : formatEta(state.etaSecs);
   const isIncoming = state.role === 'incoming';
+  const isActiveTransfer =
+    (state.role === 'sending' || state.role === 'receiving') &&
+    state.mode !== 'done' &&
+    state.mode !== 'error';
+  const handleDismissOrCancel = isIncoming
+    ? handleDeclineIncoming
+    : isActiveTransfer
+      ? handleCancelTransfer
+      : resetAll;
   const httpFastUrl = buildHttpFastModeUrl(httpPort);
   const batchLabel = state.batchTotal > 1 ? ` · ${state.batchIndex}/${state.batchTotal}` : '';
   const modeLabel = isIncoming
@@ -1022,7 +1194,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   return (
     <AccessibleModal
       isOpen
-      onClose={isIncoming ? handleDeclineIncoming : resetAll}
+      onClose={handleDismissOrCancel}
       role="dialog"
       ariaLabelledBy={titleId}
       wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -1057,7 +1229,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         </div>
         <button
           type="button"
-          onClick={isIncoming ? handleDeclineIncoming : resetAll}
+          onClick={handleDismissOrCancel}
           aria-label={t('common.close')}
           className="apple-press w-7 h-7 rounded-full inline-flex items-center justify-center"
           style={{ background: 'var(--surface-muted)', color: 'var(--text-secondary)' }}
@@ -1178,7 +1350,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       ) : (
         <button
           type="button"
-          onClick={resetAll}
+          onClick={isActiveTransfer ? handleCancelTransfer : resetAll}
           className="apple-press w-full h-9 rounded-xl text-xs font-semibold border"
           style={{
             background: 'var(--surface)',
