@@ -245,3 +245,219 @@ func TestShareEncryptedHeaderDoesNotConsumeQuotaAndDenyMarkerPersists(t *testing
 		t.Fatalf("expected idempotent prune=0, got %d", n)
 	}
 }
+
+func TestShareAutoAcceptApprovalGateAndPINTokenVersioning(t *testing.T) {
+	srv, upDir, _, _ := newPhase4TestServer(t)
+
+	_ = os.WriteFile(filepath.Join(upDir, "canary.txt"), []byte("CANARY-SECRET"), 0o644)
+	abenc2 := makeAbenc2Fixture(48)
+	_ = os.WriteFile(filepath.Join(upDir, "canary.abenc"), abenc2, 0o644)
+
+	// 1. autoAccept=false blocks unapproved GET/HEAD downloads and encrypted-header reads with 403
+	// without consuming single-use quota.
+	crAuto, err := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"path":"canary.txt","requirePin":false,"autoAccept":false,"singleUse":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var autoLink struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(crAuto.Body).Decode(&autoLink)
+	crAuto.Body.Close()
+	if crAuto.StatusCode != http.StatusCreated || autoLink.Token == "" {
+		t.Fatalf("failed to create autoAccept=false link: status=%d link=%+v", crAuto.StatusCode, autoLink)
+	}
+
+	dlRes, err := http.Get(srv.URL + "/api/share/" + autoLink.Token + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlBody, _ := io.ReadAll(dlRes.Body)
+	dlRes.Body.Close()
+	if dlRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unapproved autoAccept=false download, got %d body=%s", dlRes.StatusCode, string(dlBody))
+	}
+	if strings.Contains(string(dlBody), "CANARY-SECRET") {
+		t.Fatalf("unapproved download leaked file content: %s", string(dlBody))
+	}
+
+	headReq, _ := http.NewRequest(http.MethodHead, srv.URL+"/api/share/"+autoLink.Token+"/download", nil)
+	headRes, err := http.DefaultClient.Do(headReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headRes.Body.Close()
+	if headRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unapproved HEAD download, got %d", headRes.StatusCode)
+	}
+
+	// Encrypted header on autoAccept=false link must also return 403.
+	crEnc, err := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"path":"canary.abenc","requirePin":false,"autoAccept":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var encLink struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(crEnc.Body).Decode(&encLink)
+	crEnc.Body.Close()
+	encHdrRes, err := http.Get(srv.URL + "/api/share/" + encLink.Token + "/encrypted-header")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encHdrRes.Body.Close()
+	if encHdrRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unapproved autoAccept=false encrypted-header, got %d", encHdrRes.StatusCode)
+	}
+
+	// Switching autoAccept to true via PATCH allows the single-use download (quota was not burned by 403).
+	patchAuto, _ := http.NewRequest(http.MethodPatch, srv.URL+"/api/share-links/"+autoLink.ID, strings.NewReader(`{"autoAccept":true}`))
+	patchAuto.Header.Set("Content-Type", "application/json")
+	paRes, err := http.DefaultClient.Do(patchAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paRes.Body.Close()
+	if paRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 PATCH autoAccept=true, got %d", paRes.StatusCode)
+	}
+	okAutoDL, err := http.Get(srv.URL + "/api/share/" + autoLink.Token + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	okAutoBody, _ := io.ReadAll(okAutoDL.Body)
+	okAutoDL.Body.Close()
+	if okAutoDL.StatusCode != http.StatusOK || string(okAutoBody) != "CANARY-SECRET" {
+		t.Fatalf("expected 200 CANARY-SECRET after autoAccept=true, got %d %q", okAutoDL.StatusCode, string(okAutoBody))
+	}
+
+	// 2. PIN rotation invalidates previously issued accessToken (header, query, and cookie)
+	// across /download, /encrypted-header, and /meta.
+	crPin, err := http.Post(srv.URL+"/api/share-links", "application/json", strings.NewReader(`{"path":"canary.abenc","pin":"1234","requirePin":true,"autoAccept":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pinLink struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(crPin.Body).Decode(&pinLink)
+	crPin.Body.Close()
+	if crPin.StatusCode != http.StatusCreated || pinLink.ID == "" {
+		t.Fatalf("failed to create PIN share link: %d", crPin.StatusCode)
+	}
+
+	v1Res, err := http.Post(srv.URL+"/api/share/"+pinLink.Token+"/verify", "application/json", strings.NewReader(`{"pin":"1234"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Cookies := v1Res.Cookies()
+	var v1Body struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.NewDecoder(v1Res.Body).Decode(&v1Body)
+	v1Res.Body.Close()
+	if v1Res.StatusCode != http.StatusOK || v1Body.AccessToken == "" || len(v1Cookies) == 0 {
+		t.Fatalf("expected 200 verify with accessToken + cookie, got %d", v1Res.StatusCode)
+	}
+
+	// Rotate PIN via PATCH.
+	rotReq, _ := http.NewRequest(http.MethodPatch, srv.URL+"/api/share-links/"+pinLink.ID, strings.NewReader(`{"regeneratePin":true}`))
+	rotReq.Header.Set("Content-Type", "application/json")
+	rotRes, err := http.DefaultClient.Do(rotReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rotBody struct {
+		PIN string `json:"pin"`
+	}
+	_ = json.NewDecoder(rotRes.Body).Decode(&rotBody)
+	rotRes.Body.Close()
+	if rotRes.StatusCode != http.StatusOK || rotBody.PIN == "" || rotBody.PIN == "1234" {
+		t.Fatalf("expected rotated PIN != 1234, got status=%d pin=%q", rotRes.StatusCode, rotBody.PIN)
+	}
+
+	// Stale token via X-Share-Access-Token header -> 401 on /download.
+	staleHdrReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+pinLink.Token+"/download", nil)
+	staleHdrReq.Header.Set("X-Share-Access-Token", v1Body.AccessToken)
+	staleHdrRes, _ := http.DefaultClient.Do(staleHdrReq)
+	staleHdrRes.Body.Close()
+	if staleHdrRes.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for stale X-Share-Access-Token on /download, got %d", staleHdrRes.StatusCode)
+	}
+
+	// Stale token via cookie -> 401 on /download and /encrypted-header.
+	staleCookieDL, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+pinLink.Token+"/download", nil)
+	for _, c := range v1Cookies {
+		staleCookieDL.AddCookie(c)
+	}
+	scDLRes, _ := http.DefaultClient.Do(staleCookieDL)
+	scDLRes.Body.Close()
+	if scDLRes.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for stale cookie on /download, got %d", scDLRes.StatusCode)
+	}
+
+	staleEncReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+pinLink.Token+"/encrypted-header", nil)
+	staleEncReq.Header.Set("x-airbridge-share-access", v1Body.AccessToken)
+	staleEncRes, _ := http.DefaultClient.Do(staleEncReq)
+	staleEncRes.Body.Close()
+	if staleEncRes.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for stale token on /encrypted-header, got %d", staleEncRes.StatusCode)
+	}
+
+	// /meta reports verified=false for stale token.
+	staleMetaReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+pinLink.Token+"/meta", nil)
+	staleMetaReq.Header.Set("X-Share-Access-Token", v1Body.AccessToken)
+	staleMetaRes, _ := http.DefaultClient.Do(staleMetaReq)
+	var staleMeta map[string]any
+	_ = json.NewDecoder(staleMetaRes.Body).Decode(&staleMeta)
+	staleMetaRes.Body.Close()
+	if staleMeta["verified"] != false {
+		t.Fatalf("expected verified=false on /meta with stale token, got %v", staleMeta)
+	}
+
+	// Verifying with rotated PIN yields a fresh token that succeeds (200) and reports verified=true.
+	v2Res, _ := http.Post(srv.URL+"/api/share/"+pinLink.Token+"/verify", "application/json", strings.NewReader(`{"pin":"`+rotBody.PIN+`"}`))
+	var v2Body struct {
+		AccessToken string `json:"accessToken"`
+	}
+	_ = json.NewDecoder(v2Res.Body).Decode(&v2Body)
+	v2Res.Body.Close()
+	if v2Res.StatusCode != http.StatusOK || v2Body.AccessToken == "" {
+		t.Fatalf("expected 200 verify with new PIN, got %d", v2Res.StatusCode)
+	}
+
+	freshDLReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+pinLink.Token+"/download", nil)
+	freshDLReq.Header.Set("X-Share-Access-Token", v2Body.AccessToken)
+	freshDLRes, _ := http.DefaultClient.Do(freshDLReq)
+	freshDLRes.Body.Close()
+	if freshDLRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for fresh PIN token on /download, got %d", freshDLRes.StatusCode)
+	}
+
+	// 3. Toggling requirePin off and back on invalidates tokens issued before disabling PIN.
+	offReq, _ := http.NewRequest(http.MethodPatch, srv.URL+"/api/share-links/"+pinLink.ID, strings.NewReader(`{"requirePin":false}`))
+	offReq.Header.Set("Content-Type", "application/json")
+	offRes, _ := http.DefaultClient.Do(offReq)
+	offRes.Body.Close()
+	if offRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 PATCH requirePin=false, got %d", offRes.StatusCode)
+	}
+
+	onReq, _ := http.NewRequest(http.MethodPatch, srv.URL+"/api/share-links/"+pinLink.ID, strings.NewReader(`{"requirePin":true}`))
+	onReq.Header.Set("Content-Type", "application/json")
+	onRes, _ := http.DefaultClient.Do(onReq)
+	onRes.Body.Close()
+	if onRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 PATCH requirePin=true, got %d", onRes.StatusCode)
+	}
+
+	replayReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+pinLink.Token+"/download", nil)
+	replayReq.Header.Set("X-Share-Access-Token", v2Body.AccessToken)
+	replayRes, _ := http.DefaultClient.Do(replayReq)
+	replayRes.Body.Close()
+	if replayRes.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 replaying pre-disable token after re-enabling requirePin, got %d", replayRes.StatusCode)
+	}
+}

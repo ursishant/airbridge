@@ -59,6 +59,7 @@ type Link struct {
 	RequiresPIN   bool   `json:"requiresPin"`
 	RequirePIN    bool   `json:"requirePin"`
 	pin           string
+	PinVersion    int    `json:"-"`
 	MaxDownloads  int    `json:"maxDownloads"`
 	DownloadCount int    `json:"downloadCount"`
 	SingleUse     bool   `json:"singleUse"`
@@ -204,6 +205,7 @@ func (s *Store) CreateWithOptions(relPath, name string, isDir bool, size int64, 
 		RequiresPIN:  requirePIN,
 		RequirePIN:   requirePIN,
 		pin:          strings.TrimSpace(pin),
+		PinVersion:   1,
 		MaxDownloads: maxDownloads,
 		SingleUse:    singleUse,
 		AutoAccept:   autoAccept,
@@ -236,17 +238,34 @@ func (s *Store) Update(id string, p UpdateParams) (Link, bool) {
 			l.ExpiresAt = 0
 		}
 	}
+	prevPIN := l.pin
+	pinChanged := false
 	if p.RequirePIN != nil {
+		if *p.RequirePIN != l.RequiresPIN {
+			pinChanged = true
+		}
 		l.RequiresPIN = *p.RequirePIN
 		l.RequirePIN = *p.RequirePIN
 		if *p.RequirePIN && l.pin == "" {
 			l.pin = generateFourDigitPIN()
+			pinChanged = true
 		} else if !*p.RequirePIN {
+			if l.pin != "" {
+				pinChanged = true
+			}
 			l.pin = ""
 		}
 	}
 	if p.RegeneratePIN && l.RequiresPIN {
-		l.pin = generateFourDigitPIN()
+		nextPIN := generateFourDigitPIN()
+		for prevPIN != "" && nextPIN == prevPIN {
+			nextPIN = generateFourDigitPIN()
+		}
+		l.pin = nextPIN
+		pinChanged = true
+	}
+	if pinChanged {
+		l.PinVersion++
 	}
 	if p.MaxDownloads != nil {
 		if *p.MaxDownloads < 0 {

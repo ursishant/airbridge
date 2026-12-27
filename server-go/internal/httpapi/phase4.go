@@ -498,7 +498,7 @@ func (s *Server) handleShareVerify(w http.ResponseWriter, r *http.Request) {
 		writeShareErr(w, err)
 		return
 	}
-	accessTok := s.sec.SignToken("share:"+link.ID, link.Token, 1)
+	accessTok := s.sec.SignToken("share:"+link.ID, link.Token, link.PinVersion)
 	s.sec.SetCookie(w, "airbridge_share_"+link.ID, accessTok, s.isSecureCookie(r))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":     true,
@@ -523,8 +523,13 @@ func (s *Server) checkShareAccess(r *http.Request, link share.Link) bool {
 			tok = c.Value
 		}
 	}
-	subj, _, ok := s.sec.VerifyToken(tok, "share:"+link.ID)
-	return ok && subj == link.Token
+	subj, ver, ok := s.sec.VerifyToken(tok, "share:"+link.ID)
+	return ok && subj == link.Token && ver == link.PinVersion
+}
+
+func (s *Server) checkShareApproval(_ *http.Request, link share.Link) bool {
+	// Fail closed until manual share approval grant endpoints are implemented in server-go.
+	return link.AutoAccept
 }
 
 func (s *Server) handleShareEncryptedHeader(w http.ResponseWriter, r *http.Request) {
@@ -540,6 +545,13 @@ func (s *Server) handleShareEncryptedHeader(w http.ResponseWriter, r *http.Reque
 	}
 	if !s.checkShareAccess(r, link) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Share PIN verification required"})
+		return
+	}
+	if !s.checkShareApproval(r, link) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"status": "approval_required",
+			"error":  "Host approval required",
+		})
 		return
 	}
 	prefix, err := share.ReadABENC2HeaderPrefix(s.store, link)
@@ -572,6 +584,13 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.checkShareAccess(r, link) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Share PIN verification required"})
+		return
+	}
+	if !s.checkShareApproval(r, link) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"status": "approval_required",
+			"error":  "Host approval required",
+		})
 		return
 	}
 	if r.Method == http.MethodHead {
