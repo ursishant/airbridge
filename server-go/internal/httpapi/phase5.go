@@ -17,6 +17,7 @@ import (
 func (s *Server) registerPhase5Routes() {
 	s.mux.HandleFunc("GET /api/office/tls-cert", s.handleTLSCert)
 	s.mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
+	s.mux.HandleFunc("POST /api/update/apply-restart", s.handleUpdateApplyRestart)
 	s.mux.HandleFunc("GET /api/office/room-directory", s.handleRoomDirectoryList)
 	s.mux.HandleFunc("PATCH /api/office/room-directory/{deviceId}", s.handleRoomDirectoryPatch)
 	s.mux.HandleFunc("DELETE /api/office/room-directory/{deviceId}", s.handleRoomDirectoryDelete)
@@ -66,7 +67,7 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 		if rel == "" {
 			rel = strings.TrimSpace(f.Name)
 		}
-		coll := rel != "" && s.store.Exists(rel)
+		coll := rel != "" && s.currentStore().Exists(rel)
 		if coll {
 			collisionCount++
 		}
@@ -86,7 +87,7 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 		"collisionCount": collisionCount,
 		"files":          filesOut,
 	}
-	if sp, ok := diskinfo.Stat(s.store.Dir()); ok {
+	if sp, ok := diskinfo.Stat(s.currentStore().Dir()); ok {
 		resp["freeDiskBytes"] = sp.FreeBytes
 		resp["availableUploadBytes"] = sp.AvailableBytes
 		if overflow || (totalBytes > 0 && totalBytes > sp.AvailableBytes) {
@@ -138,7 +139,7 @@ func (s *Server) handleUploadSnap(w http.ResponseWriter, r *http.Request) {
 			_ = part.Close()
 			continue
 		}
-		savedName, written, saveErr := s.store.SaveStream(part.FileName(), part)
+		savedName, written, saveErr := s.currentStore().SaveStream(part.FileName(), part)
 		_ = part.Close()
 		if saveErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save snap"})
@@ -247,6 +248,58 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.upd.CheckAndUpdate())
+}
+
+func (s *Server) handleUpdateApplyRestart(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can restart AirBridge to apply updates",
+		})
+		return
+	}
+	if s.upd == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": "Server update manager is unavailable",
+		})
+		return
+	}
+	st := s.upd.Status()
+	if !st.Enabled {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "In-app update restart is only available for standalone AirBridge builds",
+		})
+		return
+	}
+	if st.Status != "ready" {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "No downloaded update is ready to apply",
+		})
+		return
+	}
+	if !s.restartScheduled.CompareAndSwap(false, true) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "Server is already restarting or stopping",
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":    true,
+		"restarting": true,
+		"version":    st.DownloadedVersion,
+	})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+
+	if s.onRestart != nil {
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			if err := s.onRestart(); err != nil {
+				s.restartScheduled.Store(false)
+			}
+		}()
+	}
 }
 
 func (s *Server) serveEmbeddedStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS) bool {

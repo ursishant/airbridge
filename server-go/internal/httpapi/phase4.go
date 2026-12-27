@@ -3,9 +3,11 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/persist"
@@ -17,12 +19,16 @@ import (
 
 func (s *Server) registerPhase4Routes() {
 	s.mux.HandleFunc("POST /api/office/configure", s.handleOfficeConfigure)
+	s.mux.HandleFunc("POST /api/office/room-settings", s.handleOfficeRoomSettings)
 	s.mux.HandleFunc("POST /api/office/verify-pin", s.handleOfficeVerifyPIN)
 	s.mux.HandleFunc("GET /api/office/approval-status", s.handleOfficeApprovalStatus)
 	s.mux.HandleFunc("POST /api/office/approve-device", s.handleOfficeApproveDevice)
 	s.mux.HandleFunc("POST /api/office/kick-device", s.handleOfficeKickDevice)
 	s.mux.HandleFunc("POST /api/office/pairing-code", s.handleOfficePairingCode)
 	s.mux.HandleFunc("POST /api/office/redeem-code", s.handleOfficeRedeemCode)
+	s.mux.HandleFunc("POST /api/office/join-ticket", s.handleOfficeJoinTicket)
+	s.mux.HandleFunc("POST /api/office/redeem-ticket", s.handleOfficeRedeemTicket)
+	s.mux.HandleFunc("GET /api/office/pairing-events", s.handleOfficePairingEvents)
 	s.mux.HandleFunc("GET /api/office/security-audit", s.handleOfficeAudit)
 
 	s.mux.HandleFunc("POST /api/share-links", s.handleShareCreate)
@@ -47,6 +53,8 @@ func (s *Server) requiresAuthPath(p string) bool {
 	}
 	if strings.HasPrefix(p, "/api/office/verify-pin") ||
 		strings.HasPrefix(p, "/api/office/redeem-code") ||
+		strings.HasPrefix(p, "/api/office/redeem-ticket") ||
+		strings.HasPrefix(p, "/api/office/pairing-events") ||
 		strings.HasPrefix(p, "/api/office/approval-status") ||
 		strings.HasPrefix(p, "/api/share/") {
 		return false
@@ -58,8 +66,10 @@ func (s *Server) savePersistentState() {
 	if s.cfg.DataDir == "" {
 		return
 	}
+	rs := s.state.RoomSettings()
 	_ = persist.Save(s.cfg.DataDir, persist.Snapshot{
 		OfficeSecurity:  s.sec.OfficeStatus(),
+		RoomSettings:    &rs,
 		ApprovedDevices: s.sec.ApprovedList(),
 		TargetedFiles:   s.sec.TargetedSnapshot(),
 		Clipboard:       s.state.ClipboardHistory(),
@@ -222,6 +232,9 @@ func (s *Server) handleOfficeApproveDevice(w http.ResponseWriter, r *http.Reques
 		"approved": approve,
 		"status":   status,
 	})
+	if s.sse != nil {
+		s.sse.emitApprovalResolved(devID, approve)
+	}
 	if !approve {
 		s.hub.KickDevice(devID)
 	}
@@ -294,6 +307,14 @@ func (s *Server) handleOfficeRedeemCode(w http.ResponseWriter, r *http.Request) 
 	s.sec.DecideApproval(devID, true)
 	s.savePersistentState()
 	s.sec.LogAudit("pairing_code_redeemed", ip, devID)
+	if s.sse != nil {
+		s.sse.emitCredentialConsumed("code", devID, "")
+	}
+	s.hub.Broadcast(map[string]any{
+		"type":       "pairing_credential_consumed",
+		"kind":       "code",
+		"consumedAt": time.Now().UnixMilli(),
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":           true,
 		"deviceId":          devID,
@@ -302,6 +323,420 @@ func (s *Server) handleOfficeRedeemCode(w http.ResponseWriter, r *http.Request) 
 		"pendingApproval":   false,
 		"isPendingApproval": false,
 	})
+}
+
+func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can customize room settings",
+		})
+		return
+	}
+	var patch state.RoomSettingsPatch
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&patch); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+	rs, err := s.state.UpdateRoomSettings(patch)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.savePersistentState()
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+	s.hub.Broadcast(map[string]any{
+		"type":         "room_settings_updated",
+		"roomSettings": rs,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":      true,
+		"roomSettings": rs,
+	})
+}
+
+func (s *Server) handleOfficeJoinTicket(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "Only the host machine can generate QR join tickets",
+		})
+		return
+	}
+	ticket, exp := s.sec.IssueJoinTicket()
+	ttlMs := time.Until(exp).Milliseconds()
+	if ttlMs < 0 {
+		ttlMs = 0
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":     true,
+		"ticket":      ticket,
+		"expiresInMs": ttlMs,
+		"expiresAt":   exp.UnixMilli(),
+	})
+}
+
+func (s *Server) handleOfficeRedeemTicket(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if !isLoopbackRequest(r) && !s.sec.AllowRate("redeem_ticket", ip, 10, time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many verification attempts"})
+		return
+	}
+	var body struct {
+		Ticket     string `json:"ticket"`
+		DeviceID   string `json:"deviceId"`
+		DeviceName string `json:"deviceName"`
+		Name       string `json:"name"`
+		OS         string `json:"os"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+	if !s.sec.RedeemJoinTicket(body.Ticket) {
+		s.sec.LogAudit("ticket_rejected", ip, "Invalid, expired, or already-used QR join ticket")
+		writeJSON(w, http.StatusUnauthorized, map[string]string{
+			"error":     "QR join ticket is invalid, expired, or already used",
+			"errorCode": "OFFICE_QR_TICKET_INVALID",
+		})
+		return
+	}
+
+	devID := s.verifiedCookieDeviceID(r)
+	if devID == "" {
+		devID = strings.TrimSpace(body.DeviceID)
+	}
+	if devID == "" {
+		devID = requestDeviceID(r)
+	}
+	if devID == "" || len(devID) > 128 {
+		devID = state.GenerateID("dev_pair")
+	}
+
+	deviceToken := ""
+	if s.verifiedCookieDeviceID(r) == "" {
+		deviceToken = s.sec.SignDeviceToken(devID)
+		s.sec.SetCookie(w, security.DeviceCookieName, deviceToken, s.isSecureCookie(r))
+	}
+
+	devName := strings.TrimSpace(body.DeviceName)
+	if devName == "" {
+		devName = strings.TrimSpace(body.Name)
+	}
+	if devName == "" {
+		devName = "LAN Device"
+	}
+
+	off := s.sec.OfficeStatus()
+	sid := security.NewSessionID()
+	tok := s.sec.SignSessionToken(devID, sid, off.SessionVersion)
+	s.sec.SetCookie(w, security.SessionCookieName, tok, s.isSecureCookie(r))
+
+	if s.sse != nil {
+		s.sse.emitCredentialConsumed("ticket", devID, devName)
+	}
+	s.hub.Broadcast(map[string]any{
+		"type":       "pairing_credential_consumed",
+		"kind":       "ticket",
+		"deviceName": devName,
+		"consumedAt": time.Now().UnixMilli(),
+	})
+
+	if off.Enabled && off.RequireApproval && !isLoopbackRequest(r) {
+		osName := strings.TrimSpace(body.OS)
+		if osName == "" {
+			osName = sniffOSFromUA(r.UserAgent())
+		}
+		reqItem, accepted := s.sec.RequestApproval(devID, sid, devName, ip, osName)
+		if !accepted {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many pending approval requests"})
+			return
+		}
+		s.sec.LogAudit("approval_requested", ip, devID)
+		s.hub.Broadcast(map[string]any{
+			"type":    "device_approval_requested",
+			"device":  reqItem,
+			"request": reqItem,
+		})
+		resp := map[string]any{
+			"success":           true,
+			"deviceId":          devID,
+			"token":             tok,
+			"approved":          false,
+			"pendingApproval":   true,
+			"isPendingApproval": true,
+			"requiresApproval":  true,
+		}
+		if deviceToken != "" {
+			resp["deviceToken"] = deviceToken
+		}
+		writeJSON(w, http.StatusAccepted, resp)
+		return
+	}
+
+	s.sec.ApproveSession(sid)
+	s.sec.DecideApproval(devID, true)
+	s.savePersistentState()
+	s.sec.LogAudit("ticket_redeemed", ip, devID)
+	resp := map[string]any{
+		"success":           true,
+		"deviceId":          devID,
+		"token":             tok,
+		"approved":          true,
+		"pendingApproval":   false,
+		"isPendingApproval": false,
+	}
+	if deviceToken != "" {
+		resp["deviceToken"] = deviceToken
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+const (
+	maxPairingSSETotal = 64
+	maxPairingSSEPerIP = 8
+)
+
+type sseClient struct {
+	isHost   bool
+	deviceID string
+	ip       string
+	ch       chan string
+}
+
+type pairingSSEHub struct {
+	mu          sync.Mutex
+	hostClients map[*sseClient]struct{}
+	peerClients map[string]map[*sseClient]struct{}
+	countByIP   map[string]int
+	total       int
+}
+
+func newPairingSSEHub() *pairingSSEHub {
+	return &pairingSSEHub{
+		hostClients: make(map[*sseClient]struct{}),
+		peerClients: make(map[string]map[*sseClient]struct{}),
+		countByIP:   make(map[string]int),
+	}
+}
+
+func (h *pairingSSEHub) add(c *sseClient) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.total >= maxPairingSSETotal || h.countByIP[c.ip] >= maxPairingSSEPerIP {
+		return false
+	}
+	h.total++
+	h.countByIP[c.ip]++
+	if c.isHost {
+		h.hostClients[c] = struct{}{}
+	} else {
+		m := h.peerClients[c.deviceID]
+		if m == nil {
+			m = make(map[*sseClient]struct{})
+			h.peerClients[c.deviceID] = m
+		}
+		m[c] = struct{}{}
+	}
+	return true
+}
+
+func (h *pairingSSEHub) remove(c *sseClient) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if c.isHost {
+		if _, ok := h.hostClients[c]; !ok {
+			return
+		}
+		delete(h.hostClients, c)
+	} else {
+		m := h.peerClients[c.deviceID]
+		if m == nil {
+			return
+		}
+		if _, ok := m[c]; !ok {
+			return
+		}
+		delete(m, c)
+		if len(m) == 0 {
+			delete(h.peerClients, c.deviceID)
+		}
+	}
+	if h.total > 0 {
+		h.total--
+	}
+	if h.countByIP[c.ip] <= 1 {
+		delete(h.countByIP, c.ip)
+	} else {
+		h.countByIP[c.ip]--
+	}
+}
+
+func formatSSEEvent(eventName string, payload any) string {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("event: %s\ndata: %s\n\n", eventName, raw)
+}
+
+func (h *pairingSSEHub) emitCredentialConsumed(credentialType, deviceID, deviceName string) {
+	payload := map[string]any{
+		"credentialType": credentialType,
+		"consumedAt":     time.Now().UnixMilli(),
+	}
+	if deviceID != "" {
+		payload["deviceId"] = deviceID
+	}
+	if deviceName != "" {
+		payload["deviceName"] = deviceName
+	}
+	frame := formatSSEEvent("credential_consumed", payload)
+	if frame == "" {
+		return
+	}
+	h.mu.Lock()
+	targets := make([]*sseClient, 0, len(h.hostClients))
+	for c := range h.hostClients {
+		targets = append(targets, c)
+	}
+	h.mu.Unlock()
+	for _, c := range targets {
+		select {
+		case c.ch <- frame:
+		default:
+		}
+	}
+}
+
+func (h *pairingSSEHub) emitApprovalResolved(deviceID string, approved bool) {
+	status := "denied"
+	if approved {
+		status = "approved"
+	}
+	frame := formatSSEEvent("approval_resolved", map[string]any{
+		"deviceId":   deviceID,
+		"approved":   approved,
+		"status":     status,
+		"resolvedAt": time.Now().UnixMilli(),
+	})
+	if frame == "" {
+		return
+	}
+	h.mu.Lock()
+	m := h.peerClients[deviceID]
+	targets := make([]*sseClient, 0, len(m))
+	for c := range m {
+		targets = append(targets, c)
+	}
+	h.mu.Unlock()
+	for _, c := range targets {
+		select {
+		case c.ch <- frame:
+		default:
+		}
+	}
+}
+
+func (s *Server) handleOfficePairingEvents(w http.ResponseWriter, r *http.Request) {
+	hostToken := strings.TrimSpace(r.URL.Query().Get("hostToken"))
+	isHost := false
+	if hostToken != "" {
+		if !isLoopbackRequest(r) || !s.sec.VerifyHostToken(hostToken) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{
+				"error": "Verified device identity or host authentication required",
+			})
+			return
+		}
+		isHost = true
+	} else if isLoopbackRequest(r) {
+		isHost = true
+	}
+
+	devID := ""
+	if !isHost {
+		devID = s.resolveClientDeviceID(r)
+		if devID == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{
+				"error": "Verified device identity or host authentication required",
+			})
+			return
+		}
+	}
+
+	client := &sseClient{
+		isHost:   isHost,
+		deviceID: devID,
+		ip:       clientIP(r),
+		ch:       make(chan string, 16),
+	}
+	if !s.sse.add(client) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "Too many active pairing event streams",
+		})
+		return
+	}
+	defer s.sse.remove(client)
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, private")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	flusher, canFlush := w.(http.Flusher)
+	if _, err := io.WriteString(w, ": connected\n\n"); err != nil {
+		return
+	}
+	if canFlush {
+		flusher.Flush()
+	}
+
+	// Immediately resolve any race where approval/denial completed before SSE connected.
+	if !isHost && devID != "" {
+		status, authed := s.sec.ApprovalStatus(r, false, devID)
+		if authed || status == "denied" {
+			frame := formatSSEEvent("approval_resolved", map[string]any{
+				"deviceId":   devID,
+				"approved":   authed,
+				"status":     status,
+				"resolvedAt": time.Now().UnixMilli(),
+			})
+			if frame != "" {
+				if _, err := io.WriteString(w, frame); err != nil {
+					return
+				}
+				if canFlush {
+					flusher.Flush()
+				}
+			}
+		}
+	}
+
+	heartbeat := time.NewTicker(25 * time.Second)
+	defer heartbeat.Stop()
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case msg := <-client.ch:
+			if _, err := io.WriteString(w, msg); err != nil {
+				return
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+		case <-heartbeat.C:
+			if _, err := io.WriteString(w, ": heartbeat\n\n"); err != nil {
+				return
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+		}
+	}
 }
 
 func (s *Server) handleOfficeAudit(w http.ResponseWriter, r *http.Request) {
@@ -340,7 +775,7 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path is required"})
 		return
 	}
-	st, err := s.store.StatEntry(targetPath)
+	st, err := s.currentStore().StatEntry(targetPath)
 	if err != nil {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		return
@@ -542,7 +977,7 @@ func (s *Server) handleShareEncryptedHeader(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Share PIN verification required"})
 		return
 	}
-	prefix, err := share.ReadABENC2HeaderPrefix(s.store, link)
+	prefix, err := share.ReadABENC2HeaderPrefix(s.currentStore(), link)
 	if err != nil {
 		switch {
 		case errors.Is(err, share.ErrIsDir), errors.Is(err, share.ErrCorruptHdr):
@@ -578,8 +1013,9 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+	store := s.currentStore()
 	if link.IsDirectory {
-		if _, err := s.store.FolderManifest(link.Path); err != nil {
+		if _, err := store.FolderManifest(link.Path); err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 			return
 		}
@@ -591,10 +1027,10 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(consumed.Name, `"`, "_")+`.zip"`)
 		w.Header().Set("Cache-Control", "no-store")
-		_ = s.store.StreamFolderZip(w, consumed.Path)
+		_ = store.StreamFolderZip(w, consumed.Path)
 		return
 	}
-	f, info, baseName, err := s.store.OpenFile(link.Path)
+	f, info, baseName, err := store.OpenFile(link.Path)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 		return

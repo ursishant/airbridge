@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"sync"
@@ -60,6 +61,9 @@ func main() {
 	dp := directpipe.New()
 	if snap, ok, err := persist.Load(cfg.DataDir); err == nil && ok {
 		st.Restore(snap.Clipboard, snap.Chat)
+		if snap.RoomSettings != nil {
+			st.RestoreRoomSettings(*snap.RoomSettings)
+		}
 		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
 		sec.PruneExpiredTargeted(time.Now().UnixMilli())
 	}
@@ -73,8 +77,10 @@ func main() {
 		go func() {
 			persistMu.Lock()
 			defer persistMu.Unlock()
+			rs := st.RoomSettings()
 			_ = persist.Save(cfg.DataDir, persist.Snapshot{
 				OfficeSecurity:  sec.OfficeStatus(),
+				RoomSettings:    &rs,
 				ApprovedDevices: sec.ApprovedList(),
 				TargetedFiles:   sec.TargetedSnapshot(),
 				Clipboard:       st.ClipboardHistory(),
@@ -174,6 +180,7 @@ func main() {
 		}
 	}
 
+	restartCh := make(chan struct{}, 1)
 	opts := httpapi.Options{
 		State:         st,
 		Clips:         clipStore,
@@ -184,9 +191,16 @@ func main() {
 		DirectPipe:    dp,
 		OSClip:        clipWatcher,
 		OnStateChange: saveSnapshot,
-		Updater:       upd,
-		EmbedFS:       embedded,
-		HTTPSPort:     httpsPort,
+		OnRestart: func() error {
+			select {
+			case restartCh <- struct{}{}:
+			default:
+			}
+			return nil
+		},
+		Updater:   upd,
+		EmbedFS:   embedded,
+		HTTPSPort: httpsPort,
 	}
 	if tlsBundle != nil {
 		opts.TLSCertPEM = tlsBundle.CertPEM
@@ -301,11 +315,44 @@ func main() {
 		if err != nil {
 			log.Fatalf("server error: %v", err)
 		}
+	case <-restartCh:
+		log.Printf("restarting AirBridge to apply staged update")
+		stopCleanup()
+		rs := st.RoomSettings()
+		_ = persist.Save(cfg.DataDir, persist.Snapshot{
+			OfficeSecurity:  sec.OfficeStatus(),
+			RoomSettings:    &rs,
+			ApprovedDevices: sec.ApprovedList(),
+			TargetedFiles:   sec.TargetedSnapshot(),
+			Clipboard:       st.ClipboardHistory(),
+			Chat:            st.AllChatHistory(),
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if httpsSrv != nil {
+			if err := httpsSrv.Shutdown(ctx); err != nil {
+				log.Printf("HTTPS graceful shutdown error: %v", err)
+			}
+		}
+		if err := srv.Shutdown(ctx); err != nil {
+			log.Printf("graceful shutdown error: %v", err)
+		}
+		execPath, execErr := os.Executable()
+		if execErr != nil {
+			log.Fatalf("failed to resolve executable for restart: %v", execErr)
+		}
+		cmd := exec.Command(execPath, os.Args[1:]...)
+		cmd.Env = append(os.Environ(), "AUTO_OPEN=false", "AIRBRIDGE_NO_AUTO_OPEN=1")
+		if startErr := cmd.Start(); startErr != nil {
+			log.Fatalf("failed to relaunch AirBridge: %v", startErr)
+		}
 	case sig := <-sigCh:
 		log.Printf("received %s, shutting down gracefully", sig)
 		stopCleanup()
+		rs := st.RoomSettings()
 		_ = persist.Save(cfg.DataDir, persist.Snapshot{
 			OfficeSecurity:  sec.OfficeStatus(),
+			RoomSettings:    &rs,
 			ApprovedDevices: sec.ApprovedList(),
 			TargetedFiles:   sec.TargetedSnapshot(),
 			Clipboard:       st.ClipboardHistory(),

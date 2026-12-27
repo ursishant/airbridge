@@ -209,6 +209,14 @@ func (u *Updater) Status() Status {
 	return u.status
 }
 
+// SetStatusForTest overrides updater status in tests.
+func (u *Updater) SetStatusForTest(st Status) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.enabled = st.Enabled
+	u.status = st
+}
+
 func (u *Updater) CheckAndUpdate() Status {
 	u.mu.Lock()
 	if !u.enabled || u.status.Status == "checking" || u.status.Status == "downloading" {

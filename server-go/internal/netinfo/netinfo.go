@@ -88,6 +88,90 @@ func Detect() Info {
 	}
 }
 
+type InterfaceInfo struct {
+	Interface  string `json:"interface"`
+	Address    string `json:"address"`
+	IsWifi     bool   `json:"isWifi"`
+	IsEthernet bool   `json:"isEthernet"`
+	IsHotspot  bool   `json:"isHotspot"`
+	IsVirtual  bool   `json:"isVirtual"`
+	IsVpn      bool   `json:"isVpn"`
+	Ignored    bool   `json:"ignored"`
+	IsPrimary  bool   `json:"isPrimary"`
+}
+
+// DetectInterfaces returns detailed metadata for active non-loopback IPv4 interfaces.
+func DetectInterfaces(primaryIP string) []InterfaceInfo {
+	out := make([]InterfaceInfo, 0)
+	seen := make(map[string]struct{})
+
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return out
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ip := extractIPv4(addr)
+			if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+				continue
+			}
+			s := ip.String()
+			if _, exists := seen[s]; exists {
+				continue
+			}
+			seen[s] = struct{}{}
+			lower := strings.ToLower(iface.Name)
+			isVpn := strings.HasPrefix(lower, "utun") ||
+				strings.HasPrefix(lower, "tun") ||
+				strings.HasPrefix(lower, "tap") ||
+				strings.HasPrefix(lower, "wg") ||
+				strings.HasPrefix(lower, "ppp") ||
+				strings.Contains(lower, "tailscale") ||
+				strings.Contains(lower, "wireguard") ||
+				strings.Contains(lower, "vpn")
+			isVirtual := isVpn ||
+				strings.HasPrefix(lower, "docker") ||
+				strings.HasPrefix(lower, "veth") ||
+				strings.HasPrefix(lower, "br-") ||
+				strings.HasPrefix(lower, "virbr") ||
+				strings.HasPrefix(lower, "vmnet") ||
+				strings.HasPrefix(lower, "vboxnet") ||
+				strings.Contains(lower, "virtual") ||
+				strings.Contains(lower, "hyper-v")
+			isHotspot := strings.HasPrefix(lower, "bridge") ||
+				strings.HasPrefix(lower, "ap") ||
+				strings.Contains(lower, "hotspot")
+			isWifi := !isVirtual && !isHotspot && (strings.HasPrefix(lower, "wl") ||
+				strings.Contains(lower, "wi-fi") ||
+				strings.Contains(lower, "wifi") ||
+				strings.Contains(lower, "wlan") ||
+				(runtime.GOOS == "darwin" && lower == "en0"))
+			isEthernet := !isVirtual && !isHotspot && !isWifi && (strings.HasPrefix(lower, "eth") ||
+				strings.HasPrefix(lower, "en") ||
+				strings.Contains(lower, "ethernet"))
+			out = append(out, InterfaceInfo{
+				Interface:  iface.Name,
+				Address:    s,
+				IsWifi:     isWifi,
+				IsEthernet: isEthernet,
+				IsHotspot:  isHotspot,
+				IsVirtual:  isVirtual,
+				IsVpn:      isVpn,
+				Ignored:    false,
+				IsPrimary:  s == primaryIP,
+			})
+		}
+	}
+	return out
+}
+
 func extractIPv4(addr net.Addr) net.IP {
 	switch v := addr.(type) {
 	case *net.IPNet:

@@ -53,13 +53,14 @@ func (s *Server) handleFilesStat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	store := s.currentStore()
 	results := make([]vault.StatResult, 0, len(body.Paths))
 	for _, raw := range body.Paths {
 		if strings.TrimSpace(raw) == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Each requested path must be a non-empty string"})
 			return
 		}
-		st, err := s.store.StatEntry(strings.TrimSpace(raw))
+		st, err := store.StatEntry(strings.TrimSpace(raw))
 		if err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 			return
@@ -92,7 +93,7 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	newRel, isDir, err := s.store.Rename(strings.TrimSpace(oldRel), body.NewName)
+	newRel, isDir, err := s.currentStore().Rename(strings.TrimSpace(oldRel), body.NewName)
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrInvalidName):
@@ -136,7 +137,7 @@ func (s *Server) handlePostDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "File path is required"})
 		return
 	}
-	if err := s.store.Delete(target); err != nil {
+	if err := s.currentStore().Delete(target); err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
@@ -181,13 +182,14 @@ func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	store := s.currentStore()
 	for _, raw := range sorted {
 		name := strings.TrimSpace(raw)
 		if name == "" {
 			errs = append(errs, map[string]string{"filename": raw, "error": "Invalid path"})
 			continue
 		}
-		if err := s.store.Delete(name); err != nil {
+		if err := store.Delete(name); err != nil {
 			msg := "Forbidden"
 			if errors.Is(err, vault.ErrNotFound) {
 				msg = "Not found"
@@ -227,7 +229,8 @@ func (s *Server) handleDownloadFolder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveFolderZip(w http.ResponseWriter, relDir, zipName string) {
-	plan, err := s.store.PlanFolderZip(relDir)
+	store := s.currentStore()
+	plan, err := store.PlanFolderZip(relDir)
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -241,7 +244,7 @@ func (s *Server) serveFolderZip(w http.ResponseWriter, relDir, zipName string) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, zipName))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-	_ = s.store.StreamPlannedZip(w, plan)
+	_ = store.StreamPlannedZip(w, plan)
 }
 
 func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) {
@@ -256,7 +259,8 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Batch archive request exceeds maximum of %d files", maxBatchZipPaths)})
 		return
 	}
-	validated, err := s.store.ValidateBatchPaths(body.Paths)
+	store := s.currentStore()
+	validated, err := store.ValidateBatchPaths(body.Paths)
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -266,7 +270,7 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	plan, err := s.store.PlanBatchZip(validated)
+	plan, err := store.PlanBatchZip(validated)
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -280,11 +284,11 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Disposition", `attachment; filename="AirBridge_Batch.zip"`)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-	_ = s.store.StreamPlannedZip(w, plan)
+	_ = store.StreamPlannedZip(w, plan)
 }
 
 func (s *Server) handleFolderManifestRoot(w http.ResponseWriter, _ *http.Request) {
-	m, err := s.store.FolderManifest("")
+	m, err := s.currentStore().FolderManifest("")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to build folder manifest"})
 		return
@@ -298,7 +302,7 @@ func (s *Server) handleFolderManifestSub(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid folder path"})
 		return
 	}
-	m, err := s.store.FolderManifest(rawRel)
+	m, err := s.currentStore().FolderManifest(rawRel)
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -358,7 +362,7 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		st, completed, saveErr := s.uploads.WriteChunk(fileID, s.resolveClientDeviceID(r), filename, chunkIdx, totalChunks, part, s.store)
+		st, completed, saveErr := s.uploads.WriteChunk(fileID, s.resolveClientDeviceID(r), filename, chunkIdx, totalChunks, part, s.currentStore())
 		_ = part.Close()
 		if saveErr != nil {
 			writeUploadErr(w, saveErr)
