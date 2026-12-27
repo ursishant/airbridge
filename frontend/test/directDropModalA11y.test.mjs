@@ -147,6 +147,13 @@ async function maybeScreenshot(page, filename) {
 }
 
 async function assertZeroAxeViolations(page, label) {
+  await page
+    .waitForFunction(() => {
+      const modal = document.querySelector('.ab-modal');
+      if (!modal) return true;
+      return Number.parseFloat(getComputedStyle(modal).opacity) >= 0.99;
+    }, { timeout: 2000 })
+    .catch(() => {});
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();

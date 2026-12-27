@@ -41,6 +41,7 @@ const MOCK_SERVER_INFO = {
   isWindows: false,
   isLinux: false,
   isHost: true,
+  directDropSupported: true,
   allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
 };
 
@@ -179,6 +180,7 @@ async function setupMockedPage(context, theme = 'light') {
       officeSecurityEnabled: false,
       isAuthenticated: true,
       isHost: true,
+      serverInfo: MOCK_SERVER_INFO,
     });
     setTimeout(() => {
       try {

@@ -16,7 +16,8 @@ import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
 import { ScrollableRegion } from './ScrollableRegion';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
+import type { ShowToastOptions } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import { withTransferGuard } from '../utils/transferGuard';
@@ -80,6 +81,7 @@ interface DirectState {
   autoAccepted: boolean;
   canRetry: boolean;
   error?: string;
+  errorLang?: 'en';
   pipeOffer?: DirectPipeOffer;
   downloadToken?: string;
 }
@@ -112,6 +114,7 @@ const MAX_CHUNK_BYTES = 128 * 1024;
 const HIGH_WATER_BYTES = 4 * 1024 * 1024;
 const LOW_WATER_BYTES = 1024 * 1024;
 const PROGRESS_THROTTLE_MS = 100;
+const INVITE_ACCEPT_TIMEOUT_MS = 30000;
 const RTC_CONNECT_TIMEOUT_MS = 5000;
 const PIPE_DIRECT_MIN_BYTES = 32 * 1024 * 1024;
 const QUEUE_ADVANCE_DELAY_MS = 250;
@@ -134,12 +137,19 @@ function formatSpeed(bps: number): string {
   return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
-function formatEta(secs: number): string {
+class LocalizedDirectDropError extends Error {}
+
+function formatEta(
+  secs: number,
+  t: ReturnType<typeof useTranslation>['t']
+): string {
   if (!Number.isFinite(secs) || secs <= 0.3) return '';
-  if (secs < 60) return `${Math.ceil(secs)}s left`;
+  if (secs < 60) return t('directDrop.etaSecondsLeft', { seconds: Math.ceil(secs) });
   const mins = Math.floor(secs / 60);
   const rem = Math.ceil(secs % 60);
-  return rem > 0 ? `${mins}m ${rem}s left` : `${mins}m left`;
+  return rem > 0
+    ? t('directDrop.etaMinutesSecondsLeft', { minutes: mins, seconds: rem })
+    : t('directDrop.etaMinutesLeft', { minutes: mins });
 }
 
 function calcEta(total: number, transferred: number, speedBps: number): number {
@@ -191,6 +201,7 @@ function renderBatchItemIcon(filename: string): React.ReactNode {
 
 export interface DirectDropManagerProps {
   myDeviceName: string;
+  inviteTimeoutMs?: number;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: {
     peerId: string;
@@ -200,17 +211,22 @@ export interface DirectDropManagerProps {
     nonce: number;
   } | null;
   onClearPendingSend: () => void;
-  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
+  showToast: (
+    msg: string,
+    type?: 'info' | 'success' | 'error' | 'warning',
+    options?: ShowToastOptions
+  ) => void;
 }
 
 export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
+  inviteTimeoutMs = INVITE_ACCEPT_TIMEOUT_MS,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
   showToast,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const titleId = useId();
   const batchSummaryId = useId();
   const [state, setState] = useState<DirectState>(INITIAL_STATE);
@@ -235,6 +251,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     size: 0,
     mime: 'application/octet-stream',
   });
+  const inviteTimerRef = useRef<number | null>(null);
   const fallbackTimerRef = useRef<number | null>(null);
   const queueTimerRef = useRef<number | null>(null);
   const fallbackTriggeredRef = useRef<boolean>(false);
@@ -243,6 +260,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const lastHandledNonceRef = useRef<number>(0);
 
   const cleanupTransport = useCallback(() => {
+    if (inviteTimerRef.current !== null) {
+      window.clearTimeout(inviteTimerRef.current);
+      inviteTimerRef.current = null;
+    }
     if (fallbackTimerRef.current !== null) {
       window.clearTimeout(fallbackTimerRef.current);
       fallbackTimerRef.current = null;
@@ -324,7 +345,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           isBatch && q.manifest.batchOverflowCount > 0 ? q.manifest.batchOverflowCount : undefined,
       });
       if (!sent) {
-        const msg = 'WebSocket disconnected; cannot send direct drop';
+        const msg = t('directDrop.wsDisconnected');
         showToast(msg, 'error');
         setState({
           role: 'sending',
@@ -347,9 +368,36 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           autoAccepted: false,
           canRetry: true,
           error: msg,
+          errorLang: undefined,
         });
         return false;
       }
+      if (inviteTimerRef.current !== null) {
+        window.clearTimeout(inviteTimerRef.current);
+        inviteTimerRef.current = null;
+      }
+      const timeoutMs =
+        Number.isFinite(inviteTimeoutMs) && inviteTimeoutMs > 0
+          ? inviteTimeoutMs
+          : INVITE_ACCEPT_TIMEOUT_MS;
+      inviteTimerRef.current = window.setTimeout(() => {
+        inviteTimerRef.current = null;
+        if (activeSessionRef.current !== sessionId) return;
+        cleanupTransport();
+        sendFileRef.current = null;
+        queueRef.current = null;
+        activeSessionRef.current = '';
+        setState((prev) =>
+          prev.role === 'sending' && prev.mode === 'negotiating' && prev.sessionId === sessionId
+            ? {
+                ...prev,
+                mode: 'error',
+                error: t('directDrop.inviteTimeout', { peerName: q.peerName }),
+                errorLang: undefined,
+              }
+            : prev
+        );
+      }, timeoutMs);
       setState({
         role: 'sending',
         mode: 'negotiating',
@@ -373,7 +421,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       });
       return true;
     },
-    [sendDirectSignal, showToast]
+    [cleanupTransport, inviteTimeoutMs, sendDirectSignal, showToast, t]
   );
 
   const advanceSendQueue = useCallback(() => {
@@ -436,12 +484,14 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             signal: ac.signal,
           });
           if (!offerRes.ok) {
-            throw new Error(`Live relay offer failed (${offerRes.status})`);
+            throw new LocalizedDirectDropError(
+              t('directDrop.relayOfferFailed', { status: offerRes.status })
+            );
           }
           const offerData = (await offerRes.json()) as { offer?: DirectPipeOffer };
           const pipeId = offerData.offer?.pipeId;
           if (!pipeId) {
-            throw new Error('Missing live relay pipe ID');
+            throw new LocalizedDirectDropError(t('directDrop.missingRelayPipeId'));
           }
           activePipeIdRef.current = pipeId;
 
@@ -477,12 +527,16 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               if (xhr.status >= 200 && xhr.status < 300) {
                 resolve();
               } else {
-                reject(new Error(`Live relay stream failed (${xhr.status})`));
+                reject(
+                  new LocalizedDirectDropError(
+                    t('directDrop.relayStreamFailed', { status: xhr.status })
+                  )
+                );
               }
             };
             xhr.onerror = () => {
               pipeXhrRef.current = null;
-              reject(new Error('Network error during live relay stream'));
+              reject(new LocalizedDirectDropError(t('directDrop.relayNetworkError')));
             };
             xhr.onabort = () => {
               pipeXhrRef.current = null;
@@ -504,23 +558,31 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         if (!queuedNext) {
           showToast(
             hasBatch
-              ? `Sent ${q!.items.length} files via live relay`
-              : `Sent ${file.name} via live relay (zero host disk write)`,
+              ? t('directDrop.sentFilesRelay', { count: q!.items.length })
+              : t('directDrop.sentFileRelay', { filename: file.name }),
             'success'
           );
         }
       } catch (err) {
         if (ac.signal.aborted || (err instanceof Error && err.message === 'aborted')) return;
-        const msg = err instanceof Error ? err.message : 'Direct transfer failed';
+        const isLocalized = err instanceof LocalizedDirectDropError;
+        const hasRawMessage = !isLocalized && err instanceof Error && err.message.trim().length > 0;
+        const msg = isLocalized
+          ? err.message
+          : hasRawMessage
+            ? err.message
+            : t('directDrop.transferFailed');
+        const errorLang = hasRawMessage ? getDeferredEnglishLang(locale) : undefined;
         setState((prev) => ({
           ...prev,
           mode: 'error',
           error: msg,
+          errorLang,
           canRetry: Boolean(queueRef.current),
         }));
       }
     },
-    [advanceSendQueue, cleanupTransport, myDeviceName, showToast]
+    [advanceSendQueue, cleanupTransport, locale, myDeviceName, showToast, t]
   );
 
   const streamFileOverDataChannel = useCallback(
@@ -546,7 +608,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const slab = new Uint8Array(await file.slice(offset, slabEnd).arrayBuffer());
         for (let pos = 0; pos < slab.byteLength; pos += chunkBytes) {
           if (dc.readyState !== 'open') {
-            throw new Error('P2P channel closed during transfer');
+            throw new LocalizedDirectDropError(t('directDrop.p2pChannelClosed'));
           }
           if (dc.bufferedAmount > HIGH_WATER_BYTES) {
             await new Promise<void>((resolve) => {
@@ -591,13 +653,13 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       if (!queuedNext) {
         showToast(
           q && q.items.length > 1
-            ? `Sent ${q.items.length} files directly over LAN P2P`
-            : `Sent ${file.name} directly over LAN P2P`,
+            ? t('directDrop.sentFilesP2p', { count: q.items.length })
+            : t('directDrop.sentFileP2p', { filename: file.name }),
           'success'
         );
       }
     },
-    [advanceSendQueue, showToast]
+    [advanceSendQueue, showToast, t]
   );
 
   const beginSenderWebRTC = useCallback(
@@ -710,7 +772,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
                 speedBps: recvMetaRef.current.size / totalSec,
                 etaSecs: 0,
               }));
-              showToast(`Received ${recvMetaRef.current.name} directly over LAN P2P`, 'success');
+              showToast(
+                t('directDrop.receivedFileP2p', { filename: recvMetaRef.current.name }),
+                'success'
+              );
               cleanupTransport();
             }
           } catch {
@@ -737,7 +802,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         }
       };
     },
-    [cleanupTransport, showToast]
+    [cleanupTransport, showToast, t]
   );
 
   useEffect(() => {
@@ -776,13 +841,17 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       const type = String(data.type || '');
 
       if (type === 'direct_signal_error') {
+        cleanupTransport();
+        sendFileRef.current = null;
+        activeSessionRef.current = '';
         setState((prev) =>
           prev.role === 'idle'
             ? prev
             : {
                 ...prev,
                 mode: 'error',
-                error: 'Peer is offline',
+                error: t('directDrop.peerOffline'),
+                errorLang: undefined,
                 canRetry: Boolean(queueRef.current),
               }
         );
@@ -828,10 +897,12 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       if (type === 'direct_pipe_error') {
         const pipeId = String(data.pipeId || '');
         if (!pipeId || pipeId !== activePipeIdRef.current) return;
+        const rawError = typeof data.error === 'string' ? data.error.trim() : '';
         setState((prev) => ({
           ...prev,
           mode: 'error',
-          error: String(data.error || 'Transfer interrupted'),
+          error: rawError || t('directDrop.transferInterrupted'),
+          errorLang: rawError ? getDeferredEnglishLang(locale) : undefined,
           canRetry: Boolean(queueRef.current),
         }));
         return;
@@ -844,6 +915,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         activePipeIdRef.current = offer.pipeId;
         const batchMatches = Boolean(offer.batchId && offer.batchId === acceptedBatchIdRef.current);
         const trusted = isAutoAcceptPeer(offer.senderId);
+        const senderName = offer.senderName || t('directDrop.lanDevice');
         // Auto-start native download if receiver already accepted this sender's invite, batch, or trusted this peer.
         if (
           (activePeerRef.current === offer.senderId && roleRef.current === 'receiving') ||
@@ -852,16 +924,19 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         ) {
           startNativePipeDownload(offer, downloadToken);
           if (trusted && roleRef.current !== 'receiving') {
-            showToast(`Auto-accepting ${offer.filename} from ${offer.senderName || 'LAN Device'}`, 'info');
+            showToast(
+              t('directDrop.autoAcceptingToast', { filename: offer.filename, peerName: senderName }),
+              'info'
+            );
           } else {
-            showToast(`Downloading ${offer.filename} straight to device`, 'info');
+            showToast(t('directDrop.downloadingToDevice', { filename: offer.filename }), 'info');
           }
           setState({
             role: 'receiving',
             mode: 'pipe',
             sessionId: offer.pipeId,
             peerId: offer.senderId,
-            peerName: offer.senderName || 'LAN Device',
+            peerName: senderName,
             filename: offer.filename,
             size: offer.size,
             mime: offer.contentType || 'application/octet-stream',
@@ -887,7 +962,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           mode: 'pipe',
           sessionId: offer.pipeId,
           peerId: offer.senderId,
-          peerName: offer.senderName || 'LAN Device',
+          peerName: senderName,
           filename: offer.filename,
           size: offer.size,
           mime: offer.contentType || 'application/octet-stream',
@@ -913,7 +988,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         setState((prev) => ({
           ...prev,
           mode: 'error',
-          error: 'Receiver declined the transfer',
+          error: t('directDrop.receiverDeclined'),
+          errorLang: undefined,
           canRetry: Boolean(queueRef.current),
         }));
         return;
@@ -921,7 +997,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
       if (type !== 'direct_signal') return;
       const fromId = String(data.fromId || '');
-      const fromName = String(data.fromName || 'LAN Device');
+      const fromName = String(data.fromName || t('directDrop.lanDevice'));
       const sig = data.signal as Record<string, unknown> | undefined;
       if (!sig || !fromId) return;
       const kind = String(sig.kind || '');
@@ -972,7 +1048,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             mobile: isMobileBrowser(),
           });
           if (trusted) {
-            showToast(`Auto-accepting ${filename} from ${fromName}`, 'info');
+            showToast(t('directDrop.autoAcceptingToast', { filename, peerName: fromName }), 'info');
           }
           return;
         }
@@ -1007,13 +1083,18 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         setState((prev) => ({
           ...prev,
           mode: 'error',
-          error: `${fromName} declined`,
+          error: t('directDrop.peerDeclined', { peerName: fromName }),
+          errorLang: undefined,
           canRetry: Boolean(queueRef.current),
         }));
         return;
       }
 
       if (kind === 'accept' && sessionId === activeSessionRef.current && sendFileRef.current) {
+        if (inviteTimerRef.current !== null) {
+          window.clearTimeout(inviteTimerRef.current);
+          inviteTimerRef.current = null;
+        }
         const file = sendFileRef.current;
         const receiverIsMobile = Boolean(sig.mobile);
         if (receiverIsMobile || file.size >= PIPE_DIRECT_MIN_BYTES) {
@@ -1063,14 +1144,14 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
     window.addEventListener('airbridge_direct_event', onDirectEvent);
     return () => window.removeEventListener('airbridge_direct_event', onDirectEvent);
-  }, [attachReceiverChannel, beginSenderWebRTC, cleanupTransport, sendDirectSignal, showToast, startPipeFallbackSender]);
+  }, [attachReceiverChannel, beginSenderWebRTC, cleanupTransport, locale, sendDirectSignal, showToast, startPipeFallbackSender, t]);
 
   useEffect(() => () => cleanupTransport(), [cleanupTransport]);
 
   const handleAcceptIncoming = useCallback(() => {
     if (alwaysAcceptChecked && state.peerId) {
       setAutoAcceptPeer(state.peerId, state.peerName, true);
-      showToast(`Always accepting Direct Drops from ${state.peerName}`, 'success');
+      showToast(t('directDrop.alwaysAcceptingToast', { peerName: state.peerName }), 'success');
     }
     if (state.batchId) {
       acceptedBatchIdRef.current = state.batchId;
@@ -1100,7 +1181,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       sessionId: state.sessionId,
       mobile: isMobileBrowser(),
     });
-  }, [alwaysAcceptChecked, sendDirectSignal, showToast, state]);
+  }, [alwaysAcceptChecked, sendDirectSignal, showToast, state, t]);
 
   const handleDeclineIncoming = useCallback(() => {
     if (state.pipeOffer) {
@@ -1118,8 +1199,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     if (!state.peerId) return;
     setAutoAcceptPeer(state.peerId, state.peerName, false);
     setState((prev) => ({ ...prev, autoAccepted: false }));
-    showToast(`Auto-accept turned off for ${state.peerName}`, 'info');
-  }, [showToast, state.peerId, state.peerName]);
+    showToast(t('directDrop.autoAcceptOffToast', { peerName: state.peerName }), 'info');
+  }, [showToast, state.peerId, state.peerName, t]);
 
   const handleRetry = useCallback(() => {
     cleanupTransport();
@@ -1136,26 +1217,37 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const pct = state.size > 0 ? Math.min(100, Math.round((state.transferred / state.size) * 100)) : 0;
   const remainingBytes = Math.max(0, state.size - state.transferred);
   const speedText = formatSpeed(state.speedBps);
-  const etaText = state.mode === 'done' || state.mode === 'error' ? '' : formatEta(state.etaSecs);
+  const etaText = state.mode === 'done' || state.mode === 'error' ? '' : formatEta(state.etaSecs, t);
   const isIncoming = state.role === 'incoming';
   const isIncomingBatch = isIncoming && state.batchTotal > 1;
   const hasBatchPreview = isIncomingBatch && state.batchItems.length > 0;
   const batchSummaryBytes =
     state.batchTotalBytes > 0 ? formatBytes(state.batchTotalBytes) : '';
   const batchLabel = state.batchTotal > 1 ? ` · ${state.batchIndex}/${state.batchTotal}` : '';
+  const incomingBaseMode =
+    state.mode === 'pipe' ? t('directDrop.modeLiveRelayNoDisk') : t('directDrop.modeDirectDropNoDisk');
   const modeLabel = isIncoming
     ? isIncomingBatch
-      ? `${state.mode === 'pipe' ? 'Live Relay (no disk)' : 'Direct Drop (no disk)'} · ${state.batchTotal} files${batchSummaryBytes ? ` · ${batchSummaryBytes}` : ''}`
-      : `${state.mode === 'pipe' ? 'Live Relay (no disk)' : 'Direct Drop (no disk)'}${batchLabel}`
+      ? batchSummaryBytes
+        ? t('directDrop.batchSubtitleWithSize', {
+            mode: incomingBaseMode,
+            count: state.batchTotal,
+            size: batchSummaryBytes,
+          })
+        : t('directDrop.batchSubtitle', {
+            mode: incomingBaseMode,
+            count: state.batchTotal,
+          })
+      : `${incomingBaseMode}${batchLabel}`
     : state.mode === 'p2p'
-      ? `Direct LAN P2P${batchLabel}`
+      ? `${t('directDrop.modeDirectLanP2p')}${batchLabel}`
       : state.mode === 'pipe'
-        ? `Live Relay (native speed)${batchLabel}`
+        ? `${t('directDrop.modeLiveRelayNative')}${batchLabel}`
         : state.mode === 'done'
-          ? `Complete${batchLabel}`
+          ? `${t('directDrop.modeComplete')}${batchLabel}`
           : state.mode === 'error'
-            ? 'Failed'
-            : `Connecting...${batchLabel}`;
+            ? t('directDrop.modeFailed')
+            : `${t('directDrop.modeConnecting')}${batchLabel}`;
 
   return (
     <AccessibleModal
@@ -1183,10 +1275,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           <div className="min-w-0">
             <h3 id={titleId} className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
               {isIncoming
-                ? `${state.peerName} wants to send`
+                ? t('directDrop.wantsToSend', { peerName: state.peerName })
                 : state.role === 'receiving'
-                  ? `Receiving from ${state.peerName}`
-                  : `Direct Drop to ${state.peerName}`}
+                  ? t('directDrop.receivingFrom', { peerName: state.peerName })
+                  : t('directDrop.sendingTo', { peerName: state.peerName })}
             </h3>
             <LiveStatusRegion
               politeness="polite"
@@ -1222,7 +1314,12 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             data-testid="direct-drop-batch-summary"
           >
             <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-              {state.batchTotal} files{batchSummaryBytes ? ` · ${batchSummaryBytes} total` : ''}
+              {batchSummaryBytes
+                ? t('directDrop.batchSummaryTotal', {
+                    count: state.batchTotal,
+                    size: batchSummaryBytes,
+                  })
+                : t('directDrop.batchSummaryCount', { count: state.batchTotal })}
             </span>
           </div>
           <ScrollableRegion
@@ -1265,13 +1362,16 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
                 style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
                 data-testid="direct-drop-batch-overflow"
               >
-                + {state.batchOverflowCount} more {state.batchOverflowCount === 1 ? 'file' : 'files'}
+                {state.batchOverflowCount === 1
+                  ? t('directDrop.batchOverflowOne')
+                  : t('directDrop.batchOverflowMany', { count: state.batchOverflowCount })}
               </div>
             )}
           </ScrollableRegion>
           <LiveStatusRegion
             politeness="assertive"
             active={Boolean(state.error)}
+            lang={state.errorLang}
             className="text-xs px-3.5 pb-2"
             style={{ color: 'var(--danger)' }}
             data-testid="direct-drop-error"
@@ -1299,17 +1399,17 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               {[
                 speedText,
                 etaText,
-                remainingBytes > 0 ? `${formatBytes(remainingBytes)} left` : '',
+                remainingBytes > 0 ? t('directDrop.bytesLeft', { size: formatBytes(remainingBytes) }) : '',
               ]
                 .filter(Boolean)
-                .join(' · ') || 'Starting stream...'}
+                .join(' · ') || t('directDrop.startingStream')}
             </p>
           )}
           {!isIncoming && state.mode !== 'error' && (
             <ProgressBar
               value={state.mode === 'done' ? 100 : pct}
-              label={`Transfer progress for ${state.filename || 'file'}`}
-              valueText={state.mode === 'done' ? 'Complete, 100%' : `${pct}%`}
+              label={t('directDrop.progressLabel', { filename: state.filename || t('directDrop.defaultFile') })}
+              valueText={state.mode === 'done' ? t('directDrop.progressComplete') : `${pct}%`}
               trackClassName="w-full h-1.5 rounded-full mt-2.5 overflow-hidden"
               trackStyle={{ background: 'var(--border)' }}
               fillClassName="h-full rounded-full transition-all duration-150"
@@ -1320,6 +1420,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           <LiveStatusRegion
             politeness="assertive"
             active={Boolean(state.error)}
+            lang={state.errorLang}
             className="text-xs mt-2"
             style={{ color: 'var(--danger)' }}
             data-testid="direct-drop-error"
@@ -1341,7 +1442,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             className="rounded border accent-blue-500"
           />
           <ShieldCheck className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-          <span className="truncate">Always accept from {state.peerName}</span>
+          <span className="truncate">{t('directDrop.alwaysAcceptFrom', { peerName: state.peerName })}</span>
         </label>
       )}
 
@@ -1352,7 +1453,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           className="ab-target-min mb-2 w-full text-center text-[11px] underline underline-offset-2"
           style={{ color: 'var(--text-tertiary)' }}
         >
-          Stop auto-accepting from {state.peerName}
+          {t('directDrop.stopAutoAccepting', { peerName: state.peerName })}
         </button>
       )}
 
@@ -1368,7 +1469,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               color: 'var(--text-secondary)',
             }}
           >
-            Decline
+            {t('incomingTransfer.decline')}
           </button>
           <button
             type="button"
@@ -1377,7 +1478,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
           >
             <Check className="w-3.5 h-3.5" aria-hidden="true" />
-            {isIncomingBatch ? 'Accept all' : 'Accept'}
+            {isIncomingBatch ? t('directDrop.acceptAll') : t('common.accept')}
           </button>
         </div>
       ) : state.mode === 'error' && state.canRetry ? (
@@ -1392,7 +1493,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               color: 'var(--text-primary)',
             }}
           >
-            Done
+            {t('common.done')}
           </button>
           <button
             type="button"
@@ -1401,7 +1502,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
           >
             <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
-            Retry
+            {t('common.retry')}
           </button>
         </div>
       ) : (
@@ -1415,7 +1516,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             color: 'var(--text-primary)',
           }}
         >
-          {state.mode === 'done' || state.mode === 'error' ? 'Done' : 'Cancel'}
+          {state.mode === 'done' || state.mode === 'error' ? t('common.done') : t('common.cancel')}
         </button>
       )}
     </AccessibleModal>
