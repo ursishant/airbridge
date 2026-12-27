@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
@@ -161,7 +160,7 @@ func TestOfficePINApprovalPairingCodeAndPersistence(t *testing.T) {
 }
 
 func TestShareEncryptedHeaderDoesNotConsumeQuotaAndDenyMarkerPersists(t *testing.T) {
-	srv, upDir, _, sec := newPhase4TestServer(t)
+	srv, upDir, _, _ := newPhase4TestServer(t)
 
 	// Write valid ABENC2 file and legacy ABENC1 file.
 	abenc2 := makeAbenc2Fixture(48)
@@ -223,25 +222,50 @@ func TestShareEncryptedHeaderDoesNotConsumeQuotaAndDenyMarkerPersists(t *testing
 	if legRes.StatusCode != http.StatusUnsupportedMediaType {
 		t.Fatalf("expected 415 for legacy ABENC1, got %d", legRes.StatusCode)
 	}
+}
 
-	// Targeted-file expiry keeps non-recipients denied after pruning.
-	maxDL := 5
-	sec.SetTargetedFile("private.txt", security.TargetedMeta{
-		RecipientIDs:  []string{"dev_alice"},
-		MaxDownloads:  &maxDL,
-		DownloadCount: 0,
-		ExpiresAt:     time.Now().Add(-time.Second).UnixMilli(),
-	})
-	if sec.IsPermittedForFile("private.txt", false, "dev_bob") {
-		t.Fatal("non-recipient must be denied before prune")
+func TestSavePersistentStatePreservesTargetedFilesPassthrough(t *testing.T) {
+	base := t.TempDir()
+	upDir := filepath.Join(base, "uploads")
+	dataDir := filepath.Join(base, "data")
+	store, err := vault.Open(upDir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if n := sec.PruneExpiredTargeted(time.Now().UnixMilli()); n != 1 {
-		t.Fatalf("expected 1 expired marker, got %d", n)
+	t.Cleanup(func() { _ = store.Close() })
+
+	rawTargeted := json.RawMessage(`[{"path":"secret.txt","recipientIds":["dev_alice"],"expiresAt":1893456000000}]`)
+	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
+	info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host-mac"}
+	srv := httptest.NewServer(New(cfg, store, info, Options{
+		Security:      security.New(),
+		TargetedFiles: rawTargeted,
+	}).Handler())
+	t.Cleanup(srv.Close)
+
+	res, err := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":false,"pin":"1234"}`))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if sec.IsPermittedForFile("private.txt", false, "dev_bob") {
-		t.Fatal("non-recipient must remain denied after prune")
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 configure, got %d", res.StatusCode)
 	}
-	if n := sec.PruneExpiredTargeted(time.Now().UnixMilli()); n != 0 {
-		t.Fatalf("expected idempotent prune=0, got %d", n)
+
+	snap, ok, err := persist.Load(dataDir)
+	if err != nil || !ok {
+		t.Fatalf("persist.Load failed: ok=%v err=%v", ok, err)
+	}
+	var got, want any
+	if err := json.Unmarshal(snap.TargetedFiles, &got); err != nil {
+		t.Fatalf("unmarshal loaded targetedFiles: %v", err)
+	}
+	if err := json.Unmarshal(rawTargeted, &want); err != nil {
+		t.Fatalf("unmarshal expected targetedFiles: %v", err)
+	}
+	gotBytes, _ := json.Marshal(got)
+	wantBytes, _ := json.Marshal(want)
+	if !bytes.Equal(gotBytes, wantBytes) {
+		t.Fatalf("targetedFiles mismatch: got %s, want %s", gotBytes, wantBytes)
 	}
 }

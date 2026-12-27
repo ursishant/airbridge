@@ -61,7 +61,7 @@ func (s *Server) savePersistentState() {
 	_ = persist.Save(s.cfg.DataDir, persist.Snapshot{
 		OfficeSecurity:  s.sec.OfficeStatus(),
 		ApprovedDevices: s.sec.ApprovedList(),
-		TargetedFiles:   s.sec.TargetedSnapshot(),
+		TargetedFiles:   s.targetedFiles,
 		Clipboard:       s.state.ClipboardHistory(),
 		Chat:            s.state.AllChatHistory(),
 	})

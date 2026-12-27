@@ -47,6 +47,7 @@ type Server struct {
 	direct         *directpipe.Manager
 	osclip         *osclip.Watcher
 	onStateChange  func()
+	targetedFiles  json.RawMessage
 	upd            *updater.Updater
 	embedFS        fs.FS
 	tlsCertPEM     []byte
@@ -66,6 +67,7 @@ type Options struct {
 	DirectPipe     *directpipe.Manager
 	OSClip         *osclip.Watcher
 	OnStateChange  func()
+	TargetedFiles  json.RawMessage
 	Updater        *updater.Updater
 	EmbedFS        fs.FS
 	TLSCertPEM     []byte
@@ -92,6 +94,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var dp *directpipe.Manager
 	var oc *osclip.Watcher
 	var onStateChange func()
+	var targetedFiles json.RawMessage
 	var upd *updater.Updater
 	var embedFS fs.FS
 	var tlsCertPEM []byte
@@ -107,6 +110,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		dp = opts[0].DirectPipe
 		oc = opts[0].OSClip
 		onStateChange = opts[0].OnStateChange
+		targetedFiles = opts[0].TargetedFiles
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
 		tlsCertPEM = opts[0].TLSCertPEM
@@ -139,6 +143,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		direct:         dp,
 		osclip:         oc,
 		onStateChange:  onStateChange,
+		targetedFiles:  targetedFiles,
 		upd:            upd,
 		embedFS:        embedFS,
 		tlsCertPEM:     tlsCertPEM,

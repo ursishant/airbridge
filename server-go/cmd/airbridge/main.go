@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
@@ -58,10 +59,11 @@ func main() {
 	sec := security.New()
 	sh := share.New()
 	dp := directpipe.New()
+	var rawTargetedFiles json.RawMessage
 	if snap, ok, err := persist.Load(cfg.DataDir); err == nil && ok {
 		st.Restore(snap.Clipboard, snap.Chat)
-		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
-		sec.PruneExpiredTargeted(time.Now().UnixMilli())
+		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices)
+		rawTargetedFiles = snap.TargetedFiles
 	}
 	hb := hub.New(st, clipStore)
 	info := netinfo.Detect()
@@ -76,7 +78,7 @@ func main() {
 			_ = persist.Save(cfg.DataDir, persist.Snapshot{
 				OfficeSecurity:  sec.OfficeStatus(),
 				ApprovedDevices: sec.ApprovedList(),
-				TargetedFiles:   sec.TargetedSnapshot(),
+				TargetedFiles:   rawTargetedFiles,
 				Clipboard:       st.ClipboardHistory(),
 				Chat:            st.AllChatHistory(),
 			})
@@ -184,6 +186,7 @@ func main() {
 		DirectPipe:    dp,
 		OSClip:        clipWatcher,
 		OnStateChange: saveSnapshot,
+		TargetedFiles: rawTargetedFiles,
 		Updater:       upd,
 		EmbedFS:       embedded,
 		HTTPSPort:     httpsPort,
@@ -205,16 +208,7 @@ func main() {
 			select {
 			case <-cleanupCtx.Done():
 				return
-			case now := <-ticker.C:
-				if sec.PruneExpiredTargeted(now.UnixMilli()) > 0 {
-					_ = persist.Save(cfg.DataDir, persist.Snapshot{
-						OfficeSecurity:  sec.OfficeStatus(),
-						ApprovedDevices: sec.ApprovedList(),
-						TargetedFiles:   sec.TargetedSnapshot(),
-						Clipboard:       st.ClipboardHistory(),
-						Chat:            st.AllChatHistory(),
-					})
-				}
+			case <-ticker.C:
 				sec.PruneExpired()
 				dp.PruneExpired()
 				uploadMgr.ReapExpired(24 * time.Hour)
@@ -307,7 +301,7 @@ func main() {
 		_ = persist.Save(cfg.DataDir, persist.Snapshot{
 			OfficeSecurity:  sec.OfficeStatus(),
 			ApprovedDevices: sec.ApprovedList(),
-			TargetedFiles:   sec.TargetedSnapshot(),
+			TargetedFiles:   rawTargetedFiles,
 			Clipboard:       st.ClipboardHistory(),
 			Chat:            st.AllChatHistory(),
 		})
