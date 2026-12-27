@@ -110,6 +110,7 @@ export interface StreamFileOverDataChannelOptions {
   maxChunkBytes?: number;
   highWaterBytes?: number;
   lowWaterBytes?: number;
+  channelClosedMessage?: string;
 }
 
 export async function streamFileOverDataChannelCore({
@@ -123,12 +124,13 @@ export async function streamFileOverDataChannelCore({
   maxChunkBytes = DIRECT_MAX_CHUNK_BYTES,
   highWaterBytes = DIRECT_HIGH_WATER_BYTES,
   lowWaterBytes = DIRECT_LOW_WATER_BYTES,
+  channelClosedMessage = 'P2P channel closed during transfer',
 }: StreamFileOverDataChannelOptions): Promise<void> {
   if (signal?.aborted) {
     throw createAbortError('Transfer canceled');
   }
   if (dc.readyState !== 'open') {
-    throw new Error('P2P channel closed during transfer');
+    throw new Error(channelClosedMessage);
   }
 
   const sctpMax = pc.sctp?.maxMessageSize ?? defaultChunkBytes;
@@ -159,7 +161,7 @@ export async function streamFileOverDataChannelCore({
         throw createAbortError('Transfer canceled');
       }
       if (dc.readyState !== 'open') {
-        throw new Error('P2P channel closed during transfer');
+        throw new Error(channelClosedMessage);
       }
       if (dc.bufferedAmount > highWaterBytes) {
         await waitForDataChannelDrain(dc, signal, highWaterBytes);
@@ -168,7 +170,7 @@ export async function streamFileOverDataChannelCore({
         throw createAbortError('Transfer canceled');
       }
       if (dc.readyState !== 'open') {
-        throw new Error('P2P channel closed during transfer');
+        throw new Error(channelClosedMessage);
       }
       const sliceEnd = Math.min(slab.byteLength, pos + chunkBytes);
       dc.send(slab.subarray(pos, sliceEnd));
