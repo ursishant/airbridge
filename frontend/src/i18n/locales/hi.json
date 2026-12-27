@@ -1301,5 +1301,18 @@
   "filePreview.statusPipExited": "पिक्चर-इन-पिक्चर बंद किया गया",
   "filePreview.statusFullscreenEntered": "फ़ुलस्क्रीन चालू किया गया",
   "filePreview.statusFullscreenExited": "फ़ुलस्क्रीन बंद किया गया",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "directDrop.toastDisconnected": "WebSocket डिस्कनेक्ट हो गया है; डायरेक्ट ड्रॉप नहीं भेजा जा सकता",
+  "directDrop.toastSentRelayBatch": "लाइव रिले के ज़रिए {count} फ़ाइलें भेजी गईं",
+  "directDrop.toastSentRelaySingle": "लाइव रिले के ज़रिए {filename} भेजा गया (होस्ट डिस्क पर कोई लेखन नहीं)",
+  "directDrop.toastSentP2pBatch": "LAN P2P पर सीधे {count} फ़ाइलें भेजी गईं",
+  "directDrop.toastSentP2pSingle": "LAN P2P पर सीधे {filename} भेजा गया",
+  "directDrop.toastReceivedP2p": "LAN P2P पर सीधे {filename} प्राप्त हुआ",
+  "directDrop.toastAutoAccepting": "{name} से {filename} स्वतः स्वीकार किया जा रहा है",
+  "directDrop.toastDownloadingDirect": "{filename} सीधे डिवाइस पर डाउनलोड हो रहा है",
+  "directDrop.toastAlwaysAcceptEnabled": "{name} से आने वाले डायरेक्ट ड्रॉप हमेशा स्वीकार किए जाएंगे",
+  "directDrop.toastAutoAcceptDisabled": "{name} के लिए ऑटो-एक्सेप्ट बंद कर दिया गया",
+  "radar.dropReadFailed": "ड्रॉप की गई फ़ाइलें पढ़ी नहीं जा सकीं। उन्हें फ़ाइलें या फ़ोल्डर का उपयोग करके फिर से चुनें।",
+  "roomDirectory.toastAutoAcceptEnabled": "{name} के लिए ऑटो-एक्सेप्ट चालू किया गया",
+  "roomDirectory.toastAutoAcceptDisabled": "{name} के लिए ऑटो-एक्सेप्ट बंद किया गया"
 }

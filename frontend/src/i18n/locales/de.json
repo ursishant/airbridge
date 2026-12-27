@@ -1301,5 +1301,18 @@
   "filePreview.statusPipExited": "Bild-in-Bild deaktiviert",
   "filePreview.statusFullscreenEntered": "Vollbildmodus aktiviert",
   "filePreview.statusFullscreenExited": "Vollbildmodus beendet",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "directDrop.toastDisconnected": "WebSocket getrennt; Direktübertragung kann nicht gesendet werden",
+  "directDrop.toastSentRelayBatch": "{count} Dateien über Live-Relay gesendet",
+  "directDrop.toastSentRelaySingle": "{filename} über Live-Relay gesendet (ohne Schreiben auf den Host-Datenträger)",
+  "directDrop.toastSentP2pBatch": "{count} Dateien direkt über LAN-P2P gesendet",
+  "directDrop.toastSentP2pSingle": "{filename} direkt über LAN-P2P gesendet",
+  "directDrop.toastReceivedP2p": "{filename} direkt über LAN-P2P empfangen",
+  "directDrop.toastAutoAccepting": "{filename} von {name} wird automatisch angenommen",
+  "directDrop.toastDownloadingDirect": "{filename} wird direkt auf das Gerät heruntergeladen",
+  "directDrop.toastAlwaysAcceptEnabled": "Direktübertragungen von {name} werden immer angenommen",
+  "directDrop.toastAutoAcceptDisabled": "Automatische Annahme für {name} deaktiviert",
+  "radar.dropReadFailed": "Die abgelegten Dateien konnten nicht gelesen werden. Wähle sie erneut über Dateien oder Ordner aus.",
+  "roomDirectory.toastAutoAcceptEnabled": "Automatische Annahme für {name} aktiviert",
+  "roomDirectory.toastAutoAcceptDisabled": "Automatische Annahme für {name} deaktiviert"
 }

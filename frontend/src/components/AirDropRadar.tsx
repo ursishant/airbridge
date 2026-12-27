@@ -28,7 +28,7 @@ const StagingQueueCard = LazyStagingQueueCard.Component;
 import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 
 interface AirDropRadarProps {
   isConnected?: boolean;
@@ -134,7 +134,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   isSendingStaged = false,
   isGlobalDragging = false,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const deferredEnLang = getDeferredEnglishLang(locale);
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
   const [wasGlobalDragging, setWasGlobalDragging] = useState(isGlobalDragging);
@@ -201,11 +202,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
         onDropFiles(extractFilesFromList(e.dataTransfer.files), false, targetIds);
       }
     } catch (error) {
+      const isRuntimeError = error instanceof Error;
       showToast(
-        error instanceof Error
-          ? error.message
-          : 'Could not read the dropped files. Select them again using Files or Folder.',
-        'error'
+        isRuntimeError ? error.message : t('radar.dropReadFailed'),
+        'error',
+        isRuntimeError ? { lang: /* H58_DEFERRED_EN */ deferredEnLang } : undefined
       );
     }
   };
@@ -387,6 +388,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                         type="button"
                         onClick={onToggleInstantSend}
                         aria-pressed={instantSend}
+                        lang={/* H58_DEFERRED_EN */ deferredEnLang}
                         title="Start uploading immediately on drop/pick without a second confirmation click"
                         className="apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors"
                         style={
@@ -434,6 +436,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
 
           {lastUploadSummary && (
             <div
+              lang={/* H58_DEFERRED_EN */ deferredEnLang}
               className="mt-4 inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-mono tabular-nums"
               style={{
                 background: 'var(--surface-alt)',

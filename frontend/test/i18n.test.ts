@@ -730,6 +730,19 @@ describe('i18n core locale resolution & typed catalogs', () => {
       'header.loadingPairingQr',
       'header.clipboardImageAlt',
       'header.clipboardImageLabel',
+      'directDrop.toastDisconnected',
+      'directDrop.toastSentRelayBatch',
+      'directDrop.toastSentRelaySingle',
+      'directDrop.toastSentP2pBatch',
+      'directDrop.toastSentP2pSingle',
+      'directDrop.toastReceivedP2p',
+      'directDrop.toastAutoAccepting',
+      'directDrop.toastDownloadingDirect',
+      'directDrop.toastAlwaysAcceptEnabled',
+      'directDrop.toastAutoAcceptDisabled',
+      'radar.dropReadFailed',
+      'roomDirectory.toastAutoAcceptEnabled',
+      'roomDirectory.toastAutoAcceptDisabled',
     ];
 
     const sampleParams = {
@@ -818,6 +831,21 @@ describe('i18n core locale resolution & typed catalogs', () => {
           translate('en', 'vaultItem.decryptAndSave'),
           `${locale}: decryptAndSave should be localized`
         );
+        assert.notEqual(
+          translate(locale, 'directDrop.toastDisconnected'),
+          translate('en', 'directDrop.toastDisconnected'),
+          `${locale}: directDrop.toastDisconnected should be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'radar.dropReadFailed'),
+          translate('en', 'radar.dropReadFailed'),
+          `${locale}: radar.dropReadFailed should be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'roomDirectory.toastAutoAcceptEnabled', { name: 'Alice iPhone' }),
+          translate('en', 'roomDirectory.toastAutoAcceptEnabled', { name: 'Alice iPhone' }),
+          `${locale}: roomDirectory.toastAutoAcceptEnabled should be localized`
+        );
       }
     }
 
@@ -864,5 +892,29 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(readSrc('../src/components/FilePreviewModal.tsx').includes('codeErrorLang'));
     assert.ok(readSrc('../src/components/MediaPreviewSurface.tsx').includes('DeferredEnglishText'));
     assert.ok(readSrc('../src/components/ShareDownloadPage.tsx').includes('DeferredEnglishText'));
+
+    const directDropSrc = readSrc('../src/components/DirectDropManager.tsx');
+    assert.ok(directDropSrc.includes('DeferredEnglishText'));
+    assert.ok(directDropSrc.includes('H58_DEFERRED_EN'));
+    assert.ok(directDropSrc.includes('ShowToastOptions'));
+    assert.ok(directDropSrc.includes("t('common.accept')"));
+    assert.ok(directDropSrc.includes("t('common.cancel')"));
+    assert.ok(directDropSrc.includes("t('common.done')"));
+    assert.ok(directDropSrc.includes("t('directDrop.toastDisconnected')"));
+    assert.ok(directDropSrc.includes("t('directDrop.toastSentP2pSingle'"));
+    assert.ok(directDropSrc.includes("t('directDrop.toastReceivedP2p'"));
+    assert.ok(directDropSrc.includes("t('directDrop.toastAutoAccepting'"));
+
+    const airDropRadarSrc = readSrc('../src/components/AirDropRadar.tsx');
+    assert.ok(airDropRadarSrc.includes('H58_DEFERRED_EN'));
+    assert.ok(airDropRadarSrc.includes('getDeferredEnglishLang'));
+    assert.ok(airDropRadarSrc.includes("t('radar.dropReadFailed')"));
+
+    const roomDirectorySrc = readSrc('../src/components/RoomDirectoryCard.tsx');
+    assert.ok(roomDirectorySrc.includes('H58_DEFERRED_EN'));
+    assert.ok(roomDirectorySrc.includes('DeferredEnglishText'));
+    assert.ok(roomDirectorySrc.includes('getDeferredEnglishLang'));
+    assert.ok(roomDirectorySrc.includes("t('roomDirectory.toastAutoAcceptEnabled'"));
+    assert.ok(roomDirectorySrc.includes("t('roomDirectory.toastAutoAcceptDisabled'"));
   });
 });

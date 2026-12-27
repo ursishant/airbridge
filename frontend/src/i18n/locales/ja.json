@@ -1301,5 +1301,18 @@
   "filePreview.statusPipExited": "ピクチャーインピクチャーをオフにしました",
   "filePreview.statusFullscreenEntered": "全画面表示にしました",
   "filePreview.statusFullscreenExited": "全画面表示を終了しました",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "directDrop.toastDisconnected": "WebSocket が切断されているため、ダイレクト送信できません",
+  "directDrop.toastSentRelayBatch": "ライブ中継で {count} 件のファイルを送信しました",
+  "directDrop.toastSentRelaySingle": "ライブ中継で {filename} を送信しました（ホストディスクへの書き込みなし）",
+  "directDrop.toastSentP2pBatch": "LAN P2P で {count} 件のファイルを直接送信しました",
+  "directDrop.toastSentP2pSingle": "LAN P2P で {filename} を直接送信しました",
+  "directDrop.toastReceivedP2p": "LAN P2P で {filename} を直接受信しました",
+  "directDrop.toastAutoAccepting": "{name} からの {filename} を自動承認しています",
+  "directDrop.toastDownloadingDirect": "{filename} をデバイスに直接ダウンロードしています",
+  "directDrop.toastAlwaysAcceptEnabled": "{name} からのダイレクト送信を常に承認します",
+  "directDrop.toastAutoAcceptDisabled": "{name} の自動承認をオフにしました",
+  "radar.dropReadFailed": "ドロップされたファイルを読み取れませんでした。「ファイル」または「フォルダ」からもう一度選択してください。",
+  "roomDirectory.toastAutoAcceptEnabled": "{name} の自動承認をオンにしました",
+  "roomDirectory.toastAutoAcceptDisabled": "{name} の自動承認をオフにしました"
 }

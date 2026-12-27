@@ -1301,5 +1301,18 @@
   "filePreview.statusPipExited": "تم إيقاف وضع صورة داخل صورة",
   "filePreview.statusFullscreenEntered": "تم تفعيل ملء الشاشة",
   "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "directDrop.toastDisconnected": "انقطع اتصال WebSocket؛ لا يمكن إرسال النقل المباشر",
+  "directDrop.toastSentRelayBatch": "تم إرسال {count} ملفات عبر الترحيل المباشر",
+  "directDrop.toastSentRelaySingle": "تم إرسال {filename} عبر الترحيل المباشر (دون كتابة على قرص المضيف)",
+  "directDrop.toastSentP2pBatch": "تم إرسال {count} ملفات مباشرة عبر LAN P2P",
+  "directDrop.toastSentP2pSingle": "تم إرسال {filename} مباشرة عبر LAN P2P",
+  "directDrop.toastReceivedP2p": "تم استلام {filename} مباشرة عبر LAN P2P",
+  "directDrop.toastAutoAccepting": "جارٍ قبول {filename} تلقائيًا من {name}",
+  "directDrop.toastDownloadingDirect": "جارٍ تنزيل {filename} مباشرة إلى الجهاز",
+  "directDrop.toastAlwaysAcceptEnabled": "سيتم قبول النقل المباشر دائمًا من {name}",
+  "directDrop.toastAutoAcceptDisabled": "تم إيقاف القبول التلقائي للجهاز {name}",
+  "radar.dropReadFailed": "تعذرت قراءة الملفات المُفلَتة. حددها مرة أخرى باستخدام الملفات أو المجلد.",
+  "roomDirectory.toastAutoAcceptEnabled": "تم تفعيل القبول التلقائي للجهاز {name}",
+  "roomDirectory.toastAutoAcceptDisabled": "تم تعطيل القبول التلقائي للجهاز {name}"
 }

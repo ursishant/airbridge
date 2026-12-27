@@ -1301,5 +1301,18 @@
   "filePreview.statusPipExited": "Imagen en imagen desactivada",
   "filePreview.statusFullscreenEntered": "Pantalla completa activada",
   "filePreview.statusFullscreenExited": "Pantalla completa desactivada",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "directDrop.toastDisconnected": "WebSocket desconectado; no se puede enviar la transferencia directa",
+  "directDrop.toastSentRelayBatch": "Se enviaron {count} archivos mediante retransmisión en vivo",
+  "directDrop.toastSentRelaySingle": "Se envió {filename} mediante retransmisión en vivo (sin escritura en disco del host)",
+  "directDrop.toastSentP2pBatch": "Se enviaron {count} archivos directamente por LAN P2P",
+  "directDrop.toastSentP2pSingle": "Se envió {filename} directamente por LAN P2P",
+  "directDrop.toastReceivedP2p": "Se recibió {filename} directamente por LAN P2P",
+  "directDrop.toastAutoAccepting": "Aceptando automáticamente {filename} de {name}",
+  "directDrop.toastDownloadingDirect": "Descargando {filename} directamente al dispositivo",
+  "directDrop.toastAlwaysAcceptEnabled": "Se aceptarán siempre los envíos directos de {name}",
+  "directDrop.toastAutoAcceptDisabled": "Aceptación automática desactivada para {name}",
+  "radar.dropReadFailed": "No se pudieron leer los archivos soltados. Selecciónalos de nuevo usando Archivos o Carpeta.",
+  "roomDirectory.toastAutoAcceptEnabled": "Aceptación automática activada para {name}",
+  "roomDirectory.toastAutoAcceptDisabled": "Aceptación automática desactivada para {name}"
 }

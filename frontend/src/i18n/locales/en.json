@@ -1301,5 +1301,18 @@
   "filePreview.statusPipExited": "Picture in picture disabled",
   "filePreview.statusFullscreenEntered": "Entered fullscreen",
   "filePreview.statusFullscreenExited": "Exited fullscreen",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "directDrop.toastDisconnected": "WebSocket disconnected; cannot send direct drop",
+  "directDrop.toastSentRelayBatch": "Sent {count} files via live relay",
+  "directDrop.toastSentRelaySingle": "Sent {filename} via live relay (zero host disk write)",
+  "directDrop.toastSentP2pBatch": "Sent {count} files directly over LAN P2P",
+  "directDrop.toastSentP2pSingle": "Sent {filename} directly over LAN P2P",
+  "directDrop.toastReceivedP2p": "Received {filename} directly over LAN P2P",
+  "directDrop.toastAutoAccepting": "Auto-accepting {filename} from {name}",
+  "directDrop.toastDownloadingDirect": "Downloading {filename} straight to device",
+  "directDrop.toastAlwaysAcceptEnabled": "Always accepting Direct Drops from {name}",
+  "directDrop.toastAutoAcceptDisabled": "Auto-accept turned off for {name}",
+  "radar.dropReadFailed": "Could not read the dropped files. Select them again using Files or Folder.",
+  "roomDirectory.toastAutoAcceptEnabled": "Auto-accept enabled for {name}",
+  "roomDirectory.toastAutoAcceptDisabled": "Auto-accept disabled for {name}"
 }
