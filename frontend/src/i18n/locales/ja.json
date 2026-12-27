@@ -1301,5 +1301,6 @@
   "filePreview.statusPipExited": "ピクチャーインピクチャーをオフにしました",
   "filePreview.statusFullscreenEntered": "全画面表示にしました",
   "filePreview.statusFullscreenExited": "全画面表示を終了しました",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "roomDirectory.undoAll": "すべて元に戻す"
 }

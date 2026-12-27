@@ -54,6 +54,9 @@ interface AirDropRadarProps {
     updates: { roomAlias?: string | null; isPinned?: boolean }
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
+  onUndoRemoveRoomDirectoryEntry?: (deviceId: string) => boolean | void;
+  onUndoAllRemovedRoomDirectoryEntries?: () => number | void;
+  onPendingFavoriteUndoChange?: (hasPending: boolean) => void;
   pendingRoomDirectoryRemovals?: RoomDirectoryEntry[];
   peerPreferences?: Record<string, PeerPreference>;
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
@@ -104,6 +107,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   offlineDmDeviceIds,
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
+  onUndoRemoveRoomDirectoryEntry,
+  onUndoAllRemovedRoomDirectoryEntries,
+  onPendingFavoriteUndoChange,
   pendingRoomDirectoryRemovals = [],
   peerPreferences = {},
   onToggleFavoritePeer,
@@ -137,6 +143,11 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const { t } = useTranslation();
   const [isDraggingStage, setIsDraggingStage] = useState(false);
   const [hoveredTargetPeerId, setHoveredTargetPeerId] = useState<string | null>(null);
+  const [hasPendingFavoriteUndo, setHasPendingFavoriteUndo] = useState(false);
+  const handlePendingFavoriteUndoChange = (hasPending: boolean) => {
+    setHasPendingFavoriteUndo(hasPending);
+    onPendingFavoriteUndoChange?.(hasPending);
+  };
   const [wasGlobalDragging, setWasGlobalDragging] = useState(isGlobalDragging);
   if (wasGlobalDragging !== isGlobalDragging) {
     setWasGlobalDragging(isGlobalDragging);
@@ -183,7 +194,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   const hasDirectoryPeers =
     effectiveDirectory.some((entry) => entry.deviceId !== myDeviceId) ||
     pendingRoomDirectoryRemovals.length > 0 ||
-    hasLocalFavoritePeers;
+    hasLocalFavoritePeers ||
+    hasPendingFavoriteUndo;
 
   const handleDrop = async (e: React.DragEvent, targetDeviceId?: string) => {
     e.preventDefault();
@@ -515,6 +527,9 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
           onPeerDrop={handlePeerDrop}
           onUpdateEntry={onUpdateRoomDirectoryEntry}
           onRemoveEntry={onRemoveRoomDirectoryEntry}
+          onUndoRemoveEntry={onUndoRemoveRoomDirectoryEntry}
+          onUndoAllRemovedEntries={onUndoAllRemovedRoomDirectoryEntries}
+          onPendingFavoriteUndoChange={handlePendingFavoriteUndoChange}
           pendingRemovals={pendingRoomDirectoryRemovals}
           peerPreferences={peerPreferences}
           onToggleFavoritePeer={onToggleFavoritePeer}

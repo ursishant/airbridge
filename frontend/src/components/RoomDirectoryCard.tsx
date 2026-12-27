@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Check,
+  Info,
   MessageSquare,
   MoreHorizontal,
   Pencil,
@@ -118,6 +119,18 @@ type ActiveEditorState = {
   mode: 'local' | 'shared';
 } | null;
 
+interface PendingFavoriteRemoval {
+  deviceId: string;
+  name: string;
+  snapshot: PeerPreference;
+}
+
+type LatestUndoItem =
+  | { kind: 'server'; deviceId: string; name: string }
+  | { kind: 'favorite'; deviceId: string; name: string; snapshot: PeerPreference };
+
+const UNDO_WINDOW_SECONDS = Math.ceil(ROOM_DIRECTORY_UNDO_WINDOW_MS / 1000);
+
 export interface RoomDirectoryCardProps {
   entries: RoomDirectoryEntry[];
   isHost: boolean;
@@ -140,6 +153,9 @@ export interface RoomDirectoryCardProps {
     updates: { roomAlias?: string | null; isPinned?: boolean }
   ) => Promise<boolean> | void;
   onRemoveEntry?: (deviceId: string) => Promise<boolean> | void;
+  onUndoRemoveEntry?: (deviceId: string) => boolean | void;
+  onUndoAllRemovedEntries?: () => number | void;
+  onPendingFavoriteUndoChange?: (hasPending: boolean) => void;
   pendingRemovals?: RoomDirectoryEntry[];
   peerPreferences?: Record<string, PeerPreference>;
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
@@ -173,6 +189,9 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   onPeerDrop,
   onUpdateEntry,
   onRemoveEntry,
+  onUndoRemoveEntry,
+  onUndoAllRemovedEntries,
+  onPendingFavoriteUndoChange,
   pendingRemovals = [],
   peerPreferences = {},
   onToggleFavoritePeer,
@@ -204,6 +223,36 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     pendingRemovals.map((entry) => entry.deviceId)
   );
   const [pendingRemovalAnnouncement, setPendingRemovalAnnouncement] = useState('');
+  const [pendingFavoriteRemovals, setPendingFavoriteRemovals] = useState<PendingFavoriteRemoval[]>([]);
+  const [lastRemovalSource, setLastRemovalSource] = useState<'server' | 'favorite'>('server');
+  const [countdownSeconds, setCountdownSeconds] = useState(UNDO_WINDOW_SECONDS);
+
+  const favoriteUndoTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const undoButtonRef = useRef<HTMLButtonElement | null>(null);
+  const pendingRemovalsCountRef = useRef(pendingRemovals.length);
+
+  useEffect(() => {
+    pendingRemovalsCountRef.current = pendingRemovals.length;
+  }, [pendingRemovals.length]);
+
+  useEffect(() => {
+    const timers = favoriteUndoTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const activePendingFavorites = pendingFavoriteRemovals.filter(
+    (item) => !peerPreferences[item.deviceId]?.isFavorite
+  );
+  const hasPendingFavorites = activePendingFavorites.length > 0;
+
+  useEffect(() => {
+    onPendingFavoriteUndoChange?.(hasPendingFavorites);
+  }, [hasPendingFavorites, onPendingFavoriteUndoChange]);
 
   const pendingRemovalIdList = pendingRemovals.map((entry) => entry.deviceId);
   const pendingRemovalsChanged =
@@ -222,10 +271,59 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         })
         .join('. ');
       setPendingRemovalAnnouncement(summary);
-    } else if (pendingRemovals.length === 0 && pendingRemovalAnnouncement) {
+      setLastRemovalSource('server');
+      setCountdownSeconds(UNDO_WINDOW_SECONDS);
+    } else if (
+      pendingRemovals.length === 0 &&
+      activePendingFavorites.length === 0 &&
+      pendingRemovalAnnouncement
+    ) {
       setPendingRemovalAnnouncement('');
     }
   }
+
+  const totalPendingCount = pendingRemovals.length + activePendingFavorites.length;
+  const latestServerEntry =
+    pendingRemovals.length > 0 ? pendingRemovals[pendingRemovals.length - 1] : null;
+  const latestFavoriteEntry =
+    activePendingFavorites.length > 0
+      ? activePendingFavorites[activePendingFavorites.length - 1]
+      : null;
+
+  const latestUndoItem: LatestUndoItem | null =
+    lastRemovalSource === 'favorite' && latestFavoriteEntry
+      ? {
+          kind: 'favorite',
+          deviceId: latestFavoriteEntry.deviceId,
+          name: latestFavoriteEntry.name,
+          snapshot: latestFavoriteEntry.snapshot,
+        }
+      : latestServerEntry
+        ? {
+            kind: 'server',
+            deviceId: latestServerEntry.deviceId,
+            name: resolvePeerLabel(latestServerEntry, peerPreferences[latestServerEntry.deviceId]).displayName,
+          }
+        : latestFavoriteEntry
+          ? {
+              kind: 'favorite',
+              deviceId: latestFavoriteEntry.deviceId,
+              name: latestFavoriteEntry.name,
+              snapshot: latestFavoriteEntry.snapshot,
+            }
+          : null;
+
+  const latestPendingKey = latestUndoItem
+    ? `${latestUndoItem.kind}:${latestUndoItem.deviceId}`
+    : null;
+
+  useEffect(() => {
+    if (!latestPendingKey) return;
+    const timer = window.setInterval(() => {
+      setCountdownSeconds((prev) => (prev > 1 ? prev - 1 : 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [latestPendingKey]);
 
   const directorySectionRef = useRef<HTMLElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -306,8 +404,8 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     (entry) => entry.deviceId
   );
 
-  if (totalCount === 0) {
-    if (!pendingRemovalAnnouncement && pendingRemovals.length === 0) {
+  if (totalCount === 0 && totalPendingCount === 0) {
+    if (!pendingRemovalAnnouncement) {
       return null;
     }
     return (
@@ -322,11 +420,49 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     );
   }
 
-  const handleToggleFavorite = async (entry: DirectoryRowEntry, resolvedName: string) => {
+  const clearFavoriteUndoTimer = (deviceId: string) => {
+    const existing = favoriteUndoTimersRef.current.get(deviceId);
+    if (existing) {
+      clearTimeout(existing);
+      favoriteUndoTimersRef.current.delete(deviceId);
+    }
+  };
+
+  const handleToggleFavorite = async (
+    entry: DirectoryRowEntry,
+    resolvedName: string,
+    options?: { manageFocus?: boolean }
+  ) => {
     if (!onToggleFavoritePeer) return;
     const existingPref = peerPreferences[entry.deviceId];
     const isUnfavoritingLocalOnly = !entry.isServerBacked && Boolean(existingPref?.isFavorite);
     const snapshot = isUnfavoritingLocalOnly && existingPref ? { ...existingPref } : null;
+    const snapshotIds = isUnfavoritingLocalOnly ? [...orderedDeviceIds] : null;
+
+    if (snapshot && onRestorePeerPreference) {
+      clearFavoriteUndoTimer(entry.deviceId);
+      onPendingFavoriteUndoChange?.(true);
+      setPendingFavoriteRemovals((prev) => [
+        ...prev.filter((item) => item.deviceId !== entry.deviceId),
+        { deviceId: entry.deviceId, name: resolvedName, snapshot },
+      ]);
+      setLastRemovalSource('favorite');
+      setCountdownSeconds(UNDO_WINDOW_SECONDS);
+      setPendingRemovalAnnouncement(
+        t('roomDirectory.toastRemovedFavoriteWithUndo', { name: resolvedName })
+      );
+      const timer = setTimeout(() => {
+        favoriteUndoTimersRef.current.delete(entry.deviceId);
+        setPendingFavoriteRemovals((prev) => {
+          const next = prev.filter((item) => item.deviceId !== entry.deviceId);
+          if (next.length === 0 && pendingRemovalsCountRef.current === 0) {
+            setPendingRemovalAnnouncement('');
+          }
+          return next;
+        });
+      }, ROOM_DIRECTORY_UNDO_WINDOW_MS);
+      favoriteUndoTimersRef.current.set(entry.deviceId, timer);
+    }
 
     await onToggleFavoritePeer({
       deviceId: entry.deviceId,
@@ -335,19 +471,86 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
       lastSeenAt: entry.lastSeenAt || Date.now(),
     });
 
-    if (snapshot && onRestorePeerPreference && showToast) {
-      showToast(
-        t('roomDirectory.toastRemovedFavoriteWithUndo', { name: resolvedName }),
-        'info',
-        {
-          actionLabel: t('common.undo'),
-          durationMs: ROOM_DIRECTORY_UNDO_WINDOW_MS,
-          onAction: () => {
-            void onRestorePeerPreference(snapshot);
-          },
-        }
-      );
+    if (snapshotIds && options?.manageFocus !== false) {
+      scheduleListRemovalFocus({
+        orderedKeys: snapshotIds,
+        removedKey: entry.deviceId,
+        getElement: getRowFocusTarget,
+        fallback: () => undoButtonRef.current ?? directorySectionRef.current,
+        allowProgrammaticTabIndex: true,
+      });
     }
+  };
+
+  const handleUndoLatest = () => {
+    if (!latestUndoItem) return;
+    if (latestUndoItem.kind === 'server') {
+      onUndoRemoveEntry?.(latestUndoItem.deviceId);
+      restoreTriggerFocus(latestUndoItem.deviceId);
+      return;
+    }
+
+    clearFavoriteUndoTimer(latestUndoItem.deviceId);
+    const remainingFavorites = activePendingFavorites.filter(
+      (item) => item.deviceId !== latestUndoItem.deviceId
+    );
+    setPendingFavoriteRemovals((prev) =>
+      prev.filter((item) => item.deviceId !== latestUndoItem.deviceId)
+    );
+    if (remainingFavorites.length === 0 && pendingRemovals.length === 0) {
+      setPendingRemovalAnnouncement('');
+    }
+    void onRestorePeerPreference?.(latestUndoItem.snapshot);
+    restoreTriggerFocus(latestUndoItem.deviceId);
+  };
+
+  const handleUndoAll = () => {
+    const focusTargetId = latestUndoItem?.deviceId ?? null;
+    if (pendingRemovals.length > 0) {
+      if (onUndoAllRemovedEntries) {
+        onUndoAllRemovedEntries();
+      } else if (onUndoRemoveEntry) {
+        for (const entry of pendingRemovals) {
+          onUndoRemoveEntry(entry.deviceId);
+        }
+      }
+    }
+
+    if (activePendingFavorites.length > 0) {
+      const favoritesToRestore = [...activePendingFavorites];
+      for (const item of favoritesToRestore) {
+        clearFavoriteUndoTimer(item.deviceId);
+      }
+      setPendingFavoriteRemovals([]);
+      for (const item of favoritesToRestore) {
+        void onRestorePeerPreference?.(item.snapshot);
+      }
+    }
+
+    setPendingRemovalAnnouncement('');
+    if (focusTargetId) {
+      restoreTriggerFocus(focusTargetId);
+    }
+  };
+
+  const renderUndoMessage = (item: LatestUndoItem) => {
+    const key =
+      item.kind === 'favorite'
+        ? 'roomDirectory.toastRemovedFavoriteWithUndo'
+        : 'roomDirectory.toastRemovedWithUndo';
+    const sentinel = '\u0000';
+    const template = t(key, { name: sentinel });
+    const parts = template.split(sentinel);
+    if (parts.length !== 2) {
+      return t(key, { name: item.name });
+    }
+    return (
+      <>
+        {parts[0]}
+        <span className="font-semibold">{item.name}</span>
+        {parts[1]}
+      </>
+    );
   };
 
   const startSharedEditing = (entry: DirectoryRowEntry) => {
@@ -423,7 +626,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     if (activeEditor?.deviceId === entry.deviceId) {
       clearEditingState();
     }
-    void handleToggleFavorite(entry, resolvedName);
+    void handleToggleFavorite(entry, resolvedName, { manageFocus: false });
     if (entry.isServerBacked) {
       restoreTriggerFocus(entry.deviceId);
     } else {
@@ -431,7 +634,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         orderedKeys: snapshotIds,
         removedKey: entry.deviceId,
         getElement: getRowFocusTarget,
-        fallback: () => directorySectionRef.current,
+        fallback: () => undoButtonRef.current ?? directorySectionRef.current,
         allowProgrammaticTabIndex: true,
       });
     }
@@ -453,7 +656,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         orderedKeys: snapshotIds,
         removedKey: entry.deviceId,
         getElement: getRowFocusTarget,
-        fallback: () => directorySectionRef.current,
+        fallback: () => undoButtonRef.current ?? directorySectionRef.current,
         allowProgrammaticTabIndex: true,
       });
     }
@@ -1074,6 +1277,76 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
               {t('header.diagnostics')}
             </button>
           )}
+        </div>
+      )}
+
+      {/* Inline Undo Banner */}
+      {latestUndoItem && (
+        <div
+          data-testid="room-directory-undo-banner"
+          className={`${totalCount > 0 ? 'mb-4' : ''} px-3.5 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-3`}
+          style={{
+            background: 'var(--accent-soft)',
+            border: '1px solid color-mix(in srgb, var(--accent) 28%, var(--border))',
+          }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <Info
+              className="w-4 h-4 shrink-0"
+              style={{ color: 'var(--accent)' }}
+              aria-hidden="true"
+            />
+            <p
+              className="text-xs sm:text-[13px] min-w-0 truncate"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {renderUndoMessage(latestUndoItem)}
+            </p>
+            {totalPendingCount > 1 && (
+              <span
+                className="px-1.5 py-0.5 rounded-md text-[11px] font-medium tabular-nums shrink-0"
+                style={{
+                  background: 'var(--surface)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                +{totalPendingCount - 1}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span
+              aria-hidden="true"
+              className="text-[11px] font-medium tabular-nums"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {countdownSeconds}s
+            </span>
+            {totalPendingCount > 1 && (
+              <button
+                type="button"
+                onClick={handleUndoAll}
+                className={`apple-press px-2.5 h-7 min-h-[28px] rounded-lg text-xs font-medium transition-colors hover:underline underline-offset-2 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={{ color: 'var(--accent)' }}
+              >
+                {t('roomDirectory.undoAll')}
+              </button>
+            )}
+            <button
+              ref={undoButtonRef}
+              type="button"
+              onClick={handleUndoLatest}
+              className={`apple-press px-3 h-7 min-h-[28px] rounded-lg border text-xs font-semibold transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+              style={{
+                background: 'var(--surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--accent)',
+              }}
+            >
+              {t('common.undo')}
+            </button>
+          </div>
         </div>
       )}
 

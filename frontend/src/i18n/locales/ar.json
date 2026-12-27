@@ -1301,5 +1301,6 @@
   "filePreview.statusPipExited": "تم إيقاف وضع صورة داخل صورة",
   "filePreview.statusFullscreenEntered": "تم تفعيل ملء الشاشة",
   "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "roomDirectory.undoAll": "تراجع عن الكل"
 }

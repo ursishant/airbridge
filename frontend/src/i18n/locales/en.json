@@ -1301,5 +1301,6 @@
   "filePreview.statusPipExited": "Picture in picture disabled",
   "filePreview.statusFullscreenEntered": "Entered fullscreen",
   "filePreview.statusFullscreenExited": "Exited fullscreen",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "roomDirectory.undoAll": "Undo all"
 }

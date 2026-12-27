@@ -371,6 +371,8 @@ const RoomDashboardContent: React.FC = () => {
     kickDevice,
     updateRoomDirectoryEntry,
     removeRoomDirectoryEntry,
+    undoRoomDirectoryRemoval,
+    undoAllRoomDirectoryRemovals,
     retryConnection,
     isAndroid,
     isMac,
@@ -1400,10 +1402,12 @@ const RoomDashboardContent: React.FC = () => {
   const isUploading = transferJobs.some(
     (job) => job.kind === 'upload' && (job.status === 'queued' || job.status === 'active')
   );
+  const [hasPendingFavoriteUndo, setHasPendingFavoriteUndo] = useState(false);
   const showFirstRunPairingStage =
     remoteDevices.length === 0 &&
     offlineFavorites.length === 0 &&
     pendingRoomDirectoryRemovals.length === 0 &&
+    !hasPendingFavoriteUndo &&
     !pairingStageDismissed &&
     !isUploading &&
     stagedItems.length === 0;
@@ -2001,6 +2005,9 @@ const RoomDashboardContent: React.FC = () => {
                 offlineDmDeviceIds={offlineDmDeviceIds}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
+                onUndoRemoveRoomDirectoryEntry={undoRoomDirectoryRemoval}
+                onUndoAllRemovedRoomDirectoryEntries={undoAllRoomDirectoryRemovals}
+                onPendingFavoriteUndoChange={setHasPendingFavoriteUndo}
                 pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}
                 peerPreferences={peerPreferences}
                 onToggleFavoritePeer={toggleFavoritePeer}
@@ -2330,6 +2337,8 @@ const RoomDashboardContent: React.FC = () => {
                 onPingMac={pingMac}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
+                onUndoRemoveRoomDirectoryEntry={undoRoomDirectoryRemoval}
+                onUndoAllRemovedRoomDirectoryEntries={undoAllRoomDirectoryRemovals}
                 pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}
                 peerPreferences={peerPreferences}
                 onToggleFavoritePeer={toggleFavoritePeer}

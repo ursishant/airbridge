@@ -257,16 +257,22 @@ function HarnessApp() {
               if (target) {
                 setDirectory((prev) => prev.filter((d) => d.deviceId !== deviceId));
                 setPendingRemovals((prev) => [...prev, target]);
-                showToast('Removed ' + (target.roomAlias || target.lastKnownName) + ' from room directory', 'info', {
-                  actionLabel: 'Undo',
-                  durationMs: 5000,
-                  onAction: () => {
-                    setPendingRemovals((prev) => prev.filter((d) => d.deviceId !== deviceId));
-                    setDirectory((prev) => [...prev, target]);
-                  },
-                });
               }
               return true;
+            },
+            onUndoRemoveEntry: (deviceId) => {
+              const target = pendingRemovals.find((d) => d.deviceId === deviceId);
+              if (!target) return false;
+              setPendingRemovals((prev) => prev.filter((d) => d.deviceId !== deviceId));
+              setDirectory((prev) => [...prev, target]);
+              return true;
+            },
+            onUndoAllRemovedEntries: () => {
+              const count = pendingRemovals.length;
+              if (count === 0) return 0;
+              setDirectory((prev) => [...prev, ...pendingRemovals]);
+              setPendingRemovals([]);
+              return count;
             },
             onToggleFavoritePeer: async (peer) => {
               setPeerPreferences((prev) => {
@@ -457,32 +463,37 @@ async function run() {
     assert.deepEqual(remainingClipIds.sort(), ['clip-inv-pinned', 'clip-other-1']);
     console.log('  [PASS] UniversalClipboard Clear Matching deleted only 3 matching unpinned clips');
 
-    // 4 & 5. RoomDirectoryCard: no inline undo strip on server removal + 5s global undo toast for local-only offline favorite
-    console.log('4. Verifying RoomDirectoryCard global undo toast (no inline strip) & local favorite undo...');
+    // 4 & 5. RoomDirectoryCard: inline undo banner on server removal & local-only offline favorite removal
+    console.log('4. Verifying RoomDirectoryCard inline undo banner for server removal & local favorite undo...');
     await page.goto(`${baseUrl}?view=directory`, { waitUntil: 'networkidle' });
 
-    // Remove server-backed device via More menu -> no inline pending removals region rendered
+    // Remove server-backed device via More menu -> inline undo banner rendered inside RoomDirectoryCard
     await page.getByRole('button', { name: 'More options for Studio Pixel' }).click();
     await page.getByRole('menuitem', { name: 'Remove from room' }).click();
-    assert.equal(await page.locator('[aria-label*="Pending removals"]').count(), 0);
-    await page.getByRole('button', { name: 'Undo' }).waitFor({ state: 'visible' });
-    await page.getByRole('button', { name: 'Undo' }).click();
+    const undoBanner = page.locator('[data-testid="room-directory-undo-banner"]');
+    await undoBanner.waitFor({ state: 'visible' });
+    assert.match((await undoBanner.textContent()) || '', /Removed Studio Pixel from room directory/);
+    await undoBanner.getByRole('button', { name: 'Undo', exact: true }).click();
     await page.getByText('Studio Pixel', { exact: true }).waitFor({ state: 'visible' });
 
-    // Unfavorite local-only offline device (iPad Pro) -> disappears & global toast Undo restores it
+    // Unfavorite local-only offline device (iPad Pro) -> disappears & inline undo banner restores it
     await page.getByText('iPad Pro', { exact: true }).waitFor({ state: 'visible' });
     await page.getByRole('button', { name: 'Remove iPad Pro from favorites' }).click();
-    assert.equal(await page.getByText('iPad Pro', { exact: true }).count(), 0);
-    await page.getByText('Removed iPad Pro from saved favorites').waitFor({ state: 'visible' });
+    assert.equal(
+      await page.getByRole('button', { name: 'Remove iPad Pro from favorites' }).count(),
+      0
+    );
+    await undoBanner.waitFor({ state: 'visible' });
+    assert.match((await undoBanner.textContent()) || '', /Removed iPad Pro from saved favorites/);
 
     if (captureScreenshots) {
       await page.waitForTimeout(300);
       await page.screenshot({ path: '/tmp/verify-room-directory-favorite-undo.png' });
     }
 
-    await page.getByRole('button', { name: 'Undo' }).click();
+    await undoBanner.getByRole('button', { name: 'Undo', exact: true }).click();
     await page.getByText('iPad Pro', { exact: true }).waitFor({ state: 'visible' });
-    console.log('  [PASS] RoomDirectoryCard server removal & local favorite undo toast');
+    console.log('  [PASS] RoomDirectoryCard server removal & local favorite inline undo banner');
 
     console.log('\nAll destructive guard and centralized undo toast E2E tests passed.');
   } finally {

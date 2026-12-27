@@ -24,6 +24,8 @@ interface DeviceRemoteToolsProps {
     updates: { roomAlias?: string | null; isPinned?: boolean }
   ) => Promise<boolean>;
   onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
+  onUndoRemoveRoomDirectoryEntry?: (deviceId: string) => boolean | void;
+  onUndoAllRemovedRoomDirectoryEntries?: () => number | void;
   pendingRoomDirectoryRemovals?: RoomDirectoryEntry[];
   peerPreferences?: Record<string, PeerPreference>;
   onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
@@ -48,6 +50,8 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onPingMac,
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
+  onUndoRemoveRoomDirectoryEntry,
+  onUndoAllRemovedRoomDirectoryEntries,
   pendingRoomDirectoryRemovals = [],
   peerPreferences = {},
   onToggleFavoritePeer,
@@ -60,6 +64,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const { t } = useTranslation();
   const [remoteUrl, setRemoteUrl] = useState('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
+  const [hasPendingFavoriteUndo, setHasPendingFavoriteUndo] = useState(false);
   const [fallbackConnectedAt] = useState(() => Date.now());
 
   const hostLabel = getHostLabel(serverInfo);
@@ -172,6 +177,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       {/* Room Directory */}
       {effectiveDirectory.length > 0 ||
       pendingRoomDirectoryRemovals.length > 0 ||
+      hasPendingFavoriteUndo ||
       Object.values(peerPreferences).some((p) => p.isFavorite) ? (
         <RoomDirectoryCard
           entries={effectiveDirectory}
@@ -180,6 +186,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
           isConnected={isConnected}
           onUpdateEntry={onUpdateRoomDirectoryEntry}
           onRemoveEntry={onRemoveRoomDirectoryEntry}
+          onUndoRemoveEntry={onUndoRemoveRoomDirectoryEntry}
+          onUndoAllRemovedEntries={onUndoAllRemovedRoomDirectoryEntries}
+          onPendingFavoriteUndoChange={setHasPendingFavoriteUndo}
           pendingRemovals={pendingRoomDirectoryRemovals}
           onOpenDiagnostics={onOpenDiagnostics}
           peerPreferences={peerPreferences}

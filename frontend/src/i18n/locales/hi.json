@@ -1301,5 +1301,6 @@
   "filePreview.statusPipExited": "पिक्चर-इन-पिक्चर बंद किया गया",
   "filePreview.statusFullscreenEntered": "फ़ुलस्क्रीन चालू किया गया",
   "filePreview.statusFullscreenExited": "फ़ुलस्क्रीन बंद किया गया",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "roomDirectory.undoAll": "सभी पूर्ववत करें"
 }

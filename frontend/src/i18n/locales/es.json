@@ -1301,5 +1301,6 @@
   "filePreview.statusPipExited": "Imagen en imagen desactivada",
   "filePreview.statusFullscreenEntered": "Pantalla completa activada",
   "filePreview.statusFullscreenExited": "Pantalla completa desactivada",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "roomDirectory.undoAll": "Deshacer todo"
 }

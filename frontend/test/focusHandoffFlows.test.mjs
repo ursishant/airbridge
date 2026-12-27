@@ -125,6 +125,16 @@ function RoomDirectoryHarness() {
         });
         return true;
       },
+      onUndoRemoveEntry: (deviceId) => {
+        setPendingRemovals((curr) => {
+          const restored = curr.find((item) => item.deviceId === deviceId);
+          if (restored) {
+            setEntries((prev) => [...prev, restored]);
+          }
+          return curr.filter((item) => item.deviceId !== deviceId);
+        });
+        return true;
+      },
       onToggleFavoritePeer: async (peer) => {
         setPeerPreferences((prev) => {
           const existing = prev[peer.deviceId];
@@ -624,16 +634,17 @@ async function testRoomDirectoryCard(browser, baseUrl, screenshotDir) {
     assert.equal(active?.isBody, false, 'Removing row must not drop focus to document.body');
     assert.match(active?.ariaLabel || '', /Pixel 9/i, 'Removing row should focus next surviving row trigger');
 
-    // Remove second offline row (Pixel 9) -> focus moves to surviving row or section fallback (never body)
-    // and inline pending-removals undo strip is no longer rendered (undo is centralized in the global toast)
+    // Remove second offline row (Pixel 9) -> focus moves to surviving row or inline undo banner (never body)
+    // and inline undo banner is rendered with latest removed device and Undo all
     await page.keyboard.press('ArrowUp');
     await page.waitForSelector('[role="menu"]', { timeout: 3000 });
     await page.locator('[role="menuitem"]:has-text("Remove from room")').click();
     await waitForRafs(page, 4);
     active = await getActiveSummary(page);
     assert.equal(active?.isBody, false, 'Removing second row must not drop focus to document.body');
-    const inlineStripCount = await page.locator('[data-testid="room-directory-pending-removals-strip"]').count();
-    assert.equal(inlineStripCount, 0, 'Inline pending-removals undo strip must not be rendered');
+    const inlineBanner = page.locator('[data-testid="room-directory-undo-banner"]');
+    assert.equal(await inlineBanner.count(), 1, 'Inline undo banner must be rendered for pending removals');
+    assert.match((await inlineBanner.textContent()) || '', /Removed Pixel 9 from room directory/);
 
     console.log('  [PASS] RoomDirectoryCard: useMenuButton keyboard nav & action/removal focus handoff');
   } finally {

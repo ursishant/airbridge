@@ -1301,5 +1301,6 @@
   "filePreview.statusPipExited": "Image dans l’image désactivée",
   "filePreview.statusFullscreenEntered": "Mode plein écran activé",
   "filePreview.statusFullscreenExited": "Mode plein écran désactivé",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "roomDirectory.undoAll": "Tout annuler"
 }
