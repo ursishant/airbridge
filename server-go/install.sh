@@ -186,26 +186,232 @@ else
     API_URL="https://api.github.com/repos/$REPO/releases/tags/$RELEASE_TAG"
   fi
 
+  parse_release_assets() {
+    local suffix="$1"
+    local rel_json="$2"
+
+    if command -v jq >/dev/null 2>&1; then
+      printf '%s\n' "$rel_json" | jq -r --arg suffix "$suffix" '
+        (if type == "array" then . else [.] end)
+        | map(select((.draft // false) | not))
+        | map(
+            (.assets // []) as $assets
+            | ($assets | map(select((.name // "") | endswith($suffix))) | .[0]) as $match
+            | ($assets | map(select(.name == "SHA256SUMS.txt")) | .[0]) as $sums
+            | select($match != null)
+            | [$match.browser_download_url, ($sums.browser_download_url // "-"), $match.name]
+            | @tsv
+          )
+        | .[0] // empty
+      '
+      return
+    fi
+
+    printf '%s\n' "$rel_json" | awk -v suffix="$suffix" '
+      function flush_token() {
+        if (tok != "") {
+          if (obj_depth == 1 && expect_val_d1 && key_d1 == "draft") {
+            if (tok == "true") {
+              rel_draft = 1
+            }
+            expect_val_d1 = 0
+            key_d1 = ""
+          }
+          tok = ""
+        }
+      }
+      BEGIN {
+        in_str = 0
+        esc = 0
+        cur_str = ""
+        tok = ""
+        obj_depth = 0
+        arr_depth = 0
+        in_assets = 0
+        assets_arr_depth = 0
+        rel_draft = 0
+        rel_match_url = ""
+        rel_match_name = ""
+        rel_sums_url = ""
+        key_d1 = ""
+        expect_val_d1 = 0
+        last_str_d1 = 0
+        key_d2 = ""
+        expect_val_d2 = 0
+        last_str_d2 = 0
+        asset_name = ""
+        asset_url = ""
+        found = 0
+        suffix_len = length(suffix)
+      }
+      {
+        line = $0
+        n = length(line)
+        for (i = 1; i <= n; i++) {
+          ch = substr(line, i, 1)
+          if (in_str) {
+            if (esc) {
+              cur_str = cur_str ch
+              esc = 0
+            } else if (ch == "\\") {
+              esc = 1
+            } else if (ch == "\"") {
+              in_str = 0
+              if (obj_depth == 1) {
+                if (expect_val_d1) {
+                  expect_val_d1 = 0
+                  key_d1 = ""
+                } else {
+                  last_str = cur_str
+                  last_str_d1 = 1
+                }
+              } else if (obj_depth == 2 && in_assets) {
+                if (expect_val_d2) {
+                  if (key_d2 == "name") {
+                    asset_name = cur_str
+                  } else if (key_d2 == "browser_download_url") {
+                    asset_url = cur_str
+                  }
+                  expect_val_d2 = 0
+                  key_d2 = ""
+                } else {
+                  last_str = cur_str
+                  last_str_d2 = 1
+                }
+              }
+              cur_str = ""
+            } else {
+              cur_str = cur_str ch
+            }
+            continue
+          }
+
+          if (ch == "\"") {
+            flush_token()
+            in_str = 1
+            esc = 0
+            cur_str = ""
+          } else if (ch == "{") {
+            flush_token()
+            if (obj_depth == 1) {
+              expect_val_d1 = 0
+              key_d1 = ""
+              last_str_d1 = 0
+            } else if (obj_depth == 2 && in_assets) {
+              expect_val_d2 = 0
+              key_d2 = ""
+              last_str_d2 = 0
+            }
+            obj_depth++
+            if (obj_depth == 1) {
+              rel_draft = 0
+              rel_match_url = ""
+              rel_match_name = ""
+              rel_sums_url = ""
+              in_assets = 0
+              assets_arr_depth = 0
+              key_d1 = ""
+              expect_val_d1 = 0
+              last_str_d1 = 0
+            } else if (obj_depth == 2 && in_assets) {
+              asset_name = ""
+              asset_url = ""
+              key_d2 = ""
+              expect_val_d2 = 0
+              last_str_d2 = 0
+            }
+          } else if (ch == "}") {
+            flush_token()
+            if (obj_depth == 2 && in_assets) {
+              if (asset_name == "SHA256SUMS.txt" && rel_sums_url == "") {
+                rel_sums_url = asset_url
+              }
+              if (rel_match_url == "" && length(asset_name) >= suffix_len && substr(asset_name, length(asset_name) - suffix_len + 1) == suffix) {
+                rel_match_url = asset_url
+                rel_match_name = asset_name
+              }
+            } else if (obj_depth == 1) {
+              if (!rel_draft && rel_match_url != "") {
+                printf "%s\t%s\t%s\n", rel_match_url, (rel_sums_url != "" ? rel_sums_url : "-"), rel_match_name
+                found = 1
+                exit 0
+              }
+            }
+            if (obj_depth > 0) {
+              obj_depth--
+            }
+          } else if (ch == "[") {
+            flush_token()
+            arr_depth++
+            if (obj_depth == 1) {
+              if (expect_val_d1 && key_d1 == "assets") {
+                in_assets = 1
+                assets_arr_depth = arr_depth
+              }
+              expect_val_d1 = 0
+              key_d1 = ""
+              last_str_d1 = 0
+            } else if (obj_depth == 2 && in_assets) {
+              expect_val_d2 = 0
+              key_d2 = ""
+              last_str_d2 = 0
+            }
+          } else if (ch == "]") {
+            flush_token()
+            if (in_assets && arr_depth == assets_arr_depth) {
+              in_assets = 0
+              assets_arr_depth = 0
+            }
+            if (arr_depth > 0) {
+              arr_depth--
+            }
+          } else if (ch == ":") {
+            flush_token()
+            if (obj_depth == 1 && last_str_d1) {
+              key_d1 = last_str
+              expect_val_d1 = 1
+              last_str_d1 = 0
+            } else if (obj_depth == 2 && in_assets && last_str_d2) {
+              key_d2 = last_str
+              expect_val_d2 = 1
+              last_str_d2 = 0
+            }
+          } else if (ch == ",") {
+            flush_token()
+            if (obj_depth == 1) {
+              expect_val_d1 = 0
+              key_d1 = ""
+              last_str_d1 = 0
+            } else if (obj_depth == 2 && in_assets) {
+              expect_val_d2 = 0
+              key_d2 = ""
+              last_str_d2 = 0
+            }
+          } else if (ch == " " || ch == "\t" || ch == "\r" || ch == "\n") {
+            flush_token()
+          } else {
+            tok = tok ch
+          }
+        }
+        flush_token()
+      }
+      END {
+        if (!found) {
+          exit 1
+        }
+      }
+    '
+  }
+
   echo "Fetching release metadata from GitHub ($REPO)..."
   REL_JSON="$(curl -fsSL "$API_URL")"
-  read -r ASSET_URL SUMS_URL ASSET_NAME <<EOF
-$(python3 -c '
-import json, sys
-suffix = sys.argv[1]
-data = json.load(sys.stdin)
-releases = [data] if isinstance(data, dict) else data
-for rel in releases:
-    if rel.get("draft"):
-        continue
-    assets = rel.get("assets") or []
-    match = next((a for a in assets if str(a.get("name", "")).endswith(suffix)), None)
-    sums = next((a for a in assets if a.get("name") == "SHA256SUMS.txt"), None)
-    if match:
-        print(match["browser_download_url"], sums["browser_download_url"] if sums else "-", match["name"])
-        sys.exit(0)
-sys.exit(1)
-' "$ASSET_SUFFIX" <<< "$REL_JSON")
-EOF
+  ASSET_URL=""
+  SUMS_URL=""
+  ASSET_NAME=""
+  PARSE_OUT="$(parse_release_assets "$ASSET_SUFFIX" "$REL_JSON" || true)"
+  if [[ -n "$PARSE_OUT" ]]; then
+    IFS=$'\t' read -r ASSET_URL SUMS_URL ASSET_NAME <<< "$PARSE_OUT"
+  fi
 
   if [[ -z "${ASSET_URL:-}" ]]; then
     echo "error: could not find release asset ending in $ASSET_SUFFIX" >&2
@@ -253,14 +459,27 @@ if [[ "$OS_LABEL" == "macos" ]]; then
   ICON_SRC=""
   if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/../AirBridge.app/Contents/Resources/AirBridge.icns" ]]; then
     ICON_SRC="$SCRIPT_DIR/../AirBridge.app/Contents/Resources/AirBridge.icns"
+  elif command -v curl >/dev/null 2>&1; then
+    ICON_REF="${RELEASE_TAG:-main}"
+    ICON_URL="https://raw.githubusercontent.com/$REPO/$ICON_REF/AirBridge.app/Contents/Resources/AirBridge.icns"
+    if curl -fsSL "$ICON_URL" -o "$TMP_DIR/AirBridge.icns" 2>/dev/null && [[ -s "$TMP_DIR/AirBridge.icns" ]]; then
+      ICON_SRC="$TMP_DIR/AirBridge.icns"
+    elif [[ "$ICON_REF" != "main" ]]; then
+      ICON_URL="https://raw.githubusercontent.com/$REPO/main/AirBridge.app/Contents/Resources/AirBridge.icns"
+      if curl -fsSL "$ICON_URL" -o "$TMP_DIR/AirBridge.icns" 2>/dev/null && [[ -s "$TMP_DIR/AirBridge.icns" ]]; then
+        ICON_SRC="$TMP_DIR/AirBridge.icns"
+      fi
+    fi
   fi
 
   APP_BUNDLE="$APP_BASE_DIR/$APP_NAME"
   mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
   cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/airbridge-engine"
   chmod 755 "$APP_BUNDLE/Contents/MacOS/airbridge-engine"
+  ICON_PLIST_ENTRY=""
   if [[ -n "$ICON_SRC" ]]; then
     cp "$ICON_SRC" "$APP_BUNDLE/Contents/Resources/AirBridge.icns"
+    ICON_PLIST_ENTRY=$'    <key>CFBundleIconFile</key>\n    <string>AirBridge</string>\n'
   fi
 
   cat <<PLIST > "$APP_BUNDLE/Contents/Info.plist"
@@ -270,9 +489,7 @@ if [[ "$OS_LABEL" == "macos" ]]; then
 <dict>
     <key>CFBundleExecutable</key>
     <string>AirBridge</string>
-    <key>CFBundleIconFile</key>
-    <string>AirBridge</string>
-    <key>CFBundleIdentifier</key>
+${ICON_PLIST_ENTRY}    <key>CFBundleIdentifier</key>
     <string>com.airbridge.go</string>
     <key>CFBundleName</key>
     <string>AirBridge</string>
@@ -378,6 +595,7 @@ AGENT
     echo "Enabled background LaunchAgent: $LAUNCH_AGENT"
   fi
 else
+  SERVICE_STARTED=0
   if [[ "$ENABLE_AUTOSTART" -eq 1 ]]; then
     mkdir -p "$(dirname "$SYSTEMD_UNIT")"
     cat <<UNIT > "$SYSTEMD_UNIT"
@@ -401,10 +619,18 @@ WantedBy=default.target
 UNIT
     if command -v systemctl >/dev/null 2>&1; then
       systemctl --user daemon-reload 2>/dev/null || true
-      systemctl --user enable --now airbridge.service 2>/dev/null || true
-      echo "Enabled systemd user service: airbridge.service"
+      if systemctl --user enable --now airbridge.service 2>/dev/null; then
+        SERVICE_STARTED=1
+        echo "Enabled systemd user service: airbridge.service"
+      fi
     fi
   fi
+fi
+
+if [[ -n "${BASH_SOURCE[0]:-}" && -f "$0" && -x "$0" ]]; then
+  UNINSTALL_CMD="$0 --uninstall"
+else
+  UNINSTALL_CMD="curl -fsSL https://raw.githubusercontent.com/$REPO/main/server-go/install.sh | bash -s -- --uninstall"
 fi
 
 echo ""
@@ -417,13 +643,27 @@ if [[ "$OS_LABEL" == "macos" ]]; then
 fi
 echo "  Host URL:  http://localhost:$PORT"
 echo "  Save Dir:  $UPLOADS_DIR"
-echo "  Uninstall: $0 --uninstall"
+echo "  Uninstall: $UNINSTALL_CMD"
 echo "============================================================"
 
 if [[ "$OPEN_BROWSER" -eq 1 ]]; then
   if [[ "$OS_LABEL" == "macos" ]]; then
     open "$APP_BASE_DIR/$APP_NAME" 2>/dev/null || open "http://localhost:$PORT" 2>/dev/null || true
-  elif command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "http://localhost:$PORT" >/dev/null 2>&1 || true
+  elif command -v xdg-open >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+    HEALTH_OK=0
+    if [[ "${SERVICE_STARTED:-0}" -eq 1 ]]; then
+      for _ in {1..12}; do
+        if curl -sf --max-time 2 "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
+          HEALTH_OK=1
+          break
+        fi
+        sleep 0.25
+      done
+    elif curl -sf --max-time 2 "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
+      HEALTH_OK=1
+    fi
+    if [[ "$HEALTH_OK" -eq 1 ]]; then
+      xdg-open "http://localhost:$PORT" >/dev/null 2>&1 || true
+    fi
   fi
 fi
