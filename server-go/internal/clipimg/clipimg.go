@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ursishant/airbridge/server-go/internal/state"
 )
 
 const MaxImageBytes = 10 * 1024 * 1024
@@ -204,6 +206,19 @@ func (s *Store) PruneTo(keepIDs map[string]struct{}) {
 			_ = s.root.Remove(name)
 		}
 	}
+}
+
+func (s *Store) PruneForClipboard(items []state.ClipboardItem) {
+	if s == nil {
+		return
+	}
+	keep := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		if it.ImageID != "" {
+			keep[it.ImageID] = struct{}{}
+		}
+	}
+	s.PruneTo(keep)
 }
 
 func sanitizeImageName(raw, fallback string) string {

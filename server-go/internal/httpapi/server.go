@@ -687,7 +687,7 @@ func (s *Server) handleClipboardImageAdd(w http.ResponseWriter, r *http.Request)
 		Timestamp: saved.Timestamp,
 	}
 	s.state.AddClipboard(clipItem)
-	s.pruneClipImages()
+	s.clips.PruneForClipboard(s.state.ClipboardHistory())
 	if s.osclip != nil {
 		s.osclip.SetLastImageHash(saved.SHA256)
 		if !isHost {
@@ -846,7 +846,7 @@ func (s *Server) handleClipboardClear(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 	preserved, _ := s.state.ClearClipboard(body.IncludePinned)
-	s.pruneClipImages()
+	s.clips.PruneForClipboard(s.state.ClipboardHistory())
 	s.hub.Broadcast(map[string]any{
 		"type":            "clipboard_cleared",
 		"preservedPinned": preserved,
@@ -858,19 +858,6 @@ func (s *Server) handleClipboardClear(w http.ResponseWriter, r *http.Request) {
 		"success":         true,
 		"preservedPinned": preserved,
 	})
-}
-
-func (s *Server) pruneClipImages() {
-	if s.clips == nil {
-		return
-	}
-	keep := make(map[string]struct{})
-	for _, it := range s.state.ClipboardHistory() {
-		if it.ImageID != "" {
-			keep[it.ImageID] = struct{}{}
-		}
-	}
-	s.clips.PruneTo(keep)
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
