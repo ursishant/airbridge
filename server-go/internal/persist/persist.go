@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/ursishant/airbridge/server-go/internal/security"
+	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 )
 
@@ -16,9 +17,10 @@ type Snapshot struct {
 	TargetedFiles   map[string]security.TargetedMeta `json:"targetedFiles"`
 	Clipboard       []state.ClipboardItem            `json:"clipboardHistory"`
 	Chat            []state.ChatMessage              `json:"chatHistory"`
+	ShareLinks      []share.PersistedLink            `json:"shareLinks,omitempty"`
 }
 
-func BuildSnapshot(sec *security.Manager, st *state.Store) Snapshot {
+func BuildSnapshot(sec *security.Manager, st *state.Store, sh *share.Store) Snapshot {
 	var snap Snapshot
 	if sec != nil {
 		snap.OfficeSecurity = sec.OfficeStatus()
@@ -29,6 +31,9 @@ func BuildSnapshot(sec *security.Manager, st *state.Store) Snapshot {
 		snap.Clipboard = st.ClipboardHistory()
 		snap.Chat = st.AllChatHistory()
 	}
+	if sh != nil {
+		snap.ShareLinks = sh.Snapshot()
+	}
 	return snap
 }
 
@@ -38,13 +43,15 @@ type Saver struct {
 	dataDir string
 	sec     *security.Manager
 	state   *state.Store
+	shares  *share.Store
 }
 
-func NewSaver(dataDir string, sec *security.Manager, st *state.Store) *Saver {
+func NewSaver(dataDir string, sec *security.Manager, st *state.Store, sh *share.Store) *Saver {
 	return &Saver{
 		dataDir: dataDir,
 		sec:     sec,
 		state:   st,
+		shares:  sh,
 	}
 }
 
@@ -54,7 +61,7 @@ func (s *Saver) SaveSync() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Save(s.dataDir, BuildSnapshot(s.sec, s.state))
+	return Save(s.dataDir, BuildSnapshot(s.sec, s.state, s.shares))
 }
 
 func (s *Saver) SaveAsync() {

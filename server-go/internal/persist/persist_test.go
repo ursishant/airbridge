@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/security"
+	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 )
 
@@ -24,8 +25,17 @@ func TestBuildSnapshotAndSaverSync(t *testing.T) {
 		{ID: "msg_1", Text: "hello chat", From: "host", Timestamp: time.Now().UnixMilli()},
 	})
 
+	sh := share.New()
+	link, err := sh.CreateFromOptions(share.CreateOptions{
+		Mode: "receive",
+		Name: "Inbox",
+	})
+	if err != nil {
+		t.Fatalf("CreateFromOptions failed: %v", err)
+	}
+
 	dataDir := t.TempDir()
-	saver := NewSaver(dataDir, sec, st)
+	saver := NewSaver(dataDir, sec, st, sh)
 	if err := saver.SaveSync(); err != nil {
 		t.Fatalf("SaveSync failed: %v", err)
 	}
@@ -49,13 +59,17 @@ func TestBuildSnapshotAndSaverSync(t *testing.T) {
 	if len(loaded.Chat) != 1 || loaded.Chat[0].Text != "hello chat" {
 		t.Fatalf("unexpected chat: %#v", loaded.Chat)
 	}
+	if len(loaded.ShareLinks) != 1 || loaded.ShareLinks[0].ID != link.ID {
+		t.Fatalf("unexpected shareLinks: %#v", loaded.ShareLinks)
+	}
 }
 
 func TestSaverConcurrentAsyncAndSync(t *testing.T) {
 	sec := security.New()
 	st := state.New()
+	sh := share.New()
 	dataDir := t.TempDir()
-	saver := NewSaver(dataDir, sec, st)
+	saver := NewSaver(dataDir, sec, st, sh)
 
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
@@ -82,7 +96,7 @@ func TestSaverConcurrentAsyncAndSync(t *testing.T) {
 }
 
 func TestSaverEmptyDataDirIsNoop(t *testing.T) {
-	saver := NewSaver("", security.New(), state.New())
+	saver := NewSaver("", security.New(), state.New(), share.New())
 	if err := saver.SaveSync(); err != nil {
 		t.Fatalf("expected nil error for empty dataDir, got %v", err)
 	}
