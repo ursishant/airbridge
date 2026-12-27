@@ -58,19 +58,12 @@ type Manifest struct {
 
 // StatEntry inspects a relative vault path strictly inside os.Root.
 func (s *Store) StatEntry(rawRel string) (StatResult, error) {
-	clean, err := normalizeRelPath(rawRel)
+	clean, info, err := s.resolveSafeEntry(rawRel)
 	if err != nil {
-		return StatResult{}, err
-	}
-	info, err := s.root.Lstat(clean)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, ErrNotFound) {
 			return StatResult{Path: rawRel, Exists: false}, nil
 		}
-		return StatResult{}, ErrForbidden
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return StatResult{}, ErrForbidden
+		return StatResult{}, err
 	}
 	size := info.Size()
 	if info.IsDir() {
@@ -100,15 +93,9 @@ func (s *Store) Rename(rawOldRel, rawNewLeaf string) (string, bool, error) {
 		return "", false, ErrInvalidName
 	}
 
-	info, err := s.root.Lstat(oldClean)
+	info, err := s.lstatSafe(oldClean)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", false, ErrNotFound
-		}
-		return "", false, ErrForbidden
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return "", false, ErrForbidden
+		return "", false, err
 	}
 
 	parent := filepath.Dir(oldClean)
@@ -140,19 +127,9 @@ func (s *Store) FolderManifest(relDir string) (Manifest, error) {
 	prefixStrip := ""
 
 	if strings.TrimSpace(relDir) != "" {
-		clean, err := normalizeRelPath(relDir)
+		clean, info, err := s.resolveSafeEntry(relDir)
 		if err != nil {
 			return Manifest{}, err
-		}
-		info, err := s.root.Lstat(clean)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return Manifest{}, ErrNotFound
-			}
-			return Manifest{}, ErrForbidden
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return Manifest{}, ErrForbidden
 		}
 		if !info.IsDir() {
 			return Manifest{}, ErrForbidden
@@ -164,29 +141,7 @@ func (s *Store) FolderManifest(relDir string) (Manifest, error) {
 
 	files := make([]ManifestFile, 0)
 	var totalBytes int64
-	_ = fs.WalkDir(s.root.FS(), walkRoot, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if p != walkRoot && shouldSkipName(d.Name()) {
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			return nil
-		}
+	s.walkRegularFiles(walkRoot, func(p string, info fs.FileInfo) {
 		rel := strings.TrimPrefix(p, prefixStrip)
 		segs := strings.Split(p, "/")
 		for i, seg := range segs {
@@ -198,7 +153,6 @@ func (s *Store) FolderManifest(relDir string) (Manifest, error) {
 			URL:          "/api/files/" + strings.Join(segs, "/"),
 		})
 		totalBytes += info.Size()
-		return nil
 	})
 	sort.Slice(files, func(i, j int) bool {
 		return files[i].RelativePath < files[j].RelativePath
@@ -242,12 +196,8 @@ func (s *Store) PlanFolderZip(relDir string) (StoreZipPlan, error) {
 	entries := make([]StoreZipEntry, 0, len(manifest.Files))
 	for _, mf := range manifest.Files {
 		vaultRel := basePrefix + mf.RelativePath
-		clean, err := normalizeRelPath(vaultRel)
-		if err != nil {
-			continue
-		}
-		info, err := s.root.Lstat(clean)
-		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		_, info, err := s.resolveSafeEntry(vaultRel)
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		entries = append(entries, StoreZipEntry{
@@ -267,18 +217,11 @@ func (s *Store) PlanFolderZip(relDir string) (StoreZipPlan, error) {
 func (s *Store) PlanBatchZip(validated []string) (StoreZipPlan, error) {
 	entries := make([]StoreZipEntry, 0, len(validated))
 	for _, rel := range validated {
-		clean, err := normalizeRelPath(rel)
+		_, info, err := s.resolveSafeEntry(rel)
 		if err != nil {
-			return StoreZipPlan{}, ErrForbidden
+			return StoreZipPlan{}, err
 		}
-		info, err := s.root.Lstat(clean)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return StoreZipPlan{}, ErrNotFound
-			}
-			return StoreZipPlan{}, ErrForbidden
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		if !info.Mode().IsRegular() {
 			return StoreZipPlan{}, ErrForbidden
 		}
 		entries = append(entries, StoreZipEntry{
@@ -388,19 +331,9 @@ func (s *Store) ValidateBatchPaths(rawPaths []string) ([]string, error) {
 	out := make([]string, 0, len(rawPaths))
 	seen := make(map[string]struct{}, len(rawPaths))
 	for _, raw := range rawPaths {
-		clean, err := normalizeRelPath(strings.TrimSpace(raw))
+		clean, info, err := s.resolveSafeEntry(strings.TrimSpace(raw))
 		if err != nil {
-			return nil, ErrForbidden
-		}
-		info, err := s.root.Lstat(clean)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, ErrNotFound
-			}
-			return nil, ErrForbidden
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, ErrForbidden
+			return nil, err
 		}
 		slash := filepath.ToSlash(clean)
 		if info.IsDir() {

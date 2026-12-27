@@ -109,14 +109,38 @@ func (s *Store) List() ([]Entry, error) {
 	return items, nil
 }
 
-func (s *Store) dirStats(dirName string) (int, int64) {
-	var count int
-	var total int64
-	_ = fs.WalkDir(s.root.FS(), dirName, func(p string, d fs.DirEntry, err error) error {
+func (s *Store) lstatSafe(clean string) (os.FileInfo, error) {
+	info, err := s.root.Lstat(clean)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return nil, ErrForbidden
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, ErrForbidden
+	}
+	return info, nil
+}
+
+func (s *Store) resolveSafeEntry(rawRel string) (string, os.FileInfo, error) {
+	clean, err := normalizeRelPath(rawRel)
+	if err != nil {
+		return "", nil, err
+	}
+	info, err := s.lstatSafe(clean)
+	if err != nil {
+		return "", nil, err
+	}
+	return clean, info, nil
+}
+
+func (s *Store) walkRegularFiles(walkRoot string, fn func(p string, info fs.FileInfo)) {
+	_ = fs.WalkDir(s.root.FS(), walkRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if p != dirName && shouldSkipName(d.Name()) {
+		if p != walkRoot && shouldSkipName(d.Name()) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -135,28 +159,26 @@ func (s *Store) dirStats(dirName string) (int, int64) {
 		if err != nil || !info.Mode().IsRegular() {
 			return nil
 		}
+		fn(p, info)
+		return nil
+	})
+}
+
+func (s *Store) dirStats(dirName string) (int, int64) {
+	var count int
+	var total int64
+	s.walkRegularFiles(dirName, func(_ string, info fs.FileInfo) {
 		count++
 		total += info.Size()
-		return nil
 	})
 	return count, total
 }
 
 // OpenFile returns a regular file strictly inside the vault root.
 func (s *Store) OpenFile(rawRel string) (*os.File, os.FileInfo, string, error) {
-	clean, err := normalizeRelPath(rawRel)
+	clean, info, err := s.resolveSafeEntry(rawRel)
 	if err != nil {
 		return nil, nil, "", err
-	}
-	info, err := s.root.Lstat(clean)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil, "", ErrNotFound
-		}
-		return nil, nil, "", ErrForbidden
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, nil, "", ErrForbidden
 	}
 	if info.IsDir() {
 		return nil, nil, "", ErrIsDir
@@ -176,19 +198,9 @@ func (s *Store) OpenFile(rawRel string) (*os.File, os.FileInfo, string, error) {
 
 // Delete removes a non-symlink file or empty directory inside the vault root.
 func (s *Store) Delete(rawRel string) error {
-	clean, err := normalizeRelPath(rawRel)
+	clean, info, err := s.resolveSafeEntry(rawRel)
 	if err != nil {
 		return err
-	}
-	info, err := s.root.Lstat(clean)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return ErrNotFound
-		}
-		return ErrForbidden
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return ErrForbidden
 	}
 	if info.IsDir() {
 		return s.root.RemoveAll(clean)
@@ -232,14 +244,9 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 		if err != nil {
 			return "", 0, false, err
 		}
-		written, copyErr := copyWithPool(f, r)
-		closeErr := f.Close()
-		if copyErr != nil || closeErr != nil {
-			_ = s.root.Remove(targetOS)
-			if copyErr != nil {
-				return "", 0, false, copyErr
-			}
-			return "", 0, false, closeErr
+		written, err := s.writeStreamToFile(f, targetOS, r, true)
+		if err != nil {
+			return "", 0, false, err
 		}
 		return relPosix, written, false, nil
 	}
@@ -253,53 +260,60 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 		if err != nil {
 			return "", 0, false, err
 		}
-		written, copyErr := copyWithPool(f, r)
-		closeErr := f.Close()
-		if copyErr != nil || closeErr != nil {
-			if copyErr != nil {
-				return "", 0, false, copyErr
-			}
-			return "", 0, false, closeErr
+		written, err := s.writeStreamToFile(f, targetOS, r, false)
+		if err != nil {
+			return "", 0, false, err
 		}
 		return relPosix, written, false, nil
 	}
 
+	f, targetPosix, err := s.createUniqueFile(dirPosix, base)
+	if err != nil {
+		return "", 0, false, err
+	}
+	written, err := s.writeStreamToFile(f, filepath.FromSlash(targetPosix), r, true)
+	if err != nil {
+		return "", 0, false, err
+	}
+	return targetPosix, written, false, nil
+}
+
+func (s *Store) writeStreamToFile(f *os.File, targetOS string, r io.Reader, removeOnErr bool) (int64, error) {
+	written, copyErr := copyWithPool(f, r)
+	closeErr := f.Close()
+	if copyErr != nil || closeErr != nil {
+		if removeOnErr {
+			_ = s.root.Remove(targetOS)
+		}
+		if copyErr != nil {
+			return 0, copyErr
+		}
+		return 0, closeErr
+	}
+	return written, nil
+}
+
+func (s *Store) createUniqueFile(dirPosix, base string) (*os.File, string, error) {
 	ext := path.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
-	var targetPosix string
-	var f *os.File
 	for attempt := 0; attempt < 1000; attempt++ {
 		name := base
 		if attempt > 0 {
 			name = fmt.Sprintf("%s (%d)%s", stem, attempt, ext)
 		}
+		targetPosix := name
 		if dirPosix != "." && dirPosix != "" {
 			targetPosix = dirPosix + "/" + name
-		} else {
-			targetPosix = name
 		}
-		f, err = s.root.OpenFile(filepath.FromSlash(targetPosix), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		f, err := s.root.OpenFile(filepath.FromSlash(targetPosix), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err == nil {
-			break
+			return f, targetPosix, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
-			return "", 0, false, err
+			return nil, "", err
 		}
 	}
-	if f == nil {
-		return "", 0, false, errors.New("could not allocate unique filename")
-	}
-
-	written, copyErr := copyWithPool(f, r)
-	closeErr := f.Close()
-	if copyErr != nil || closeErr != nil {
-		_ = s.root.Remove(filepath.FromSlash(targetPosix))
-		if copyErr != nil {
-			return "", 0, false, copyErr
-		}
-		return "", 0, false, closeErr
-	}
-	return targetPosix, written, false, nil
+	return nil, "", errors.New("could not allocate unique filename")
 }
 
 func (s *Store) mkdirAllRoot(dirPosix string) error {
@@ -344,19 +358,7 @@ func sanitizeUploadRelPath(raw string) (string, error) {
 			}
 			continue
 		}
-		runes := []rune(part)
-		if len(runes) > 200 {
-			if i == len(parts)-1 {
-				ext := path.Ext(part)
-				extRunes := []rune(ext)
-				if len(extRunes) > 16 {
-					extRunes = nil
-				}
-				part = string(runes[:200-len(extRunes)]) + string(extRunes)
-			} else {
-				part = string(runes[:200])
-			}
-		}
+		part = truncateSegment(part, i == len(parts)-1)
 		clean = append(clean, part)
 	}
 	if len(clean) == 0 {
@@ -368,38 +370,13 @@ func sanitizeUploadRelPath(raw string) (string, error) {
 // SaveStream writes an uploaded file with collision auto-suffixing without buffering it in memory.
 func (s *Store) SaveStream(rawName string, r io.Reader) (string, int64, error) {
 	base := sanitizeFilename(rawName)
-	ext := filepath.Ext(base)
-	stem := strings.TrimSuffix(base, ext)
-
-	var target string
-	var f *os.File
-	var err error
-	for attempt := 0; attempt < 1000; attempt++ {
-		if attempt == 0 {
-			target = base
-		} else {
-			target = fmt.Sprintf("%s (%d)%s", stem, attempt, ext)
-		}
-		f, err = s.root.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return "", 0, err
-		}
+	f, target, err := s.createUniqueFile("", base)
+	if err != nil {
+		return "", 0, err
 	}
-	if f == nil {
-		return "", 0, errors.New("could not allocate unique filename")
-	}
-
-	written, copyErr := copyWithPool(f, r)
-	closeErr := f.Close()
-	if copyErr != nil || closeErr != nil {
-		_ = s.root.Remove(target)
-		if copyErr != nil {
-			return "", 0, copyErr
-		}
-		return "", 0, closeErr
+	written, err := s.writeStreamToFile(f, target, r, true)
+	if err != nil {
+		return "", 0, err
 	}
 	return target, written, nil
 }
@@ -436,6 +413,21 @@ func normalizeRelPath(raw string) (string, error) {
 	return filepath.FromSlash(cleaned), nil
 }
 
+func truncateSegment(segment string, preserveExt bool) string {
+	runes := []rune(segment)
+	if len(runes) <= 200 {
+		return segment
+	}
+	if !preserveExt {
+		return string(runes[:200])
+	}
+	extRunes := []rune(path.Ext(segment))
+	if len(extRunes) > 16 {
+		extRunes = nil
+	}
+	return string(runes[:200-len(extRunes)]) + string(extRunes)
+}
+
 func sanitizeFilename(raw string) string {
 	raw = strings.ReplaceAll(raw, "\\", "/")
 	raw = path.Base(strings.TrimSpace(raw))
@@ -445,14 +437,7 @@ func sanitizeFilename(raw string) string {
 	if raw == "" || raw == "." || raw == ".." {
 		return "upload.bin"
 	}
-	if len(raw) > 200 {
-		ext := filepath.Ext(raw)
-		if len(ext) > 16 {
-			ext = ""
-		}
-		raw = raw[:200-len(ext)] + ext
-	}
-	return raw
+	return truncateSegment(raw, true)
 }
 
 func shouldSkipName(name string) bool {
