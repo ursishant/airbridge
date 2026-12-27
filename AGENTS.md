@@ -75,6 +75,29 @@ npm run test:cli
 - `npm run check`: Runs `node --check` across all JS source and test files in `server/`.
 - `npm run test:cli`: Runs the CLI receive test suite under `bin/test/` from the repository root (`cd bin && node --test`); requires installed `server/` dependencies (`cd server && npm ci --ignore-scripts`).
 
+### Go Backend (`server-go/`)
+
+```bash
+cd server-go
+test -z "$(gofmt -l .)"
+go vet ./...
+GOOS=windows GOARCH=amd64 go vet ./...
+GOOS=darwin GOARCH=arm64 go vet ./...
+(
+  trap 'rm -rf internal/embedui/web' EXIT
+  mkdir -p internal/embedui/web
+  printf '<!doctype html>\n' > internal/embedui/web/index.html
+  go vet -tags embed_ui ./...
+)
+go test -race -v ./...
+```
+
+- Matches the `server-go` CI job in `.github/workflows/ci.yml` (Go version from `server-go/go.mod`, zero third-party dependencies).
+- `gofmt -l .`: Must produce empty output (run `gofmt -w .` inside `server-go/` to auto-format).
+- `go vet ./...`, `GOOS=windows GOARCH=amd64 go vet ./...`, and `GOOS=darwin GOARCH=arm64 go vet ./...`: Verifies host Linux and cross-OS build-tagged packages (`internal/diskinfo/`).
+- `go vet -tags embed_ui ./...`: Verifies the `embed_ui` build tag (`internal/embedui/embed_all.go`) against a temporary placeholder file in `internal/embedui/web/` cleaned up on exit.
+- `go test -race -v ./...`: Runs all Go unit tests with the race detector enabled.
+
 ### CLI & Script Checks
 
 ```bash
