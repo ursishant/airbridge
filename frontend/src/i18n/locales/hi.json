@@ -1301,5 +1301,11 @@
   "filePreview.statusPipExited": "पिक्चर-इन-पिक्चर बंद किया गया",
   "filePreview.statusFullscreenEntered": "फ़ुलस्क्रीन चालू किया गया",
   "filePreview.statusFullscreenExited": "फ़ुलस्क्रीन बंद किया गया",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "shareLink.receiveUnsupportedNotice": "प्राप्ति लिंक के लिए Node इंजन आवश्यक है। ड्रॉप-बॉक्स लिंक बनाने के लिए Node बैकएंड पर स्विच करें।",
+  "shareLink.bundlesUnsupportedNotice": "मल्टी-फ़ाइल बंडल के लिए Node इंजन आवश्यक है। एकल फ़ाइल या फ़ोल्डर चुनें, या Node बैकएंड पर स्विच करें।",
+  "shareLink.manualApprovalUnsupportedNotice": "मैन्युअल स्वीकृति के लिए Node इंजन आवश्यक है। Go बैकएंड पर स्वतः स्वीकृति हमेशा सक्षम रहती है।",
+  "share.error.SHARE_BUNDLE_UNSUPPORTED": "Go बैकएंड पर मल्टी-फ़ाइल बंडल समर्थित नहीं हैं (Node इंजन आवश्यक है)।",
+  "share.error.SHARE_RECEIVE_UNSUPPORTED": "Go बैकएंड पर प्राप्ति शेयर लिंक समर्थित नहीं हैं (Node इंजन आवश्यक है)।",
+  "share.error.SHARE_MANUAL_APPROVAL_UNSUPPORTED": "Go बैकएंड पर मैन्युअल स्वीकृति मोड समर्थित नहीं है (Node इंजन आवश्यक है)।"
 }

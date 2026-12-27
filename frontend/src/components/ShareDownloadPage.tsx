@@ -62,7 +62,9 @@ import {
   canPreviewSharedItem,
   countEncryptedShareTargets,
   extractAndStripSharePinFromUrl,
+  resolveShareCapabilities,
   resolveShareErrorMode,
+  type ShareCapabilities,
   type ShareLinkMode,
 } from '../utils/shareLinkSync';
 import {
@@ -134,6 +136,7 @@ interface ApprovedDecryptState {
 
 interface ShareDownloadPageProps {
   token: string;
+  shareCapabilities?: Partial<ShareCapabilities> | null;
 }
 
 interface SharePreviewTarget {
@@ -171,11 +174,50 @@ function renderGuestFileIcon(name: string): React.ReactNode {
   }
 }
 
-export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) => {
+export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({
+  token,
+  shareCapabilities: shareCapabilitiesProp,
+}) => {
   // Initialize theme class on documentElement without mounting any room hooks or WebSockets
   useTheme();
   const { t, locale } = useTranslation();
   const previewTitleId = useId();
+  const [fetchedCapabilities, setFetchedCapabilities] = useState<Partial<ShareCapabilities> | null>(null);
+  const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(() => Boolean(shareCapabilitiesProp));
+
+  useEffect(() => {
+    if (shareCapabilitiesProp) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    fetch(serverUrl('/api/info'), {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((info) => {
+        if (cancelled) return;
+        if (info && typeof info === 'object' && info.shareCapabilities) {
+          setFetchedCapabilities(info.shareCapabilities as Partial<ShareCapabilities>);
+        }
+      })
+      .catch(() => {
+        // Default omitted/unreachable capabilities to true so Node behavior is unchanged
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setCapabilitiesLoaded(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [shareCapabilitiesProp]);
+
+  const effectiveCapabilitiesLoaded = Boolean(shareCapabilitiesProp) || capabilitiesLoaded;
+  const shareCaps = resolveShareCapabilities(shareCapabilitiesProp ?? fetchedCapabilities);
+  const eventsSupported = effectiveCapabilitiesLoaded && shareCaps.events;
+  const previewSupported = effectiveCapabilitiesLoaded && shareCaps.preview;
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -511,7 +553,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const isActiveMeta = Boolean(meta) && !errorState;
   const activeMetaMode: ShareLinkMode | null = meta?.mode ?? null;
   useEffect(() => {
-    if (!isActiveMeta || typeof EventSource === 'undefined') return;
+    if (!isActiveMeta || !eventsSupported || typeof EventSource === 'undefined') return;
     const es = new EventSource(serverUrl(`/api/share/${encodeURIComponent(token)}/events`));
 
     const handleStatus = (ev: MessageEvent) => {
@@ -681,7 +723,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       es.removeEventListener('status', handleStatus as EventListener);
       es.close();
     };
-  }, [token, isActiveMeta, activeMetaMode, setPassphrase, t]);
+  }, [token, isActiveMeta, eventsSupported, activeMetaMode, setPassphrase, t]);
 
   const handleRetryLoad = () => {
     setLoading(true);
@@ -746,6 +788,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             ? Boolean(meta.items[previewTarget.itemIndex]?.isDirectory)
             : meta.isDirectory,
         name: previewTarget.name,
+        previewSupported,
       })
   );
 
@@ -1694,6 +1737,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         maxDownloads: meta.maxDownloads,
         isDirectory: meta.isDirectory,
         name: meta.name,
+        previewSupported,
       })
   );
   const singlePreviewKind = canPreviewSingleFile && meta ? getPreviewKind(meta.name) : 'unknown';
@@ -2926,6 +2970,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           maxDownloads: meta.maxDownloads,
                           isDirectory: item.isDirectory,
                           name: item.name,
+                          previewSupported,
                         });
                         return (
                           <div

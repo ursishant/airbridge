@@ -69,6 +69,30 @@ type Link struct {
 	CreatedAt     int64  `json:"createdAt"`
 }
 
+// PersistedLink is the on-disk representation of a share link in state.json.
+// It includes the host PIN so PIN-protected links survive server restarts
+// without exposing the PIN on public Link JSON serialization.
+type PersistedLink struct {
+	ID            string `json:"id"`
+	Token         string `json:"token"`
+	SharePath     string `json:"sharePath"`
+	Mode          string `json:"mode"`
+	Path          string `json:"path"`
+	Name          string `json:"name"`
+	IsDirectory   bool   `json:"isDirectory"`
+	Size          int64  `json:"size"`
+	RequiresPIN   bool   `json:"requiresPin"`
+	PIN           string `json:"pin,omitempty"`
+	MaxDownloads  int    `json:"maxDownloads"`
+	DownloadCount int    `json:"downloadCount"`
+	SingleUse     bool   `json:"singleUse"`
+	AutoAccept    bool   `json:"autoAccept"`
+	ExpiresIn     string `json:"expiresIn"`
+	ExpiresAt     int64  `json:"expiresAt"`
+	Revoked       bool   `json:"revoked"`
+	CreatedAt     int64  `json:"createdAt"`
+}
+
 func (l Link) HostPIN() *string {
 	if !l.RequiresPIN || l.pin == "" {
 		return nil
@@ -144,6 +168,8 @@ func ParseExpiresIn(raw string, fallbackMinutes int) (label string, minutes int)
 		return "6h", 360
 	case "24h", "1d":
 		return "24h", 1440
+	case "3d":
+		return "3d", 4320
 	case "7d":
 		return "7d", 10080
 	case "never", "0":
@@ -275,6 +301,82 @@ func (s *Store) List() []Link {
 		out = append(out, *l)
 	}
 	return out
+}
+
+func (s *Store) Snapshot() []PersistedLink {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]PersistedLink, 0, len(s.byID))
+	for _, l := range s.byID {
+		out = append(out, PersistedLink{
+			ID:            l.ID,
+			Token:         l.Token,
+			SharePath:     l.SharePath,
+			Mode:          l.Mode,
+			Path:          l.Path,
+			Name:          l.Name,
+			IsDirectory:   l.IsDirectory,
+			Size:          l.Size,
+			RequiresPIN:   l.RequiresPIN,
+			PIN:           l.pin,
+			MaxDownloads:  l.MaxDownloads,
+			DownloadCount: l.DownloadCount,
+			SingleUse:     l.SingleUse,
+			AutoAccept:    l.AutoAccept,
+			ExpiresIn:     l.ExpiresIn,
+			ExpiresAt:     l.ExpiresAt,
+			Revoked:       l.Revoked,
+			CreatedAt:     l.CreatedAt,
+		})
+	}
+	return out
+}
+
+func (s *Store) Restore(links []PersistedLink) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.byID = make(map[string]*Link, len(links))
+	s.byToken = make(map[string]*Link, len(links))
+	for _, pl := range links {
+		if pl.ID == "" || pl.Token == "" {
+			continue
+		}
+		mode := strings.TrimSpace(pl.Mode)
+		if mode == "" {
+			mode = "send"
+		}
+		sharePath := pl.SharePath
+		if sharePath == "" {
+			sharePath = "/share/" + pl.Token
+		}
+		name := pl.Name
+		if name == "" && pl.Path != "" {
+			name = path.Base(pl.Path)
+		}
+		l := &Link{
+			ID:            pl.ID,
+			Token:         pl.Token,
+			SharePath:     sharePath,
+			Mode:          mode,
+			Path:          pl.Path,
+			Name:          name,
+			IsDirectory:   pl.IsDirectory,
+			Size:          pl.Size,
+			RequiresPIN:   pl.RequiresPIN,
+			RequirePIN:    pl.RequiresPIN,
+			pin:           strings.TrimSpace(pl.PIN),
+			MaxDownloads:  pl.MaxDownloads,
+			DownloadCount: pl.DownloadCount,
+			SingleUse:     pl.SingleUse,
+			AutoAccept:    pl.AutoAccept,
+			ExpiresIn:     pl.ExpiresIn,
+			ExpiresAt:     pl.ExpiresAt,
+			Revoked:       pl.Revoked,
+			CreatedAt:     pl.CreatedAt,
+		}
+		s.byID[l.ID] = l
+		s.byToken[l.Token] = l
+	}
 }
 
 func (s *Store) GetByID(id string) (Link, bool) {

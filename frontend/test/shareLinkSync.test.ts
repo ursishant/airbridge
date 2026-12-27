@@ -15,6 +15,7 @@ import {
   extractAndStripSharePinFromUrl,
   mergeShareLinkRecord,
   parseCustomDownloadLimit,
+  resolveShareCapabilities,
   resolveShareErrorMode,
   shouldPollShareLink,
   shouldRefreshShareLinkForEvent,
@@ -583,6 +584,80 @@ describe('shareLinkSync', () => {
       assert.equal(buildShareDecryptCacheKey('tok-bundle', null), 'tok-bundle');
       assert.equal(buildShareDecryptCacheKey('tok-bundle', 0), 'tok-bundle:item:0');
       assert.equal(buildShareDecryptCacheKey('tok-bundle', 2), 'tok-bundle:item:2');
+    });
+  });
+
+  describe('resolveShareCapabilities & preview capability gating', () => {
+    it('defaults omitted or null capabilities to true so Node behavior is unchanged', () => {
+      assert.deepEqual(resolveShareCapabilities(undefined), {
+        bundles: true,
+        receive: true,
+        manualApproval: true,
+        preview: true,
+        events: true,
+      });
+      assert.deepEqual(resolveShareCapabilities(null), {
+        bundles: true,
+        receive: true,
+        manualApproval: true,
+        preview: true,
+        events: true,
+      });
+      assert.deepEqual(resolveShareCapabilities({ bundles: false, preview: false }), {
+        bundles: false,
+        receive: true,
+        manualApproval: true,
+        preview: false,
+        events: true,
+      });
+    });
+
+    it('honors explicit false flags from Go backend', () => {
+      assert.deepEqual(
+        resolveShareCapabilities({
+          bundles: false,
+          receive: false,
+          manualApproval: false,
+          preview: false,
+          events: false,
+        }),
+        {
+          bundles: false,
+          receive: false,
+          manualApproval: false,
+          preview: false,
+          events: false,
+        }
+      );
+    });
+
+    it('disables inline preview when previewSupported is false', () => {
+      assert.equal(
+        canPreviewSharedItem({
+          mode: 'send',
+          verified: true,
+          autoAccept: true,
+          singleUse: false,
+          maxDownloads: null,
+          isDirectory: false,
+          name: 'notes.txt',
+          previewSupported: true,
+        }),
+        true
+      );
+      assert.equal(
+        canPreviewSharedItem({
+          mode: 'send',
+          verified: true,
+          autoAccept: true,
+          singleUse: false,
+          maxDownloads: null,
+          isDirectory: false,
+          name: 'notes.txt',
+          previewSupported: false,
+        }),
+        false
+      );
     });
   });
 });

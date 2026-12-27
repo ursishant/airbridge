@@ -78,8 +78,12 @@ import {
   PAIRING_CREDENTIAL_CONSUMED_EVENT,
   type PairingCredentialConsumedDetail,
 } from '../utils/pairing';
+import {
+  resolveShareCapabilities,
+  type ShareCapabilities,
+} from '../utils/shareLinkSync';
 
-export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget };
+export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget, ShareCapabilities };
 
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
@@ -227,6 +231,7 @@ export interface ServerInfo {
   isLinux?: boolean;
   isHost?: boolean;
   skipClientUploadHash?: boolean;
+  shareCapabilities?: Partial<ShareCapabilities>;
   roomSettings?: RoomSettings;
   officeSecurity?: {
     enabled: boolean;
@@ -980,7 +985,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         if (typeof info.deviceToken === 'string' && info.deviceToken.trim()) {
           setDeviceAuthToken(info.deviceToken);
         }
-        applyServerInfo(() => info);
+        const normalizedInfo: ServerInfo = {
+          ...info,
+          shareCapabilities: resolveShareCapabilities(info.shareCapabilities),
+        };
+        applyServerInfo(() => normalizedInfo);
         if (info.roomSettings && typeof info.roomSettings === 'object' && inFlightRoomSettingsRef.current === 0) {
           confirmedRoomSettingsRef.current = info.roomSettings;
           setRoomSettings((prev) => {
@@ -3399,6 +3408,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     deviceName,
     updateDeviceName,
     serverInfo,
+    shareCapabilities: resolveShareCapabilities(serverInfo?.shareCapabilities),
     refreshInfo,
     roomSettings,
     roomFullInfo,

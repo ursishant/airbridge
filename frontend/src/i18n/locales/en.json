@@ -1301,5 +1301,11 @@
   "filePreview.statusPipExited": "Picture in picture disabled",
   "filePreview.statusFullscreenEntered": "Entered fullscreen",
   "filePreview.statusFullscreenExited": "Exited fullscreen",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "shareLink.receiveUnsupportedNotice": "Receive links require the Node engine. Switch to the Node backend to create drop-box links.",
+  "shareLink.bundlesUnsupportedNotice": "Multi-file share bundles require the Node engine. Select a single file or folder, or switch to the Node backend.",
+  "shareLink.manualApprovalUnsupportedNotice": "Manual approval requires the Node engine. Auto Accept stays enabled on the Go backend.",
+  "share.error.SHARE_BUNDLE_UNSUPPORTED": "Multi-file share bundles are not supported on the Go backend (requires Node engine).",
+  "share.error.SHARE_RECEIVE_UNSUPPORTED": "Receive share links are not supported on the Go backend (requires Node engine).",
+  "share.error.SHARE_MANUAL_APPROVAL_UNSUPPORTED": "Manual approval mode is not supported on the Go backend (requires Node engine)."
 }

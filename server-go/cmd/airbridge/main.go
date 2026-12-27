@@ -62,24 +62,30 @@ func main() {
 		st.Restore(snap.Clipboard, snap.Chat)
 		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
 		sec.PruneExpiredTargeted(time.Now().UnixMilli())
+		sh.Restore(snap.ShareLinks)
 	}
 	hb := hub.New(st, clipStore)
 	info := netinfo.Detect()
 	embedded := embedui.FS()
 	upd := updater.New(cfg.Version, embedded != nil)
 
+	buildSnapshot := func() persist.Snapshot {
+		return persist.Snapshot{
+			OfficeSecurity:  sec.OfficeStatus(),
+			ApprovedDevices: sec.ApprovedList(),
+			TargetedFiles:   sec.TargetedSnapshot(),
+			Clipboard:       st.ClipboardHistory(),
+			Chat:            st.AllChatHistory(),
+			ShareLinks:      sh.Snapshot(),
+		}
+	}
+
 	var persistMu sync.Mutex
 	saveSnapshot := func() {
 		go func() {
 			persistMu.Lock()
 			defer persistMu.Unlock()
-			_ = persist.Save(cfg.DataDir, persist.Snapshot{
-				OfficeSecurity:  sec.OfficeStatus(),
-				ApprovedDevices: sec.ApprovedList(),
-				TargetedFiles:   sec.TargetedSnapshot(),
-				Clipboard:       st.ClipboardHistory(),
-				Chat:            st.AllChatHistory(),
-			})
+			_ = persist.Save(cfg.DataDir, buildSnapshot())
 		}()
 	}
 
@@ -207,13 +213,7 @@ func main() {
 				return
 			case now := <-ticker.C:
 				if sec.PruneExpiredTargeted(now.UnixMilli()) > 0 {
-					_ = persist.Save(cfg.DataDir, persist.Snapshot{
-						OfficeSecurity:  sec.OfficeStatus(),
-						ApprovedDevices: sec.ApprovedList(),
-						TargetedFiles:   sec.TargetedSnapshot(),
-						Clipboard:       st.ClipboardHistory(),
-						Chat:            st.AllChatHistory(),
-					})
+					_ = persist.Save(cfg.DataDir, buildSnapshot())
 				}
 				sec.PruneExpired()
 				dp.PruneExpired()
@@ -304,13 +304,7 @@ func main() {
 	case sig := <-sigCh:
 		log.Printf("received %s, shutting down gracefully", sig)
 		stopCleanup()
-		_ = persist.Save(cfg.DataDir, persist.Snapshot{
-			OfficeSecurity:  sec.OfficeStatus(),
-			ApprovedDevices: sec.ApprovedList(),
-			TargetedFiles:   sec.TargetedSnapshot(),
-			Clipboard:       st.ClipboardHistory(),
-			Chat:            st.AllChatHistory(),
-		})
+		_ = persist.Save(cfg.DataDir, buildSnapshot())
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if httpsSrv != nil {

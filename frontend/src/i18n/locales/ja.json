@@ -1301,5 +1301,11 @@
   "filePreview.statusPipExited": "ピクチャーインピクチャーをオフにしました",
   "filePreview.statusFullscreenEntered": "全画面表示にしました",
   "filePreview.statusFullscreenExited": "全画面表示を終了しました",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "shareLink.receiveUnsupportedNotice": "受信リンクには Node エンジンが必要です。ドロップボックスリンクを作成するには Node バックエンドに切り替えてください。",
+  "shareLink.bundlesUnsupportedNotice": "複数ファイルバンドルには Node エンジンが必要です。単一のファイルまたはフォルダーを選択するか、Node バックエンドに切り替えてください。",
+  "shareLink.manualApprovalUnsupportedNotice": "手動承認には Node エンジンが必要です。Go バックエンドでは自動承認が常に有効になります。",
+  "share.error.SHARE_BUNDLE_UNSUPPORTED": "複数ファイルバンドルは Go バックエンドではサポートされていません（Node エンジンが必要）。",
+  "share.error.SHARE_RECEIVE_UNSUPPORTED": "受信リンクは Go バックエンドではサポートされていません（Node エンジンが必要）。",
+  "share.error.SHARE_MANUAL_APPROVAL_UNSUPPORTED": "手動承認モードは Go バックエンドではサポートされていません（Node エンジンが必要）。"
 }

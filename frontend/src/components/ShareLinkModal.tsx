@@ -33,7 +33,9 @@ import {
   createShareLinkSyncController,
   mergeShareLinkRecord,
   parseCustomDownloadLimit,
+  resolveShareCapabilities,
   shouldWarnEncryptedBundleDownloadLimit,
+  type ShareCapabilities,
 } from '../utils/shareLinkSync';
 
 export interface ShareLinkTarget {
@@ -55,6 +57,7 @@ interface ShareLinkModalProps {
   onClose: () => void;
   onActiveLinkChange?: (linkId: string | null) => void;
   serverInfo?: ServerInfo | null;
+  shareCapabilities?: Partial<ShareCapabilities> | null;
   showToast?: (msg: string) => void;
 }
 
@@ -122,6 +125,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   onClose,
   onActiveLinkChange,
   serverInfo,
+  shareCapabilities: shareCapabilitiesProp,
   showToast,
 }) => {
   const { t, locale } = useTranslation();
@@ -130,12 +134,24 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const customLimitErrorId = useId();
   const customLimitHintId = useId();
   const hasHttps = Boolean(serverInfo?.httpsPort);
+  const caps = useMemo(
+    () => resolveShareCapabilities(shareCapabilitiesProp ?? serverInfo?.shareCapabilities),
+    [shareCapabilitiesProp, serverInfo?.shareCapabilities]
+  );
 
   const resolvedConfig = useMemo<ShareLinkModalConfig | null>(() => {
     if (config) return config;
     if (target) return { mode: 'send', items: [target] };
     return null;
   }, [config, target]);
+
+  const isReceiveModeConfig = resolvedConfig?.mode === 'receive';
+  const isMultiFileBundleConfig =
+    resolvedConfig?.mode === 'send' && resolvedConfig.items.length > 1;
+  const isUnsupportedReceive = Boolean(isReceiveModeConfig && !caps.receive);
+  const isUnsupportedBundle = Boolean(isMultiFileBundleConfig && !caps.bundles);
+  const isUnsupportedMode = isUnsupportedReceive || isUnsupportedBundle;
+  const manualApprovalSupported = caps.manualApproval;
 
   const configKey = buildConfigKey(resolvedConfig);
   const encryptedItemsCount =
@@ -243,7 +259,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setCustomLimitOpen(false);
       setCustomLimitInput(String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT));
       setAutoAccept(false);
-      setIsLoading(true);
+      setIsLoading(!isUnsupportedMode);
       setError('');
       setErrorIsFallback(false);
       setCopied(false);
@@ -282,7 +298,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   );
 
   useEffect(() => {
-    if (!resolvedConfig || !configKey) {
+    if (!resolvedConfig || !configKey || isUnsupportedMode) {
       return;
     }
 
@@ -408,11 +424,12 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       cancelled = true;
       controller.abort();
     };
-  }, [configKey, locale, resolvedConfig, reloadNonce, syncFromLink, t]);
+  }, [configKey, isUnsupportedMode, locale, resolvedConfig, reloadNonce, syncFromLink, t]);
 
   // Sync live incoming guest requests and link updates via WebSocket push with guarded fallback polling
   const activeLinkId = link?.id ?? null;
-  const activeLinkAutoAccept = Boolean(link?.autoAccept);
+  const effectiveAutoAccept = manualApprovalSupported ? autoAccept : true;
+  const activeLinkAutoAccept = !manualApprovalSupported || Boolean(link?.autoAccept);
   useEffect(() => {
     if (!activeLinkId) return;
 
@@ -465,7 +482,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   );
 
   const handleCreateLink = useCallback(async () => {
-    if (!resolvedConfig) return;
+    if (!resolvedConfig || isUnsupportedMode) return;
     if (customLimitOpen && !parsedCustomLimit.valid) return;
     const effectiveMaxDownloads = customLimitOpen && parsedCustomLimit.valid
       ? parsedCustomLimit.value
@@ -481,7 +498,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             requirePin,
             maxDownloads: effectiveMaxDownloads,
             singleUse: effectiveMaxDownloads === 1,
-            autoAccept,
+            autoAccept: effectiveAutoAccept,
           }
         : resolvedConfig.items.length > 1
           ? {
@@ -491,7 +508,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               requirePin,
               maxDownloads: effectiveMaxDownloads,
               singleUse: effectiveMaxDownloads === 1,
-              autoAccept,
+              autoAccept: effectiveAutoAccept,
             }
           : {
               mode: 'send',
@@ -500,7 +517,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               requirePin,
               maxDownloads: effectiveMaxDownloads,
               singleUse: effectiveMaxDownloads === 1,
-              autoAccept,
+              autoAccept: effectiveAutoAccept,
             };
 
       const res = await fetch(serverUrl('/api/share-links'), {
@@ -535,12 +552,13 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     }
   }, [
     resolvedConfig,
+    isUnsupportedMode,
     customLimitOpen,
     parsedCustomLimit,
     expiresIn,
     requirePin,
     maxDownloads,
-    autoAccept,
+    effectiveAutoAccept,
     locale,
     syncFromLink,
     showToast,
@@ -556,13 +574,14 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       regeneratePin?: boolean;
     }) => {
       if (!resolvedConfig) return;
+      const resolvedNextAutoAccept = manualApprovalSupported ? next.autoAccept : true;
 
       // Configure-Before-Create mode: update draft settings locally without creating a link
       if (!link) {
         setExpiresIn(next.expiresIn);
         setRequirePin(next.requirePin);
         setMaxDownloads(next.maxDownloads);
-        setAutoAccept(next.autoAccept);
+        setAutoAccept(resolvedNextAutoAccept);
         setError('');
         setFailedAction(null);
         return;
@@ -579,7 +598,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setExpiresIn(next.expiresIn);
       setRequirePin(next.requirePin);
       setMaxDownloads(next.maxDownloads);
-      setAutoAccept(next.autoAccept);
+      setAutoAccept(resolvedNextAutoAccept);
       setIsUpdating(true);
       setError('');
       setFailedAction(null);
@@ -593,7 +612,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
             requirePin: next.requirePin,
             maxDownloads: next.maxDownloads,
             singleUse: next.maxDownloads === 1,
-            autoAccept: next.autoAccept,
+            autoAccept: resolvedNextAutoAccept,
             regeneratePin: Boolean(next.regeneratePin),
           }),
         });
@@ -639,7 +658,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         setIsUpdating(false);
       }
     },
-    [resolvedConfig, link, expiresIn, requirePin, maxDownloads, autoAccept, locale, syncFromLink, showToast, t]
+    [resolvedConfig, manualApprovalSupported, link, expiresIn, requirePin, maxDownloads, autoAccept, locale, syncFromLink, showToast, t]
   );
 
   const handleSaveLiveCustomLimit = () => {
@@ -1000,6 +1019,21 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 )}
               </LiveStatusRegion>
 
+              {isUnsupportedMode && (
+                <div
+                  data-testid="share-link-unsupported-mode-notice"
+                  role="status"
+                  className="w-full px-3.5 py-2.5 rounded-xl flex items-start gap-2.5 text-xs ab-badge-warning"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>
+                    {isUnsupportedReceive
+                      ? t('shareLink.receiveUnsupportedNotice')
+                      : t('shareLink.bundlesUnsupportedNotice')}
+                  </span>
+                </div>
+              )}
+
               {isEncryptedTarget && (
                 <div
                   data-testid="share-link-encrypted-notice"
@@ -1335,24 +1369,35 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                 </div>
 
                 {/* Setting 4: Auto Accept */}
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {t('shareLink.autoAccept')}
-                  </span>
-                  <AccessibleSwitch
-                    checked={autoAccept}
-                    aria-label={t('shareLink.autoAccept')}
-                    disabled={isBusy}
-                    onChange={(nextAutoAccept) =>
-                      void applySettings({ expiresIn, requirePin, maxDownloads, autoAccept: nextAutoAccept })
-                    }
-                  />
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      {t('shareLink.autoAccept')}
+                    </span>
+                    <AccessibleSwitch
+                      checked={effectiveAutoAccept}
+                      aria-label={t('shareLink.autoAccept')}
+                      disabled={isBusy || !manualApprovalSupported}
+                      onChange={(nextAutoAccept) =>
+                        void applySettings({ expiresIn, requirePin, maxDownloads, autoAccept: nextAutoAccept })
+                      }
+                    />
+                  </div>
+                  {!manualApprovalSupported && (
+                    <p
+                      data-testid="share-link-manual-approval-notice"
+                      className="text-[11px] leading-snug"
+                      style={{ color: 'var(--text-tertiary)' }}
+                    >
+                      {t('shareLink.manualApprovalUnsupportedNotice')}
+                    </p>
+                  )}
                 </div>
 
                 {!link && (
                   <button
                     type="button"
-                    disabled={isBusy || isCustomLimitInvalid}
+                    disabled={isBusy || isCustomLimitInvalid || isUnsupportedMode}
                     onClick={() => void handleCreateLink()}
                     className="ab-btn ab-btn-primary w-full h-10 text-xs mt-1 disabled:opacity-50"
                   >
@@ -1429,7 +1474,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   border: '1px dashed var(--border)',
                 }}
               >
-                {autoAccept ? (
+                {effectiveAutoAccept ? (
                   <>
                     <ShieldCheck className="w-5 h-5 text-emerald-500" />
                     <p className="text-xs font-medium" style={{ color: 'var(--text-primary)' }}>

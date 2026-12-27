@@ -64,6 +64,7 @@ func (s *Server) savePersistentState() {
 		TargetedFiles:   s.sec.TargetedSnapshot(),
 		Clipboard:       s.state.ClipboardHistory(),
 		Chat:            s.state.AllChatHistory(),
+		ShareLinks:      s.shares.Snapshot(),
 	})
 }
 
@@ -318,6 +319,7 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
+		Mode           string   `json:"mode"`
 		Path           string   `json:"path"`
 		Paths          []string `json:"paths"`
 		PIN            string   `json:"pin"`
@@ -330,6 +332,27 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(body.Mode), "receive") {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error":     "Receive share links are not supported on the Go backend (requires Node engine)",
+			"errorCode": "SHARE_RECEIVE_UNSUPPORTED",
+		})
+		return
+	}
+	if len(body.Paths) > 1 {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error":     "Multi-file share bundles are not supported on the Go backend (requires Node engine)",
+			"errorCode": "SHARE_BUNDLE_UNSUPPORTED",
+		})
+		return
+	}
+	if body.AutoAccept != nil && !*body.AutoAccept {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error":     "Manual approval mode is not supported on the Go backend (requires Node engine)",
+			"errorCode": "SHARE_MANUAL_APPROVAL_UNSUPPORTED",
+		})
 		return
 	}
 	targetPath := strings.TrimSpace(body.Path)
@@ -362,6 +385,7 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		autoAccept = *body.AutoAccept
 	}
 	link := s.shares.CreateWithOptions(targetPath, "", st.IsDirectory, st.Size, strings.TrimSpace(body.PIN), requirePIN, maxDL, body.SingleUse, autoAccept, body.ExpiresIn, body.ExpiresMinutes)
+	s.savePersistentState()
 	writeJSON(w, http.StatusCreated, shareLinkResponse(*link))
 }
 
@@ -406,9 +430,17 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can list share links"})
 		return
 	}
+	modeFilter := strings.TrimSpace(r.URL.Query().Get("mode"))
+	pathFilter := strings.TrimSpace(r.URL.Query().Get("path"))
 	raw := s.shares.List()
 	links := make([]map[string]any, 0, len(raw))
 	for _, l := range raw {
+		if modeFilter != "" && !strings.EqualFold(l.Mode, modeFilter) {
+			continue
+		}
+		if pathFilter != "" && l.Path != pathFilter {
+			continue
+		}
 		links = append(links, shareLinkResponse(l))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"links": links})
@@ -442,6 +474,13 @@ func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 		AutoAccept    *bool   `json:"autoAccept"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	if body.AutoAccept != nil && !*body.AutoAccept {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error":     "Manual approval mode is not supported on the Go backend (requires Node engine)",
+			"errorCode": "SHARE_MANUAL_APPROVAL_UNSUPPORTED",
+		})
+		return
+	}
 	updated, ok := s.shares.Update(r.PathValue("id"), share.UpdateParams{
 		Revoked:       body.Revoked,
 		ExpiresIn:     body.ExpiresIn,
@@ -455,6 +494,7 @@ func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
 		return
 	}
+	s.savePersistentState()
 	writeJSON(w, http.StatusOK, shareLinkResponse(updated))
 }
 
@@ -467,6 +507,7 @@ func (s *Server) handleShareDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
 		return
 	}
+	s.savePersistentState()
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
@@ -570,6 +611,13 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		writeShareErr(w, err)
 		return
 	}
+	if !link.AutoAccept {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error":     "Manual approval mode is not supported on the Go backend (requires Node engine)",
+			"errorCode": "SHARE_MANUAL_APPROVAL_UNSUPPORTED",
+		})
+		return
+	}
 	if !s.checkShareAccess(r, link) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Share PIN verification required"})
 		return
@@ -588,6 +636,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 			writeShareErr(w, err)
 			return
 		}
+		s.savePersistentState()
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(consumed.Name, `"`, "_")+`.zip"`)
 		w.Header().Set("Cache-Control", "no-store")
@@ -604,6 +653,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		writeShareErr(w, err)
 		return
 	}
+	s.savePersistentState()
 	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
 	http.ServeContent(w, r, baseName, info.ModTime(), f)
 }

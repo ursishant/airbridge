@@ -9,6 +9,38 @@ export const MAX_CUSTOM_DOWNLOAD_LIMIT = 1000;
 
 export type ShareLinkMode = 'send' | 'receive';
 
+export interface ShareCapabilities {
+  bundles: boolean;
+  receive: boolean;
+  manualApproval: boolean;
+  preview: boolean;
+  events: boolean;
+}
+
+export const DEFAULT_SHARE_CAPABILITIES: ShareCapabilities = {
+  bundles: true,
+  receive: true,
+  manualApproval: true,
+  preview: true,
+  events: true,
+};
+
+/**
+ * Resolves backend share capabilities, defaulting omitted fields to `true`
+ * so existing Node backend behavior remains unchanged.
+ */
+export function resolveShareCapabilities(
+  raw?: Partial<ShareCapabilities> | null
+): ShareCapabilities {
+  return {
+    bundles: raw?.bundles ?? true,
+    receive: raw?.receive ?? true,
+    manualApproval: raw?.manualApproval ?? true,
+    preview: raw?.preview ?? true,
+    events: raw?.events ?? true,
+  };
+}
+
 export type ParsedCustomDownloadLimit =
   | { valid: true; value: number }
   | { valid: false; value: null };
@@ -69,6 +101,7 @@ export interface ShareItemPreviewEligibility {
   maxDownloads?: number | null;
   isDirectory: boolean;
   name: string;
+  previewSupported?: boolean;
 }
 
 /**
@@ -133,8 +166,10 @@ export function canPreviewSharedItem({
   maxDownloads,
   isDirectory,
   name,
+  previewSupported = true,
 }: ShareItemPreviewEligibility): boolean {
   if (
+    !previewSupported ||
     mode !== 'send' ||
     !verified ||
     !autoAccept ||

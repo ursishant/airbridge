@@ -1301,5 +1301,11 @@
   "filePreview.statusPipExited": "تم إيقاف وضع صورة داخل صورة",
   "filePreview.statusFullscreenEntered": "تم تفعيل ملء الشاشة",
   "filePreview.statusFullscreenExited": "تم إنهاء ملء الشاشة",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "shareLink.receiveUnsupportedNotice": "تتطلب روابط الاستلام محرك Node. بدّل إلى خادم Node لإنشاء روابط استلام الملفات.",
+  "shareLink.bundlesUnsupportedNotice": "تتطلب حزم الملفات المتعددة محرك Node. اختر ملفاً أو مجلداً واحداً أو بدّل إلى خادم Node.",
+  "shareLink.manualApprovalUnsupportedNotice": "تتطلب الموافقة اليدوية محرك Node. يظل القبول التلقائي مفعّلاً على خادم Go.",
+  "share.error.SHARE_BUNDLE_UNSUPPORTED": "حزم الملفات المتعددة غير مدعومة على خادم Go (يتطلب محرك Node).",
+  "share.error.SHARE_RECEIVE_UNSUPPORTED": "روابط الاستلام غير مدعومة على خادم Go (يتطلب محرك Node).",
+  "share.error.SHARE_MANUAL_APPROVAL_UNSUPPORTED": "وضع الموافقة اليدوية غير مدعوم على خادم Go (يتطلب محرك Node)."
 }

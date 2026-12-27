@@ -289,6 +289,13 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 		"roomSettings":         s.state.RoomSettings(),
 		"officeSecurity":       officeOut,
 		"skipClientUploadHash": true,
+		"shareCapabilities": map[string]bool{
+			"bundles":        false,
+			"receive":        false,
+			"manualApproval": false,
+			"preview":        false,
+			"events":         false,
+		},
 	}
 	if s.httpsPort > 0 {
 		out["httpsPort"] = s.httpsPort

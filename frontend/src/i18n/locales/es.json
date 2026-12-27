@@ -1301,5 +1301,11 @@
   "filePreview.statusPipExited": "Imagen en imagen desactivada",
   "filePreview.statusFullscreenEntered": "Pantalla completa activada",
   "filePreview.statusFullscreenExited": "Pantalla completa desactivada",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "shareLink.receiveUnsupportedNotice": "Los enlaces de recepción requieren el motor Node. Cambia al backend de Node para crear enlaces de buzón.",
+  "shareLink.bundlesUnsupportedNotice": "Los paquetes de varios archivos requieren el motor Node. Selecciona un solo archivo o carpeta, o cambia al backend de Node.",
+  "shareLink.manualApprovalUnsupportedNotice": "La aprobación manual requiere el motor Node. La aceptación automática permanece activada en el backend de Go.",
+  "share.error.SHARE_BUNDLE_UNSUPPORTED": "Los paquetes de varios archivos no son compatibles con el backend de Go (requiere el motor Node).",
+  "share.error.SHARE_RECEIVE_UNSUPPORTED": "Los enlaces de recepción no son compatibles con el backend de Go (requiere el motor Node).",
+  "share.error.SHARE_MANUAL_APPROVAL_UNSUPPORTED": "El modo de aprobación manual no es compatible con el backend de Go (requiere el motor Node)."
 }

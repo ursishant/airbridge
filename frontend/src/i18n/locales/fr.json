@@ -1301,5 +1301,11 @@
   "filePreview.statusPipExited": "Image dans l’image désactivée",
   "filePreview.statusFullscreenEntered": "Mode plein écran activé",
   "filePreview.statusFullscreenExited": "Mode plein écran désactivé",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "shareLink.receiveUnsupportedNotice": "Les liens de réception nécessitent le moteur Node. Passez au backend Node pour créer des liens de dépôt.",
+  "shareLink.bundlesUnsupportedNotice": "Les lots multi-fichiers nécessitent le moteur Node. Sélectionnez un seul fichier ou dossier, ou passez au backend Node.",
+  "shareLink.manualApprovalUnsupportedNotice": "L'approbation manuelle nécessite le moteur Node. L'acceptation automatique reste activée sur le backend Go.",
+  "share.error.SHARE_BUNDLE_UNSUPPORTED": "Les lots multi-fichiers ne sont pas pris en charge par le backend Go (moteur Node requis).",
+  "share.error.SHARE_RECEIVE_UNSUPPORTED": "Les liens de réception ne sont pas pris en charge par le backend Go (moteur Node requis).",
+  "share.error.SHARE_MANUAL_APPROVAL_UNSUPPORTED": "Le mode d'approbation manuelle n'est pas pris en charge par le backend Go (moteur Node requis)."
 }

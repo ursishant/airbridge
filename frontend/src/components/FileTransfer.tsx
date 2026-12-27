@@ -44,6 +44,7 @@ import {
   type VaultFilterCategory,
 } from '../utils/fileClassification';
 import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
+import { resolveShareCapabilities } from '../utils/shareLinkSync';
 import { countPendingShareRequests } from '../hooks/useShareLinks';
 import { ShareLinksContext, useShareLinksContext } from '../hooks/useShareLinksContext';
 import {
@@ -870,6 +871,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     [onDecryptTargetChange]
   );
   const [shareModalConfig, setShareModalConfig] = useState<ShareLinkModalConfig | null>(null);
+  const shareCapabilities = useMemo(
+    () => resolveShareCapabilities(serverInfo?.shareCapabilities),
+    [serverInfo?.shareCapabilities]
+  );
   const [showSnippetModal, setShowSnippetModal] = useState(false);
   const [isVaultMenuOpen, setIsVaultMenuOpen] = useState(false);
   const vaultMenuRef = useRef<HTMLDivElement | null>(null);
@@ -1603,20 +1608,34 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   }}
                 >
                   <div className="p-1 space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsVaultMenuOpen(false);
-                        setShareModalConfig({ mode: 'receive' });
-                      }}
-                      {...createPrefetchHandlers(LazyShareLinkModal.preload)}
-                      className={VAULT_MENU_ROW_CLASS}
-                      style={{ color: 'var(--text-primary)' }}
-                      title={t('shareLink.receiveTitle')}
-                    >
-                      <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
-                      <span>{t('fileTransfer.receiveLink')}</span>
-                    </button>
+                    {shareCapabilities.receive ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsVaultMenuOpen(false);
+                          setShareModalConfig({ mode: 'receive' });
+                        }}
+                        {...createPrefetchHandlers(LazyShareLinkModal.preload)}
+                        className={VAULT_MENU_ROW_CLASS}
+                        style={{ color: 'var(--text-primary)' }}
+                        title={t('shareLink.receiveTitle')}
+                      >
+                        <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
+                        <span>{t('fileTransfer.receiveLink')}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        className={`${VAULT_MENU_ROW_CLASS} opacity-50 cursor-not-allowed`}
+                        style={{ color: 'var(--text-secondary)' }}
+                        title={t('shareLink.receiveUnsupportedNotice')}
+                        data-testid="receive-link-disabled"
+                      >
+                        <Download className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
+                        <span>{t('fileTransfer.receiveLink')}</span>
+                      </button>
+                    )}
 
                     {canRevealInFileManager && (
                       <button
@@ -1874,8 +1893,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             <button
               type="button"
               onClick={openBulkShareModal}
+              disabled={selectedFiles.size > 1 && !shareCapabilities.bundles}
+              title={
+                selectedFiles.size > 1 && !shareCapabilities.bundles
+                  ? t('shareLink.bundlesUnsupportedNotice')
+                  : undefined
+              }
               {...createPrefetchHandlers(LazyShareLinkModal.preload)}
-              className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] shadow-sm transition-colors"
+              className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Link2 className="w-3.5 h-3.5" />
               <span>{t('common.share')} ({selectedFiles.size})</span>
@@ -2120,6 +2145,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 setOpenShareModalLinkId(null);
               }}
               serverInfo={serverInfo}
+              shareCapabilities={shareCapabilities}
               showToast={showToast}
             />
           ) : (
@@ -2131,6 +2157,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   setOpenShareModalLinkId(null);
                 }}
                 serverInfo={serverInfo}
+                shareCapabilities={shareCapabilities}
                 showToast={showToast}
               />
             </ShareLinksContext>

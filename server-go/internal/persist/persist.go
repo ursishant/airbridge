@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/ursishant/airbridge/server-go/internal/security"
+	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 )
 
@@ -15,6 +16,7 @@ type Snapshot struct {
 	TargetedFiles   map[string]security.TargetedMeta `json:"targetedFiles"`
 	Clipboard       []state.ClipboardItem           `json:"clipboardHistory"`
 	Chat            []state.ChatMessage             `json:"chatHistory"`
+	ShareLinks      []share.PersistedLink           `json:"shareLinks,omitempty"`
 }
 
 func StatePath(dataDir string) string {

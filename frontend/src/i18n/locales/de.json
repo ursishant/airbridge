@@ -1301,5 +1301,11 @@
   "filePreview.statusPipExited": "Bild-in-Bild deaktiviert",
   "filePreview.statusFullscreenEntered": "Vollbildmodus aktiviert",
   "filePreview.statusFullscreenExited": "Vollbildmodus beendet",
-  "roomDirectory.directDropAria": "Send directly to {name}"
+  "roomDirectory.directDropAria": "Send directly to {name}",
+  "shareLink.receiveUnsupportedNotice": "Empfangslinks erfordern die Node-Engine. Wechsle zum Node-Backend, um Drop-Box-Links zu erstellen.",
+  "shareLink.bundlesUnsupportedNotice": "Mehrfachdatei-Pakete erfordern die Node-Engine. Wähle eine einzelne Datei oder einen Ordner aus oder wechsle zum Node-Backend.",
+  "shareLink.manualApprovalUnsupportedNotice": "Manuelle Genehmigung erfordert die Node-Engine. Automatische Annahme bleibt im Go-Backend aktiviert.",
+  "share.error.SHARE_BUNDLE_UNSUPPORTED": "Mehrfachdatei-Pakete werden vom Go-Backend nicht unterstützt (Node-Engine erforderlich).",
+  "share.error.SHARE_RECEIVE_UNSUPPORTED": "Empfangslinks werden vom Go-Backend nicht unterstützt (Node-Engine erforderlich).",
+  "share.error.SHARE_MANUAL_APPROVAL_UNSUPPORTED": "Manuelle Genehmigung wird vom Go-Backend nicht unterstützt (Node-Engine erforderlich)."
 }
