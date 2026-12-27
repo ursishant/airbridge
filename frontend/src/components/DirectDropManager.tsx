@@ -1,6 +1,19 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, Check, ShieldCheck, X, Zap } from 'lucide-react';
-import { AccessibleModal } from './AccessibleModal';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Download,
+  ShieldCheck,
+  X,
+  Zap,
+} from 'lucide-react';
+import { useAnnouncer } from '../hooks/useAnnouncer';
 import { useTranslation } from '../i18n';
 import { getAuthHeaders } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
@@ -10,70 +23,48 @@ import {
   isAutoAcceptPeer,
   setAutoAcceptPeer,
 } from '../utils/directPrefs';
+import {
+  buildPipeDownloadPath,
+  calcEtaSecs,
+  computeIncomingGroupSummary,
+  computeOutboundBatchSummary,
+  computeTotalRetainedBlobBytes,
+  createOutboundBatchCard,
+  DOWNLOAD_STALL_PROMPT_MS,
+  findIncomingFileByPipeId,
+  findIncomingFileBySessionId,
+  findOutboundFileByPipeId,
+  findOutboundFileBySessionId,
+  MAX_CONCURRENT_OUTBOUND,
+  pickNextQueuedOutboundBatch,
+  reconcileOutboundBatchStatus,
+  RETAINED_BLOB_WARN_BYTES,
+  upsertIncomingInvite,
+  upsertIncomingPipeOffer,
+  type DirectDropCard,
+  type DirectPipeOffer,
+  type IncomingGroupCard,
+  type OutboundBatchCard,
+} from '../utils/directDropQueue';
 
-export interface DirectPipeOffer {
-  pipeId: string;
-  senderId: string;
-  senderName: string;
-  targetId: string;
-  filename: string;
-  size: number;
-  contentType: string;
-  expiresAt: number;
-  batchId?: string;
-  batchIndex?: number;
-  batchTotal?: number;
+export type { DirectPipeOffer };
+
+interface SessionTransport {
+  key: string;
+  pc: RTCPeerConnection | null;
+  dc: RTCDataChannel | null;
+  xhr: XMLHttpRequest | null;
+  abortController: AbortController | null;
+  fallbackTimer: number | null;
+  stallTimer: number | null;
+  fallbackTriggered: boolean;
+  serverProgressSeen: boolean;
+  recvChunks: ArrayBuffer[];
+  recvBytes: number;
+  recvStart: number;
+  lastUiTick: number;
+  recvMeta: { name: string; size: number; mime: string };
 }
-
-type DirectRole = 'idle' | 'sending' | 'incoming' | 'receiving';
-type DirectMode = 'negotiating' | 'p2p' | 'pipe' | 'done' | 'error';
-
-interface SendQueueState {
-  peerId: string;
-  peerName: string;
-  files: File[];
-  index: number;
-  batchId: string;
-}
-
-interface DirectState {
-  role: DirectRole;
-  mode: DirectMode;
-  sessionId: string;
-  peerId: string;
-  peerName: string;
-  filename: string;
-  size: number;
-  mime: string;
-  transferred: number;
-  speedBps: number;
-  etaSecs: number;
-  batchId: string;
-  batchIndex: number;
-  batchTotal: number;
-  autoAccepted: boolean;
-  error?: string;
-  pipeOffer?: DirectPipeOffer;
-  downloadToken?: string;
-}
-
-const INITIAL_STATE: DirectState = {
-  role: 'idle',
-  mode: 'negotiating',
-  sessionId: '',
-  peerId: '',
-  peerName: '',
-  filename: '',
-  size: 0,
-  mime: 'application/octet-stream',
-  transferred: 0,
-  speedBps: 0,
-  etaSecs: 0,
-  batchId: '',
-  batchIndex: 0,
-  batchTotal: 0,
-  autoAccepted: false,
-};
 
 const READ_SLAB_BYTES = 1024 * 1024;
 const DEFAULT_CHUNK_BYTES = 64 * 1024;
@@ -111,11 +102,6 @@ function formatEta(secs: number): string {
   return rem > 0 ? `${mins}m ${rem}s left` : `${mins}m left`;
 }
 
-function calcEta(total: number, transferred: number, speedBps: number): number {
-  if (speedBps <= 0 || total <= transferred) return 0;
-  return (total - transferred) / speedBps;
-}
-
 function makeOpaqueId(prefix: string): string {
   const bytes = new Uint8Array(8);
   crypto.getRandomValues(bytes);
@@ -123,22 +109,33 @@ function makeOpaqueId(prefix: string): string {
   return `${prefix}_${Date.now()}_${hex}`;
 }
 
-function triggerDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
+function createEmptyTransport(key: string): SessionTransport {
+  return {
+    key,
+    pc: null,
+    dc: null,
+    xhr: null,
+    abortController: null,
+    fallbackTimer: null,
+    stallTimer: null,
+    fallbackTriggered: false,
+    serverProgressSeen: false,
+    recvChunks: [],
+    recvBytes: 0,
+    recvStart: 0,
+    lastUiTick: 0,
+    recvMeta: {
+      name: 'download.bin',
+      size: 0,
+      mime: 'application/octet-stream',
+    },
+  };
+}
+
+function triggerAnchorDownload(url: string, filename: string): void {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename || 'download.bin';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
-}
-
-function startNativePipeDownload(offer: DirectPipeOffer, downloadToken?: string): void {
-  const qs = downloadToken ? `?tok=${encodeURIComponent(downloadToken)}` : '';
-  const a = document.createElement('a');
-  a.href = serverUrl(`/api/direct-pipe/${encodeURIComponent(offer.pipeId)}/download${qs}`);
-  a.download = offer.filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -162,180 +159,402 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   showToast,
 }) => {
   const { t } = useTranslation();
-  const titleId = useId();
-  const [state, setState] = useState<DirectState>(INITIAL_STATE);
-  const [alwaysAcceptChecked, setAlwaysAcceptChecked] = useState(false);
+  const { announcePolite, announceAssertive } = useAnnouncer();
+  const trayPanelId = useId();
+  const trayHeaderId = useId();
 
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  const dcRef = useRef<RTCDataChannel | null>(null);
-  const sendFileRef = useRef<File | null>(null);
-  const queueRef = useRef<SendQueueState | null>(null);
-  const activeSessionRef = useRef<string>('');
-  const activePipeIdRef = useRef<string>('');
-  const activePeerRef = useRef<string>('');
-  const serverProgressSeenRef = useRef<boolean>(false);
-  const acceptedBatchIdRef = useRef<string>('');
-  const roleRef = useRef<DirectRole>('idle');
-  const recvChunksRef = useRef<ArrayBuffer[]>([]);
-  const recvBytesRef = useRef<number>(0);
-  const recvStartRef = useRef<number>(0);
-  const lastUiTickRef = useRef<number>(0);
-  const recvMetaRef = useRef<{ name: string; size: number; mime: string }>({
-    name: 'download.bin',
-    size: 0,
-    mime: 'application/octet-stream',
-  });
-  const fallbackTimerRef = useRef<number | null>(null);
-  const queueTimerRef = useRef<number | null>(null);
-  const fallbackTriggeredRef = useRef<boolean>(false);
-  const pipeXhrRef = useRef<XMLHttpRequest | null>(null);
-  const pipeAbortRef = useRef<AbortController | null>(null);
+  const [cards, setCards] = useState<DirectDropCard[]>([]);
+  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [alwaysAcceptByGroup, setAlwaysAcceptByGroup] = useState<Record<string, boolean>>({});
+
+  const cardsRef = useRef<DirectDropCard[]>([]);
+  const transportsRef = useRef<Map<string, SessionTransport>>(new Map());
+  const pipeToSessionRef = useRef<Map<string, string>>(new Map());
+  const batchFilesRef = useRef<Map<string, File[]>>(new Map());
+  const queueTimersRef = useRef<Map<string, number>>(new Map());
+  const acceptedBatchIdsRef = useRef<Set<string>>(new Set());
+  const blobUrlsRef = useRef<Map<string, string>>(new Map());
   const lastHandledNonceRef = useRef<number>(0);
 
-  const cleanupTransport = useCallback(() => {
-    if (fallbackTimerRef.current !== null) {
-      window.clearTimeout(fallbackTimerRef.current);
-      fallbackTimerRef.current = null;
-    }
-    if (queueTimerRef.current !== null) {
-      window.clearTimeout(queueTimerRef.current);
-      queueTimerRef.current = null;
-    }
-    try {
-      dcRef.current?.close();
-    } catch {
-      // ignore close errors
-    }
-    dcRef.current = null;
-    try {
-      pcRef.current?.close();
-    } catch {
-      // ignore close errors
-    }
-    pcRef.current = null;
-    if (pipeXhrRef.current) {
-      try {
-        pipeXhrRef.current.abort();
-      } catch {
-        // ignore abort errors
-      }
-      pipeXhrRef.current = null;
-    }
-    if (pipeAbortRef.current) {
-      pipeAbortRef.current.abort();
-      pipeAbortRef.current = null;
-    }
-    recvChunksRef.current = [];
-    recvBytesRef.current = 0;
-    serverProgressSeenRef.current = false;
+  const applyCards = useCallback((updater: (prev: DirectDropCard[]) => DirectDropCard[]) => {
+    const next = updater(cardsRef.current);
+    cardsRef.current = next;
+    setCards(next);
+    return next;
   }, []);
 
-  const resetAll = useCallback(() => {
-    cleanupTransport();
-    sendFileRef.current = null;
-    queueRef.current = null;
-    activeSessionRef.current = '';
-    activePipeIdRef.current = '';
-    activePeerRef.current = '';
-    fallbackTriggeredRef.current = false;
-    setAlwaysAcceptChecked(false);
-    setState(INITIAL_STATE);
-  }, [cleanupTransport]);
+  const getOrCreateTransport = useCallback((key: string): SessionTransport => {
+    const existing = transportsRef.current.get(key);
+    if (existing) return existing;
+    const created = createEmptyTransport(key);
+    transportsRef.current.set(key, created);
+    return created;
+  }, []);
 
-  const sendInviteForQueueItem = useCallback(
-    (q: SendQueueState) => {
-      const file = q.files[q.index];
-      if (!file) {
-        queueRef.current = null;
-        return false;
+  const cleanupSessionTransport = useCallback((key: string) => {
+    if (!key) return;
+    const tr = transportsRef.current.get(key);
+    if (tr) {
+      if (tr.fallbackTimer !== null) {
+        window.clearTimeout(tr.fallbackTimer);
+        tr.fallbackTimer = null;
       }
-      const sessionId = makeOpaqueId('dd');
-      sendFileRef.current = file;
-      activeSessionRef.current = sessionId;
-      activePipeIdRef.current = '';
-      activePeerRef.current = q.peerId;
-      fallbackTriggeredRef.current = false;
-      serverProgressSeenRef.current = false;
+      if (tr.stallTimer !== null) {
+        window.clearTimeout(tr.stallTimer);
+        tr.stallTimer = null;
+      }
+      try {
+        tr.dc?.close();
+      } catch {
+        // ignore close errors
+      }
+      tr.dc = null;
+      try {
+        tr.pc?.close();
+      } catch {
+        // ignore close errors
+      }
+      tr.pc = null;
+      if (tr.xhr) {
+        try {
+          tr.xhr.abort();
+        } catch {
+          // ignore abort errors
+        }
+        tr.xhr = null;
+      }
+      if (tr.abortController) {
+        tr.abortController.abort();
+        tr.abortController = null;
+      }
+      tr.recvChunks = [];
+      tr.recvBytes = 0;
+      transportsRef.current.delete(key);
+    }
+    pipeToSessionRef.current.delete(key);
+    for (const [pipeId, sessionId] of pipeToSessionRef.current.entries()) {
+      if (sessionId === key) {
+        pipeToSessionRef.current.delete(pipeId);
+      }
+    }
+  }, []);
 
-      const sent = sendDirectSignal(q.peerId, {
+  const revokeFileBlobUrl = useCallback((fileId: string) => {
+    const url = blobUrlsRef.current.get(fileId);
+    if (url) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore revoke errors
+      }
+      blobUrlsRef.current.delete(fileId);
+    }
+  }, []);
+
+  const cleanupCardResources = useCallback(
+    (card: DirectDropCard) => {
+      if (card.kind === 'outbound') {
+        const timer = queueTimersRef.current.get(card.id);
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          queueTimersRef.current.delete(card.id);
+        }
+        batchFilesRef.current.delete(card.id);
+        for (const file of card.files) {
+          if (file.sessionId) cleanupSessionTransport(file.sessionId);
+          if (file.pipeId) cleanupSessionTransport(file.pipeId);
+        }
+        return;
+      }
+      for (const file of card.files) {
+        if (file.sessionId) cleanupSessionTransport(file.sessionId);
+        if (file.pipeId) cleanupSessionTransport(file.pipeId);
+        revokeFileBlobUrl(file.id);
+      }
+    },
+    [cleanupSessionTransport, revokeFileBlobUrl]
+  );
+
+  const armDownloadStallTimer = useCallback(
+    (pipeId: string) => {
+      if (!pipeId) return;
+      const tr = getOrCreateTransport(pipeId);
+      if (tr.stallTimer !== null) {
+        window.clearTimeout(tr.stallTimer);
+      }
+      tr.stallTimer = window.setTimeout(() => {
+        tr.stallTimer = null;
+        let promptedFile = '';
+        applyCards((prev) =>
+          prev.map((card) => {
+            if (card.kind !== 'incoming') return card;
+            let changed = false;
+            const nextFiles = card.files.map((file) => {
+              if (file.pipeId !== pipeId) return file;
+              if (file.status !== 'pipe' || file.progressSeen || file.savedByUser) return file;
+              changed = true;
+              promptedFile = file.filename;
+              return { ...file, needsManualSave: true };
+            });
+            return changed ? { ...card, files: nextFiles } : card;
+          })
+        );
+        if (promptedFile) {
+          announcePolite(`Click Save to download ${promptedFile}`);
+        }
+      }, DOWNLOAD_STALL_PROMPT_MS);
+    },
+    [announcePolite, applyCards, getOrCreateTransport]
+  );
+
+  const clearDownloadStallTimer = useCallback((pipeId: string) => {
+    const tr = transportsRef.current.get(pipeId);
+    if (tr && tr.stallTimer !== null) {
+      window.clearTimeout(tr.stallTimer);
+      tr.stallTimer = null;
+    }
+  }, []);
+
+  const sendInviteForBatchFileRef = useRef<(batchId: string, fileIndex: number) => void>(() => {});
+
+  const pumpOutboundQueue = useCallback(() => {
+    while (true) {
+      const nextBatch = pickNextQueuedOutboundBatch(cardsRef.current, MAX_CONCURRENT_OUTBOUND);
+      if (!nextBatch) break;
+      sendInviteForBatchFileRef.current(nextBatch.id, 0);
+    }
+  }, []);
+
+  const failOutboundBatch = useCallback(
+    (batchId: string, fileIndex: number, errorMsg: string) => {
+      const timer = queueTimersRef.current.get(batchId);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        queueTimersRef.current.delete(batchId);
+      }
+      batchFilesRef.current.delete(batchId);
+
+      const batchCard = cardsRef.current.find(
+        (c): c is OutboundBatchCard => c.kind === 'outbound' && c.id === batchId
+      );
+      if (batchCard) {
+        for (const f of batchCard.files) {
+          if (f.sessionId) cleanupSessionTransport(f.sessionId);
+          if (f.pipeId) cleanupSessionTransport(f.pipeId);
+        }
+      }
+
+      applyCards((prev) =>
+        prev.map((card) => {
+          if (card.kind !== 'outbound' || card.id !== batchId) return card;
+          const nextFiles = card.files.map((f, idx) => {
+            if (idx === fileIndex) {
+              return { ...f, status: 'error' as const, speedBps: 0, etaSecs: 0, error: errorMsg };
+            }
+            if (f.status === 'queued') {
+              return {
+                ...f,
+                status: 'error' as const,
+                speedBps: 0,
+                etaSecs: 0,
+                error: 'Canceled after earlier error',
+              };
+            }
+            return f;
+          });
+          return {
+            ...card,
+            status: reconcileOutboundBatchStatus(nextFiles),
+            error: errorMsg,
+            files: nextFiles,
+          };
+        })
+      );
+      announceAssertive(`Direct Drop failed: ${errorMsg}`);
+      pumpOutboundQueue();
+    },
+    [announceAssertive, applyCards, cleanupSessionTransport, pumpOutboundQueue]
+  );
+
+  const completeOutboundFile = useCallback(
+    (
+      batchId: string,
+      fileIndex: number,
+      sessionId: string,
+      pipeId: string,
+      fileSize: number,
+      speedBps: number,
+      via: 'p2p' | 'pipe'
+    ) => {
+      cleanupSessionTransport(sessionId);
+      if (pipeId) cleanupSessionTransport(pipeId);
+
+      let hasNext = false;
+      let totalFiles = 0;
+      let filename = '';
+      let peerName = '';
+
+      applyCards((prev) =>
+        prev.map((card) => {
+          if (card.kind !== 'outbound' || card.id !== batchId) return card;
+          totalFiles = card.files.length;
+          peerName = card.peerName;
+          const nextFiles = card.files.map((f, idx) => {
+            if (idx !== fileIndex) return f;
+            filename = f.filename;
+            return {
+              ...f,
+              status: 'done' as const,
+              transferred: fileSize,
+              speedBps: speedBps > 0 ? speedBps : f.speedBps,
+              etaSecs: 0,
+            };
+          });
+          hasNext = fileIndex + 1 < nextFiles.length && nextFiles[fileIndex + 1].status === 'queued';
+          return {
+            ...card,
+            status: reconcileOutboundBatchStatus(nextFiles),
+            currentIndex: hasNext ? fileIndex + 1 : nextFiles.length,
+            files: nextFiles,
+          };
+        })
+      );
+
+      if (hasNext) {
+        const timer = window.setTimeout(() => {
+          queueTimersRef.current.delete(batchId);
+          const stillExists = cardsRef.current.some(
+            (c) => c.kind === 'outbound' && c.id === batchId && c.status === 'active'
+          );
+          if (stillExists) {
+            sendInviteForBatchFileRef.current(batchId, fileIndex + 1);
+          }
+        }, QUEUE_ADVANCE_DELAY_MS);
+        queueTimersRef.current.set(batchId, timer);
+        return;
+      }
+
+      batchFilesRef.current.delete(batchId);
+      const viaLabel = via === 'pipe' ? 'via live relay' : 'directly over LAN P2P';
+      const toastMsg =
+        totalFiles > 1
+          ? `Sent ${totalFiles} files to ${peerName || 'peer'} ${viaLabel}`
+          : `Sent ${filename || 'file'} ${viaLabel}`;
+      showToast(toastMsg, 'success');
+      announcePolite(toastMsg);
+      pumpOutboundQueue();
+    },
+    [announcePolite, applyCards, cleanupSessionTransport, pumpOutboundQueue, showToast]
+  );
+
+  const sendInviteForBatchFile = useCallback(
+    (batchId: string, fileIndex: number) => {
+      const files = batchFilesRef.current.get(batchId);
+      const file = files?.[fileIndex];
+      const batch = cardsRef.current.find(
+        (c): c is OutboundBatchCard => c.kind === 'outbound' && c.id === batchId
+      );
+      if (!files || !file || !batch) {
+        return;
+      }
+
+      const sessionId = makeOpaqueId('dd');
+      getOrCreateTransport(sessionId);
+
+      applyCards((prev) =>
+        prev.map((card) => {
+          if (card.kind !== 'outbound' || card.id !== batchId) return card;
+          const nextFiles = card.files.map((f, idx) =>
+            idx === fileIndex
+              ? {
+                  ...f,
+                  sessionId,
+                  pipeId: '',
+                  status: 'negotiating' as const,
+                  transferred: 0,
+                  speedBps: 0,
+                  etaSecs: 0,
+                  error: undefined,
+                }
+              : f
+          );
+          return {
+            ...card,
+            status: 'active' as const,
+            currentIndex: fileIndex,
+            files: nextFiles,
+          };
+        })
+      );
+
+      const sent = sendDirectSignal(batch.peerId, {
         kind: 'invite',
         sessionId,
         name: file.name,
         size: file.size,
         mime: file.type || 'application/octet-stream',
-        batchId: q.files.length > 1 ? q.batchId : undefined,
-        batchIndex: q.files.length > 1 ? q.index + 1 : undefined,
-        batchTotal: q.files.length > 1 ? q.files.length : undefined,
+        batchId: files.length > 1 ? batchId : undefined,
+        batchIndex: files.length > 1 ? fileIndex + 1 : undefined,
+        batchTotal: files.length > 1 ? files.length : undefined,
       });
+
       if (!sent) {
         showToast('WebSocket disconnected; cannot send direct drop', 'error');
-        queueRef.current = null;
-        return false;
+        failOutboundBatch(batchId, fileIndex, 'WebSocket disconnected');
       }
-      setState({
-        role: 'sending',
-        mode: 'negotiating',
-        sessionId,
-        peerId: q.peerId,
-        peerName: q.peerName,
-        filename: file.name,
-        size: file.size,
-        mime: file.type || 'application/octet-stream',
-        transferred: 0,
-        speedBps: 0,
-        etaSecs: 0,
-        batchId: q.files.length > 1 ? q.batchId : '',
-        batchIndex: q.files.length > 1 ? q.index + 1 : 0,
-        batchTotal: q.files.length > 1 ? q.files.length : 0,
-        autoAccepted: false,
-      });
-      return true;
     },
-    [sendDirectSignal, showToast]
+    [applyCards, failOutboundBatch, getOrCreateTransport, sendDirectSignal, showToast]
   );
 
-  const advanceSendQueue = useCallback(() => {
-    const q = queueRef.current;
-    if (!q) return false;
-    if (q.index + 1 >= q.files.length) {
-      queueRef.current = null;
-      return false;
-    }
-    const nextQueue: SendQueueState = { ...q, index: q.index + 1 };
-    queueRef.current = nextQueue;
-    queueTimerRef.current = window.setTimeout(() => {
-      queueTimerRef.current = null;
-      if (queueRef.current === nextQueue) {
-        sendInviteForQueueItem(nextQueue);
-      }
-    }, QUEUE_ADVANCE_DELAY_MS);
-    return true;
-  }, [sendInviteForQueueItem]);
+  useEffect(() => {
+    sendInviteForBatchFileRef.current = sendInviteForBatchFile;
+  }, [sendInviteForBatchFile]);
 
   const startPipeFallbackSender = useCallback(
-    async (peerId: string, peerName: string, file: File) => {
-      if (fallbackTriggeredRef.current) return;
-      fallbackTriggeredRef.current = true;
-      cleanupTransport();
-      const q = queueRef.current;
-      const hasBatch = Boolean(q && q.files.length > 1);
+    async (batchId: string, fileIndex: number, sessionId: string, peerId: string, file: File) => {
+      const tr = getOrCreateTransport(sessionId);
+      if (tr.fallbackTriggered) return;
+      tr.fallbackTriggered = true;
+
+      if (tr.fallbackTimer !== null) {
+        window.clearTimeout(tr.fallbackTimer);
+        tr.fallbackTimer = null;
+      }
+      try {
+        tr.dc?.close();
+      } catch {
+        // ignore
+      }
+      tr.dc = null;
+      try {
+        tr.pc?.close();
+      } catch {
+        // ignore
+      }
+      tr.pc = null;
+
+      const files = batchFilesRef.current.get(batchId);
+      const hasBatch = Boolean(files && files.length > 1);
       const startedAt = performance.now();
-      lastUiTickRef.current = 0;
-      serverProgressSeenRef.current = false;
-      setState((prev) => ({
-        ...prev,
-        role: 'sending',
-        mode: 'pipe',
-        peerId,
-        peerName,
-        filename: file.name,
-        size: file.size,
-        transferred: 0,
-        speedBps: 0,
-        etaSecs: 0,
-      }));
+      tr.lastUiTick = 0;
+      tr.serverProgressSeen = false;
+
+      applyCards((prev) =>
+        prev.map((card) => {
+          if (card.kind !== 'outbound' || card.id !== batchId) return card;
+          const nextFiles = card.files.map((f, idx) =>
+            idx === fileIndex
+              ? { ...f, status: 'pipe' as const, transferred: 0, speedBps: 0, etaSecs: 0 }
+              : f
+          );
+          return { ...card, status: 'active' as const, files: nextFiles };
+        })
+      );
+
       const ac = new AbortController();
-      pipeAbortRef.current = ac;
+      tr.abortController = ac;
+      let assignedPipeId = '';
+
       try {
         await withTransferGuard(async () => {
           const offerRes = await fetch(serverUrl('/api/direct-pipe/offer'), {
@@ -347,9 +566,9 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               size: file.size,
               contentType: file.type || 'application/octet-stream',
               senderName: myDeviceName,
-              batchId: hasBatch ? q!.batchId : undefined,
-              batchIndex: hasBatch ? q!.index + 1 : undefined,
-              batchTotal: hasBatch ? q!.files.length : undefined,
+              batchId: hasBatch ? batchId : undefined,
+              batchIndex: hasBatch ? fileIndex + 1 : undefined,
+              batchTotal: hasBatch && files ? files.length : undefined,
             }),
             signal: ac.signal,
           });
@@ -361,11 +580,22 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           if (!pipeId) {
             throw new Error('Missing live relay pipe ID');
           }
-          activePipeIdRef.current = pipeId;
+          assignedPipeId = pipeId;
+          pipeToSessionRef.current.set(pipeId, sessionId);
+
+          applyCards((prev) =>
+            prev.map((card) => {
+              if (card.kind !== 'outbound' || card.id !== batchId) return card;
+              const nextFiles = card.files.map((f, idx) =>
+                idx === fileIndex ? { ...f, pipeId } : f
+              );
+              return { ...card, files: nextFiles };
+            })
+          );
 
           await new Promise<void>((resolve, reject) => {
             const xhr = new XMLHttpRequest();
-            pipeXhrRef.current = xhr;
+            tr.xhr = xhr;
             xhr.open('POST', serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/upload`), true);
             const headers = getAuthHeaders({
               'Content-Type': file.type || 'application/octet-stream',
@@ -374,24 +604,28 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               xhr.setRequestHeader(k, v);
             }
             xhr.upload.onprogress = (ev) => {
-              if (serverProgressSeenRef.current) return;
+              if (tr.serverProgressSeen) return;
               const now = performance.now();
-              if (now - lastUiTickRef.current < PROGRESS_THROTTLE_MS && ev.loaded < file.size) {
+              if (now - tr.lastUiTick < PROGRESS_THROTTLE_MS && ev.loaded < file.size) {
                 return;
               }
-              lastUiTickRef.current = now;
+              tr.lastUiTick = now;
               const elapsedSec = Math.max(0.001, (now - startedAt) / 1000);
               const transferred = Math.min(file.size, ev.loaded);
               const speedBps = ev.loaded / elapsedSec;
-              setState((prev) => ({
-                ...prev,
-                transferred,
-                speedBps,
-                etaSecs: calcEta(file.size, transferred, speedBps),
-              }));
+              const etaSecs = calcEtaSecs(file.size, transferred, speedBps);
+              applyCards((prev) =>
+                prev.map((card) => {
+                  if (card.kind !== 'outbound' || card.id !== batchId) return card;
+                  const nextFiles = card.files.map((f, idx) =>
+                    idx === fileIndex ? { ...f, transferred, speedBps, etaSecs } : f
+                  );
+                  return { ...card, files: nextFiles };
+                })
+              );
             };
             xhr.onload = () => {
-              pipeXhrRef.current = null;
+              tr.xhr = null;
               if (xhr.status >= 200 && xhr.status < 300) {
                 resolve();
               } else {
@@ -399,11 +633,11 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               }
             };
             xhr.onerror = () => {
-              pipeXhrRef.current = null;
+              tr.xhr = null;
               reject(new Error('Network error during live relay stream'));
             };
             xhr.onabort = () => {
-              pipeXhrRef.current = null;
+              tr.xhr = null;
               reject(new Error('aborted'));
             };
             xhr.send(file);
@@ -411,38 +645,31 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         });
 
         const totalSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
-        const queuedNext = advanceSendQueue();
-        setState((prev) => ({
-          ...prev,
-          mode: 'done',
-          transferred: file.size,
-          speedBps: prev.speedBps > 0 && serverProgressSeenRef.current ? prev.speedBps : file.size / totalSec,
-          etaSecs: 0,
-        }));
-        if (!queuedNext) {
-          showToast(
-            hasBatch
-              ? `Sent ${q!.files.length} files via live relay`
-              : `Sent ${file.name} via live relay (zero host disk write)`,
-            'success'
-          );
-        }
+        const speedBps = file.size / totalSec;
+        completeOutboundFile(batchId, fileIndex, sessionId, assignedPipeId, file.size, speedBps, 'pipe');
       } catch (err) {
         if (ac.signal.aborted || (err instanceof Error && err.message === 'aborted')) return;
         const msg = err instanceof Error ? err.message : 'Direct transfer failed';
-        queueRef.current = null;
-        setState((prev) => ({ ...prev, mode: 'error', error: msg }));
+        failOutboundBatch(batchId, fileIndex, msg);
       }
     },
-    [advanceSendQueue, cleanupTransport, myDeviceName, showToast]
+    [applyCards, completeOutboundFile, failOutboundBatch, getOrCreateTransport, myDeviceName]
   );
 
   const streamFileOverDataChannel = useCallback(
-    async (pc: RTCPeerConnection, dc: RTCDataChannel, file: File) => {
+    async (
+      batchId: string,
+      fileIndex: number,
+      sessionId: string,
+      pc: RTCPeerConnection,
+      dc: RTCDataChannel,
+      file: File
+    ) => {
+      const tr = getOrCreateTransport(sessionId);
       const sctpMax = pc.sctp?.maxMessageSize ?? DEFAULT_CHUNK_BYTES;
       const chunkBytes = sctpMax >= MAX_CHUNK_BYTES ? MAX_CHUNK_BYTES : DEFAULT_CHUNK_BYTES;
       const startedAt = performance.now();
-      lastUiTickRef.current = 0;
+      tr.lastUiTick = 0;
 
       dc.bufferedAmountLowThreshold = LOW_WATER_BYTES;
       dc.send(
@@ -476,61 +703,49 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           offset += sliceEnd - pos;
 
           const now = performance.now();
-          if (now - lastUiTickRef.current >= PROGRESS_THROTTLE_MS || offset >= file.size) {
-            lastUiTickRef.current = now;
+          if (now - tr.lastUiTick >= PROGRESS_THROTTLE_MS || offset >= file.size) {
+            tr.lastUiTick = now;
             const elapsedSec = Math.max(0.001, (now - startedAt) / 1000);
             const curOffset = offset;
             const speedBps = curOffset / elapsedSec;
-            setState((prev) => ({
-              ...prev,
-              transferred: curOffset,
-              speedBps,
-              etaSecs: calcEta(file.size, curOffset, speedBps),
-            }));
+            const etaSecs = calcEtaSecs(file.size, curOffset, speedBps);
+            applyCards((prev) =>
+              prev.map((card) => {
+                if (card.kind !== 'outbound' || card.id !== batchId) return card;
+                const nextFiles = card.files.map((f, idx) =>
+                  idx === fileIndex ? { ...f, transferred: curOffset, speedBps, etaSecs } : f
+                );
+                return { ...card, files: nextFiles };
+              })
+            );
           }
         }
       }
 
       dc.send(JSON.stringify({ kind: 'eof' }));
       const totalSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
-      const q = queueRef.current;
-      const queuedNext = advanceSendQueue();
-      setState((prev) => ({
-        ...prev,
-        mode: 'done',
-        transferred: file.size,
-        speedBps: file.size / totalSec,
-        etaSecs: 0,
-      }));
-      if (!queuedNext) {
-        showToast(
-          q && q.files.length > 1
-            ? `Sent ${q.files.length} files directly over LAN P2P`
-            : `Sent ${file.name} directly over LAN P2P`,
-          'success'
-        );
-      }
+      completeOutboundFile(batchId, fileIndex, sessionId, '', file.size, file.size / totalSec, 'p2p');
     },
-    [advanceSendQueue, showToast]
+    [applyCards, completeOutboundFile, getOrCreateTransport]
   );
 
   const beginSenderWebRTC = useCallback(
-    async (sessionId: string, peerId: string, peerName: string, file: File) => {
+    async (batchId: string, fileIndex: number, sessionId: string, peerId: string, file: File) => {
       if (typeof RTCPeerConnection === 'undefined') {
-        void startPipeFallbackSender(peerId, peerName, file);
+        void startPipeFallbackSender(batchId, fileIndex, sessionId, peerId, file);
         return;
       }
-      cleanupTransport();
-      fallbackTriggeredRef.current = false;
+      const tr = getOrCreateTransport(sessionId);
+      tr.fallbackTriggered = false;
       const pc = new RTCPeerConnection({ iceServers: [] });
-      pcRef.current = pc;
+      tr.pc = pc;
       const dc = pc.createDataChannel('airbridge-direct', { ordered: true });
       dc.binaryType = 'arraybuffer';
-      dcRef.current = dc;
+      tr.dc = dc;
 
-      fallbackTimerRef.current = window.setTimeout(() => {
+      tr.fallbackTimer = window.setTimeout(() => {
         if (dc.readyState !== 'open') {
-          void startPipeFallbackSender(peerId, peerName, file);
+          void startPipeFallbackSender(batchId, fileIndex, sessionId, peerId, file);
         }
       }, RTC_CONNECT_TIMEOUT_MS);
 
@@ -545,17 +760,29 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       };
       pc.oniceconnectionstatechange = () => {
         if (pc.iceConnectionState === 'failed') {
-          void startPipeFallbackSender(peerId, peerName, file);
+          void startPipeFallbackSender(batchId, fileIndex, sessionId, peerId, file);
         }
       };
       dc.onopen = () => {
-        if (fallbackTimerRef.current !== null) {
-          window.clearTimeout(fallbackTimerRef.current);
-          fallbackTimerRef.current = null;
+        if (tr.fallbackTimer !== null) {
+          window.clearTimeout(tr.fallbackTimer);
+          tr.fallbackTimer = null;
         }
-        setState((prev) => ({ ...prev, mode: 'p2p', transferred: 0, speedBps: 0, etaSecs: 0 }));
-        void withTransferGuard(() => streamFileOverDataChannel(pc, dc, file)).catch(() => {
-          void startPipeFallbackSender(peerId, peerName, file);
+        applyCards((prev) =>
+          prev.map((card) => {
+            if (card.kind !== 'outbound' || card.id !== batchId) return card;
+            const nextFiles = card.files.map((f, idx) =>
+              idx === fileIndex
+                ? { ...f, status: 'p2p' as const, transferred: 0, speedBps: 0, etaSecs: 0 }
+                : f
+            );
+            return { ...card, status: 'active' as const, files: nextFiles };
+          })
+        );
+        void withTransferGuard(() =>
+          streamFileOverDataChannel(batchId, fileIndex, sessionId, pc, dc, file)
+        ).catch(() => {
+          void startPipeFallbackSender(batchId, fileIndex, sessionId, peerId, file);
         });
       };
 
@@ -567,27 +794,46 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         sdp: offer,
       });
     },
-    [cleanupTransport, sendDirectSignal, startPipeFallbackSender, streamFileOverDataChannel]
+    [
+      applyCards,
+      getOrCreateTransport,
+      sendDirectSignal,
+      startPipeFallbackSender,
+      streamFileOverDataChannel,
+    ]
   );
 
   const attachReceiverChannel = useCallback(
-    (dc: RTCDataChannel) => {
+    (sessionId: string, dc: RTCDataChannel) => {
+      const tr = getOrCreateTransport(sessionId);
       dc.binaryType = 'arraybuffer';
-      dcRef.current = dc;
-      recvChunksRef.current = [];
-      recvBytesRef.current = 0;
-      lastUiTickRef.current = 0;
+      tr.dc = dc;
+      tr.recvChunks = [];
+      tr.recvBytes = 0;
+      tr.lastUiTick = 0;
+
       dc.onopen = () => {
-        recvStartRef.current = performance.now();
-        setState((prev) => ({
-          ...prev,
-          role: 'receiving',
-          mode: 'p2p',
-          transferred: 0,
-          speedBps: 0,
-          etaSecs: 0,
-        }));
+        tr.recvStart = performance.now();
+        applyCards((prev) =>
+          prev.map((card) => {
+            if (card.kind !== 'incoming') return card;
+            let changed = false;
+            const nextFiles = card.files.map((file) => {
+              if (file.sessionId !== sessionId) return file;
+              changed = true;
+              return {
+                ...file,
+                status: 'p2p' as const,
+                transferred: 0,
+                speedBps: 0,
+                etaSecs: 0,
+              };
+            });
+            return changed ? { ...card, files: nextFiles } : card;
+          })
+        );
       };
+
       dc.onmessage = (ev) => {
         if (typeof ev.data === 'string') {
           try {
@@ -598,34 +844,73 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
               mime?: string;
             };
             if (msg.kind === 'meta') {
-              recvStartRef.current = performance.now();
-              recvMetaRef.current = {
+              tr.recvStart = performance.now();
+              tr.recvMeta = {
                 name: msg.name || 'download.bin',
                 size: msg.size || 0,
                 mime: msg.mime || 'application/octet-stream',
               };
-              setState((prev) => ({
-                ...prev,
-                filename: recvMetaRef.current.name,
-                size: recvMetaRef.current.size,
-                mime: recvMetaRef.current.mime,
-                transferred: 0,
-                speedBps: 0,
-                etaSecs: 0,
-              }));
+              applyCards((prev) =>
+                prev.map((card) => {
+                  if (card.kind !== 'incoming') return card;
+                  let changed = false;
+                  const nextFiles = card.files.map((file) => {
+                    if (file.sessionId !== sessionId) return file;
+                    changed = true;
+                    return {
+                      ...file,
+                      filename: tr.recvMeta.name,
+                      size: tr.recvMeta.size,
+                      mime: tr.recvMeta.mime,
+                      transferred: 0,
+                      speedBps: 0,
+                      etaSecs: 0,
+                    };
+                  });
+                  return changed ? { ...card, files: nextFiles } : card;
+                })
+              );
             } else if (msg.kind === 'eof') {
-              const totalSec = Math.max(0.001, (performance.now() - recvStartRef.current) / 1000);
-              const blob = new Blob(recvChunksRef.current, { type: recvMetaRef.current.mime });
-              triggerDownload(blob, recvMetaRef.current.name);
-              setState((prev) => ({
-                ...prev,
-                mode: 'done',
-                transferred: recvMetaRef.current.size,
-                speedBps: recvMetaRef.current.size / totalSec,
-                etaSecs: 0,
-              }));
-              showToast(`Received ${recvMetaRef.current.name} directly over LAN P2P`, 'success');
-              cleanupTransport();
+              const totalSec = Math.max(0.001, (performance.now() - tr.recvStart) / 1000);
+              const blob = new Blob(tr.recvChunks, { type: tr.recvMeta.mime });
+              const objectUrl = URL.createObjectURL(blob);
+              const finalName = tr.recvMeta.name;
+              const finalSize = tr.recvMeta.size || blob.size;
+              const speedBps = finalSize / totalSec;
+
+              const match = findIncomingFileBySessionId(cardsRef.current, sessionId);
+              const fileId = match?.file.id || sessionId;
+              revokeFileBlobUrl(fileId);
+              blobUrlsRef.current.set(fileId, objectUrl);
+
+              triggerAnchorDownload(objectUrl, finalName);
+
+              applyCards((prev) =>
+                prev.map((card) => {
+                  if (card.kind !== 'incoming') return card;
+                  let changed = false;
+                  const nextFiles = card.files.map((file) => {
+                    if (file.sessionId !== sessionId) return file;
+                    changed = true;
+                    return {
+                      ...file,
+                      status: 'done' as const,
+                      size: finalSize,
+                      transferred: finalSize,
+                      speedBps,
+                      etaSecs: 0,
+                      downloadUrl: objectUrl,
+                      isBlobUrl: true,
+                      progressSeen: true,
+                      needsManualSave: false,
+                    };
+                  });
+                  return changed ? { ...card, files: nextFiles } : card;
+                })
+              );
+              showToast(`Received ${finalName} directly over LAN P2P`, 'success');
+              announcePolite(`Received ${finalName} directly over LAN P2P`);
+              cleanupSessionTransport(sessionId);
             }
           } catch {
             // ignore malformed control frames
@@ -633,31 +918,47 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           return;
         }
         if (ev.data instanceof ArrayBuffer) {
-          recvChunksRef.current.push(ev.data);
-          recvBytesRef.current += ev.data.byteLength;
+          tr.recvChunks.push(ev.data);
+          tr.recvBytes += ev.data.byteLength;
           const now = performance.now();
-          if (now - lastUiTickRef.current >= PROGRESS_THROTTLE_MS) {
-            lastUiTickRef.current = now;
-            const total = recvBytesRef.current;
-            const elapsedSec = Math.max(0.001, (now - recvStartRef.current) / 1000);
+          if (now - tr.lastUiTick >= PROGRESS_THROTTLE_MS) {
+            tr.lastUiTick = now;
+            const total = tr.recvBytes;
+            const elapsedSec = Math.max(0.001, (now - tr.recvStart) / 1000);
             const speedBps = total / elapsedSec;
-            setState((prev) => ({
-              ...prev,
-              transferred: total,
-              speedBps,
-              etaSecs: calcEta(recvMetaRef.current.size, total, speedBps),
-            }));
+            const etaSecs = calcEtaSecs(tr.recvMeta.size, total, speedBps);
+            applyCards((prev) =>
+              prev.map((card) => {
+                if (card.kind !== 'incoming') return card;
+                let changed = false;
+                const nextFiles = card.files.map((file) => {
+                  if (file.sessionId !== sessionId) return file;
+                  changed = true;
+                  return {
+                    ...file,
+                    transferred: total,
+                    speedBps,
+                    etaSecs,
+                  };
+                });
+                return changed ? { ...card, files: nextFiles } : card;
+              })
+            );
           }
         }
       };
     },
-    [cleanupTransport, showToast]
+    [
+      announcePolite,
+      applyCards,
+      cleanupSessionTransport,
+      getOrCreateTransport,
+      revokeFileBlobUrl,
+      showToast,
+    ]
   );
 
-  useEffect(() => {
-    roleRef.current = state.role;
-  }, [state.role]);
-
+  // Enqueue new outbound batch without overwriting any active transfers
   useEffect(() => {
     if (!pendingSend || pendingSend.nonce === lastHandledNonceRef.current) {
       return;
@@ -668,20 +969,26 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       onClearPendingSend();
       return;
     }
-    const q: SendQueueState = {
-      peerId: pendingSend.peerId,
-      peerName: pendingSend.peerName,
-      files,
-      index: 0,
-      batchId: makeOpaqueId('batch'),
-    };
-    queueRef.current = q;
+    const batchId = makeOpaqueId('batch');
+    const peerId = pendingSend.peerId;
+    const peerName = pendingSend.peerName;
+    batchFilesRef.current.set(batchId, files);
+
     window.queueMicrotask(() => {
-      sendInviteForQueueItem(q);
+      const batchCard = createOutboundBatchCard({
+        batchId,
+        peerId,
+        peerName,
+        files,
+      });
+      applyCards((prev) => [...prev, batchCard]);
+      setIsCollapsed(false);
+      pumpOutboundQueue();
       onClearPendingSend();
     });
-  }, [onClearPendingSend, pendingSend, sendInviteForQueueItem]);
+  }, [applyCards, onClearPendingSend, pendingSend, pumpOutboundQueue]);
 
+  // Route all incoming WebSocket direct events strictly by sessionId, pipeId, or targetId
   useEffect(() => {
     const onDirectEvent = (e: Event) => {
       const data = (e as CustomEvent<Record<string, unknown>>).detail;
@@ -689,56 +996,161 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       const type = String(data.type || '');
 
       if (type === 'direct_signal_error') {
-        queueRef.current = null;
-        setState((prev) => (prev.role === 'idle' ? prev : { ...prev, mode: 'error', error: 'Peer is offline' }));
+        const targetId = String(data.targetId || '');
+        const affected: Array<{ batchId: string; fileIndex: number }> = [];
+        for (const card of cardsRef.current) {
+          if (card.kind !== 'outbound') continue;
+          if (targetId && card.peerId !== targetId) continue;
+          const idx = card.files.findIndex((f) => f.status === 'negotiating');
+          if (idx !== -1) {
+            affected.push({ batchId: card.id, fileIndex: idx });
+          }
+        }
+        for (const item of affected) {
+          failOutboundBatch(item.batchId, item.fileIndex, 'Peer is offline');
+        }
         return;
       }
 
       if (type === 'direct_pipe_progress') {
         const pipeId = String(data.pipeId || '');
-        if (!pipeId || pipeId !== activePipeIdRef.current) return;
-        serverProgressSeenRef.current = true;
+        if (!pipeId) return;
         const transferred = Number(data.transferred) || 0;
         const total = Number(data.total) || 0;
         const speedBps = Number(data.speedBps) || 0;
-        const etaSecs = Number(data.etaSecs) || calcEta(total, transferred, speedBps);
-        setState((prev) => ({
-          ...prev,
-          mode: prev.mode === 'done' ? 'done' : 'pipe',
-          size: total > 0 ? total : prev.size,
-          transferred,
-          speedBps,
-          etaSecs,
-        }));
+        const etaSecs = Number(data.etaSecs) || calcEtaSecs(total, transferred, speedBps);
+
+        const mappedSessionId = pipeToSessionRef.current.get(pipeId);
+        if (mappedSessionId) {
+          const tr = transportsRef.current.get(mappedSessionId);
+          if (tr) tr.serverProgressSeen = true;
+        }
+        clearDownloadStallTimer(pipeId);
+
+        applyCards((prev) =>
+          prev.map((card) => {
+            if (card.kind === 'outbound') {
+              let changed = false;
+              const nextFiles = card.files.map((f) => {
+                if (f.pipeId !== pipeId) return f;
+                changed = true;
+                return {
+                  ...f,
+                  status: f.status === 'done' ? ('done' as const) : ('pipe' as const),
+                  size: total > 0 ? total : f.size,
+                  transferred,
+                  speedBps,
+                  etaSecs,
+                };
+              });
+              return changed ? { ...card, files: nextFiles } : card;
+            }
+            let changed = false;
+            const nextFiles = card.files.map((f) => {
+              if (f.pipeId !== pipeId) return f;
+              changed = true;
+              return {
+                ...f,
+                status: f.status === 'done' ? ('done' as const) : ('pipe' as const),
+                size: total > 0 ? total : f.size,
+                transferred,
+                speedBps,
+                etaSecs,
+                progressSeen: true,
+                needsManualSave: false,
+              };
+            });
+            return changed ? { ...card, files: nextFiles } : card;
+          })
+        );
         return;
       }
 
       if (type === 'direct_pipe_done') {
         const pipeId = String(data.pipeId || '');
-        if (!pipeId || pipeId !== activePipeIdRef.current) return;
+        if (!pipeId) return;
         const transferred = Number(data.transferred) || 0;
         const total = Number(data.total) || 0;
         const speedBps = Number(data.speedBps) || 0;
-        setState((prev) => ({
-          ...prev,
-          mode: 'done',
-          size: total > 0 ? total : prev.size,
-          transferred: total > 0 ? total : transferred,
-          speedBps: speedBps > 0 ? speedBps : prev.speedBps,
-          etaSecs: 0,
-        }));
+        clearDownloadStallTimer(pipeId);
+
+        let completedIncomingName = '';
+        applyCards((prev) =>
+          prev.map((card) => {
+            if (card.kind === 'outbound') {
+              let changed = false;
+              const nextFiles = card.files.map((f) => {
+                if (f.pipeId !== pipeId) return f;
+                changed = true;
+                return {
+                  ...f,
+                  size: total > 0 ? total : f.size,
+                  transferred: total > 0 ? total : transferred,
+                  speedBps: speedBps > 0 ? speedBps : f.speedBps,
+                  etaSecs: 0,
+                };
+              });
+              return changed ? { ...card, files: nextFiles } : card;
+            }
+            let changed = false;
+            const nextFiles = card.files.map((f) => {
+              if (f.pipeId !== pipeId) return f;
+              changed = true;
+              completedIncomingName = f.filename;
+              return {
+                ...f,
+                status: 'done' as const,
+                size: total > 0 ? total : f.size,
+                transferred: total > 0 ? total : transferred,
+                speedBps: speedBps > 0 ? speedBps : f.speedBps,
+                etaSecs: 0,
+                progressSeen: true,
+                needsManualSave: false,
+              };
+            });
+            return changed ? { ...card, files: nextFiles } : card;
+          })
+        );
+        if (completedIncomingName) {
+          announcePolite(`Saved ${completedIncomingName}`);
+        }
         return;
       }
 
       if (type === 'direct_pipe_error') {
         const pipeId = String(data.pipeId || '');
-        if (!pipeId || pipeId !== activePipeIdRef.current) return;
-        queueRef.current = null;
-        setState((prev) => ({
-          ...prev,
-          mode: 'error',
-          error: String(data.error || 'Transfer interrupted'),
-        }));
+        if (!pipeId) return;
+        const errMsg = String(data.error || 'Transfer interrupted');
+        clearDownloadStallTimer(pipeId);
+
+        const outboundMatch = findOutboundFileByPipeId(cardsRef.current, pipeId);
+        if (outboundMatch) {
+          failOutboundBatch(outboundMatch.batch.id, outboundMatch.fileIndex, errMsg);
+        }
+
+        const incomingMatch = findIncomingFileByPipeId(cardsRef.current, pipeId);
+        if (incomingMatch) {
+          cleanupSessionTransport(pipeId);
+          applyCards((prev) =>
+            prev.map((card) => {
+              if (card.kind !== 'incoming' || card.id !== incomingMatch.group.id) return card;
+              const nextFiles = card.files.map((f) =>
+                f.pipeId === pipeId
+                  ? {
+                      ...f,
+                      status: 'error' as const,
+                      speedBps: 0,
+                      etaSecs: 0,
+                      needsManualSave: false,
+                      error: errMsg,
+                    }
+                  : f
+              );
+              return { ...card, files: nextFiles };
+            })
+          );
+          announceAssertive(`Download failed for ${incomingMatch.file.filename}: ${errMsg}`);
+        }
         return;
       }
 
@@ -746,69 +1158,58 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const offer = data.offer as DirectPipeOffer | undefined;
         const downloadToken = typeof data.downloadToken === 'string' ? data.downloadToken : undefined;
         if (!offer?.pipeId) return;
-        activePipeIdRef.current = offer.pipeId;
-        const batchMatches = Boolean(offer.batchId && offer.batchId === acceptedBatchIdRef.current);
+
+        const downloadUrl = serverUrl(buildPipeDownloadPath(offer.pipeId, downloadToken));
+        const batchMatches = Boolean(offer.batchId && acceptedBatchIdsRef.current.has(offer.batchId));
         const trusted = isAutoAcceptPeer(offer.senderId);
-        // Auto-start native download if receiver already accepted this sender's invite, batch, or trusted this peer.
-        if (
-          (activePeerRef.current === offer.senderId && roleRef.current === 'receiving') ||
-          batchMatches ||
-          trusted
-        ) {
-          startNativePipeDownload(offer, downloadToken);
-          if (trusted && roleRef.current !== 'receiving') {
-            showToast(`Auto-accepting ${offer.filename} from ${offer.senderName || 'LAN Device'}`, 'info');
+        const autoStart = batchMatches || trusted;
+
+        const res = upsertIncomingPipeOffer(cardsRef.current, {
+          offer,
+          downloadToken,
+          downloadUrl,
+          autoStart,
+          trusted,
+        });
+        cardsRef.current = res.cards;
+        setCards(res.cards);
+        setIsCollapsed(false);
+
+        if (res.matchedExistingSessionId) {
+          cleanupSessionTransport(res.matchedExistingSessionId);
+        }
+
+        if (res.shouldAutoDownload) {
+          triggerAnchorDownload(downloadUrl, offer.filename);
+          armDownloadStallTimer(offer.pipeId);
+          if (trusted && !res.matchedExistingSessionId) {
+            showToast(
+              `Auto-accepting ${offer.filename} from ${offer.senderName || 'LAN Device'}`,
+              'info'
+            );
           } else {
             showToast(`Downloading ${offer.filename} straight to device`, 'info');
           }
-          setState({
-            role: 'receiving',
-            mode: 'pipe',
-            sessionId: offer.pipeId,
-            peerId: offer.senderId,
-            peerName: offer.senderName || 'LAN Device',
-            filename: offer.filename,
-            size: offer.size,
-            mime: offer.contentType || 'application/octet-stream',
-            transferred: 0,
-            speedBps: 0,
-            etaSecs: 0,
-            batchId: offer.batchId || '',
-            batchIndex: offer.batchIndex || 0,
-            batchTotal: offer.batchTotal || 0,
-            autoAccepted: trusted,
-            pipeOffer: offer,
-            downloadToken,
-          });
-          return;
+          announcePolite(`Downloading ${offer.filename} from ${offer.senderName || 'LAN Device'}`);
+        } else {
+          announcePolite(
+            `Incoming Direct Drop: ${offer.filename} from ${offer.senderName || 'LAN Device'}`
+          );
         }
-        setAlwaysAcceptChecked(false);
-        setState({
-          role: 'incoming',
-          mode: 'pipe',
-          sessionId: offer.pipeId,
-          peerId: offer.senderId,
-          peerName: offer.senderName || 'LAN Device',
-          filename: offer.filename,
-          size: offer.size,
-          mime: offer.contentType || 'application/octet-stream',
-          transferred: 0,
-          speedBps: 0,
-          etaSecs: 0,
-          batchId: offer.batchId || '',
-          batchIndex: offer.batchIndex || 0,
-          batchTotal: offer.batchTotal || 0,
-          autoAccepted: false,
-          pipeOffer: offer,
-          downloadToken,
-        });
         return;
       }
 
       if (type === 'direct_pipe_declined') {
-        cleanupTransport();
-        queueRef.current = null;
-        setState((prev) => ({ ...prev, mode: 'error', error: 'Receiver declined the transfer' }));
+        const pipeId = String(data.pipeId || '');
+        if (!pipeId) return;
+        const outboundMatch = findOutboundFileByPipeId(cardsRef.current, pipeId);
+        if (outboundMatch) {
+          failOutboundBatch(
+            outboundMatch.batch.id,
+            outboundMatch.fileIndex,
+            'Receiver declined the transfer'
+          );
+        }
         return;
       }
 
@@ -819,11 +1220,9 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       if (!sig || !fromId) return;
       const kind = String(sig.kind || '');
       const sessionId = String(sig.sessionId || '');
+      if (!sessionId) return;
 
       if (kind === 'invite') {
-        activeSessionRef.current = sessionId;
-        activePeerRef.current = fromId;
-        activePipeIdRef.current = '';
         const batchId = typeof sig.batchId === 'string' ? sig.batchId : '';
         const batchIndex = Number(sig.batchIndex) || 0;
         const batchTotal = Number(sig.batchTotal) || 0;
@@ -831,26 +1230,27 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const size = Number(sig.size) || 0;
         const mime = String(sig.mime || 'application/octet-stream');
         const trusted = isAutoAcceptPeer(fromId);
-        const batchMatches = Boolean(batchId && batchId === acceptedBatchIdRef.current);
+        const batchMatches = Boolean(batchId && acceptedBatchIdsRef.current.has(batchId));
+        const autoAccept = trusted || batchMatches;
 
-        if (trusted || batchMatches) {
-          setState({
-            role: 'receiving',
-            mode: 'negotiating',
-            sessionId,
-            peerId: fromId,
-            peerName: fromName,
-            filename,
-            size,
-            mime,
-            transferred: 0,
-            speedBps: 0,
-            etaSecs: 0,
-            batchId,
-            batchIndex,
-            batchTotal,
-            autoAccepted: trusted,
-          });
+        const res = upsertIncomingInvite(cardsRef.current, {
+          sessionId,
+          peerId: fromId,
+          peerName: fromName,
+          filename,
+          size,
+          mime,
+          batchId,
+          batchIndex,
+          batchTotal,
+          autoAccept,
+          trusted,
+        });
+        cardsRef.current = res.cards;
+        setCards(res.cards);
+        setIsCollapsed(false);
+
+        if (autoAccept) {
           sendDirectSignal(fromId, {
             kind: 'accept',
             sessionId,
@@ -859,59 +1259,75 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           if (trusted) {
             showToast(`Auto-accepting ${filename} from ${fromName}`, 'info');
           }
-          return;
+          announcePolite(`Accepting ${filename} from ${fromName}`);
+        } else {
+          announcePolite(`Incoming Direct Drop: ${filename} from ${fromName}`);
         }
-
-        setAlwaysAcceptChecked(false);
-        setState({
-          role: 'incoming',
-          mode: 'negotiating',
-          sessionId,
-          peerId: fromId,
-          peerName: fromName,
-          filename,
-          size,
-          mime,
-          transferred: 0,
-          speedBps: 0,
-          etaSecs: 0,
-          batchId,
-          batchIndex,
-          batchTotal,
-          autoAccepted: false,
-        });
         return;
       }
 
-      if (kind === 'decline' && sessionId === activeSessionRef.current) {
-        cleanupTransport();
-        queueRef.current = null;
-        setState((prev) => ({ ...prev, mode: 'error', error: `${fromName} declined` }));
+      if (kind === 'decline') {
+        const outboundMatch = findOutboundFileBySessionId(cardsRef.current, sessionId);
+        if (outboundMatch) {
+          failOutboundBatch(outboundMatch.batch.id, outboundMatch.fileIndex, `${fromName} declined`);
+        }
         return;
       }
 
-      if (kind === 'accept' && sessionId === activeSessionRef.current && sendFileRef.current) {
-        const file = sendFileRef.current;
+      if (kind === 'accept') {
+        const outboundMatch = findOutboundFileBySessionId(cardsRef.current, sessionId);
+        if (!outboundMatch) return;
+        const files = batchFilesRef.current.get(outboundMatch.batch.id);
+        const file = files?.[outboundMatch.fileIndex];
+        if (!file) return;
+
         const receiverIsMobile = Boolean(sig.mobile);
         if (receiverIsMobile || file.size >= PIPE_DIRECT_MIN_BYTES) {
-          void startPipeFallbackSender(fromId, fromName, file);
+          void startPipeFallbackSender(
+            outboundMatch.batch.id,
+            outboundMatch.fileIndex,
+            sessionId,
+            fromId,
+            file
+          );
         } else {
-          void beginSenderWebRTC(sessionId, fromId, fromName, file);
+          void beginSenderWebRTC(
+            outboundMatch.batch.id,
+            outboundMatch.fileIndex,
+            sessionId,
+            fromId,
+            file
+          );
         }
         return;
       }
 
-      if (kind === 'rtc_offer' && sessionId === activeSessionRef.current) {
+      if (kind === 'rtc_offer') {
+        const incomingMatch = findIncomingFileBySessionId(cardsRef.current, sessionId);
+        if (!incomingMatch) return;
         const sdp = sig.sdp as RTCSessionDescriptionInit | undefined;
         if (!sdp || typeof RTCPeerConnection === 'undefined') return;
+
+        const tr = getOrCreateTransport(sessionId);
+        if (tr.pc) {
+          try {
+            tr.pc.close();
+          } catch {
+            // ignore
+          }
+        }
         const pc = new RTCPeerConnection({ iceServers: [] });
-        pcRef.current = pc;
+        tr.pc = pc;
         pc.onicecandidate = (ev) => {
           if (ev.candidate) {
-            sendDirectSignal(fromId, { kind: 'ice', sessionId, candidate: ev.candidate.toJSON() });
+            sendDirectSignal(fromId, {
+              kind: 'ice',
+              sessionId,
+              candidate: ev.candidate.toJSON(),
+            });
           }
         };
-        pc.ondatachannel = (ev) => attachReceiverChannel(ev.channel);
+        pc.ondatachannel = (ev) => attachReceiverChannel(sessionId, ev.channel);
         void pc
           .setRemoteDescription(sdp)
           .then(() => pc.createAnswer())
@@ -922,241 +1338,857 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         return;
       }
 
-      if (kind === 'rtc_answer' && sessionId === activeSessionRef.current) {
+      if (kind === 'rtc_answer') {
         const sdp = sig.sdp as RTCSessionDescriptionInit | undefined;
-        if (sdp && pcRef.current) {
-          void pcRef.current.setRemoteDescription(sdp);
+        const tr = transportsRef.current.get(sessionId);
+        if (sdp && tr?.pc) {
+          void tr.pc.setRemoteDescription(sdp);
         }
         return;
       }
 
-      if (kind === 'ice' && sessionId === activeSessionRef.current) {
+      if (kind === 'ice') {
         const cand = sig.candidate as RTCIceCandidateInit | undefined;
-        if (cand && pcRef.current) {
-          void pcRef.current.addIceCandidate(cand).catch(() => {});
+        const tr = transportsRef.current.get(sessionId);
+        if (cand && tr?.pc) {
+          void tr.pc.addIceCandidate(cand).catch(() => {});
         }
       }
     };
 
     window.addEventListener('airbridge_direct_event', onDirectEvent);
     return () => window.removeEventListener('airbridge_direct_event', onDirectEvent);
-  }, [attachReceiverChannel, beginSenderWebRTC, cleanupTransport, sendDirectSignal, showToast, startPipeFallbackSender]);
+  }, [
+    announceAssertive,
+    announcePolite,
+    applyCards,
+    armDownloadStallTimer,
+    attachReceiverChannel,
+    beginSenderWebRTC,
+    cleanupSessionTransport,
+    clearDownloadStallTimer,
+    failOutboundBatch,
+    getOrCreateTransport,
+    sendDirectSignal,
+    showToast,
+    startPipeFallbackSender,
+  ]);
 
-  useEffect(() => () => cleanupTransport(), [cleanupTransport]);
+  // Clean up every transport, timer, and retained Blob object URL on unmount
+  useEffect(() => {
+    const transports = transportsRef.current;
+    const queueTimers = queueTimersRef.current;
+    const batchFiles = batchFilesRef.current;
+    const blobUrls = blobUrlsRef.current;
 
-  const handleAcceptIncoming = useCallback(() => {
-    if (alwaysAcceptChecked && state.peerId) {
-      setAutoAcceptPeer(state.peerId, state.peerName, true);
-      showToast(`Always accepting Direct Drops from ${state.peerName}`, 'success');
-    }
-    if (state.batchId) {
-      acceptedBatchIdRef.current = state.batchId;
-    }
-    if (state.pipeOffer) {
-      activePipeIdRef.current = state.pipeOffer.pipeId;
-      startNativePipeDownload(state.pipeOffer, state.downloadToken);
-      setState((prev) => ({
-        ...prev,
-        role: 'receiving',
-        mode: 'pipe',
-        transferred: 0,
-        speedBps: 0,
-        etaSecs: 0,
-        autoAccepted: alwaysAcceptChecked,
-      }));
-      return;
-    }
-    setState((prev) => ({
-      ...prev,
-      role: 'receiving',
-      mode: 'negotiating',
-      autoAccepted: alwaysAcceptChecked,
-    }));
-    sendDirectSignal(state.peerId, {
-      kind: 'accept',
-      sessionId: state.sessionId,
-      mobile: isMobileBrowser(),
-    });
-  }, [alwaysAcceptChecked, sendDirectSignal, showToast, state]);
+    return () => {
+      for (const timer of queueTimers.values()) {
+        window.clearTimeout(timer);
+      }
+      queueTimers.clear();
+      for (const key of Array.from(transports.keys())) {
+        cleanupSessionTransport(key);
+      }
+      batchFiles.clear();
+      for (const url of blobUrls.values()) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }
+      blobUrls.clear();
+    };
+  }, [cleanupSessionTransport]);
 
-  const handleDeclineIncoming = useCallback(() => {
-    if (state.pipeOffer) {
-      void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(state.pipeOffer.pipeId)}/decline`), {
-        method: 'POST',
-        headers: getAuthHeaders(),
+  const handleAcceptIncomingGroup = useCallback(
+    (groupId: string, nativeAnchorPipeId?: string) => {
+      const group = cardsRef.current.find(
+        (c): c is IncomingGroupCard => c.kind === 'incoming' && c.id === groupId
+      );
+      if (!group) return;
+
+      const alwaysAccept = Boolean(alwaysAcceptByGroup[groupId]);
+      if (alwaysAccept && group.peerId) {
+        setAutoAcceptPeer(group.peerId, group.peerName, true);
+        showToast(`Always accepting Direct Drops from ${group.peerName}`, 'success');
+      }
+      if (group.batchId) {
+        acceptedBatchIdsRef.current.add(group.batchId);
+      }
+
+      const pendingFiles = group.files.filter((f) => f.status === 'incoming');
+
+      applyCards((prev) =>
+        prev.map((card) => {
+          if (card.kind !== 'incoming' || card.id !== groupId) return card;
+          const nextFiles = card.files.map((file) => {
+            if (file.status !== 'incoming') return file;
+            if (file.pipeOffer) {
+              return {
+                ...file,
+                status: 'pipe' as const,
+                transferred: 0,
+                speedBps: 0,
+                etaSecs: 0,
+                autoTriggered: true,
+                progressSeen: false,
+                needsManualSave: false,
+                savedByUser: file.pipeId === nativeAnchorPipeId ? true : file.savedByUser,
+              };
+            }
+            return {
+              ...file,
+              status: 'negotiating' as const,
+            };
+          });
+          return {
+            ...card,
+            autoAccepted: card.autoAccepted || alwaysAccept,
+            files: nextFiles,
+          };
+        })
+      );
+
+      for (const file of pendingFiles) {
+        if (file.pipeOffer && file.downloadUrl) {
+          // If the user clicked the native <a> Accept & Save link for this pipeId,
+          // the browser already starts the download from the anchor click gesture.
+          if (file.pipeId !== nativeAnchorPipeId) {
+            triggerAnchorDownload(file.downloadUrl, file.filename);
+          }
+          armDownloadStallTimer(file.pipeId);
+        } else if (file.sessionId) {
+          sendDirectSignal(group.peerId, {
+            kind: 'accept',
+            sessionId: file.sessionId,
+            mobile: isMobileBrowser(),
+          });
+        }
+      }
+    },
+    [alwaysAcceptByGroup, applyCards, armDownloadStallTimer, sendDirectSignal, showToast]
+  );
+
+  const handleDeclineIncomingGroup = useCallback(
+    (groupId: string) => {
+      const group = cardsRef.current.find(
+        (c): c is IncomingGroupCard => c.kind === 'incoming' && c.id === groupId
+      );
+      if (!group) return;
+
+      for (const file of group.files) {
+        if (file.pipeOffer && (file.status === 'incoming' || file.status === 'pipe')) {
+          void fetch(
+            serverUrl(`/api/direct-pipe/${encodeURIComponent(file.pipeOffer.pipeId)}/decline`),
+            {
+              method: 'POST',
+              headers: getAuthHeaders(),
+            }
+          ).catch(() => {});
+        } else if (file.status === 'incoming' && group.peerId && file.sessionId) {
+          sendDirectSignal(group.peerId, { kind: 'decline', sessionId: file.sessionId });
+        }
+      }
+
+      cleanupCardResources(group);
+      applyCards((prev) => prev.filter((c) => c.id !== groupId));
+      setAlwaysAcceptByGroup((prev) => {
+        if (!(groupId in prev)) return prev;
+        const next = { ...prev };
+        delete next[groupId];
+        return next;
       });
-    } else if (state.peerId) {
-      sendDirectSignal(state.peerId, { kind: 'decline', sessionId: state.sessionId });
+    },
+    [applyCards, cleanupCardResources, sendDirectSignal]
+  );
+
+  const handleRemoveCard = useCallback(
+    (cardId: string) => {
+      const card = cardsRef.current.find((c) => c.id === cardId);
+      if (!card) return;
+
+      if (card.kind === 'incoming') {
+        for (const file of card.files) {
+          if (file.pipeOffer && file.status === 'pipe' && !file.progressSeen) {
+            void fetch(
+              serverUrl(`/api/direct-pipe/${encodeURIComponent(file.pipeOffer.pipeId)}/decline`),
+              {
+                method: 'POST',
+                headers: getAuthHeaders(),
+              }
+            ).catch(() => {});
+          }
+        }
+      }
+
+      cleanupCardResources(card);
+      applyCards((prev) => prev.filter((c) => c.id !== cardId));
+      if (card.kind === 'outbound') {
+        pumpOutboundQueue();
+      }
+    },
+    [applyCards, cleanupCardResources, pumpOutboundQueue]
+  );
+
+  const handleManualSaveClick = useCallback(
+    (groupId: string, fileId: string, pipeId: string) => {
+      if (pipeId) {
+        clearDownloadStallTimer(pipeId);
+      }
+      applyCards((prev) =>
+        prev.map((card) => {
+          if (card.kind !== 'incoming' || card.id !== groupId) return card;
+          const nextFiles = card.files.map((file) =>
+            file.id === fileId
+              ? {
+                  ...file,
+                  savedByUser: true,
+                  needsManualSave: false,
+                  status: file.status === 'incoming' && file.pipeOffer ? ('pipe' as const) : file.status,
+                }
+              : file
+          );
+          return { ...card, files: nextFiles };
+        })
+      );
+    },
+    [applyCards, clearDownloadStallTimer]
+  );
+
+  const handleDisableTrust = useCallback(
+    (groupId: string, peerId: string, peerName: string) => {
+      if (!peerId) return;
+      setAutoAcceptPeer(peerId, peerName, false);
+      applyCards((prev) =>
+        prev.map((card) =>
+          card.kind === 'incoming' && (card.id === groupId || card.peerId === peerId)
+            ? { ...card, autoAccepted: false }
+            : card
+        )
+      );
+      showToast(`Auto-accept turned off for ${peerName}`, 'info');
+    },
+    [applyCards, showToast]
+  );
+
+  const handleClearCompleted = useCallback(() => {
+    const removable = cardsRef.current.filter((card) => {
+      if (card.kind === 'outbound') {
+        return computeOutboundBatchSummary(card).canDismiss;
+      }
+      return computeIncomingGroupSummary(card).allTerminal;
+    });
+    if (removable.length === 0) return;
+    const removableIds = new Set(removable.map((c) => c.id));
+    for (const card of removable) {
+      cleanupCardResources(card);
     }
-    resetAll();
-  }, [resetAll, sendDirectSignal, state.peerId, state.pipeOffer, state.sessionId]);
+    applyCards((prev) => prev.filter((c) => !removableIds.has(c.id)));
+  }, [applyCards, cleanupCardResources]);
 
-  const handleDisableTrust = useCallback(() => {
-    if (!state.peerId) return;
-    setAutoAcceptPeer(state.peerId, state.peerName, false);
-    setState((prev) => ({ ...prev, autoAccepted: false }));
-    showToast(`Auto-accept turned off for ${state.peerName}`, 'info');
-  }, [showToast, state.peerId, state.peerName]);
+  const trayStats = useMemo(() => {
+    let activeCount = 0;
+    let pendingCount = 0;
+    let clearableCount = 0;
+    let hasStreaming = false;
+    for (const card of cards) {
+      if (card.kind === 'outbound') {
+        const s = computeOutboundBatchSummary(card);
+        if (s.canDismiss) {
+          clearableCount += 1;
+        } else {
+          activeCount += 1;
+          if (card.files.some((f) => f.status === 'p2p' || f.status === 'pipe')) {
+            hasStreaming = true;
+          }
+        }
+      } else {
+        const s = computeIncomingGroupSummary(card);
+        if (s.hasPendingInvite) pendingCount += 1;
+        if (s.activeCount > 0) {
+          activeCount += 1;
+          hasStreaming = true;
+        }
+        if (s.allTerminal) clearableCount += 1;
+      }
+    }
+    const retainedBlobBytes = computeTotalRetainedBlobBytes(cards);
+    return { activeCount, pendingCount, clearableCount, hasStreaming, retainedBlobBytes };
+  }, [cards]);
 
-  if (state.role === 'idle') return null;
+  if (cards.length === 0) return null;
 
-  const pct = state.size > 0 ? Math.min(100, Math.round((state.transferred / state.size) * 100)) : 0;
-  const remainingBytes = Math.max(0, state.size - state.transferred);
-  const speedText = formatSpeed(state.speedBps);
-  const etaText = state.mode === 'done' || state.mode === 'error' ? '' : formatEta(state.etaSecs);
-  const isIncoming = state.role === 'incoming';
   const httpFastUrl = buildHttpFastModeUrl(httpPort);
-  const batchLabel = state.batchTotal > 1 ? ` · ${state.batchIndex}/${state.batchTotal}` : '';
-  const modeLabel = isIncoming
-    ? `${state.mode === 'pipe' ? 'Live Relay (no disk)' : 'Direct Drop (no disk)'}${batchLabel}`
-    : state.mode === 'p2p'
-      ? `Direct LAN P2P${batchLabel}`
-      : state.mode === 'pipe'
-        ? `Live Relay (native speed)${batchLabel}`
-        : state.mode === 'done'
-          ? `Complete${batchLabel}`
-          : state.mode === 'error'
-            ? 'Failed'
-            : `Connecting...${batchLabel}`;
+  const showBlobMemoryWarning = trayStats.retainedBlobBytes >= RETAINED_BLOB_WARN_BYTES;
+  const headerParts: string[] = [];
+  if (trayStats.pendingCount > 0) headerParts.push(`${trayStats.pendingCount} incoming`);
+  if (trayStats.activeCount > 0) headerParts.push(`${trayStats.activeCount} active`);
+  const headline =
+    headerParts.length > 0 ? `Direct Drop · ${headerParts.join(' · ')}` : `Direct Drop (${cards.length})`;
 
   return (
-    <AccessibleModal
-      isOpen
-      onClose={isIncoming ? handleDeclineIncoming : resetAll}
-      role="dialog"
-      ariaLabelledBy={titleId}
-      wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4"
-      className="max-w-sm w-full p-6"
+    <aside
+      aria-label={t('transferTray.title')}
+      data-testid="direct-drop-tray"
+      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] inset-x-3 md:inset-x-auto md:bottom-4 md:start-4 md:w-[25.5rem] max-w-md md:max-w-[calc(100vw-2rem)] mx-auto md:mx-0 z-40 pointer-events-auto"
     >
-      <div className="flex items-start justify-between gap-3 mb-4">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div
+        className="rounded-2xl shadow-2xl overflow-hidden backdrop-blur-xl transition-colors"
+        style={{
+          background: 'var(--surface)',
+          border: '1px solid var(--border-hover)',
+        }}
+      >
+        {/* Tray Header */}
+        <div
+          className="px-3.5 py-2.5 flex items-center justify-between gap-2"
+          style={{
+            background: 'var(--surface-alt)',
+            borderBottom: isCollapsed ? 'none' : '1px solid var(--border)',
+          }}
+        >
+          <button
+            type="button"
+            aria-expanded={!isCollapsed}
+            aria-controls={trayPanelId}
+            onClick={() => setIsCollapsed((prev) => !prev)}
+            className="flex items-center justify-between gap-2 min-w-0 flex-1 text-start rounded-lg min-h-[32px]"
+          >
+            <span className="flex items-center gap-2 min-w-0 flex-1">
+              <Zap className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+              <span
+                id={trayHeaderId}
+                className="font-display text-xs font-bold truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {headline}
+              </span>
+            </span>
+            <span
+              className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+              style={{ color: 'var(--text-secondary)' }}
+              aria-hidden="true"
+            >
+              {isCollapsed ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </span>
+          </button>
+
+          {trayStats.clearableCount > 0 && (
+            <button
+              type="button"
+              onClick={handleClearCompleted}
+              className="text-[11px] font-semibold px-2.5 min-h-[30px] rounded-lg border shrink-0"
+              style={{
+                background: 'var(--surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              Clear done
+            </button>
+          )}
+        </div>
+
+        {!isCollapsed && (
+          <div
+            id={trayPanelId}
+            role="region"
+            aria-labelledby={trayHeaderId}
+            tabIndex={0}
+            className="max-h-[min(60vh,28rem)] overflow-y-auto p-3 space-y-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          >
+            {httpFastUrl && trayStats.hasStreaming && (
+              <a
+                href={httpFastUrl}
+                className="apple-press w-full min-h-[34px] px-3 rounded-lg text-[11px] font-semibold border inline-flex items-center justify-center gap-1.5"
+                style={{
+                  background: 'var(--accent-soft)',
+                  borderColor: 'var(--accent)',
+                  color: 'var(--accent)',
+                }}
+              >
+                <Zap className="w-3 h-3" aria-hidden="true" />
+                Switch to HTTP fast mode
+              </a>
+            )}
+
+            {showBlobMemoryWarning && (
+              <div
+                data-testid="direct-drop-blob-memory-warning"
+                className="rounded-xl px-3 py-2 text-[11px] flex items-start gap-2 border"
+                style={{
+                  background: 'rgba(245, 158, 11, 0.12)',
+                  borderColor: 'var(--status-warning-bar)',
+                  color: 'var(--status-warning-text)',
+                }}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  {formatBytes(trayStats.retainedBlobBytes)} of completed P2P files are held in memory.
+                  Dismiss saved cards to free memory.
+                </span>
+              </div>
+            )}
+
+            {cards.map((card) =>
+              card.kind === 'outbound' ? (
+                <OutboundBatchCardView
+                  key={card.id}
+                  card={card}
+                  closeLabel={t('common.close')}
+                  onRemove={() => handleRemoveCard(card.id)}
+                />
+              ) : (
+                <IncomingGroupCardView
+                  key={card.id}
+                  card={card}
+                  closeLabel={t('common.close')}
+                  alwaysAcceptChecked={Boolean(alwaysAcceptByGroup[card.id])}
+                  onAlwaysAcceptChange={(checked) =>
+                    setAlwaysAcceptByGroup((prev) => ({ ...prev, [card.id]: checked }))
+                  }
+                  onAccept={(nativeAnchorPipeId) =>
+                    handleAcceptIncomingGroup(card.id, nativeAnchorPipeId)
+                  }
+                  onDecline={() => handleDeclineIncomingGroup(card.id)}
+                  onRemove={() => handleRemoveCard(card.id)}
+                  onManualSave={(fileId, pipeId) => handleManualSaveClick(card.id, fileId, pipeId)}
+                  onDisableTrust={() => handleDisableTrust(card.id, card.peerId, card.peerName)}
+                />
+              )
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};
+
+interface OutboundBatchCardViewProps {
+  card: OutboundBatchCard;
+  closeLabel: string;
+  onRemove: () => void;
+}
+
+const OutboundBatchCardView: React.FC<OutboundBatchCardViewProps> = ({
+  card,
+  closeLabel,
+  onRemove,
+}) => {
+  const summary = computeOutboundBatchSummary(card);
+  const speedText = formatSpeed(summary.aggregateSpeedBps);
+  const etaText = summary.isTerminal ? '' : formatEta(summary.etaSecs);
+  const isMultiFile = summary.totalFiles > 1;
+  const activeFile = card.files.find(
+    (f) => f.status === 'p2p' || f.status === 'pipe' || f.status === 'negotiating'
+  );
+
+  const statusLabel =
+    card.status === 'queued'
+      ? 'Queued'
+      : summary.isComplete
+        ? 'Complete'
+        : summary.isTerminal && summary.failedFiles > 0
+          ? 'Failed'
+          : activeFile?.status === 'p2p'
+            ? 'Direct LAN P2P'
+            : activeFile?.status === 'pipe'
+              ? 'Live Relay'
+              : 'Connecting...';
+
+  return (
+    <article
+      data-testid={`direct-drop-card-${card.id}`}
+      data-card-kind="outbound"
+      data-card-status={card.status}
+      className="rounded-xl p-3 border space-y-2"
+      style={{
+        background: 'var(--surface-alt)',
+        borderColor: 'var(--border)',
+      }}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <span
-            className="w-9 h-9 rounded-xl inline-flex items-center justify-center flex-shrink-0"
+            className="w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0"
             style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
           >
-            {state.role === 'sending' ? (
-              <ArrowUpFromLine className="w-4 h-4" aria-hidden="true" />
-            ) : isIncoming || state.role === 'receiving' ? (
-              <ArrowDownToLine className="w-4 h-4" aria-hidden="true" />
+            {card.status === 'queued' ? (
+              <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : summary.isComplete ? (
+              <CheckCircle2 className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
             ) : (
-              <Zap className="w-4 h-4" aria-hidden="true" />
+              <ArrowUpFromLine className="w-3.5 h-3.5" aria-hidden="true" />
             )}
           </span>
           <div className="min-w-0">
-            <h3 id={titleId} className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-              {isIncoming
-                ? `${state.peerName} wants to send`
-                : state.role === 'receiving'
-                  ? `Receiving from ${state.peerName}`
-                  : `Direct Drop to ${state.peerName}`}
-            </h3>
-            <p className="text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
-              {modeLabel}
+            <h4 className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+              Direct Drop to {card.peerName}
+            </h4>
+            <p className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              {statusLabel}
+              {isMultiFile ? ` · ${summary.completedFiles}/${summary.totalFiles} files` : ''}
             </p>
           </div>
         </div>
         <button
           type="button"
-          onClick={isIncoming ? handleDeclineIncoming : resetAll}
-          aria-label={t('common.close')}
-          className="apple-press w-7 h-7 rounded-full inline-flex items-center justify-center"
-          style={{ background: 'var(--surface-muted)', color: 'var(--text-secondary)' }}
+          onClick={onRemove}
+          aria-label={closeLabel}
+          className="w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0"
+          style={{ background: 'var(--surface)', color: 'var(--text-secondary)' }}
         >
           <X className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
       </div>
 
-      <div
-        className="rounded-xl p-3 mb-4"
-        style={{ background: 'var(--surface-muted)', border: '1px solid var(--border)' }}
-      >
-        <p className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-          {state.filename}
-        </p>
-        <p className="text-xs font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-          {isIncoming || state.mode === 'negotiating'
-            ? formatBytes(state.size)
-            : state.mode === 'done'
-              ? `${formatBytes(state.size)} · 100%${speedText ? ` · ${speedText}` : ''}`
-              : `${formatBytes(state.transferred)} / ${formatBytes(state.size)} · ${pct}%`}
-        </p>
-        {!isIncoming && (state.mode === 'p2p' || state.mode === 'pipe') && (
-          <p className="text-[11px] font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-muted)' }}>
-            {[
-              speedText,
-              etaText,
-              remainingBytes > 0 ? `${formatBytes(remainingBytes)} left` : '',
-            ]
-              .filter(Boolean)
-              .join(' · ') || 'Starting stream...'}
-          </p>
-        )}
-        {!isIncoming && state.mode !== 'error' && (
-          <div className="h-1.5 rounded-full mt-2.5 overflow-hidden" style={{ background: 'var(--border)' }}>
+      {/* Aggregate progress */}
+      <div>
+        <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+          <span style={{ color: 'var(--text-secondary)' }}>
+            {summary.isComplete
+              ? `${formatBytes(summary.totalBytes)} · 100%`
+              : `${formatBytes(summary.transferredBytes)} / ${formatBytes(summary.totalBytes)} · ${summary.percent}%`}
+          </span>
+          {(speedText || etaText) && (
+            <span style={{ color: 'var(--text-tertiary)' }}>
+              {[speedText, etaText].filter(Boolean).join(' · ')}
+            </span>
+          )}
+        </div>
+        {card.status !== 'error' && (
+          <div className="h-1.5 rounded-full mt-1.5 overflow-hidden" style={{ background: 'var(--border)' }}>
             <div
               className="h-full rounded-full transition-all duration-150"
               style={{
-                width: `${state.mode === 'done' ? 100 : pct}%`,
-                background: state.mode === 'done' ? '#10B981' : 'var(--accent)',
+                width: `${summary.isComplete ? 100 : summary.percent}%`,
+                background: summary.isComplete ? 'var(--success)' : 'var(--accent)',
               }}
             />
           </div>
         )}
-        {state.error && (
-          <p className="text-xs mt-2" style={{ color: '#EF4444' }}>
-            {state.error}
-          </p>
-        )}
       </div>
 
-      {isIncoming && state.peerId && (
+      {/* Per-file status rows */}
+      <ul className="space-y-1">
+        {card.files.map((file) => {
+          const filePct =
+            file.status === 'done'
+              ? 100
+              : file.size > 0
+                ? Math.min(100, Math.round((file.transferred / file.size) * 100))
+                : 0;
+          const fileStatusText =
+            file.status === 'done'
+              ? 'Done'
+              : file.status === 'error'
+                ? 'Failed'
+                : file.status === 'queued'
+                  ? 'Queued'
+                  : file.status === 'negotiating'
+                    ? 'Waiting'
+                    : `${filePct}%`;
+          return (
+            <li
+              key={file.id}
+              data-testid={`outbound-file-row-${file.id}`}
+              className="rounded-lg px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 border"
+              style={{
+                background: 'var(--surface)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                  {file.filename}
+                </p>
+                <p className="font-mono text-[10px] tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+                  {formatBytes(file.size)}
+                  {file.error ? ` · ${file.error}` : ''}
+                </p>
+              </div>
+              <span
+                className="font-mono text-[10px] font-semibold shrink-0"
+                style={{
+                  color:
+                    file.status === 'done'
+                      ? 'var(--status-success-text)'
+                      : file.status === 'error'
+                        ? 'var(--status-danger-text)'
+                        : file.status === 'queued'
+                          ? 'var(--text-tertiary)'
+                          : 'var(--accent)',
+                }}
+              >
+                {fileStatusText}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+
+      {card.error && (
+        <p className="text-[11px]" style={{ color: 'var(--status-danger-text)' }}>
+          {card.error}
+        </p>
+      )}
+
+      <div className="flex justify-end">
+        <button
+          type="button"
+          onClick={onRemove}
+          className="apple-press w-full min-h-[34px] rounded-lg text-xs font-semibold border"
+          style={{
+            background: 'var(--surface)',
+            borderColor: 'var(--border)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          {summary.canDismiss ? 'Dismiss' : 'Cancel'}
+        </button>
+      </div>
+    </article>
+  );
+};
+
+interface IncomingGroupCardViewProps {
+  card: IncomingGroupCard;
+  closeLabel: string;
+  alwaysAcceptChecked: boolean;
+  onAlwaysAcceptChange: (checked: boolean) => void;
+  onAccept: (nativeAnchorPipeId?: string) => void;
+  onDecline: () => void;
+  onRemove: () => void;
+  onManualSave: (fileId: string, pipeId: string) => void;
+  onDisableTrust: () => void;
+}
+
+const IncomingGroupCardView: React.FC<IncomingGroupCardViewProps> = ({
+  card,
+  closeLabel,
+  alwaysAcceptChecked,
+  onAlwaysAcceptChange,
+  onAccept,
+  onDecline,
+  onRemove,
+  onManualSave,
+  onDisableTrust,
+}) => {
+  const summary = computeIncomingGroupSummary(card);
+  const speedText = formatSpeed(summary.aggregateSpeedBps);
+  const etaText = summary.allTerminal ? '' : formatEta(summary.etaSecs);
+  const isMultiFile = summary.expectedTotal > 1;
+  const singlePendingPipe =
+    summary.hasPendingInvite && card.files.length === 1 && card.files[0].pipeOffer && card.files[0].downloadUrl
+      ? card.files[0]
+      : null;
+
+  const subtitle = summary.hasPendingInvite
+    ? `Incoming Direct Drop${isMultiFile ? ` · ${card.files.length}/${summary.expectedTotal} files` : ''}`
+    : summary.allTerminal && summary.failedFiles === 0
+      ? `Complete${isMultiFile ? ` · ${summary.completedFiles}/${summary.expectedTotal} files` : ''}`
+      : summary.allTerminal && summary.failedFiles > 0
+        ? `Failed${isMultiFile ? ` · ${summary.completedFiles}/${summary.expectedTotal} saved` : ''}`
+        : `Receiving${isMultiFile ? ` · ${summary.completedFiles}/${summary.expectedTotal} files` : ''}`;
+
+  return (
+    <article
+      data-testid={`direct-drop-card-${card.id}`}
+      data-card-kind="incoming"
+      data-peer-id={card.peerId}
+      className="rounded-xl p-3 border space-y-2"
+      style={{
+        background: 'var(--surface-alt)',
+        borderColor: summary.hasManualSavePrompt ? 'var(--status-warning-bar)' : 'var(--border)',
+      }}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0"
+            style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+          >
+            {summary.allTerminal && summary.failedFiles === 0 ? (
+              <CheckCircle2 className="w-3.5 h-3.5" style={{ color: 'var(--status-success-text)' }} aria-hidden="true" />
+            ) : (
+              <ArrowDownToLine className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+          </span>
+          <div className="min-w-0">
+            <h4 className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+              {summary.hasPendingInvite
+                ? `${card.peerName} wants to send`
+                : `Receiving from ${card.peerName}`}
+            </h4>
+            <p className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              {subtitle}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={summary.hasPendingInvite ? onDecline : onRemove}
+          aria-label={closeLabel}
+          className="w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0"
+          style={{ background: 'var(--surface)', color: 'var(--text-secondary)' }}
+        >
+          <X className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
+      {/* Aggregate progress when receiving or complete */}
+      {!summary.hasPendingInvite && (
+        <div>
+          <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+            <span style={{ color: 'var(--text-secondary)' }}>
+              {summary.allTerminal && summary.failedFiles === 0
+                ? `${formatBytes(summary.totalBytes)} · 100%`
+                : `${formatBytes(summary.transferredBytes)} / ${formatBytes(summary.totalBytes)} · ${summary.percent}%`}
+            </span>
+            {(speedText || etaText) && (
+              <span style={{ color: 'var(--text-tertiary)' }}>
+                {[speedText, etaText].filter(Boolean).join(' · ')}
+              </span>
+            )}
+          </div>
+          {!(summary.allTerminal && summary.failedFiles > 0) && (
+            <div className="h-1.5 rounded-full mt-1.5 overflow-hidden" style={{ background: 'var(--border)' }}>
+              <div
+                className="h-full rounded-full transition-all duration-150"
+                style={{
+                  width: `${summary.allTerminal ? 100 : summary.percent}%`,
+                  background: summary.allTerminal ? 'var(--success)' : 'var(--accent)',
+                }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Per-file download cards */}
+      <ul className="space-y-1.5">
+        {card.files.map((file) => {
+          const filePct =
+            file.status === 'done'
+              ? 100
+              : file.size > 0
+                ? Math.min(100, Math.round((file.transferred / file.size) * 100))
+                : 0;
+          const canShowSaveLink = Boolean(
+            file.downloadUrl &&
+              ((file.pipeOffer && (file.status === 'pipe' || file.status === 'incoming')) ||
+                (file.isBlobUrl && file.status === 'done'))
+          );
+          const isStalledPrompt = Boolean(file.needsManualSave && file.status === 'pipe');
+
+          return (
+            <li
+              key={file.id}
+              data-testid={`incoming-file-row-${file.pipeId || file.sessionId}`}
+              className="rounded-lg p-2 border space-y-1.5"
+              style={{
+                background: 'var(--surface)',
+                borderColor: isStalledPrompt ? 'var(--status-warning-bar)' : 'var(--border)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                    {file.filename}
+                  </p>
+                  <p className="text-[10px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+                    {formatBytes(file.size)}
+                    {file.status === 'pipe' || file.status === 'p2p'
+                      ? ` · ${filePct}%`
+                      : file.status === 'done'
+                        ? ' · Ready'
+                        : file.status === 'negotiating'
+                          ? ' · Connecting...'
+                          : ''}
+                  </p>
+                </div>
+
+                {canShowSaveLink && file.downloadUrl && (
+                  <a
+                    href={file.downloadUrl}
+                    download={file.filename}
+                    data-testid={`direct-drop-save-${file.pipeId || file.sessionId}`}
+                    onClick={() => onManualSave(file.id, file.pipeId)}
+                    className="apple-press inline-flex items-center gap-1 px-2.5 min-h-[30px] rounded-lg text-[11px] font-semibold shrink-0 border"
+                    style={
+                      isStalledPrompt
+                        ? {
+                            background: 'var(--accent)',
+                            borderColor: 'var(--accent)',
+                            color: 'var(--accent-on)',
+                          }
+                        : {
+                            background: 'var(--accent-soft)',
+                            borderColor: 'var(--accent)',
+                            color: 'var(--accent)',
+                          }
+                    }
+                  >
+                    <Download className="w-3 h-3" aria-hidden="true" />
+                    {isStalledPrompt ? 'Click Save' : 'Save'}
+                  </a>
+                )}
+              </div>
+
+              {isStalledPrompt && (
+                <p
+                  data-testid={`direct-drop-stall-hint-${file.pipeId}`}
+                  className="text-[10px] leading-snug"
+                  style={{ color: 'var(--status-warning-text)' }}
+                >
+                  Auto-download did not start. Click Save before the transfer expires.
+                </p>
+              )}
+
+              {file.error && (
+                <p className="text-[10px] leading-snug" style={{ color: 'var(--status-danger-text)' }}>
+                  {file.error}
+                </p>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+
+      {summary.hasPendingInvite && card.peerId && (
         <label
-          className="flex items-center gap-2 text-xs mb-3.5 cursor-pointer select-none"
+          className="flex items-center gap-2 text-xs cursor-pointer select-none"
           style={{ color: 'var(--text-secondary)' }}
         >
           <input
             type="checkbox"
             checked={alwaysAcceptChecked}
-            onChange={(e) => setAlwaysAcceptChecked(e.target.checked)}
+            onChange={(e) => onAlwaysAcceptChange(e.target.checked)}
             className="rounded border accent-blue-500"
           />
           <ShieldCheck className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-          <span className="truncate">Always accept from {state.peerName}</span>
+          <span className="truncate">Always accept from {card.peerName}</span>
         </label>
       )}
 
-      {!isIncoming && httpFastUrl && (state.mode === 'p2p' || state.mode === 'pipe') && (
-        <a
-          href={httpFastUrl}
-          className="apple-press mb-3 w-full h-8 rounded-lg text-[11px] font-semibold border inline-flex items-center justify-center gap-1.5"
-          style={{
-            background: 'var(--accent-soft)',
-            borderColor: 'var(--accent)',
-            color: 'var(--accent)',
-          }}
-        >
-          <Zap className="w-3 h-3" aria-hidden="true" />
-          Switch to HTTP fast mode
-        </a>
-      )}
-
-      {!isIncoming && state.autoAccepted && state.peerId && (
+      {!summary.hasPendingInvite && card.autoAccepted && card.peerId && (
         <button
           type="button"
-          onClick={handleDisableTrust}
-          className="mb-2 w-full text-center text-[11px] underline underline-offset-2"
-          style={{ color: 'var(--text-muted)' }}
+          onClick={onDisableTrust}
+          className="w-full text-center text-[11px] underline underline-offset-2"
+          style={{ color: 'var(--text-tertiary)' }}
         >
-          Stop auto-accepting from {state.peerName}
+          Stop auto-accepting from {card.peerName}
         </button>
       )}
 
-      {isIncoming ? (
+      {summary.hasPendingInvite ? (
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={handleDeclineIncoming}
-            className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold border"
+            onClick={onDecline}
+            className="apple-press flex-1 min-h-[34px] rounded-lg text-xs font-semibold border"
             style={{
               background: 'var(--surface)',
               borderColor: 'var(--border)',
@@ -1165,30 +2197,43 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           >
             Decline
           </button>
-          <button
-            type="button"
-            onClick={handleAcceptIncoming}
-            className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-            style={{ background: 'var(--accent)', color: '#fff' }}
-          >
-            <Check className="w-3.5 h-3.5" aria-hidden="true" />
-            Accept
-          </button>
+          {singlePendingPipe && singlePendingPipe.downloadUrl ? (
+            <a
+              href={singlePendingPipe.downloadUrl}
+              download={singlePendingPipe.filename}
+              onClick={() => onAccept(singlePendingPipe.pipeId)}
+              className="apple-press flex-1 min-h-[34px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+              style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
+            >
+              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              Accept &amp; Save
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onAccept()}
+              className="apple-press flex-1 min-h-[34px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+              style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
+            >
+              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              Accept
+            </button>
+          )}
         </div>
       ) : (
         <button
           type="button"
-          onClick={resetAll}
-          className="apple-press w-full h-9 rounded-xl text-xs font-semibold border"
+          onClick={onRemove}
+          className="apple-press w-full min-h-[34px] rounded-lg text-xs font-semibold border"
           style={{
             background: 'var(--surface)',
             borderColor: 'var(--border)',
             color: 'var(--text-primary)',
           }}
         >
-          {state.mode === 'done' || state.mode === 'error' ? 'Done' : 'Cancel'}
+          {summary.allTerminal ? 'Dismiss' : 'Cancel'}
         </button>
       )}
-    </AccessibleModal>
+    </article>
   );
 };
