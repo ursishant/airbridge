@@ -98,7 +98,7 @@ func TestPatchRoomSettingsAuthPersistAndReload(t *testing.T) {
 		t.Fatalf("expected persisted roomSettings, ok=%v err=%v snap=%+v", ok, err, snap)
 	}
 	fresh := state.New()
-	fresh.RestoreRoomSettings(snap.RoomSettings)
+	fresh.SetRoomSettings(*snap.RoomSettings)
 	got := fresh.RoomSettings()
 	if got.RoomName != "Privacy Room" || !got.HostClipboardPaused || !got.AllowPasswordClips {
 		t.Fatalf("restored roomSettings mismatch: %+v", got)
