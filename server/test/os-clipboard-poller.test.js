@@ -740,4 +740,217 @@ describe('OS Clipboard Poller', () => {
     poller.stop();
     assert.equal(timers.getPendingCount(), 0);
   });
+
+  it('halts startup seeding and clipboard watching when hostClipboardPaused is true and resumes when false', async () => {
+    const timers = createFakeTimers();
+    let hostClipboardPaused = true;
+    let seedReads = 0;
+    let watcherStarts = 0;
+    let watcherStops = 0;
+    let watcherCallbacks = null;
+    const broadcasts = [];
+
+    const fakeWatcher = {
+      start(cbs) {
+        watcherStarts++;
+        watcherCallbacks = cbs;
+        return true;
+      },
+      stop() {
+        watcherStops++;
+        watcherCallbacks = null;
+      },
+      isRunning: () => watcherCallbacks !== null,
+    };
+
+    const poller = createOsClipboardPoller({
+      readOsClipboard: async () => {
+        seedReads++;
+        return 'should-not-seed-when-paused';
+      },
+      clipboardWatcher: fakeWatcher,
+      stateStore: {
+        getState: () => ({
+          roomSettings: { allowClipboard: true, hostClipboardPaused },
+          clipboardHistory: [],
+        }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: (msg) => broadcasts.push(msg),
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      nowFn: timers.getNow,
+      seedOnStart: true,
+    });
+
+    await poller.start();
+    assert.equal(seedReads, 0);
+    assert.equal(watcherStarts, 0);
+    assert.equal(poller.isWatching(), false);
+    assert.equal(broadcasts.length, 0);
+
+    // Unpause -> watcher starts immediately
+    hostClipboardPaused = false;
+    poller.refresh();
+    assert.equal(watcherStarts, 1);
+    assert.equal(poller.isWatching(), true);
+
+    // Pause again -> watcher stops immediately
+    hostClipboardPaused = true;
+    poller.refresh();
+    assert.equal(watcherStops, 1);
+    assert.equal(poller.isWatching(), false);
+
+    poller.stop();
+  });
+
+  it('handles native NDJSON clipboard text, image, and skipped events without invoking shell reads and forwards allowPasswordClips config', async () => {
+    const timers = createFakeTimers();
+    let allowPasswordClips = false;
+    let shellReadCalls = 0;
+    const configUpdates = [];
+    const broadcasts = [];
+    const recorded = [];
+    let watcherCallbacks = null;
+
+    const fakeWatcher = {
+      start(cbs) {
+        watcherCallbacks = cbs;
+        return true;
+      },
+      stop() {
+        watcherCallbacks = null;
+      },
+      setConfig(cfg) {
+        configUpdates.push(cfg);
+      },
+      isRunning: () => watcherCallbacks !== null,
+    };
+
+    const poller = createOsClipboardPoller({
+      readOsClipboard: async () => {
+        shellReadCalls++;
+        return 'unexpected-shell-read';
+      },
+      clipboardImageStore: {
+        saveImage: async (buf, meta) => ({
+          id: 'clipimg_native_1',
+          imageId: 'clipimg_native_1',
+          imageUrl: '/api/clipboard/image/clipimg_native_1',
+          mimeType: meta.mimeType,
+          size: buf.length,
+          filename: 'clip.png',
+          sha256: 'abc123',
+          timestamp: 1234,
+        }),
+        pruneToItems: async () => {},
+      },
+      clipboardWatcher: fakeWatcher,
+      stateStore: {
+        getState: () => ({
+          roomSettings: {
+            allowClipboard: true,
+            hostClipboardPaused: false,
+            allowPasswordClips,
+          },
+          clipboardHistory: [],
+        }),
+        recordClipboardItem: async (item) => recorded.push(item),
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: (msg) => broadcasts.push(msg),
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      nowFn: timers.getNow,
+      seedOnStart: false,
+    });
+
+    await poller.start();
+    assert.deepEqual(configUpdates[0], { allowPasswordClips: false });
+
+    // Skipped concealed event must not broadcast or invoke shell read
+    watcherCallbacks.onEvent({
+      type: 'skipped',
+      seq: 1,
+      reason: 'concealed',
+    });
+    await timers.flushMicrotasks();
+    assert.equal(broadcasts.length, 0);
+    assert.equal(shellReadCalls, 0);
+
+    // Native text event broadcasts without shell read
+    watcherCallbacks.onEvent({
+      type: 'clipboard',
+      seq: 2,
+      kind: 'text',
+      text: 'hello-from-native-helper',
+    });
+    await timers.flushMicrotasks();
+    assert.equal(shellReadCalls, 0);
+    assert.equal(broadcasts.length, 1);
+    assert.equal(broadcasts[0].payload.text, 'hello-from-native-helper');
+
+    // Native image event saves & broadcasts without shell read
+    const pngBase64 = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+      0x49, 0x48, 0x44, 0x52,
+    ]).toString('base64');
+    watcherCallbacks.onEvent({
+      type: 'clipboard',
+      seq: 3,
+      kind: 'image',
+      mimeType: 'image/png',
+      dataBase64: pngBase64,
+    });
+    await timers.flushMicrotasks();
+    assert.equal(shellReadCalls, 0);
+    assert.equal(broadcasts.length, 2);
+    assert.equal(broadcasts[1].payload.kind, 'image');
+    assert.equal(broadcasts[1].payload.imageId, 'clipimg_native_1');
+
+    // Updating allowPasswordClips pushes new config to native helper
+    allowPasswordClips = true;
+    poller.refresh();
+    assert.deepEqual(configUpdates[configUpdates.length - 1], {
+      allowPasswordClips: true,
+    });
+
+    poller.stop();
+  });
+
+  it('stays safely disabled when clipboardWatcher is null and disableShellPollingFallback is true', async () => {
+    const timers = createFakeTimers();
+    let shellReadCalls = 0;
+
+    const poller = createOsClipboardPoller({
+      readOsClipboard: async () => {
+        shellReadCalls++;
+        return 'should-not-poll';
+      },
+      clipboardWatcher: null,
+      disableShellPollingFallback: true,
+      stateStore: {
+        getState: () => ({
+          roomSettings: { allowClipboard: true, hostClipboardPaused: false },
+          clipboardHistory: [],
+        }),
+        recordClipboardItem: async () => {},
+      },
+      connectedClients: new Set(['client-1']),
+      broadcast: () => {},
+      pollIntervalMs: 900,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+      seedOnStart: false,
+    });
+
+    await poller.start();
+    await timers.advanceBy(5000);
+    assert.equal(shellReadCalls, 0);
+    assert.equal(poller.isWatching(), false);
+    assert.equal(timers.getPendingCount(), 0);
+
+    poller.stop();
+  });
 });

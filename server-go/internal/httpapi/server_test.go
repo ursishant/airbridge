@@ -299,8 +299,9 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing capability flag %q in /api/info: %#v", flag, info.Capabilities)
 		}
-		if val {
-			t.Fatalf("expected capability flag %q to be false on Go server, got true", flag)
+		want := flag == "roomSettings"
+		if val != want {
+			t.Fatalf("expected capability flag %q to be %v on Go server, got %v", flag, want, val)
 		}
 	}
 
@@ -316,7 +317,6 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		{http.MethodPost, "/api/office/join-ticket"},
 		{http.MethodPost, "/api/office/redeem-ticket"},
 		{http.MethodGet, "/api/office/pairing-events"},
-		{http.MethodPost, "/api/office/room-settings"},
 		{http.MethodPost, "/api/vault/destination"},
 		{http.MethodPost, "/api/update/apply-restart"},
 		{http.MethodPost, "/api/diagnostics/open-firewall"},

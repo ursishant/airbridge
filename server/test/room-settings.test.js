@@ -152,7 +152,58 @@ describe('Customizable Room Settings & Member Limit Enforcement', () => {
         allowUploads: prevSettings.allowUploads !== false,
         allowChat: prevSettings.allowChat !== false,
         allowClipboard: prevSettings.allowClipboard !== false,
+        hostClipboardPaused: Boolean(prevSettings.hostClipboardPaused),
+        allowPasswordClips: Boolean(prevSettings.allowPasswordClips),
       };
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('supports PATCH /api/room/settings for hostClipboardPaused & allowPasswordClips and persists across reload', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const state = stateStore.getState();
+    const prevSettings = { ...state.roomSettings };
+
+    try {
+      // Non-host caller is rejected with 403
+      const peerRes = await fetch(`${baseUrl}/api/room/settings`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': 'true',
+        },
+        body: JSON.stringify({ hostClipboardPaused: true }),
+      });
+      assert.equal(peerRes.status, 403);
+
+      // Host updates hostClipboardPaused and allowPasswordClips
+      const hostRes = await fetch(`${baseUrl}/api/room/settings`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({
+          hostClipboardPaused: true,
+          allowPasswordClips: true,
+        }),
+      });
+      assert.equal(hostRes.status, 200);
+      const data = await hostRes.json();
+      assert.equal(data.roomSettings.hostClipboardPaused, true);
+      assert.equal(data.roomSettings.allowPasswordClips, true);
+
+      // Persisted state survives a fresh StateStore reload
+      await stateStore.writeQueue;
+      const { StateStore } = require('../lib/stateStore');
+      const reloaded = new StateStore(process.env.AIRBRIDGE_DATA_DIR);
+      assert.equal(reloaded.getState().roomSettings.hostClipboardPaused, true);
+      assert.equal(reloaded.getState().roomSettings.allowPasswordClips, true);
+    } finally {
+      state.roomSettings = { ...prevSettings };
+      await stateStore.save();
       await new Promise((resolve) => server.close(resolve));
     }
   });

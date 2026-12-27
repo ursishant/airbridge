@@ -505,57 +505,184 @@ async function writeOsClipboardImage(
   return false;
 }
 
-function buildMacClipboardWatcherScript(intervalMs) {
-  const intervalSeconds = (
-    Math.max(50, Math.round(Number(intervalMs) || 900)) / 1000
-  ).toFixed(3);
-  return [
-    "ObjC.import('AppKit');",
-    "ObjC.import('Foundation');",
-    'const pb = $.NSPasteboard.generalPasteboard;',
-    'const out = $.NSFileHandle.fileHandleWithStandardOutput;',
-    'let last = Number(pb.changeCount);',
-    'while (true) {',
-    `  $.NSThread.sleepForTimeInterval(${intervalSeconds});`,
-    '  const count = Number(pb.changeCount);',
-    '  if (count !== last) {',
-    '    last = count;',
-    "    const data = $(String(count) + '\\n').dataUsingEncoding($.NSUTF8StringEncoding);",
-    '    out.writeData(data);',
-    '  }',
-    '}',
-  ].join('\n');
+function getClipboardHelperTargetName(
+  platform = process.platform,
+  arch = process.arch,
+) {
+  if (platform === 'darwin') {
+    return {
+      target: arch === 'arm64' ? 'macos-arm64' : 'macos-x64',
+      binName: 'airbridge-clipboard',
+    };
+  }
+  if (platform === 'win32') {
+    return { target: 'windows-x64', binName: 'airbridge-clipboard.exe' };
+  }
+  if (platform === 'linux') {
+    return {
+      target: arch === 'arm64' ? 'linux-arm64' : 'linux-x64',
+      binName: 'airbridge-clipboard',
+    };
+  }
+  return null;
 }
 
-function buildWinClipboardWatcherScript(intervalMs) {
-  const safeIntervalMs = Math.max(50, Math.round(Number(intervalMs) || 900));
-  return [
-    'Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; public static class AirBridgeClipSeq { [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber(); }\'',
-    '$last = [AirBridgeClipSeq]::GetClipboardSequenceNumber()',
-    'while ($true) {',
-    `  Start-Sleep -Milliseconds ${safeIntervalMs}`,
-    '  $seq = [AirBridgeClipSeq]::GetClipboardSequenceNumber()',
-    '  if ($seq -ne $last) {',
-    '    $last = $seq',
-    '    [Console]::Out.WriteLine($seq)',
-    '    [Console]::Out.Flush()',
-    '  }',
-    '}',
-  ].join('\n');
+function isReadableExecutable(filePath, platform = process.platform) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return false;
+  try {
+    const mode =
+      platform === 'win32'
+        ? fs.constants.R_OK
+        : fs.constants.R_OK | fs.constants.X_OK;
+    fs.accessSync(filePath, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveClipboardHelperPath({
+  platform = process.platform,
+  arch = process.arch,
+  env = process.env,
+  execPath = process.execPath,
+  projectRoot = path.resolve(__dirname, '../..'),
+  accessCheck = isReadableExecutable,
+} = {}) {
+  if (
+    env &&
+    typeof env.AIRBRIDGE_CLIPBOARD_HELPER_PATH === 'string' &&
+    env.AIRBRIDGE_CLIPBOARD_HELPER_PATH.trim()
+  ) {
+    const explicitPath = path.resolve(
+      env.AIRBRIDGE_CLIPBOARD_HELPER_PATH.trim(),
+    );
+    if (accessCheck(explicitPath, platform)) {
+      return explicitPath;
+    }
+    return null;
+  }
+
+  const targetInfo = getClipboardHelperTargetName(platform, arch);
+  if (!targetInfo) return null;
+
+  const candidates = [];
+  if (typeof execPath === 'string' && execPath.trim()) {
+    candidates.push(path.join(path.dirname(execPath), targetInfo.binName));
+  }
+  candidates.push(
+    path.join(
+      projectRoot,
+      'tools',
+      'clipboard-helper',
+      'bin',
+      targetInfo.target,
+      targetInfo.binName,
+    ),
+  );
+
+  for (const candidate of candidates) {
+    if (accessCheck(candidate, platform)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function verifyClipboardHelperSignature(
+  helperPath,
+  {
+    platform = process.platform,
+    execFileSyncFn = require('child_process').execFileSync,
+  } = {},
+) {
+  if (!helperPath || typeof helperPath !== 'string') return false;
+  if (platform !== 'darwin') {
+    return true;
+  }
+  try {
+    execFileSyncFn('codesign', ['--verify', '--strict', helperPath], {
+      stdio: 'ignore',
+      timeout: 3000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function createOsClipboardWatcher({
   platform = process.platform,
+  arch = process.arch,
   env = process.env,
   spawn = defaultSpawn,
-  pollIntervalMs = 900,
+  pollIntervalMs = 250,
+  helperPath = undefined,
+  verifySignature = undefined,
+  allowPasswordClips = false,
 } = {}) {
-  if (platform !== 'darwin' && platform !== 'win32') {
+  if (platform !== 'darwin' && platform !== 'win32' && platform !== 'linux') {
+    return null;
+  }
+
+  const resolvedHelperPath =
+    helperPath !== undefined
+      ? helperPath
+      : resolveClipboardHelperPath({ platform, arch, env });
+
+  if (!resolvedHelperPath) {
+    return null;
+  }
+
+  const sigOk =
+    typeof verifySignature === 'function'
+      ? Boolean(verifySignature(resolvedHelperPath, { platform }))
+      : verifyClipboardHelperSignature(resolvedHelperPath, { platform });
+
+  if (!sigOk) {
     return null;
   }
 
   let activeChild = null;
   let activeCleanup = null;
+  let currentAllowPasswordClips = Boolean(allowPasswordClips);
+  let currentPollIntervalMs = Math.max(
+    50,
+    Math.round(Number(pollIntervalMs) || 250),
+  );
+
+  function sendCommand(payload) {
+    if (!activeChild || !activeChild.stdin || activeChild.stdin.destroyed) {
+      return false;
+    }
+    try {
+      activeChild.stdin.write(`${JSON.stringify(payload)}\n`, 'utf8');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function setConfig({
+    allowPasswordClips: nextAllow,
+    pollIntervalMs: nextPollMs,
+  } = {}) {
+    if (typeof nextAllow === 'boolean') {
+      currentAllowPasswordClips = nextAllow;
+    }
+    if (Number.isFinite(Number(nextPollMs))) {
+      currentPollIntervalMs = Math.max(50, Math.round(Number(nextPollMs)));
+    }
+    return sendCommand({
+      cmd: 'config',
+      allowPasswordClips: currentAllowPasswordClips,
+      pollIntervalMs: currentPollIntervalMs,
+    });
+  }
+
+  function requestRead() {
+    return sendCommand({ cmd: 'read' });
+  }
 
   function stop() {
     if (activeCleanup) {
@@ -565,31 +692,16 @@ function createOsClipboardWatcher({
     }
   }
 
-  function start({ onChange, onExit, onError } = {}) {
+  function start({ onEvent, onChange, onExit, onError } = {}) {
     if (activeChild) return true;
 
-    const cmd = platform === 'darwin' ? 'osascript' : 'powershell';
-    const args =
-      platform === 'darwin'
-        ? [
-            '-l',
-            'JavaScript',
-            '-e',
-            buildMacClipboardWatcherScript(pollIntervalMs),
-          ]
-        : [
-            '-STA',
-            '-NoProfile',
-            '-Command',
-            buildWinClipboardWatcherScript(pollIntervalMs),
-          ];
     const spawnEnv = platform === 'darwin' ? buildMacUtf8Env(env) : env;
 
     let proc;
     try {
-      proc = spawn(cmd, args, {
+      proc = spawn(resolvedHelperPath, [], {
         env: spawnEnv,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
     } catch (err) {
@@ -599,7 +711,7 @@ function createOsClipboardWatcher({
     }
 
     if (!proc) {
-      const err = new Error('Failed to spawn OS clipboard watcher process');
+      const err = new Error('Failed to spawn native OS clipboard helper');
       onError?.(err);
       onExit?.({ code: null, signal: null, error: err });
       return false;
@@ -637,6 +749,12 @@ function createOsClipboardWatcher({
     const stopProc = () => {
       if (procStopped) return;
       procStopped = true;
+      try {
+        if (proc.stdin && !proc.stdin.destroyed) {
+          proc.stdin.write(`${JSON.stringify({ cmd: 'stop' })}\n`, 'utf8');
+          proc.stdin.end();
+        }
+      } catch {}
       finalize();
       try {
         proc.stdout?.removeAllListeners?.('data');
@@ -649,20 +767,34 @@ function createOsClipboardWatcher({
 
     activeCleanup = stopProc;
 
+    proc.stdin?.on?.('error', () => {});
+
     proc.stdout?.on?.('data', (chunk) => {
       if (procStopped) return;
       stdoutBuffer += String(chunk || '');
       const lines = stdoutBuffer.split(/\r?\n/);
       stdoutBuffer = lines.pop() || '';
       for (const line of lines) {
-        const seq = line.trim();
-        if (seq) {
-          onChange?.(seq);
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        let parsed = null;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          parsed = null;
+        }
+        if (parsed && typeof parsed === 'object') {
+          onEvent?.(parsed);
+          if (parsed.type === 'clipboard' || parsed.type === 'skipped') {
+            onChange?.(parsed);
+          }
+        } else {
+          onChange?.(trimmed);
         }
       }
     });
 
-    // Drain stderr so child output never blocks on a full pipe buffer
+    // Drain stderr without ever logging raw clipboard data
     proc.stderr?.on?.('data', () => {});
 
     proc.on?.('error', (err) => {
@@ -680,13 +812,22 @@ function createOsClipboardWatcher({
       onExit?.({ code, signal, error: null });
     });
 
+    setConfig({
+      allowPasswordClips: currentAllowPasswordClips,
+      pollIntervalMs: currentPollIntervalMs,
+    });
+
     return true;
   }
 
   return {
     platform,
+    helperPath: resolvedHelperPath,
+    isNativeHelper: true,
     start,
     stop,
+    setConfig,
+    requestRead,
     isRunning: () => activeChild !== null,
   };
 }
@@ -701,5 +842,8 @@ module.exports = {
   getOsClipboardImageSignature,
   readOsClipboardImage,
   writeOsClipboardImage,
+  getClipboardHelperTargetName,
+  resolveClipboardHelperPath,
+  verifyClipboardHelperSignature,
   createOsClipboardWatcher,
 };

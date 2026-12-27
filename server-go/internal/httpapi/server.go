@@ -178,6 +178,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
 	s.mux.HandleFunc("GET /api/update/status", s.handleUpdateStatus)
+	s.mux.HandleFunc("PATCH /api/room/settings", s.handleUpdateRoomSettings)
+	s.mux.HandleFunc("POST /api/office/room-settings", s.handleUpdateRoomSettings)
 
 	s.mux.HandleFunc("GET /api/files", s.handleListFiles)
 	s.mux.HandleFunc("POST /api/upload", s.handleUpload)
@@ -325,7 +327,7 @@ func (s *Server) serverCapabilities() map[string]bool {
 	return map[string]bool{
 		"qrJoinTickets":      false,
 		"pairingEvents":      false,
-		"roomSettings":       false,
+		"roomSettings":       true,
 		"vaultDestination":   false,
 		"updateApplyRestart": false,
 		"networkSettings":    false,
@@ -334,6 +336,38 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"openFirewall":       false,
 		"openInFinder":       false,
 	}
+}
+
+func (s *Server) handleUpdateRoomSettings(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can customize room settings"})
+		return
+	}
+	var patch state.RoomSettingsPatch
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&patch); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+	updated, err := s.state.UpdateRoomSettings(patch)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.savePersistentState()
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+	if s.osclip != nil {
+		s.osclip.NotifyStateChanged()
+	}
+	s.hub.Broadcast(map[string]any{
+		"type":         "room_settings_updated",
+		"roomSettings": updated,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":      true,
+		"roomSettings": updated,
+	})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -708,7 +742,7 @@ func (s *Server) handleClipboardAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	item := s.state.NewTextClip(body.Text, body.From, s.resolveClientDeviceID(r), body.Timestamp)
 	s.state.AddClipboard(item)
-	if s.osclip != nil && strings.TrimSpace(body.Text) != "" {
+	if s.osclip != nil && strings.TrimSpace(body.Text) != "" && !s.state.RoomSettings().HostClipboardPaused {
 		s.osclip.SetLastText(body.Text)
 		if !isHost {
 			txt := body.Text
@@ -783,7 +817,7 @@ func (s *Server) handleClipboardImageAdd(w http.ResponseWriter, r *http.Request)
 	}
 	s.state.AddClipboard(clipItem)
 	s.pruneClipImages()
-	if s.osclip != nil {
+	if s.osclip != nil && !s.state.RoomSettings().HostClipboardPaused {
 		s.osclip.SetLastImageHash(saved.SHA256)
 		if !isHost {
 			fp, mt, sha := saved.FilePath, saved.MimeType, saved.SHA256

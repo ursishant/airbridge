@@ -12,6 +12,7 @@ import (
 
 type Snapshot struct {
 	OfficeSecurity  security.OfficeConfig            `json:"officeSecurity"`
+	RoomSettings    *state.RoomSettings              `json:"roomSettings,omitempty"`
 	ApprovedDevices []string                         `json:"approvedDevices"`
 	TargetedFiles   map[string]security.TargetedMeta `json:"targetedFiles"`
 	Clipboard       []state.ClipboardItem            `json:"clipboardHistory"`

@@ -60,6 +60,7 @@ func main() {
 	dp := directpipe.New()
 	if snap, ok, err := persist.Load(cfg.DataDir); err == nil && ok {
 		st.Restore(snap.Clipboard, snap.Chat)
+		st.RestoreRoomSettings(snap.RoomSettings)
 		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
 		sec.PruneExpiredTargeted(time.Now().UnixMilli())
 		sh.Restore(snap.ShareLinks)
@@ -74,8 +75,10 @@ func main() {
 		go func() {
 			persistMu.Lock()
 			defer persistMu.Unlock()
+			rs := st.RoomSettings()
 			_ = persist.Save(cfg.DataDir, persist.Snapshot{
 				OfficeSecurity:  sec.OfficeStatus(),
+				RoomSettings:    &rs,
 				ApprovedDevices: sec.ApprovedList(),
 				TargetedFiles:   sec.TargetedSnapshot(),
 				Clipboard:       st.ClipboardHistory(),
@@ -88,10 +91,18 @@ func main() {
 	clipWatcher := osclip.New(osclip.Config{
 		SeedOnStart: true,
 		CanSync: func() bool {
-			return hb.ConnectedCount() > 0 && st.RoomSettings().AllowClipboard
+			rs := st.RoomSettings()
+			return hb.ConnectedCount() > 0 && rs.AllowClipboard && !rs.HostClipboardPaused
+		},
+		IsPaused: func() bool {
+			return st.RoomSettings().HostClipboardPaused
+		},
+		AllowPasswordClips: func() bool {
+			return st.RoomSettings().AllowPasswordClips
 		},
 		OnText: func(text string) {
-			if !st.RoomSettings().AllowClipboard {
+			rs := st.RoomSettings()
+			if !rs.AllowClipboard || rs.HostClipboardPaused {
 				return
 			}
 			item := st.NewTextClip(text, info.Hostname, "", 0)
@@ -103,7 +114,8 @@ func main() {
 			})
 		},
 		OnImage: func(data []byte, filename string) {
-			if !st.RoomSettings().AllowClipboard {
+			rs := st.RoomSettings()
+			if !rs.AllowClipboard || rs.HostClipboardPaused {
 				return
 			}
 			saved, saveErr := clipStore.Save(data, filename)
@@ -141,6 +153,9 @@ func main() {
 	hb.SetClipboardHooks(
 		clipWatcher.NotifyStateChanged,
 		func(text string) {
+			if st.RoomSettings().HostClipboardPaused {
+				return
+			}
 			clipWatcher.SetLastText(text)
 			go func() { _ = clipWatcher.WriteText(text) }()
 		},

@@ -1,4 +1,9 @@
 const os = require('os');
+const crypto = require('crypto');
+const {
+  MAX_CLIPBOARD_IMAGE_BYTES,
+  detectImageFormat,
+} = require('./clipboardImages');
 
 /**
  * Creates a serialized OS clipboard poller that:
@@ -37,6 +42,7 @@ function createOsClipboardPoller({
   clearTimeoutFn = clearTimeout,
   nowFn = Date.now,
   seedOnStart = true,
+  disableShellPollingFallback = false,
 }) {
   let internalLastSynced = '';
   const readLastSynced = getLastSyncedOsClip || (() => internalLastSynced);
@@ -71,7 +77,17 @@ function createOsClipboardPoller({
 
   function isClipboardAllowed() {
     const s = stateStore.getState();
-    return !(s && s.roomSettings && s.roomSettings.allowClipboard === false);
+    return !(
+      s &&
+      s.roomSettings &&
+      (s.roomSettings.allowClipboard === false ||
+        s.roomSettings.hostClipboardPaused === true)
+    );
+  }
+
+  function isPasswordClipsAllowed() {
+    const s = stateStore.getState();
+    return Boolean(s && s.roomSettings && s.roomSettings.allowPasswordClips);
   }
 
   function canWatch() {
@@ -161,13 +177,101 @@ function createOsClipboardPoller({
     }
   }
 
-  function handleWatcherChange(seq) {
+  async function handleNativeClipboardEvent(event) {
+    if (stopped || connectedClients.size === 0 || !isClipboardAllowed()) {
+      stopWatcherOnly();
+      return;
+    }
+    if (!event || typeof event !== 'object') return;
+    if (event.type === 'skipped') {
+      if (event.seq !== undefined) {
+        lastSeenSequence = String(event.seq);
+      }
+      return;
+    }
+    if (event.type !== 'clipboard') return;
+
+    if (event.kind === 'text' && typeof event.text === 'string') {
+      const text = event.text;
+      if (!text || !text.trim() || text === readLastSynced()) return;
+      writeLastSynced(text);
+      const clipItem = {
+        id:
+          'clip_' +
+          Date.now() +
+          '_' +
+          Math.random().toString(36).substring(2, 6),
+        kind: 'text',
+        text,
+        from: getHostName(),
+        timestamp: Date.now(),
+        isUrl: /^https?:\/\//i.test(text.trim()),
+        isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
+      };
+      await stateStore.recordClipboardItem(clipItem);
+      if (stopped || !isClipboardAllowed()) return;
+      broadcast({ type: 'clipboard_sync', payload: clipItem });
+      return;
+    }
+
+    if (
+      event.kind === 'image' &&
+      typeof event.dataBase64 === 'string' &&
+      clipboardImageStore
+    ) {
+      const buffer = Buffer.from(event.dataBase64, 'base64');
+      if (buffer.length === 0 || buffer.length > MAX_CLIPBOARD_IMAGE_BYTES) {
+        return;
+      }
+      const format = detectImageFormat(buffer);
+      if (!format) return;
+      const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+      if (sha256 === readLastImageHash()) return;
+
+      const saved = await clipboardImageStore.saveImage(buffer, {
+        timestamp: Date.now(),
+      });
+      if (stopped || !isClipboardAllowed()) return;
+      writeLastImageHash(saved.sha256);
+
+      const clipItem = {
+        id: saved.id,
+        kind: 'image',
+        text: '',
+        imageId: saved.imageId,
+        imageUrl: saved.imageUrl,
+        mimeType: saved.mimeType,
+        size: saved.size,
+        filename: saved.filename,
+        sha256: saved.sha256,
+        from: getHostName(),
+        timestamp: saved.timestamp,
+        isUrl: false,
+        isPhone: false,
+      };
+      await stateStore.recordClipboardItem(clipItem);
+      await clipboardImageStore.pruneToItems(
+        stateStore.getState().clipboardHistory,
+      );
+      if (stopped || !isClipboardAllowed()) return;
+      broadcast({ type: 'clipboard_sync', payload: clipItem });
+    }
+  }
+
+  function handleWatcherChange(seqOrEvent) {
     if (stopped) return;
     if (connectedClients.size === 0 || !isClipboardAllowed()) {
       stopWatcherOnly();
       return;
     }
-    const normalized = String(seq ?? '').trim();
+    if (seqOrEvent && typeof seqOrEvent === 'object') {
+      const seqStr = String(seqOrEvent.seq ?? '').trim();
+      if (seqStr && seqStr === lastSeenSequence) return;
+      if (seqStr) lastSeenSequence = seqStr;
+      void handleNativeClipboardEvent(seqOrEvent).catch(() => {});
+      return;
+    }
+    const normalized = String(seqOrEvent ?? '').trim();
     if (!normalized) return;
     if (normalized === lastSeenSequence) return;
     lastSeenSequence = normalized;
@@ -194,6 +298,10 @@ function createOsClipboardPoller({
     }
 
     if (watcherRestartAttempts >= watcherMaxRestarts) {
+      if (disableShellPollingFallback) {
+        clearRestartTimer();
+        return;
+      }
       fallbackToPolling = true;
       clearRestartTimer();
       scheduleNext();
@@ -228,9 +336,15 @@ function createOsClipboardPoller({
       startedOk =
         clipboardWatcher.start({
           onChange: handleWatcherChange,
+          onEvent: handleWatcherChange,
           onExit: handleWatcherExit,
           onError: () => {},
         }) !== false;
+      if (startedOk && typeof clipboardWatcher.setConfig === 'function') {
+        clipboardWatcher.setConfig({
+          allowPasswordClips: isPasswordClipsAllowed(),
+        });
+      }
     } catch {
       startedOk = false;
     }
@@ -253,6 +367,13 @@ function createOsClipboardPoller({
         scheduleNext();
       } else if (!watcherActive && restartTimer === null) {
         startWatcher();
+      } else if (
+        watcherActive &&
+        typeof clipboardWatcher.setConfig === 'function'
+      ) {
+        clipboardWatcher.setConfig({
+          allowPasswordClips: isPasswordClipsAllowed(),
+        });
       }
     } else {
       stopWatcherOnly();
@@ -401,7 +522,7 @@ function createOsClipboardPoller({
       if (!stopped) {
         if (clipboardWatcher) {
           syncWatcherState();
-        } else {
+        } else if (!disableShellPollingFallback) {
           scheduleNext();
         }
       }

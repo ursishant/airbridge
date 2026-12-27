@@ -1131,7 +1131,7 @@ function createOfficeRouter(options) {
   });
 
   // Update customizable Room Settings (Room Name, Member Limit, Permissions) - strictly host-only
-  router.post('/room-settings', async (req, res) => {
+  const handleUpdateRoomSettings = async (req, res) => {
     if (!isHostRequest(req, true)) {
       return res
         .status(403)
@@ -1146,6 +1146,8 @@ function createOfficeRouter(options) {
         allowUploads: true,
         allowChat: true,
         allowClipboard: true,
+        hostClipboardPaused: false,
+        allowPasswordClips: false,
         collisionPolicy: 'auto_suffix',
         requireReceiveReview: false,
       };
@@ -1157,6 +1159,8 @@ function createOfficeRouter(options) {
       allowUploads,
       allowChat,
       allowClipboard,
+      hostClipboardPaused,
+      allowPasswordClips,
       collisionPolicy,
       requireReceiveReview,
     } = req.body || {};
@@ -1182,6 +1186,10 @@ function createOfficeRouter(options) {
       state.roomSettings.allowChat = allowChat;
     if (typeof allowClipboard === 'boolean')
       state.roomSettings.allowClipboard = allowClipboard;
+    if (typeof hostClipboardPaused === 'boolean')
+      state.roomSettings.hostClipboardPaused = hostClipboardPaused;
+    if (typeof allowPasswordClips === 'boolean')
+      state.roomSettings.allowPasswordClips = allowPasswordClips;
     if (typeof requireReceiveReview === 'boolean')
       state.roomSettings.requireReceiveReview = requireReceiveReview;
 
@@ -1207,7 +1215,10 @@ function createOfficeRouter(options) {
       success: true,
       roomSettings: state.roomSettings,
     });
-  });
+  };
+
+  router.post('/room-settings', handleUpdateRoomSettings);
+  router.handleUpdateRoomSettings = handleUpdateRoomSettings;
 
   // Kick/Disconnect a connected peer from the room (Host-only)
   router.post('/kick-device', async (req, res) => {

@@ -198,6 +198,8 @@ export interface RoomSettings {
   allowUploads: boolean;
   allowChat: boolean;
   allowClipboard: boolean;
+  hostClipboardPaused?: boolean;
+  allowPasswordClips?: boolean;
   collisionPolicy?: CollisionPolicy;
   requireReceiveReview?: boolean;
 }
@@ -538,6 +540,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     allowUploads: true,
     allowChat: true,
     allowClipboard: true,
+    hostClipboardPaused: false,
+    allowPasswordClips: false,
     collisionPolicy: 'auto_suffix',
     requireReceiveReview: false,
   };
@@ -2991,8 +2995,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     setRoomSettings((prev) => ({ ...prev, ...patch }));
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(serverUrl('/api/office/room-settings'), {
-        method: 'POST',
+      const res = await fetch(serverUrl('/api/room/settings'), {
+        method: 'PATCH',
         headers,
         body: JSON.stringify(patch),
       });

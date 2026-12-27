@@ -361,10 +361,11 @@ describe('osClipboard macOS image descriptor reuse', () => {
 });
 
 describe('createOsClipboardWatcher', () => {
-  it('returns null on linux for zero-spawn no-op behavior', () => {
+  it('returns null gracefully when native helper binary is missing', () => {
     let spawnCalled = false;
     const watcher = createOsClipboardWatcher({
       platform: 'linux',
+      helperPath: null,
       spawn: () => {
         spawnCalled = true;
         return createFakeChildProcess();
@@ -374,13 +375,42 @@ describe('createOsClipboardWatcher', () => {
     assert.equal(spawnCalled, false);
   });
 
-  it('spawns a single persistent osascript JXA watcher on darwin, parses chunked lines, and stops cleanly', () => {
+  it('returns null gracefully on darwin when code-signing verification fails', () => {
+    let spawnCalled = false;
+    const watcher = createOsClipboardWatcher({
+      platform: 'darwin',
+      helperPath: '/tmp/fake-airbridge-clipboard',
+      verifySignature: () => false,
+      spawn: () => {
+        spawnCalled = true;
+        return createFakeChildProcess();
+      },
+    });
+    assert.equal(watcher, null);
+    assert.equal(spawnCalled, false);
+  });
+
+  it('spawns native helper on darwin, sends NDJSON config/stop on stdin, parses NDJSON events, and stops cleanly', () => {
     const spawned = [];
+    const stdinWrites = [];
     const proc = createFakeChildProcess();
+    proc.stdin = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      write: (chunk) => {
+        stdinWrites.push(String(chunk));
+        return true;
+      },
+      end: () => {
+        proc.stdin.destroyed = true;
+      },
+    });
+
     const watcher = createOsClipboardWatcher({
       platform: 'darwin',
       env: { PATH: '/usr/bin:/bin' },
-      pollIntervalMs: 900,
+      pollIntervalMs: 250,
+      helperPath: '/opt/airbridge/airbridge-clipboard',
+      verifySignature: () => true,
       spawn: (cmd, args, opts) => {
         spawned.push({ cmd, args, opts });
         return proc;
@@ -388,10 +418,12 @@ describe('createOsClipboardWatcher', () => {
     });
 
     const changes = [];
+    const events = [];
     let exitCalls = 0;
     assert.equal(
       watcher.start({
-        onChange: (seq) => changes.push(seq),
+        onEvent: (ev) => events.push(ev),
+        onChange: (ev) => changes.push(ev),
         onExit: () => {
           exitCalls++;
         },
@@ -401,33 +433,62 @@ describe('createOsClipboardWatcher', () => {
 
     assert.equal(watcher.isRunning(), true);
     assert.equal(spawned.length, 1);
-    assert.equal(spawned[0].cmd, 'osascript');
-    assert.equal(spawned[0].args[0], '-l');
-    assert.equal(spawned[0].args[1], 'JavaScript');
-    assert.match(spawned[0].args[3], /NSPasteboard\.generalPasteboard/);
-    assert.match(spawned[0].args[3], /changeCount/);
+    assert.equal(spawned[0].cmd, '/opt/airbridge/airbridge-clipboard');
+    assert.deepEqual(spawned[0].args, []);
     assert.equal(spawned[0].opts.env.LANG, 'en_US.UTF-8');
+    assert.equal(stdinWrites.length, 1);
+    assert.deepEqual(JSON.parse(stdinWrites[0]), {
+      cmd: 'config',
+      allowPasswordClips: false,
+      pollIntervalMs: 250,
+    });
 
-    // Chunked and multi-line stdout
-    proc.stdout.emit('data', Buffer.from('10'));
-    assert.deepEqual(changes, []);
-    proc.stdout.emit('data', Buffer.from('1\n102\n'));
-    assert.deepEqual(changes, ['101', '102']);
+    // Chunked and multi-line NDJSON stdout
+    proc.stdout.emit(
+      'data',
+      Buffer.from('{"type":"ready","platform":"darwin","backend":'),
+    );
+    assert.deepEqual(events, []);
+    proc.stdout.emit(
+      'data',
+      Buffer.from(
+        '"nspasteboard"}\n{"type":"skipped","seq":"101","reason":"concealed","marker":"org.nspasteboard.ConcealedType"}\n{"type":"clipboard","seq":"102","kind":"text","text":"hello"}\n',
+      ),
+    );
+    assert.equal(events.length, 3);
+    assert.equal(changes.length, 2);
+    assert.equal(changes[0].type, 'skipped');
+    assert.equal(changes[1].type, 'clipboard');
+    assert.equal(changes[1].text, 'hello');
 
-    // Intentional stop kills child and does not invoke onExit
+    watcher.setConfig({ allowPasswordClips: true });
+    assert.deepEqual(JSON.parse(stdinWrites[1]), {
+      cmd: 'config',
+      allowPasswordClips: true,
+      pollIntervalMs: 250,
+    });
+
+    // Intentional stop sends stop command, kills child, and does not invoke onExit
     watcher.stop();
     assert.equal(watcher.isRunning(), false);
+    assert.deepEqual(JSON.parse(stdinWrites[2]), { cmd: 'stop' });
     assert.deepEqual(proc.killedWith, ['SIGTERM']);
     proc.emit('exit', 0, 'SIGTERM');
     assert.equal(exitCalls, 0);
   });
 
-  it('spawns a single persistent powershell STA watcher on win32 and reports unexpected exit once', () => {
+  it('spawns native helper on win32 and reports unexpected exit once', () => {
     const spawned = [];
     const proc = createFakeChildProcess();
+    proc.stdin = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      write: () => true,
+      end: () => {},
+    });
     const watcher = createOsClipboardWatcher({
       platform: 'win32',
-      pollIntervalMs: 900,
+      pollIntervalMs: 250,
+      helperPath: 'C:\\AirBridge\\airbridge-clipboard.exe',
       spawn: (cmd, args, opts) => {
         spawned.push({ cmd, args, opts });
         return proc;
@@ -438,21 +499,24 @@ describe('createOsClipboardWatcher', () => {
     const exits = [];
     assert.equal(
       watcher.start({
-        onChange: (seq) => changes.push(seq),
+        onChange: (ev) => changes.push(ev),
         onExit: (info) => exits.push(info),
       }),
       true,
     );
 
     assert.equal(spawned.length, 1);
-    assert.equal(spawned[0].cmd, 'powershell');
-    assert.equal(spawned[0].args[0], '-STA');
-    assert.equal(spawned[0].args[1], '-NoProfile');
-    assert.match(spawned[0].args[3], /GetClipboardSequenceNumber/);
+    assert.equal(spawned[0].cmd, 'C:\\AirBridge\\airbridge-clipboard.exe');
     assert.equal(spawned[0].opts.windowsHide, true);
 
-    proc.stdout.emit('data', Buffer.from('55\r\n56\r\n'));
-    assert.deepEqual(changes, ['55', '56']);
+    proc.stdout.emit(
+      'data',
+      Buffer.from(
+        '{"type":"clipboard","seq":"55","kind":"text","text":"win-text"}\r\n',
+      ),
+    );
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].text, 'win-text');
 
     // Unexpected crash invokes onExit once even if both error and exit fire
     proc.emit('error', new Error('spawn ENOENT'));
@@ -461,4 +525,146 @@ describe('createOsClipboardWatcher', () => {
     assert.equal(exits.length, 1);
     assert.ok(exits[0].error instanceof Error);
   });
+
+  it(
+    'compiled Linux native helper rejects x-kde-passwordManagerHint=secret and emits normal text without logging payload to stderr',
+    { skip: process.platform !== 'linux' },
+    async () => {
+      const os = require('node:os');
+      const path = require('node:path');
+      const { spawn } = require('node:child_process');
+      const tmpDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'airbridge-clip-helper-test-'),
+      );
+      const binDir = path.join(tmpDir, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      const helperOut = path.join(tmpDir, 'airbridge-clipboard');
+      const stateFile = path.join(tmpDir, 'clip-state.txt');
+      const secretFlagFile = path.join(tmpDir, 'clip-secret.txt');
+
+      try {
+        execFileSync(
+          process.execPath,
+          [
+            path.resolve(__dirname, '../../tools/clipboard-helper/build.mjs'),
+            '--target',
+            process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64',
+            '--out',
+            helperOut,
+          ],
+          { stdio: 'pipe' },
+        );
+
+        // Stub wl-paste in temp PATH
+        const wlPastePath = path.join(binDir, 'wl-paste');
+        fs.writeFileSync(
+          wlPastePath,
+          [
+            '#!/bin/sh',
+            'if [ "$1" = "--list-types" ]; then',
+            `  if [ -f "${secretFlagFile}" ]; then`,
+            '    printf "x-kde-passwordManagerHint\\ntext/plain;charset=utf-8\\n"',
+            '  else',
+            '    printf "text/plain;charset=utf-8\\n"',
+            '  fi',
+            '  exit 0',
+            'fi',
+            'if [ "$3" = "x-kde-passwordManagerHint" ]; then',
+            `  cat "${secretFlagFile}"`,
+            '  exit 0',
+            'fi',
+            `cat "${stateFile}"`,
+          ].join('\n'),
+          { mode: 0o755 },
+        );
+
+        fs.writeFileSync(secretFlagFile, 'secret');
+        fs.writeFileSync(stateFile, 'SuperSecretPassword123!');
+
+        const events = [];
+        let stderrOutput = '';
+        const child = spawn(helperOut, [], {
+          env: {
+            ...process.env,
+            WAYLAND_DISPLAY: 'wayland-0',
+            PATH: `${binDir}:${process.env.PATH || ''}`,
+          },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+
+        let buf = '';
+        child.stdout.on('data', (chunk) => {
+          buf += chunk.toString('utf8');
+          const lines = buf.split('\n');
+          buf = lines.pop() || '';
+          for (const line of lines) {
+            if (line.trim()) events.push(JSON.parse(line));
+          }
+        });
+        child.stderr.on('data', (chunk) => {
+          stderrOutput += chunk.toString('utf8');
+        });
+
+        const waitForCount = (count) =>
+          new Promise((resolve, reject) => {
+            const deadline = Date.now() + 4000;
+            const tick = () => {
+              if (events.length >= count) return resolve();
+              if (Date.now() > deadline) {
+                return reject(
+                  new Error(
+                    `Timed out waiting for ${count} events; got ${JSON.stringify(events)}`,
+                  ),
+                );
+              }
+              setTimeout(tick, 20);
+            };
+            tick();
+          });
+
+        await waitForCount(1);
+        assert.equal(events[0].type, 'ready');
+        assert.equal(events[0].backend, 'wayland');
+
+        // 1. Secret clipboard item must be rejected when allowPasswordClips is false
+        child.stdin.write('{"cmd":"read"}\n');
+        await waitForCount(2);
+        assert.equal(events[1].type, 'skipped');
+        assert.equal(events[1].reason, 'concealed');
+        assert.equal(events[1].marker, 'x-kde-passwordManagerHint');
+        assert.equal(
+          JSON.stringify(events[1]).includes('SuperSecretPassword123!'),
+          false,
+        );
+
+        // 2. Enabling allowPasswordClips allows reading the secret
+        child.stdin.write(
+          '{"cmd":"config","allowPasswordClips":true}\n{"cmd":"read"}\n',
+        );
+        await waitForCount(3);
+        assert.equal(events[2].type, 'clipboard');
+        assert.equal(events[2].kind, 'text');
+        assert.equal(events[2].text, 'SuperSecretPassword123!');
+
+        // 3. Normal non-secret item emits when allowPasswordClips is false
+        fs.unlinkSync(secretFlagFile);
+        fs.writeFileSync(stateFile, 'Hello AirBridge!');
+        child.stdin.write(
+          '{"cmd":"config","allowPasswordClips":false}\n{"cmd":"read"}\n',
+        );
+        await waitForCount(4);
+        assert.equal(events[3].type, 'clipboard');
+        assert.equal(events[3].text, 'Hello AirBridge!');
+
+        child.stdin.write('{"cmd":"stop"}\n');
+        await new Promise((resolve) => child.once('exit', resolve));
+
+        // Guardrail: raw clipboard payloads must never appear on stderr
+        assert.equal(stderrOutput.includes('SuperSecretPassword123!'), false);
+        assert.equal(stderrOutput.includes('Hello AirBridge!'), false);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
 });

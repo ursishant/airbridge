@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildTrayHelper } from '../tools/tray-helper/build.mjs';
+import { buildClipboardHelper } from '../tools/clipboard-helper/build.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -14,30 +15,35 @@ const TARGETS = {
     os: 'darwin',
     binName: 'AirBridge-macos-arm64',
     trayBinName: 'airbridge-tray',
+    clipboardBinName: 'airbridge-clipboard',
     ext: '.tar.xz',
   },
   'macos-x64': {
     os: 'darwin',
     binName: 'AirBridge-macos-x64',
     trayBinName: 'airbridge-tray',
+    clipboardBinName: 'airbridge-clipboard',
     ext: '.tar.xz',
   },
   'linux-arm64': {
     os: 'linux',
     binName: 'AirBridge-linux-arm64',
     trayBinName: 'airbridge-tray',
+    clipboardBinName: 'airbridge-clipboard',
     ext: '.tar.xz',
   },
   'linux-x64': {
     os: 'linux',
     binName: 'AirBridge-linux-x64',
     trayBinName: 'airbridge-tray',
+    clipboardBinName: 'airbridge-clipboard',
     ext: '.tar.xz',
   },
   'windows-x64': {
     os: 'win32',
     binName: 'AirBridge-windows-x64.exe',
     trayBinName: 'airbridge-tray.exe',
+    clipboardBinName: 'airbridge-clipboard.exe',
     ext: '.zip',
   },
 };
@@ -54,6 +60,7 @@ function parseArgs(argv) {
     esbuildBin: '',
     postjectBin: '',
     trayBin: '',
+    clipboardBin: '',
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -72,6 +79,8 @@ function parseArgs(argv) {
       options.postjectBin = path.resolve(argv[++i]);
     } else if (arg === '--tray-bin' && i + 1 < argv.length) {
       options.trayBin = path.resolve(argv[++i]);
+    } else if (arg === '--clipboard-bin' && i + 1 < argv.length) {
+      options.clipboardBin = path.resolve(argv[++i]);
     } else if (arg === '--help' || arg === '-h') {
       console.log(
         'Usage: node scripts/build-standalone.mjs --target <macos-arm64|macos-x64|linux-arm64|linux-x64|windows-x64> [--node-bin <path>] [--out-dir <dir>] [--version <X.Y.Z>] [--esbuild <path>] [--postject <path>] [--tray-bin <path>]',
@@ -186,21 +195,30 @@ function main() {
     `--outfile=${bundlePath}`,
   ]);
 
-  console.log('[2/5] Building tray helper and generating Node SEA blob');
+  console.log(
+    '[2/5] Building tray + clipboard helpers and generating Node SEA blob',
+  );
   const trayHelperPath =
     options.trayBin ||
     buildTrayHelper({
       target: options.target,
       outPath: path.join(workDir, spec.trayBinName),
     });
+  const clipboardHelperPath =
+    options.clipboardBin ||
+    buildClipboardHelper({
+      target: options.target,
+      outPath: path.join(workDir, spec.clipboardBinName),
+    });
   const assets = collectPublicAssets(publicDir);
   assets[`tray/${spec.trayBinName}`] = trayHelperPath;
+  assets[`clipboard/${spec.clipboardBinName}`] = clipboardHelperPath;
   const assetKeys = Object.keys(assets).sort();
   const manifestPath = path.join(workDir, 'asset-manifest.json');
   fs.writeFileSync(manifestPath, JSON.stringify(assetKeys));
   assets['asset-manifest.json'] = manifestPath;
   console.log(
-    `Embedding ${assetKeys.length - 1} frontend assets + native tray helper (${spec.trayBinName})`,
+    `Embedding ${assetKeys.length - 1} frontend assets + native tray (${spec.trayBinName}) & clipboard (${spec.clipboardBinName}) helpers`,
   );
   fs.writeFileSync(
     seaConfigPath,

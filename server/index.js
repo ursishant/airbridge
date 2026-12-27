@@ -2213,7 +2213,11 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
           await stateStore.recordClipboardItem(clipItem);
 
-          if (!ws.isHost && text.trim()) {
+          if (
+            !ws.isHost &&
+            text.trim() &&
+            !s.roomSettings?.hostClipboardPaused
+          ) {
             lastSyncedOsClip = text;
             writeOsClipboard(text);
           }
@@ -2500,25 +2504,34 @@ let lastSyncedOsClipImageHash = '';
 
 let osClipboardPoller = null;
 if (process.env.NODE_ENV !== 'test') {
-  osClipboardPoller = createOsClipboardPoller({
-    readOsClipboard,
-    readOsClipboardImage,
-    getOsClipboardImageSignature,
-    clipboardImageStore,
-    clipboardWatcher: createOsClipboardWatcher(),
-    stateStore,
-    connectedClients,
-    broadcast,
-    getLastSyncedOsClip: () => lastSyncedOsClip,
-    setLastSyncedOsClip: (text) => {
-      lastSyncedOsClip = text;
-    },
-    getLastSyncedOsClipImageHash: () => lastSyncedOsClipImageHash,
-    setLastSyncedOsClipImageHash: (hash) => {
-      lastSyncedOsClipImageHash = hash;
-    },
+  const nativeClipboardWatcher = createOsClipboardWatcher({
+    allowPasswordClips: Boolean(
+      stateStore.getState()?.roomSettings?.allowPasswordClips,
+    ),
   });
-  osClipboardPoller.start();
+  if (nativeClipboardWatcher) {
+    osClipboardPoller = createOsClipboardPoller({
+      readOsClipboard,
+      readOsClipboardImage,
+      getOsClipboardImageSignature,
+      clipboardImageStore,
+      clipboardWatcher: nativeClipboardWatcher,
+      disableShellPollingFallback: true,
+      seedOnStart: false,
+      stateStore,
+      connectedClients,
+      broadcast,
+      getLastSyncedOsClip: () => lastSyncedOsClip,
+      setLastSyncedOsClip: (text) => {
+        lastSyncedOsClip = text;
+      },
+      getLastSyncedOsClipImageHash: () => lastSyncedOsClipImageHash,
+      setLastSyncedOsClipImageHash: (hash) => {
+        lastSyncedOsClipImageHash = hash;
+      },
+    });
+    osClipboardPoller.start();
+  }
 }
 
 // Periodic heartbeat
@@ -2742,26 +2755,25 @@ app.use(
   }),
 );
 
-app.use(
-  '/api/office',
-  createOfficeRouter({
-    stateStore,
-    broadcast,
-    isRoomFullForDevice,
-    kickDeviceById,
-    getCertInfo: getLocalCertInfo,
-    getUniqueDevices,
-    getLiveDeviceById,
-    getRoomDirectoryWithStatus,
-    broadcastDevicesList,
-    onRoomSettingsUpdated: () => {
-      osClipboardPoller?.refresh();
-    },
-    onOfficeSecurityUpdated: () => {
-      trayController.scheduleRefresh();
-    },
-  }),
-);
+const officeRouter = createOfficeRouter({
+  stateStore,
+  broadcast,
+  isRoomFullForDevice,
+  kickDeviceById,
+  getCertInfo: getLocalCertInfo,
+  getUniqueDevices,
+  getLiveDeviceById,
+  getRoomDirectoryWithStatus,
+  broadcastDevicesList,
+  onRoomSettingsUpdated: () => {
+    osClipboardPoller?.refresh();
+  },
+  onOfficeSecurityUpdated: () => {
+    trayController.scheduleRefresh();
+  },
+});
+app.use('/api/office', officeRouter);
+app.patch('/api/room/settings', officeRouter.handleUpdateRoomSettings);
 
 app.use(
   '/api/chat',

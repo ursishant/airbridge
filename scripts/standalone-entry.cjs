@@ -128,6 +128,31 @@ if (process.argv.includes(INTERNAL_WORKER_FLAG)) {
       }
     }
 
+    const clipboardKeys = filterManifestKeys(manifest, 'clipboard/');
+    if (clipboardKeys.length > 0) {
+      const clipboardKey = clipboardKeys[0];
+      const activeClipboardRoot = extractSeaAssetCache(sea, 'clipboard', [
+        clipboardKey,
+      ]);
+
+      const extractedClipboardPath = path.resolve(
+        activeClipboardRoot,
+        clipboardKey,
+      );
+      if (
+        extractedClipboardPath.startsWith(
+          path.resolve(activeClipboardRoot) + path.sep,
+        )
+      ) {
+        if (process.platform !== 'win32') {
+          try {
+            fs.chmodSync(extractedClipboardPath, 0o755);
+          } catch {}
+        }
+        process.env.AIRBRIDGE_CLIPBOARD_HELPER_PATH = extractedClipboardPath;
+      }
+    }
+
     process.env.AIRBRIDGE_PUBLIC_DIR = path.join(activeWebRoot, 'public');
     process.env.AIRBRIDGE_FALLBACK_UPLOADS_DIR = path.join(
       os.homedir(),

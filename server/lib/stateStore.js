@@ -352,6 +352,8 @@ class StateStore {
         allowUploads: true,
         allowChat: true,
         allowClipboard: true,
+        hostClipboardPaused: false,
+        allowPasswordClips: false,
         collisionPolicy: DEFAULT_COLLISION_POLICY,
         requireReceiveReview: false,
       },
@@ -1061,6 +1063,14 @@ class StateStore {
           this.state.roomSettings.allowClipboard =
             parsed.roomSettings.allowClipboard;
         }
+        if (typeof parsed.roomSettings.hostClipboardPaused === 'boolean') {
+          this.state.roomSettings.hostClipboardPaused =
+            parsed.roomSettings.hostClipboardPaused;
+        }
+        if (typeof parsed.roomSettings.allowPasswordClips === 'boolean') {
+          this.state.roomSettings.allowPasswordClips =
+            parsed.roomSettings.allowPasswordClips;
+        }
         if (
           typeof parsed.roomSettings.collisionPolicy === 'string' &&
           VALID_COLLISION_POLICIES.has(
@@ -1457,6 +1467,12 @@ class StateStore {
         allowUploads: this.state.roomSettings?.allowUploads !== false,
         allowChat: this.state.roomSettings?.allowChat !== false,
         allowClipboard: this.state.roomSettings?.allowClipboard !== false,
+        hostClipboardPaused: Boolean(
+          this.state.roomSettings?.hostClipboardPaused,
+        ),
+        allowPasswordClips: Boolean(
+          this.state.roomSettings?.allowPasswordClips,
+        ),
         collisionPolicy: VALID_COLLISION_POLICIES.has(
           this.state.roomSettings?.collisionPolicy,
         )

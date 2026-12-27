@@ -69,8 +69,10 @@ func (s *Server) savePersistentState() {
 	if s.cfg.DataDir == "" {
 		return
 	}
+	rs := s.state.RoomSettings()
 	_ = persist.Save(s.cfg.DataDir, persist.Snapshot{
 		OfficeSecurity:  s.sec.OfficeStatus(),
+		RoomSettings:    &rs,
 		ApprovedDevices: s.sec.ApprovedList(),
 		TargetedFiles:   s.sec.TargetedSnapshot(),
 		Clipboard:       s.state.ClipboardHistory(),

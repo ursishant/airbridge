@@ -108,6 +108,8 @@ const DEFAULT_ROOM_SETTINGS = {
   allowUploads: true,
   allowChat: true,
   allowClipboard: true,
+  hostClipboardPaused: false,
+  allowPasswordClips: false,
   collisionPolicy: 'auto_suffix',
   requireReceiveReview: false,
 };

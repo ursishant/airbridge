@@ -38,6 +38,7 @@ import {
 import { SoundEffects } from './components/SoundEffects';
 import { useFocusTransition } from './hooks/useFocusTransition';
 import { focusFallbackElement } from './utils/focusManagement';
+import { isCapabilitySupported } from './utils/serverCapabilities';
 
 import { InlineLoadingShell, ModalLoadingShell, TabLoadingShell } from './components/LoadingShells';
 import {
@@ -724,13 +725,20 @@ const RoomDashboardContent: React.FC = () => {
     handleOpenStageTextModal('', t('stagingQueue.clipboardFallbackHint'));
   }, [stageTextSnippet, showToast, t, handleOpenStageTextModal]);
 
-  const [autoClipSync, setAutoClipSync] = useState<boolean>(() => {
+  const [peerAutoClipSync, setPeerAutoClipSync] = useState<boolean>(() => {
     try {
       return localStorage.getItem('airbridge_auto_clip') !== 'false';
     } catch {
       return true;
     }
   });
+  const isHostClipboardSettingControlled = Boolean(
+    serverInfo?.isHost &&
+      isCapabilitySupported(serverInfo?.capabilities, 'roomSettings')
+  );
+  const autoClipSync = isHostClipboardSettingControlled
+    ? roomSettings.hostClipboardPaused !== true
+    : peerAutoClipSync;
   const [quickPasteDraft, setQuickPasteDraft] = useState('');
   const [sharedClipboardDraft, setSharedClipboardDraft] = useState('');
   const [sharedChatDraft, setSharedChatDraft] = useState('');
@@ -761,14 +769,20 @@ const RoomDashboardContent: React.FC = () => {
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
 
   const toggleAutoClipSync = () => {
-    setAutoClipSync((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('airbridge_auto_clip', next ? 'true' : 'false');
-      } catch {}
-      showDeferredToast(next ? 'Auto clipboard sync ON' : 'Auto clipboard sync paused');
-      return next;
-    });
+    const next = !autoClipSync;
+    try {
+      localStorage.setItem('airbridge_auto_clip', next ? 'true' : 'false');
+    } catch {}
+    if (isHostClipboardSettingControlled) {
+      void updateRoomSettings({ hostClipboardPaused: !next }).then((ok) => {
+        if (ok) {
+          showDeferredToast(next ? 'Auto clipboard sync ON' : 'Auto clipboard sync paused');
+        }
+      });
+      return;
+    }
+    setPeerAutoClipSync(next);
+    showDeferredToast(next ? 'Auto clipboard sync ON' : 'Auto clipboard sync paused');
   };
 
   useEffect(() => {

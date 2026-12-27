@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -77,60 +79,122 @@ func ParseMacClipboardImageInfo(info string) (MacImageDesc, bool) {
 	return MacImageDesc{}, false
 }
 
-// FormatMacWatcherScript returns a JXA script emitting NSPasteboard changeCount updates.
-func FormatMacWatcherScript(interval time.Duration) string {
-	ms := interval.Milliseconds()
-	if ms < 100 {
-		ms = 100
-	}
-	secs := float64(ms) / 1000.0
-	return strings.Join([]string{
-		"ObjC.import('AppKit');",
-		"ObjC.import('Foundation');",
-		"const pb = $.NSPasteboard.generalPasteboard;",
-		"const out = $.NSFileHandle.fileHandleWithStandardOutput;",
-		"let last = Number(pb.changeCount);",
-		"while (true) {",
-		fmt.Sprintf("  $.NSThread.sleepForTimeInterval(%.3f);", secs),
-		"  const count = Number(pb.changeCount);",
-		"  if (count !== last) {",
-		"    last = count;",
-		"    const data = $(String(count) + '\\n').dataUsingEncoding($.NSUTF8StringEncoding);",
-		"    out.writeData(data);",
-		"  }",
-		"}",
-	}, "\n")
+// HelperEvent represents a newline-delimited JSON event emitted by the native clipboard helper.
+type HelperEvent struct {
+	Type       string `json:"type"`
+	Platform   string `json:"platform,omitempty"`
+	Backend    string `json:"backend,omitempty"`
+	Seq        string `json:"seq,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Text       string `json:"text,omitempty"`
+	MimeType   string `json:"mimeType,omitempty"`
+	DataBase64 string `json:"dataBase64,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	Marker     string `json:"marker,omitempty"`
+	Message    string `json:"message,omitempty"`
 }
 
-// FormatWinWatcherScript returns a PowerShell script emitting clipboard sequence bumps.
-func FormatWinWatcherScript(interval time.Duration) string {
-	ms := interval.Milliseconds()
-	if ms < 100 {
-		ms = 100
+// HelperCommand represents a newline-delimited JSON command sent to the native clipboard helper.
+type HelperCommand struct {
+	Cmd                string `json:"cmd"`
+	AllowPasswordClips *bool  `json:"allowPasswordClips,omitempty"`
+	PollIntervalMs     int    `json:"pollIntervalMs,omitempty"`
+}
+
+func helperTargetName(platform, arch string) (target, binName string, ok bool) {
+	switch platform {
+	case "darwin":
+		if arch == "arm64" {
+			return "macos-arm64", "airbridge-clipboard", true
+		}
+		return "macos-x64", "airbridge-clipboard", true
+	case "windows":
+		return "windows-x64", "airbridge-clipboard.exe", true
+	case "linux":
+		if arch == "arm64" {
+			return "linux-arm64", "airbridge-clipboard", true
+		}
+		return "linux-x64", "airbridge-clipboard", true
+	default:
+		return "", "", false
 	}
-	return strings.Join([]string{
-		`Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class AirBridgeClipSeq { [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber(); }'`,
-		`$last = [AirBridgeClipSeq]::GetClipboardSequenceNumber()`,
-		`while ($true) {`,
-		fmt.Sprintf(`  Start-Sleep -Milliseconds %d`, ms),
-		`  $seq = [AirBridgeClipSeq]::GetClipboardSequenceNumber()`,
-		`  if ($seq -ne $last) {`,
-		`    $last = $seq`,
-		`    [Console]::Out.WriteLine($seq)`,
-		`    [Console]::Out.Flush()`,
-		`  }`,
-		`}`,
-	}, "\n")
+}
+
+func isExecutableFile(p, platform string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
+	st, err := os.Stat(p)
+	if err != nil || st.IsDir() {
+		return false
+	}
+	if platform != "windows" && st.Mode()&0o111 == 0 {
+		return false
+	}
+	return true
+}
+
+// ResolveHelperPath locates the native clipboard helper binary via env override,
+// executable sibling directory, or repository build output.
+func ResolveHelperPath(platform, arch string, getenv func(string) string) string {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if explicit := strings.TrimSpace(getenv("AIRBRIDGE_CLIPBOARD_HELPER_PATH")); explicit != "" {
+		if abs, err := filepath.Abs(explicit); err == nil && isExecutableFile(abs, platform) {
+			return abs
+		}
+		return ""
+	}
+	target, binName, ok := helperTargetName(platform, arch)
+	if !ok {
+		return ""
+	}
+	var candidates []string
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), binName))
+	}
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		candidates = append(candidates,
+			filepath.Join(cwd, "tools", "clipboard-helper", "bin", target, binName),
+			filepath.Join(cwd, "..", "tools", "clipboard-helper", "bin", target, binName),
+		)
+	}
+	for _, c := range candidates {
+		if isExecutableFile(c, platform) {
+			return c
+		}
+	}
+	return ""
+}
+
+// VerifyHelperSignature verifies code signing on macOS using `codesign --verify --strict`.
+func VerifyHelperSignature(platform, helperPath string) bool {
+	if strings.TrimSpace(helperPath) == "" {
+		return false
+	}
+	if platform != "darwin" {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "codesign", "--verify", "--strict", helperPath)
+	return cmd.Run() == nil
 }
 
 // Config configures the host OS clipboard watcher and writer.
 type Config struct {
-	Platform    string
-	PollEvery   time.Duration
-	SeedOnStart bool
-	CanSync     func() bool
-	OnText      func(text string)
-	OnImage     func(data []byte, filename string)
+	Platform           string
+	Arch               string
+	PollEvery          time.Duration
+	SeedOnStart        bool
+	CanSync            func() bool
+	IsPaused           func() bool
+	AllowPasswordClips func() bool
+	OnText             func(text string)
+	OnImage            func(data []byte, filename string)
+	HelperPath         string
+	VerifySignature    func(path string) bool
 
 	// Optional overrides for unit tests.
 	readText      func() string
@@ -147,21 +211,24 @@ type Watcher struct {
 
 	linuxCopyTool string
 	linuxCopyPath string
+	helperPath    string
+	helperReady   bool
 
-	mu              sync.Mutex
-	lastText        string
-	lastImageHash   string
-	lastImageSig    string
-	lastSeq         string
-	watcherCancel   context.CancelFunc
-	watcherRunning  bool
-	parentCtx       context.Context
-	parentCancel    context.CancelFunc
-	stopped         bool
-	seedDone        bool
-	checkMu         sync.Mutex
-	notifyChangeCh  chan struct{}
-	fallbackPolling bool
+	mu             sync.Mutex
+	lastText       string
+	lastImageHash  string
+	lastImageSig   string
+	lastSeq        string
+	watcherCancel  context.CancelFunc
+	watcherRunning bool
+	helperStdin    io.WriteCloser
+	helperStdinMu  sync.Mutex
+	parentCtx      context.Context
+	parentCancel   context.CancelFunc
+	stopped        bool
+	seedDone       bool
+	checkMu        sync.Mutex
+	notifyChangeCh chan struct{}
 }
 
 func probeLinuxCopyTool(getenv func(string) string, lookPath func(string) (string, error)) (tool, binPath string) {
@@ -182,6 +249,9 @@ func New(cfg Config) *Watcher {
 	if cfg.Platform == "" {
 		cfg.Platform = runtime.GOOS
 	}
+	if cfg.Arch == "" {
+		cfg.Arch = runtime.GOARCH
+	}
 	if cfg.PollEvery <= 0 {
 		cfg.PollEvery = DefaultPollEvery
 	}
@@ -198,6 +268,22 @@ func New(cfg Config) *Watcher {
 	if w.cfg.Platform == "linux" {
 		w.linuxCopyTool, w.linuxCopyPath = probeLinuxCopyTool(w.cfg.getenv, w.cfg.lookPath)
 	}
+	resolvedHelper := strings.TrimSpace(cfg.HelperPath)
+	if resolvedHelper == "" {
+		resolvedHelper = ResolveHelperPath(w.cfg.Platform, w.cfg.Arch, w.cfg.getenv)
+	}
+	if resolvedHelper != "" {
+		verified := false
+		if cfg.VerifySignature != nil {
+			verified = cfg.VerifySignature(resolvedHelper)
+		} else {
+			verified = VerifyHelperSignature(w.cfg.Platform, resolvedHelper)
+		}
+		if verified {
+			w.helperPath = resolvedHelper
+			w.helperReady = true
+		}
+	}
 	if w.cfg.readText == nil {
 		w.cfg.readText = w.defaultReadText
 	}
@@ -210,18 +296,43 @@ func New(cfg Config) *Watcher {
 	return w
 }
 
+func (w *Watcher) HelperPath() string {
+	return w.helperPath
+}
+
 func (w *Watcher) Supported() bool {
 	if w.cfg.Platform == "darwin" || w.cfg.Platform == "windows" {
 		return true
 	}
 	if w.cfg.Platform == "linux" {
-		return w.linuxCopyTool != ""
+		return w.linuxCopyTool != "" || w.helperReady
 	}
 	return false
 }
 
 func (w *Watcher) watchSupported() bool {
-	return w.cfg.Platform == "darwin" || w.cfg.Platform == "windows"
+	if w.helperReady {
+		return true
+	}
+	// Preserve unit tests that inject custom readText/readImageSig callbacks without a native helper binary.
+	if w.cfg.Platform == "darwin" || w.cfg.Platform == "windows" {
+		return w.cfg.readText != nil && w.cfg.SeedOnStart
+	}
+	return false
+}
+
+func (w *Watcher) isPaused() bool {
+	if w.cfg.IsPaused == nil {
+		return false
+	}
+	return w.cfg.IsPaused()
+}
+
+func (w *Watcher) allowPasswordClips() bool {
+	if w.cfg.AllowPasswordClips == nil {
+		return false
+	}
+	return w.cfg.AllowPasswordClips()
 }
 
 func (w *Watcher) SetLastText(text string) {
@@ -237,13 +348,16 @@ func (w *Watcher) SetLastImageHash(sha string) {
 }
 
 func (w *Watcher) canSync() bool {
+	if w.isPaused() {
+		return false
+	}
 	if w.cfg.CanSync == nil {
 		return true
 	}
 	return w.cfg.CanSync()
 }
 
-// Start seeds current clipboard state (if enabled) and begins watching lazily.
+// Start seeds current clipboard state (if enabled and not paused) and begins watching lazily.
 func (w *Watcher) Start(ctx context.Context) {
 	if !w.watchSupported() {
 		return
@@ -260,7 +374,7 @@ func (w *Watcher) Start(ctx context.Context) {
 	w.mu.Unlock()
 
 	go func() {
-		if w.cfg.SeedOnStart {
+		if w.cfg.SeedOnStart && !w.isPaused() && !w.helperReady {
 			if txt := w.cfg.readText(); txt != "" {
 				w.SetLastText(txt)
 			}
@@ -280,7 +394,7 @@ func (w *Watcher) Start(ctx context.Context) {
 	}()
 }
 
-// Stop terminates any active OS watcher subprocess cleanly.
+// Stop terminates any active native helper subprocess cleanly.
 func (w *Watcher) Stop() {
 	w.mu.Lock()
 	w.stopped = true
@@ -289,6 +403,7 @@ func (w *Watcher) Stop() {
 	w.watcherCancel = nil
 	w.watcherRunning = false
 	w.mu.Unlock()
+	w.sendHelperCommand(HelperCommand{Cmd: "stop"})
 	if wCancel != nil {
 		wCancel()
 	}
@@ -297,9 +412,22 @@ func (w *Watcher) Stop() {
 	}
 }
 
-// NotifyStateChanged starts or stops the persistent watcher based on connected clients and room settings.
+func (w *Watcher) sendHelperCommand(cmd HelperCommand) {
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		return
+	}
+	raw = append(raw, '\n')
+	w.helperStdinMu.Lock()
+	defer w.helperStdinMu.Unlock()
+	if w.helperStdin != nil {
+		_, _ = w.helperStdin.Write(raw)
+	}
+}
+
+// NotifyStateChanged starts, updates config on, or stops the native clipboard helper based on state.
 func (w *Watcher) NotifyStateChanged() {
-	if !w.watchSupported() {
+	if !w.helperReady {
 		return
 	}
 	w.mu.Lock()
@@ -315,6 +443,7 @@ func (w *Watcher) NotifyStateChanged() {
 		w.watcherCancel = nil
 		w.watcherRunning = false
 		w.mu.Unlock()
+		w.sendHelperCommand(HelperCommand{Cmd: "stop"})
 		if wCancel != nil {
 			wCancel()
 		}
@@ -322,18 +451,19 @@ func (w *Watcher) NotifyStateChanged() {
 	}
 	if running {
 		w.mu.Unlock()
+		allow := w.allowPasswordClips()
+		w.sendHelperCommand(HelperCommand{
+			Cmd:                "config",
+			AllowPasswordClips: &allow,
+			PollIntervalMs:     int(w.cfg.PollEvery.Milliseconds()),
+		})
 		return
 	}
 	wCtx, wCancel := context.WithCancel(pCtx)
 	w.watcherCancel = wCancel
 	w.watcherRunning = true
-	useFallback := w.fallbackPolling
 	w.mu.Unlock()
 
-	if useFallback {
-		go w.runFallbackPoll(wCtx)
-		return
-	}
 	go w.runPersistentWatcher(wCtx)
 }
 
@@ -353,10 +483,11 @@ func (w *Watcher) runPersistentWatcher(ctx context.Context) {
 		}
 		restarts++
 		if restarts >= 3 {
+			// Fall back gracefully to safe disabled watching (no shell-scripted polling).
 			w.mu.Lock()
-			w.fallbackPolling = true
+			w.watcherRunning = false
+			w.watcherCancel = nil
 			w.mu.Unlock()
-			w.runFallbackPoll(ctx)
 			return
 		}
 		delay := time.Duration(restarts) * time.Second
@@ -374,56 +505,122 @@ func (w *Watcher) runPersistentWatcher(ctx context.Context) {
 }
 
 func (w *Watcher) execWatcherOnce(ctx context.Context) error {
-	var cmd *exec.Cmd
-	if w.cfg.Platform == "darwin" {
-		cmd = exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", FormatMacWatcherScript(w.cfg.PollEvery))
-		cmd.Env = macUTF8Env()
-	} else {
-		cmd = exec.CommandContext(ctx, "powershell", "-STA", "-NoProfile", "-Command", FormatWinWatcherScript(w.cfg.PollEvery))
+	if !w.helperReady || w.helperPath == "" {
+		return errors.New("native clipboard helper unavailable")
 	}
-	stdout, err := cmd.StdoutPipe()
+	cmd := exec.CommandContext(ctx, w.helperPath)
+	if w.cfg.Platform == "darwin" {
+		cmd.Env = macUTF8Env()
+	}
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
 	}
-	if err := cmd.Start(); err != nil {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
 		return err
 	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return err
+	}
+
+	w.helperStdinMu.Lock()
+	w.helperStdin = stdin
+	w.helperStdinMu.Unlock()
+	defer func() {
+		w.helperStdinMu.Lock()
+		if w.helperStdin == stdin {
+			w.helperStdin = nil
+		}
+		w.helperStdinMu.Unlock()
+		_ = stdin.Close()
+	}()
+
+	allow := w.allowPasswordClips()
+	w.sendHelperCommand(HelperCommand{
+		Cmd:                "config",
+		AllowPasswordClips: &allow,
+		PollIntervalMs:     int(w.cfg.PollEvery.Milliseconds()),
+	})
+
 	scanner := bufio.NewScanner(stdout)
+	// Allow up to 16 MiB lines for base64-encoded 10 MiB clipboard images.
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
-		seq := strings.TrimSpace(scanner.Text())
-		if seq == "" {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
 			continue
 		}
-		w.mu.Lock()
-		if seq == w.lastSeq {
-			w.mu.Unlock()
-			continue
-		}
-		w.lastSeq = seq
-		w.mu.Unlock()
 		if !w.canSync() {
 			w.NotifyStateChanged()
 			_ = cmd.Process.Kill()
 			break
 		}
-		w.CheckOnce()
+		var ev HelperEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			continue
+		}
+		w.handleHelperEvent(ev)
 	}
 	return cmd.Wait()
 }
 
-func (w *Watcher) runFallbackPoll(ctx context.Context) {
-	ticker := time.NewTicker(w.cfg.PollEvery)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
+func (w *Watcher) handleHelperEvent(ev HelperEvent) {
+	if !w.canSync() {
+		return
+	}
+	if ev.Seq != "" {
+		w.mu.Lock()
+		if ev.Seq == w.lastSeq {
+			w.mu.Unlock()
 			return
-		case <-ticker.C:
-			if !w.canSync() {
-				w.NotifyStateChanged()
+		}
+		w.lastSeq = ev.Seq
+		w.mu.Unlock()
+	}
+	switch ev.Type {
+	case "skipped", "ready", "empty", "error":
+		return
+	case "clipboard":
+		if ev.Kind == "text" {
+			txt := ev.Text
+			if txt == "" || strings.TrimSpace(txt) == "" || len(txt) > MaxTextBytes {
 				return
 			}
-			w.CheckOnce()
+			w.mu.Lock()
+			dup := txt == w.lastText
+			if !dup {
+				w.lastText = txt
+			}
+			w.mu.Unlock()
+			if !dup && w.canSync() && w.cfg.OnText != nil {
+				w.cfg.OnText(txt)
+			}
+			return
+		}
+		if ev.Kind == "image" && ev.DataBase64 != "" {
+			data, err := base64.StdEncoding.DecodeString(ev.DataBase64)
+			if err != nil || len(data) == 0 || len(data) > MaxImageBytes {
+				return
+			}
+			hash := sha256Hex(data)
+			w.mu.Lock()
+			dup := hash == w.lastImageHash
+			if !dup {
+				w.lastImageHash = hash
+			}
+			w.mu.Unlock()
+			if !dup && w.canSync() && w.cfg.OnImage != nil {
+				ext := "png"
+				if ev.MimeType == "image/jpeg" {
+					ext = "jpg"
+				} else if ev.MimeType == "image/webp" {
+					ext = "webp"
+				}
+				w.cfg.OnImage(data, fmt.Sprintf("screenshot_%d.%s", time.Now().UnixMilli(), ext))
+			}
 		}
 	}
 }

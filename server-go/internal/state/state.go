@@ -86,10 +86,44 @@ type ChatMessage struct {
 }
 
 type RoomSettings struct {
-	Name           string `json:"name"`
-	AllowUploads   bool   `json:"allowUploads"`
-	AllowClipboard bool   `json:"allowClipboard"`
-	AllowChat      bool   `json:"allowChat"`
+	RoomName             string `json:"roomName"`
+	Name                 string `json:"name,omitempty"`
+	MaxParticipants      int    `json:"maxParticipants"`
+	AllowUploads         bool   `json:"allowUploads"`
+	AllowClipboard       bool   `json:"allowClipboard"`
+	AllowChat            bool   `json:"allowChat"`
+	CollisionPolicy      string `json:"collisionPolicy,omitempty"`
+	RequireReceiveReview bool   `json:"requireReceiveReview,omitempty"`
+	HostClipboardPaused  bool   `json:"hostClipboardPaused"`
+	AllowPasswordClips   bool   `json:"allowPasswordClips"`
+}
+
+type RoomSettingsPatch struct {
+	RoomName             *string `json:"roomName"`
+	Name                 *string `json:"name"`
+	MaxParticipants      *int    `json:"maxParticipants"`
+	AllowUploads         *bool   `json:"allowUploads"`
+	AllowClipboard       *bool   `json:"allowClipboard"`
+	AllowChat            *bool   `json:"allowChat"`
+	CollisionPolicy      *string `json:"collisionPolicy"`
+	RequireReceiveReview *bool   `json:"requireReceiveReview"`
+	HostClipboardPaused  *bool   `json:"hostClipboardPaused"`
+	AllowPasswordClips   *bool   `json:"allowPasswordClips"`
+}
+
+func defaultRoomSettings() RoomSettings {
+	return RoomSettings{
+		RoomName:             "AirBridge Room",
+		Name:                 "AirBridge Room",
+		MaxParticipants:      0,
+		AllowUploads:         true,
+		AllowClipboard:       true,
+		AllowChat:            true,
+		CollisionPolicy:      "auto_suffix",
+		RequireReceiveReview: false,
+		HostClipboardPaused:  false,
+		AllowPasswordClips:   false,
+	}
 }
 
 // Store holds in-memory Phase 2 room state (Phase 4 adds JSON persistence).
@@ -102,14 +136,9 @@ type Store struct {
 
 func New() *Store {
 	return &Store{
-		clipboard: []ClipboardItem{},
-		chat:      []ChatMessage{},
-		roomSettings: RoomSettings{
-			Name:           "AirBridge Room",
-			AllowUploads:   true,
-			AllowClipboard: true,
-			AllowChat:      true,
-		},
+		clipboard:    []ClipboardItem{},
+		chat:         []ChatMessage{},
+		roomSettings: defaultRoomSettings(),
 	}
 }
 
@@ -117,6 +146,88 @@ func (s *Store) RoomSettings() RoomSettings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.roomSettings
+}
+
+func (s *Store) RestoreRoomSettings(rs *RoomSettings) {
+	if rs == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := *rs
+	cleanName := strings.TrimSpace(next.RoomName)
+	if cleanName == "" {
+		cleanName = strings.TrimSpace(next.Name)
+	}
+	if cleanName == "" {
+		cleanName = "AirBridge Room"
+	}
+	cleanName = truncateRunes(cleanName, 40)
+	next.RoomName = cleanName
+	next.Name = cleanName
+	if next.MaxParticipants < 0 || next.MaxParticipants > 100 {
+		next.MaxParticipants = 0
+	}
+	cp := strings.ToLower(strings.TrimSpace(next.CollisionPolicy))
+	if cp != "auto_suffix" && cp != "overwrite" && cp != "skip" {
+		cp = "auto_suffix"
+	}
+	next.CollisionPolicy = cp
+	s.roomSettings = next
+}
+
+func (s *Store) UpdateRoomSettings(patch RoomSettingsPatch) (RoomSettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	next := s.roomSettings
+	if patch.RoomName != nil {
+		clean := truncateRunes(strings.TrimSpace(*patch.RoomName), 40)
+		if clean != "" {
+			next.RoomName = clean
+			next.Name = clean
+		}
+	} else if patch.Name != nil {
+		clean := truncateRunes(strings.TrimSpace(*patch.Name), 40)
+		if clean != "" {
+			next.RoomName = clean
+			next.Name = clean
+		}
+	}
+	if patch.MaxParticipants != nil {
+		if *patch.MaxParticipants < 0 || *patch.MaxParticipants > 100 {
+			return RoomSettings{}, errors.New("maxParticipants must be between 0 (unlimited) and 100")
+		}
+		next.MaxParticipants = *patch.MaxParticipants
+	}
+	if patch.AllowUploads != nil {
+		next.AllowUploads = *patch.AllowUploads
+	}
+	if patch.AllowClipboard != nil {
+		next.AllowClipboard = *patch.AllowClipboard
+	}
+	if patch.AllowChat != nil {
+		next.AllowChat = *patch.AllowChat
+	}
+	if patch.CollisionPolicy != nil {
+		cp := strings.ToLower(strings.TrimSpace(*patch.CollisionPolicy))
+		if cp != "auto_suffix" && cp != "overwrite" && cp != "skip" {
+			return RoomSettings{}, errors.New("collisionPolicy must be auto_suffix, overwrite, or skip")
+		}
+		next.CollisionPolicy = cp
+	}
+	if patch.RequireReceiveReview != nil {
+		next.RequireReceiveReview = *patch.RequireReceiveReview
+	}
+	if patch.HostClipboardPaused != nil {
+		next.HostClipboardPaused = *patch.HostClipboardPaused
+	}
+	if patch.AllowPasswordClips != nil {
+		next.AllowPasswordClips = *patch.AllowPasswordClips
+	}
+
+	s.roomSettings = next
+	return next, nil
 }
 
 func (s *Store) ClipboardHistory() []ClipboardItem {

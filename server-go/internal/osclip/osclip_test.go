@@ -353,3 +353,77 @@ func TestLinuxWriteImageFile(t *testing.T) {
 		t.Fatalf("xclip stdin mismatch: got %x want %x", xcStdin, imgBytes)
 	}
 }
+
+func TestNativeHelperMissingOrUnverifiedDisablesWatching(t *testing.T) {
+	unverified := New(Config{
+		Platform:        "darwin",
+		HelperPath:      "/tmp/fake-clipboard-helper",
+		VerifySignature: func(string) bool { return false },
+	})
+	if unverified.HelperPath() != "" {
+		t.Fatalf("expected empty HelperPath when signature verification fails, got %q", unverified.HelperPath())
+	}
+
+	missing := New(Config{
+		Platform: "linux",
+		getenv:   func(string) string { return "" },
+	})
+	if missing.HelperPath() != "" {
+		t.Fatalf("expected empty HelperPath when helper binary is missing, got %q", missing.HelperPath())
+	}
+}
+
+func TestNativeHelperEventsAndPausedGating(t *testing.T) {
+	var paused atomic.Bool
+	var gotText []string
+	var gotImg [][]byte
+
+	w := New(Config{
+		Platform:        "darwin",
+		HelperPath:      "/tmp/fake-clipboard-helper",
+		VerifySignature: func(string) bool { return true },
+		IsPaused:        func() bool { return paused.Load() },
+		OnText:          func(txt string) { gotText = append(gotText, txt) },
+		OnImage:         func(data []byte, _ string) { gotImg = append(gotImg, data) },
+	})
+
+	// Skipped concealed event emits nothing.
+	w.handleHelperEvent(HelperEvent{
+		Type:   "skipped",
+		Seq:    "1",
+		Reason: "concealed",
+		Marker: "org.nspasteboard.ConcealedType",
+	})
+	if len(gotText) != 0 || len(gotImg) != 0 {
+		t.Fatalf("expected skipped event to emit nothing")
+	}
+
+	// Normal text event emits once and deduplicates.
+	w.handleHelperEvent(HelperEvent{
+		Type: "clipboard",
+		Seq:  "2",
+		Kind: "text",
+		Text: "hello native",
+	})
+	w.handleHelperEvent(HelperEvent{
+		Type: "clipboard",
+		Seq:  "3",
+		Kind: "text",
+		Text: "hello native",
+	})
+	if len(gotText) != 1 || gotText[0] != "hello native" {
+		t.Fatalf("expected 1 text event, got %v", gotText)
+	}
+
+	// While paused, events are completely suppressed.
+	paused.Store(true)
+	w.handleHelperEvent(HelperEvent{
+		Type: "clipboard",
+		Seq:  "4",
+		Kind: "text",
+		Text: "blocked while paused",
+	})
+	if len(gotText) != 1 {
+		t.Fatalf("expected paused watcher to ignore events, got %v", gotText)
+	}
+}

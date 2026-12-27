@@ -96,7 +96,11 @@ function createClipboardRouter(options) {
 
     await stateStore.recordClipboardItem(clipItem);
 
-    if (!access.isHost && text.trim()) {
+    if (
+      !access.isHost &&
+      text.trim() &&
+      !access.state.roomSettings?.hostClipboardPaused
+    ) {
       if (typeof setLastSyncedOsClip === 'function') {
         setLastSyncedOsClip(text);
       }
@@ -175,7 +179,11 @@ function createClipboardRouter(options) {
           stateStore.getState().clipboardHistory,
         );
 
-        if (!access.isHost && typeof writeOsClipboardImage === 'function') {
+        if (
+          !access.isHost &&
+          typeof writeOsClipboardImage === 'function' &&
+          !access.state.roomSettings?.hostClipboardPaused
+        ) {
           if (typeof setLastSyncedOsClipImageHash === 'function') {
             setLastSyncedOsClipImageHash(saved.sha256);
           }

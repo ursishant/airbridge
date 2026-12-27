@@ -253,7 +253,7 @@ jobs:
           cache-dependency-path: tools/standalone/package-lock.json
 
       - name: Check CLI and script syntax
-        run: node scripts/check-syntax.mjs bin scripts tools/tray-helper
+        run: node scripts/check-syntax.mjs bin scripts tools/tray-helper tools/clipboard-helper
 
       - name: Run syntax checker tests
         run: node --test scripts/check-syntax.test.mjs
@@ -268,6 +268,11 @@ jobs:
         env:
           TRAY_HELPER_OUT: ${{ runner.temp }}/airbridge-tray
         run: node tools/tray-helper/build.mjs --target linux-x64 --out "$TRAY_HELPER_OUT"
+
+      - name: Compile Linux clipboard helper
+        env:
+          CLIPBOARD_HELPER_OUT: ${{ runner.temp }}/airbridge-clipboard
+        run: node tools/clipboard-helper/build.mjs --target linux-x64 --out "$CLIPBOARD_HELPER_OUT"
 
       - name: Install standalone toolchain dependencies
         run: npm --prefix tools/standalone ci --ignore-scripts --no-audit --no-fund
@@ -306,8 +311,8 @@ jobs:
           while IFS= read -r file; do
             [ -z "$file" ] && continue
             case "$file" in
-              tools/tray-helper/*|.github/workflows/ci.yml)
-                echo "Matched tray-relevant path: $file"
+              tools/tray-helper/*|tools/clipboard-helper/*|.github/workflows/ci.yml)
+                echo "Matched native helper path: $file"
                 tray_changed=true
                 break
                 ;;
@@ -330,10 +335,12 @@ jobs:
             runner: macos-latest
             targets: macos-arm64 macos-x64
             bin_name: airbridge-tray
+            clipboard_bin_name: airbridge-clipboard
           - platform: Windows
             runner: windows-latest
             targets: windows-x64
             bin_name: airbridge-tray.exe
+            clipboard_bin_name: airbridge-clipboard.exe
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -346,17 +353,19 @@ jobs:
           node-version: 20
           package-manager-cache: false
 
-      - name: Compile native tray helper
+      - name: Compile native tray and clipboard helpers
         shell: bash
         env:
           TARGETS: ${{ matrix.targets }}
           BIN_NAME: ${{ matrix.bin_name }}
+          CLIPBOARD_BIN_NAME: ${{ matrix.clipboard_bin_name }}
           TRAY_HELPER_TEMP: ${{ runner.temp }}
         run: |
           set -euo pipefail
           read -r -a TARGET_LIST <<< "$TARGETS"
           for target in "${TARGET_LIST[@]}"; do
             node tools/tray-helper/build.mjs --target "$target" --out "${TRAY_HELPER_TEMP}/${target}/${BIN_NAME}"
+            node tools/clipboard-helper/build.mjs --target "$target" --out "${TRAY_HELPER_TEMP}/${target}/${CLIPBOARD_BIN_NAME}"
           done
 
   contrast:
