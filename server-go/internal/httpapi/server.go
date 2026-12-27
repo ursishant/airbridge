@@ -47,7 +47,6 @@ type Server struct {
 	direct         *directpipe.Manager
 	osclip         *osclip.Watcher
 	onStateChange  func()
-	targetedFiles  json.RawMessage
 	upd            *updater.Updater
 	embedFS        fs.FS
 	tlsCertPEM     []byte
@@ -67,7 +66,6 @@ type Options struct {
 	DirectPipe     *directpipe.Manager
 	OSClip         *osclip.Watcher
 	OnStateChange  func()
-	TargetedFiles  json.RawMessage
 	Updater        *updater.Updater
 	EmbedFS        fs.FS
 	TLSCertPEM     []byte
@@ -94,7 +92,6 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var dp *directpipe.Manager
 	var oc *osclip.Watcher
 	var onStateChange func()
-	var targetedFiles json.RawMessage
 	var upd *updater.Updater
 	var embedFS fs.FS
 	var tlsCertPEM []byte
@@ -110,7 +107,6 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		dp = opts[0].DirectPipe
 		oc = opts[0].OSClip
 		onStateChange = opts[0].OnStateChange
-		targetedFiles = opts[0].TargetedFiles
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
 		tlsCertPEM = opts[0].TLSCertPEM
@@ -143,7 +139,6 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		direct:         dp,
 		osclip:         oc,
 		onStateChange:  onStateChange,
-		targetedFiles:  targetedFiles,
 		upd:            upd,
 		embedFS:        embedFS,
 		tlsCertPEM:     tlsCertPEM,
@@ -163,7 +158,7 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if s.requiresAuthPath(r.URL.Path) {
-			authed, pending := s.sec.IsAuthorized(r, isLoopbackRequest(r), requestDeviceID(r))
+			authed, pending := s.sec.IsAuthorized(r, isLoopbackRequest(r), s.resolveClientDeviceID(r))
 			if !authed {
 				status := http.StatusUnauthorized
 				msg := "Room PIN required"
@@ -212,7 +207,10 @@ func (s *Server) routes() {
 }
 
 func (s *Server) handleAPIUnmatched(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not implemented yet in Go server"})
+	writeJSON(w, http.StatusNotImplemented, map[string]string{
+		"code":  "FEATURE_UNAVAILABLE",
+		"error": "This action is not available on this server.",
+	})
 }
 
 func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
@@ -235,10 +233,12 @@ func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"error": msg, "requiresAuth": true, "isPendingApproval": pending})
 		return
 	}
-	// If no verified device cookie is present and the claimed ID already belongs to an active
-	// connection, assign a fresh ID so unverified peers cannot hijack another device's DMs.
-	if s.verifiedCookieDeviceID(r) == "" && devID != "" && s.hub.HasActiveID(devID) {
+	if devID == "" {
 		devID = state.GenerateID("dev")
+	}
+	devToken := s.sec.SignDeviceToken(devID)
+	if s.verifiedCookieDeviceID(r) != devID {
+		s.sec.SetCookie(w, security.DeviceCookieName, devToken, s.isSecureCookie(r))
 	}
 	conn, err := ws.Upgrade(w, r, ws.DefaultMaxSize)
 	if err != nil {
@@ -255,7 +255,10 @@ func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
 		OS:   sniffOSFromUA(r.UserAgent()),
 		IP:   remoteIP,
 	}
-	s.hub.ServeConn(conn, initial, isHost, s.serverInfoMap(isHost))
+	serverInfo := s.serverInfoMap(isHost)
+	serverInfo["deviceId"] = devID
+	serverInfo["deviceToken"] = devToken
+	s.hub.ServeConn(conn, initial, isHost, serverInfo)
 }
 
 func (s *Server) serverInfoMap(isHost bool) map[string]any {
@@ -294,6 +297,7 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 		"roomSettings":         s.state.RoomSettings(),
 		"officeSecurity":       officeOut,
 		"skipClientUploadHash": true,
+		"capabilities":         s.serverCapabilities(),
 	}
 	if s.httpsPort > 0 {
 		out["httpsPort"] = s.httpsPort
@@ -317,6 +321,21 @@ func (s *Server) serverInfoMap(isHost bool) map[string]any {
 	return out
 }
 
+func (s *Server) serverCapabilities() map[string]bool {
+	return map[string]bool{
+		"qrJoinTickets":      false,
+		"pairingEvents":      false,
+		"roomSettings":       false,
+		"vaultDestination":   false,
+		"updateApplyRestart": false,
+		"networkSettings":    false,
+		"autostart":          false,
+		"hostDiagnostics":    false,
+		"openFirewall":       false,
+		"openInFinder":       false,
+	}
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "ok",
@@ -326,7 +345,18 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.serverInfoMap(isLoopbackRequest(r)))
+	devID := s.resolveClientDeviceID(r)
+	if devID == "" {
+		devID = state.GenerateID("dev")
+	}
+	devToken := s.sec.SignDeviceToken(devID)
+	if s.verifiedCookieDeviceID(r) != devID {
+		s.sec.SetCookie(w, security.DeviceCookieName, devToken, s.isSecureCookie(r))
+	}
+	info := s.serverInfoMap(isLoopbackRequest(r))
+	info["deviceId"] = devID
+	info["deviceToken"] = devToken
+	writeJSON(w, http.StatusOK, info)
 }
 
 func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
@@ -341,8 +371,36 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) handleListFiles(w http.ResponseWriter, _ *http.Request) {
-	files, err := s.store.List()
+func (s *Server) persistState() {
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+}
+
+func (s *Server) isFilePermitted(r *http.Request, relPath string) bool {
+	isHost := isLoopbackRequest(r)
+	devID := s.resolveClientDeviceID(r)
+	return s.sec.IsPermittedForFile(relPath, isHost, devID)
+}
+
+func (s *Server) isPathOrPrefixPermitted(r *http.Request, relPath string) bool {
+	isHost := isLoopbackRequest(r)
+	devID := s.resolveClientDeviceID(r)
+	return s.sec.IsPermittedForPathOrPrefix(relPath, isHost, devID)
+}
+
+func (s *Server) filePermitFunc(r *http.Request) func(relPath string) bool {
+	if isLoopbackRequest(r) {
+		return nil
+	}
+	devID := s.resolveClientDeviceID(r)
+	return func(relPath string) bool {
+		return s.sec.IsPermittedForFile(relPath, false, devID)
+	}
+}
+
+func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
+	files, err := s.store.ListFiltered(s.filePermitFunc(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to read directory"})
 		return
@@ -444,7 +502,16 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 			return
 		}
-		f, info, baseName, err := s.store.OpenFile(rawRel)
+		normRel, err := vault.NormalizeRelPath(rawRel)
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			return
+		}
+		if !s.isFilePermitted(r, normRel) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			return
+		}
+		f, info, baseName, err := s.store.OpenFile(normRel)
 		if err != nil {
 			switch {
 			case errors.Is(err, vault.ErrNotFound):
@@ -457,6 +524,17 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 			return
 		}
 		defer f.Close()
+
+		if r.Method == http.MethodGet && !isLoopbackRequest(r) {
+			permitted, consumed := s.sec.ConsumeTargetedDownload(normRel, false, s.resolveClientDeviceID(r))
+			if !permitted {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+				return
+			}
+			if consumed {
+				s.persistState()
+			}
+		}
 
 		if r.URL.Query().Get("download") == "1" {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(baseName, `"`, "_")))
@@ -555,7 +633,16 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 		return
 	}
-	if err := s.store.Delete(rawRel); err != nil {
+	normRel, err := vault.NormalizeRelPath(rawRel)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	if !s.isPathOrPrefixPermitted(r, normRel) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+		return
+	}
+	if err := s.store.Delete(normRel); err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
@@ -564,9 +651,12 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if s.sec.DeleteTargeted(normRel) {
+		s.persistState()
+	}
 	s.hub.Broadcast(map[string]any{
 		"type": "file_deleted",
-		"path": rawRel,
+		"path": normRel,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -880,7 +970,7 @@ func (s *Server) pruneClipImages() {
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not implemented yet in Go server"})
+		s.handleAPIUnmatched(w, r)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -984,23 +1074,10 @@ func (s *Server) verifiedCookieDeviceID(r *http.Request) string {
 }
 
 func (s *Server) resolveClientDeviceID(r *http.Request) string {
-	if id := s.verifiedCookieDeviceID(r); id != "" {
+	if id := s.sec.VerifiedSessionDeviceID(r); id != "" {
 		return id
 	}
-	return requestDeviceID(r)
-}
-
-func requestDeviceID(r *http.Request) string {
-	if id := strings.TrimSpace(r.Header.Get("x-airbridge-device-id")); id != "" {
-		return id
-	}
-	if id := strings.TrimSpace(r.Header.Get("X-Device-Id")); id != "" {
-		return id
-	}
-	if id := strings.TrimSpace(r.URL.Query().Get("deviceId")); id != "" {
-		return id
-	}
-	return strings.TrimSpace(r.URL.Query().Get("id"))
+	return s.verifiedCookieDeviceID(r)
 }
 
 func sniffOSFromUA(ua string) string {
