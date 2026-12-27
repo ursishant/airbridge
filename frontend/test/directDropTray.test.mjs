@@ -25,6 +25,7 @@ const HARNESS_ENTRY = `
 import React, { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '/src/index.css';
+import { loadLocaleCatalog } from '/src/i18n/locale.ts';
 import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
 import { DirectDropManager } from '/src/components/DirectDropManager.tsx';
 
@@ -153,7 +154,9 @@ function DirectDropTrayHarness() {
   );
 }
 
-createRoot(document.getElementById('root')).render(React.createElement(DirectDropTrayHarness));
+loadLocaleCatalog('en').then(() => {
+  createRoot(document.getElementById('root')).render(React.createElement(DirectDropTrayHarness));
+});
 `;
 
 function createHarnessPlugin() {

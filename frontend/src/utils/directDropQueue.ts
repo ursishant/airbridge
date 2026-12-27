@@ -27,6 +27,7 @@ export interface OutboundFileItem {
   speedBps: number;
   etaSecs: number;
   error?: string;
+  errorLang?: 'en';
 }
 
 export interface OutboundBatchCard {
@@ -39,6 +40,7 @@ export interface OutboundBatchCard {
   currentIndex: number;
   createdAt: number;
   error?: string;
+  errorLang?: 'en';
 }
 
 export type IncomingFileStatus = 'incoming' | 'negotiating' | 'p2p' | 'pipe' | 'done' | 'error';
@@ -65,6 +67,7 @@ export interface IncomingFileItem {
   needsManualSave?: boolean;
   savedByUser?: boolean;
   error?: string;
+  errorLang?: 'en';
 }
 
 export interface IncomingGroupCard {

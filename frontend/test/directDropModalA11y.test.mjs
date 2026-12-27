@@ -198,7 +198,7 @@ async function runThemeSuite(browser, baseUrl, theme) {
     const errorRegion = tray.locator('[data-testid="direct-drop-error"]');
 
     // Colocated status live region is mounted with role="status" aria-live="polite"
-    await waitForActiveLiveRegion(statusRegion, { expectedText: 'Incoming Direct Drop' });
+    await waitForActiveLiveRegion(statusRegion, { expectedText: 'Live Relay (no disk)' });
     assert.equal(await statusRegion.getAttribute('role'), 'status');
     assert.equal(await statusRegion.getAttribute('aria-live'), 'polite');
     assert.equal(await statusRegion.getAttribute('aria-atomic'), 'true');
