@@ -2,6 +2,7 @@ import { serverUrl } from './serverUrl';
 import type { TraversedFile } from './folderUpload';
 import { withTransferGuard } from './transferGuard';
 import { getAuthHeaders, getDeviceId } from './device';
+import { isMobileDevice } from './downloadCapabilities';
 import {
   AsyncSemaphore,
   createAbortError,
@@ -91,8 +92,7 @@ export interface UploadResult {
   error?: string;
 }
 
-const isMobileUpload =
-  typeof navigator !== 'undefined' && /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
+const isMobileUpload = isMobileDevice();
 
 /**
  * Adaptive chunk sizing for maximum LAN Wi-Fi throughput.
