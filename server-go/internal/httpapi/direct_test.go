@@ -203,6 +203,88 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 	}
 }
 
+func TestDirectPipeDeclineForwardsOptionalReason(t *testing.T) {
+	srv, _ := newDirectTestServer(t)
+
+	alice := dialTestWS(t, srv.URL, "?id=alice&name=Alice")
+	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
+	_ = alice.readJSON(t) // init
+	_ = bob.readJSON(t)   // init
+
+	createOffer := func(filename string) string {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/offer", strings.NewReader(
+			`{"targetId":"bob","filename":"`+filename+`","size":1024,"contentType":"application/octet-stream","senderName":"Alice"}`,
+		))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-airbridge-device-id", "alice")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var body struct {
+			Offer directpipe.Offer `json:"offer"`
+		}
+		_ = json.NewDecoder(res.Body).Decode(&body)
+		if res.StatusCode != http.StatusCreated || body.Offer.PipeID == "" {
+			t.Fatalf("expected 201 offer, got %d", res.StatusCode)
+		}
+		return body.Offer.PipeID
+	}
+
+	// 1. Decline with {"reason":"busy"} forwards reason to sender.
+	busyPipeID := createOffer("busy.bin")
+	decBusyReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/"+busyPipeID+"/decline", strings.NewReader(`{"reason":"busy"}`))
+	decBusyReq.Header.Set("Content-Type", "application/json")
+	decBusyReq.Header.Set("x-airbridge-device-id", "bob")
+	decBusyRes, err := http.DefaultClient.Do(decBusyReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decBusyRes.Body.Close()
+	if decBusyRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 decline with reason, got %d", decBusyRes.StatusCode)
+	}
+	var gotBusy map[string]any
+	for i := 0; i < 6; i++ {
+		msg := alice.readJSON(t)
+		if msg["type"] == "direct_pipe_declined" && msg["pipeId"] == busyPipeID {
+			gotBusy = msg
+			break
+		}
+	}
+	if gotBusy == nil || gotBusy["reason"] != "busy" {
+		t.Fatalf("expected direct_pipe_declined with reason=busy, got %v", gotBusy)
+	}
+
+	// 2. Decline with empty body remains backwards-compatible and omits reason.
+	plainPipeID := createOffer("plain.bin")
+	decPlainReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/"+plainPipeID+"/decline", nil)
+	decPlainReq.Header.Set("x-airbridge-device-id", "bob")
+	decPlainRes, err := http.DefaultClient.Do(decPlainReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decPlainRes.Body.Close()
+	if decPlainRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 plain decline, got %d", decPlainRes.StatusCode)
+	}
+	var gotPlain map[string]any
+	for i := 0; i < 6; i++ {
+		msg := alice.readJSON(t)
+		if msg["type"] == "direct_pipe_declined" && msg["pipeId"] == plainPipeID {
+			gotPlain = msg
+			break
+		}
+	}
+	if gotPlain == nil {
+		t.Fatalf("expected direct_pipe_declined for %s", plainPipeID)
+	}
+	if _, hasReason := gotPlain["reason"]; hasReason {
+		t.Fatalf("expected no reason field on empty-body decline, got %v", gotPlain)
+	}
+}
+
 func TestDownloadZipSetsExactContentLength(t *testing.T) {
 	srv, upDir := newDirectTestServer(t)
 	if err := os.MkdirAll(filepath.Join(upDir, "album"), 0o755); err != nil {

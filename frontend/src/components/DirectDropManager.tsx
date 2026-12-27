@@ -26,7 +26,7 @@ export interface DirectPipeOffer {
 }
 
 type DirectRole = 'idle' | 'sending' | 'incoming' | 'receiving';
-type DirectMode = 'negotiating' | 'p2p' | 'pipe' | 'done' | 'error';
+type DirectMode = 'negotiating' | 'p2p' | 'pipe' | 'advancing' | 'done' | 'error';
 
 interface SendQueueState {
   peerId: string;
@@ -55,6 +55,9 @@ interface DirectState {
   error?: string;
   pipeOffer?: DirectPipeOffer;
   downloadToken?: string;
+  pipeProgressStarted?: boolean;
+  manualDownloadPrompt?: boolean;
+  savedDownloadUrl?: string;
 }
 
 const INITIAL_STATE: DirectState = {
@@ -84,6 +87,7 @@ const PROGRESS_THROTTLE_MS = 100;
 const RTC_CONNECT_TIMEOUT_MS = 5000;
 const PIPE_DIRECT_MIN_BYTES = 32 * 1024 * 1024;
 const QUEUE_ADVANCE_DELAY_MS = 250;
+const MANUAL_DOWNLOAD_PROMPT_MS = 2000;
 
 function isMobileBrowser(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -123,21 +127,23 @@ function makeOpaqueId(prefix: string): string {
   return `${prefix}_${Date.now()}_${hex}`;
 }
 
-function triggerDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
+function triggerBlobUrlDownload(url: string, filename: string): void {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename || 'download.bin';
   document.body.appendChild(a);
   a.click();
   a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function buildPipeDownloadUrl(pipeId: string, downloadToken?: string): string {
+  const qs = downloadToken ? `?tok=${encodeURIComponent(downloadToken)}` : '';
+  return serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/download${qs}`);
 }
 
 function startNativePipeDownload(offer: DirectPipeOffer, downloadToken?: string): void {
-  const qs = downloadToken ? `?tok=${encodeURIComponent(downloadToken)}` : '';
   const a = document.createElement('a');
-  a.href = serverUrl(`/api/direct-pipe/${encodeURIComponent(offer.pipeId)}/download${qs}`);
+  a.href = buildPipeDownloadUrl(offer.pipeId, downloadToken);
   a.download = offer.filename;
   document.body.appendChild(a);
   a.click();
@@ -176,6 +182,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const serverProgressSeenRef = useRef<boolean>(false);
   const acceptedBatchIdRef = useRef<string>('');
   const roleRef = useRef<DirectRole>('idle');
+  const modeRef = useRef<DirectMode>('negotiating');
+  const savedBlobUrlRef = useRef<string | null>(null);
   const recvChunksRef = useRef<ArrayBuffer[]>([]);
   const recvBytesRef = useRef<number>(0);
   const recvStartRef = useRef<number>(0);
@@ -228,6 +236,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     recvChunksRef.current = [];
     recvBytesRef.current = 0;
     serverProgressSeenRef.current = false;
+    if (savedBlobUrlRef.current) {
+      URL.revokeObjectURL(savedBlobUrlRef.current);
+      savedBlobUrlRef.current = null;
+    }
   }, []);
 
   const resetAll = useCallback(() => {
@@ -237,7 +249,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     activeSessionRef.current = '';
     activePipeIdRef.current = '';
     activePeerRef.current = '';
+    acceptedBatchIdRef.current = '';
     fallbackTriggeredRef.current = false;
+    roleRef.current = 'idle';
+    modeRef.current = 'negotiating';
     setAlwaysAcceptChecked(false);
     setState(INITIAL_STATE);
   }, [cleanupTransport]);
@@ -270,8 +285,22 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       if (!sent) {
         showToast('WebSocket disconnected; cannot send direct drop', 'error');
         queueRef.current = null;
+        if (q.index === 0) {
+          roleRef.current = 'idle';
+          modeRef.current = 'negotiating';
+          setState(INITIAL_STATE);
+        } else {
+          modeRef.current = 'error';
+          setState((prev) => ({
+            ...prev,
+            mode: 'error',
+            error: 'WebSocket disconnected; cannot send direct drop',
+          }));
+        }
         return false;
       }
+      roleRef.current = 'sending';
+      modeRef.current = 'negotiating';
       setState({
         role: 'sending',
         mode: 'negotiating',
@@ -322,6 +351,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       const startedAt = performance.now();
       lastUiTickRef.current = 0;
       serverProgressSeenRef.current = false;
+      roleRef.current = 'sending';
+      modeRef.current = 'pipe';
       setState((prev) => ({
         ...prev,
         role: 'sending',
@@ -412,9 +443,11 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
         const totalSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
         const queuedNext = advanceSendQueue();
+        const nextMode: DirectMode = queuedNext ? 'advancing' : 'done';
+        modeRef.current = nextMode;
         setState((prev) => ({
           ...prev,
-          mode: 'done',
+          mode: nextMode,
           transferred: file.size,
           speedBps: prev.speedBps > 0 && serverProgressSeenRef.current ? prev.speedBps : file.size / totalSec,
           etaSecs: 0,
@@ -431,6 +464,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         if (ac.signal.aborted || (err instanceof Error && err.message === 'aborted')) return;
         const msg = err instanceof Error ? err.message : 'Direct transfer failed';
         queueRef.current = null;
+        modeRef.current = 'error';
         setState((prev) => ({ ...prev, mode: 'error', error: msg }));
       }
     },
@@ -495,9 +529,11 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       const totalSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
       const q = queueRef.current;
       const queuedNext = advanceSendQueue();
+      const nextMode: DirectMode = queuedNext ? 'advancing' : 'done';
+      modeRef.current = nextMode;
       setState((prev) => ({
         ...prev,
-        mode: 'done',
+        mode: nextMode,
         transferred: file.size,
         speedBps: file.size / totalSec,
         etaSecs: 0,
@@ -553,6 +589,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           window.clearTimeout(fallbackTimerRef.current);
           fallbackTimerRef.current = null;
         }
+        modeRef.current = 'p2p';
         setState((prev) => ({ ...prev, mode: 'p2p', transferred: 0, speedBps: 0, etaSecs: 0 }));
         void withTransferGuard(() => streamFileOverDataChannel(pc, dc, file)).catch(() => {
           void startPipeFallbackSender(peerId, peerName, file);
@@ -579,6 +616,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       lastUiTickRef.current = 0;
       dc.onopen = () => {
         recvStartRef.current = performance.now();
+        roleRef.current = 'receiving';
+        modeRef.current = 'p2p';
         setState((prev) => ({
           ...prev,
           role: 'receiving',
@@ -586,6 +625,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           transferred: 0,
           speedBps: 0,
           etaSecs: 0,
+          savedDownloadUrl: undefined,
         }));
       };
       dc.onmessage = (ev) => {
@@ -616,16 +656,22 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             } else if (msg.kind === 'eof') {
               const totalSec = Math.max(0.001, (performance.now() - recvStartRef.current) / 1000);
               const blob = new Blob(recvChunksRef.current, { type: recvMetaRef.current.mime });
-              triggerDownload(blob, recvMetaRef.current.name);
+              const savedName = recvMetaRef.current.name;
+              const savedSize = recvMetaRef.current.size;
+              cleanupTransport();
+              const blobUrl = URL.createObjectURL(blob);
+              savedBlobUrlRef.current = blobUrl;
+              triggerBlobUrlDownload(blobUrl, savedName);
+              modeRef.current = 'done';
               setState((prev) => ({
                 ...prev,
                 mode: 'done',
-                transferred: recvMetaRef.current.size,
-                speedBps: recvMetaRef.current.size / totalSec,
+                transferred: savedSize,
+                speedBps: savedSize / totalSec,
                 etaSecs: 0,
+                savedDownloadUrl: blobUrl,
               }));
-              showToast(`Received ${recvMetaRef.current.name} directly over LAN P2P`, 'success');
-              cleanupTransport();
+              showToast(`Received ${savedName} directly over LAN P2P`, 'success');
             }
           } catch {
             // ignore malformed control frames
@@ -656,7 +702,31 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
   useEffect(() => {
     roleRef.current = state.role;
-  }, [state.role]);
+    modeRef.current = state.mode;
+  }, [state.mode, state.role]);
+
+  useEffect(() => {
+    if (
+      state.role !== 'receiving' ||
+      state.mode !== 'pipe' ||
+      !state.pipeOffer?.pipeId ||
+      state.pipeProgressStarted
+    ) {
+      return;
+    }
+    const activeOfferPipeId = state.pipeOffer.pipeId;
+    const timer = window.setTimeout(() => {
+      setState((prev) =>
+        prev.role === 'receiving' &&
+        prev.mode === 'pipe' &&
+        prev.pipeOffer?.pipeId === activeOfferPipeId &&
+        !prev.pipeProgressStarted
+          ? { ...prev, manualDownloadPrompt: true }
+          : prev
+      );
+    }, MANUAL_DOWNLOAD_PROMPT_MS);
+    return () => window.clearTimeout(timer);
+  }, [state.mode, state.pipeOffer?.pipeId, state.pipeProgressStarted, state.role]);
 
   useEffect(() => {
     if (!pendingSend || pendingSend.nonce === lastHandledNonceRef.current) {
@@ -668,6 +738,16 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       onClearPendingSend();
       return;
     }
+    if (roleRef.current !== 'idle') {
+      showToast(
+        'A Direct Drop transfer is already in progress. Finish or cancel it before starting another.',
+        'warning'
+      );
+      onClearPendingSend();
+      return;
+    }
+    roleRef.current = 'sending';
+    modeRef.current = 'negotiating';
     const q: SendQueueState = {
       peerId: pendingSend.peerId,
       peerName: pendingSend.peerName,
@@ -677,10 +757,11 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     };
     queueRef.current = q;
     window.queueMicrotask(() => {
+      if (queueRef.current !== q) return;
       sendInviteForQueueItem(q);
       onClearPendingSend();
     });
-  }, [onClearPendingSend, pendingSend, sendInviteForQueueItem]);
+  }, [onClearPendingSend, pendingSend, sendInviteForQueueItem, showToast]);
 
   useEffect(() => {
     const onDirectEvent = (e: Event) => {
@@ -690,6 +771,9 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
       if (type === 'direct_signal_error') {
         queueRef.current = null;
+        if (roleRef.current !== 'idle') {
+          modeRef.current = 'error';
+        }
         setState((prev) => (prev.role === 'idle' ? prev : { ...prev, mode: 'error', error: 'Peer is offline' }));
         return;
       }
@@ -702,14 +786,20 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const total = Number(data.total) || 0;
         const speedBps = Number(data.speedBps) || 0;
         const etaSecs = Number(data.etaSecs) || calcEta(total, transferred, speedBps);
-        setState((prev) => ({
-          ...prev,
-          mode: prev.mode === 'done' ? 'done' : 'pipe',
-          size: total > 0 ? total : prev.size,
-          transferred,
-          speedBps,
-          etaSecs,
-        }));
+        setState((prev) => {
+          const nextMode = prev.mode === 'done' || prev.mode === 'advancing' ? prev.mode : 'pipe';
+          modeRef.current = nextMode;
+          return {
+            ...prev,
+            mode: nextMode,
+            size: total > 0 ? total : prev.size,
+            transferred,
+            speedBps,
+            etaSecs,
+            pipeProgressStarted: true,
+            manualDownloadPrompt: false,
+          };
+        });
         return;
       }
 
@@ -719,14 +809,25 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const transferred = Number(data.transferred) || 0;
         const total = Number(data.total) || 0;
         const speedBps = Number(data.speedBps) || 0;
-        setState((prev) => ({
-          ...prev,
-          mode: 'done',
-          size: total > 0 ? total : prev.size,
-          transferred: total > 0 ? total : transferred,
-          speedBps: speedBps > 0 ? speedBps : prev.speedBps,
-          etaSecs: 0,
-        }));
+        const senderHasMore = Boolean(
+          queueTimerRef.current !== null ||
+            (queueRef.current && queueRef.current.index + 1 < queueRef.current.files.length)
+        );
+        setState((prev) => {
+          const nextMode: DirectMode =
+            prev.role === 'sending' && (senderHasMore || prev.mode === 'advancing') ? 'advancing' : 'done';
+          modeRef.current = nextMode;
+          return {
+            ...prev,
+            mode: nextMode,
+            size: total > 0 ? total : prev.size,
+            transferred: total > 0 ? total : transferred,
+            speedBps: speedBps > 0 ? speedBps : prev.speedBps,
+            etaSecs: 0,
+            pipeProgressStarted: true,
+            manualDownloadPrompt: false,
+          };
+        });
         return;
       }
 
@@ -734,6 +835,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const pipeId = String(data.pipeId || '');
         if (!pipeId || pipeId !== activePipeIdRef.current) return;
         queueRef.current = null;
+        modeRef.current = 'error';
         setState((prev) => ({
           ...prev,
           mode: 'error',
@@ -746,18 +848,51 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         const offer = data.offer as DirectPipeOffer | undefined;
         const downloadToken = typeof data.downloadToken === 'string' ? data.downloadToken : undefined;
         if (!offer?.pipeId) return;
-        activePipeIdRef.current = offer.pipeId;
+        const senderName = offer.senderName || 'LAN Device';
         const batchMatches = Boolean(offer.batchId && offer.batchId === acceptedBatchIdRef.current);
+        const isSamePeerPipeHandoff =
+          roleRef.current === 'receiving' &&
+          (modeRef.current === 'negotiating' || modeRef.current === 'p2p') &&
+          activePeerRef.current === offer.senderId &&
+          !activePipeIdRef.current;
+        const isSameBatchNextFile =
+          roleRef.current === 'receiving' &&
+          activePeerRef.current === offer.senderId &&
+          batchMatches;
+
+        if (roleRef.current !== 'idle' && !isSamePeerPipeHandoff && !isSameBatchNextFile) {
+          void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(offer.pipeId)}/decline`), {
+            method: 'POST',
+            headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ reason: 'busy' }),
+          }).catch(() => {});
+          showToast(
+            `Busy with another transfer — declined ${offer.filename} from ${senderName}`,
+            'warning'
+          );
+          return;
+        }
+
+        if (savedBlobUrlRef.current) {
+          URL.revokeObjectURL(savedBlobUrlRef.current);
+          savedBlobUrlRef.current = null;
+        }
+        activePipeIdRef.current = offer.pipeId;
+        activePeerRef.current = offer.senderId;
+        activeSessionRef.current = offer.pipeId;
+        serverProgressSeenRef.current = false;
         const trusted = isAutoAcceptPeer(offer.senderId);
         // Auto-start native download if receiver already accepted this sender's invite, batch, or trusted this peer.
-        if (
-          (activePeerRef.current === offer.senderId && roleRef.current === 'receiving') ||
-          batchMatches ||
-          trusted
-        ) {
+        if (isSamePeerPipeHandoff || isSameBatchNextFile || batchMatches || trusted) {
+          if (offer.batchId) {
+            acceptedBatchIdRef.current = offer.batchId;
+          }
+          const wasReceiving = roleRef.current === 'receiving';
+          roleRef.current = 'receiving';
+          modeRef.current = 'pipe';
           startNativePipeDownload(offer, downloadToken);
-          if (trusted && roleRef.current !== 'receiving') {
-            showToast(`Auto-accepting ${offer.filename} from ${offer.senderName || 'LAN Device'}`, 'info');
+          if (trusted && !wasReceiving) {
+            showToast(`Auto-accepting ${offer.filename} from ${senderName}`, 'info');
           } else {
             showToast(`Downloading ${offer.filename} straight to device`, 'info');
           }
@@ -766,7 +901,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             mode: 'pipe',
             sessionId: offer.pipeId,
             peerId: offer.senderId,
-            peerName: offer.senderName || 'LAN Device',
+            peerName: senderName,
             filename: offer.filename,
             size: offer.size,
             mime: offer.contentType || 'application/octet-stream',
@@ -779,16 +914,20 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             autoAccepted: trusted,
             pipeOffer: offer,
             downloadToken,
+            pipeProgressStarted: false,
+            manualDownloadPrompt: false,
           });
           return;
         }
+        roleRef.current = 'incoming';
+        modeRef.current = 'pipe';
         setAlwaysAcceptChecked(false);
         setState({
           role: 'incoming',
           mode: 'pipe',
           sessionId: offer.pipeId,
           peerId: offer.senderId,
-          peerName: offer.senderName || 'LAN Device',
+          peerName: senderName,
           filename: offer.filename,
           size: offer.size,
           mime: offer.contentType || 'application/octet-stream',
@@ -801,14 +940,26 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           autoAccepted: false,
           pipeOffer: offer,
           downloadToken,
+          pipeProgressStarted: false,
+          manualDownloadPrompt: false,
         });
         return;
       }
 
       if (type === 'direct_pipe_declined') {
+        const pipeId = String(data.pipeId || '');
+        if (!pipeId || pipeId !== activePipeIdRef.current) return;
         cleanupTransport();
         queueRef.current = null;
-        setState((prev) => ({ ...prev, mode: 'error', error: 'Receiver declined the transfer' }));
+        modeRef.current = 'error';
+        const isBusy = data.reason === 'busy';
+        setState((prev) => ({
+          ...prev,
+          mode: 'error',
+          error: isBusy
+            ? `${prev.peerName || 'Receiver'} is busy with another transfer`
+            : 'Receiver declined the transfer',
+        }));
         return;
       }
 
@@ -821,19 +972,46 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       const sessionId = String(sig.sessionId || '');
 
       if (kind === 'invite') {
-        activeSessionRef.current = sessionId;
-        activePeerRef.current = fromId;
-        activePipeIdRef.current = '';
         const batchId = typeof sig.batchId === 'string' ? sig.batchId : '';
         const batchIndex = Number(sig.batchIndex) || 0;
         const batchTotal = Number(sig.batchTotal) || 0;
         const filename = String(sig.name || 'transfer.bin');
         const size = Number(sig.size) || 0;
         const mime = String(sig.mime || 'application/octet-stream');
-        const trusted = isAutoAcceptPeer(fromId);
         const batchMatches = Boolean(batchId && batchId === acceptedBatchIdRef.current);
+        const isSameBatchNextFile =
+          roleRef.current === 'receiving' &&
+          activePeerRef.current === fromId &&
+          batchMatches;
+
+        if (roleRef.current !== 'idle' && !isSameBatchNextFile) {
+          sendDirectSignal(fromId, {
+            kind: 'decline',
+            sessionId,
+            reason: 'busy',
+          });
+          showToast(
+            `Busy with another transfer — declined ${filename} from ${fromName}`,
+            'warning'
+          );
+          return;
+        }
+
+        if (savedBlobUrlRef.current) {
+          URL.revokeObjectURL(savedBlobUrlRef.current);
+          savedBlobUrlRef.current = null;
+        }
+        activeSessionRef.current = sessionId;
+        activePeerRef.current = fromId;
+        activePipeIdRef.current = '';
+        const trusted = isAutoAcceptPeer(fromId);
 
         if (trusted || batchMatches) {
+          if (batchId) {
+            acceptedBatchIdRef.current = batchId;
+          }
+          roleRef.current = 'receiving';
+          modeRef.current = 'negotiating';
           setState({
             role: 'receiving',
             mode: 'negotiating',
@@ -862,6 +1040,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           return;
         }
 
+        roleRef.current = 'incoming';
+        modeRef.current = 'negotiating';
         setAlwaysAcceptChecked(false);
         setState({
           role: 'incoming',
@@ -886,7 +1066,13 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       if (kind === 'decline' && sessionId === activeSessionRef.current) {
         cleanupTransport();
         queueRef.current = null;
-        setState((prev) => ({ ...prev, mode: 'error', error: `${fromName} declined` }));
+        modeRef.current = 'error';
+        const isBusy = sig.reason === 'busy';
+        setState((prev) => ({
+          ...prev,
+          mode: 'error',
+          error: isBusy ? `${fromName} is busy with another transfer` : `${fromName} declined`,
+        }));
         return;
       }
 
@@ -954,6 +1140,9 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     }
     if (state.pipeOffer) {
       activePipeIdRef.current = state.pipeOffer.pipeId;
+      roleRef.current = 'receiving';
+      modeRef.current = 'pipe';
+      serverProgressSeenRef.current = false;
       startNativePipeDownload(state.pipeOffer, state.downloadToken);
       setState((prev) => ({
         ...prev,
@@ -963,9 +1152,13 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         speedBps: 0,
         etaSecs: 0,
         autoAccepted: alwaysAcceptChecked,
+        pipeProgressStarted: false,
+        manualDownloadPrompt: false,
       }));
       return;
     }
+    roleRef.current = 'receiving';
+    modeRef.current = 'negotiating';
     setState((prev) => ({
       ...prev,
       role: 'receiving',
@@ -1003,21 +1196,35 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const pct = state.size > 0 ? Math.min(100, Math.round((state.transferred / state.size) * 100)) : 0;
   const remainingBytes = Math.max(0, state.size - state.transferred);
   const speedText = formatSpeed(state.speedBps);
-  const etaText = state.mode === 'done' || state.mode === 'error' ? '' : formatEta(state.etaSecs);
+  const etaText =
+    state.mode === 'done' || state.mode === 'error' || state.mode === 'advancing'
+      ? ''
+      : formatEta(state.etaSecs);
   const isIncoming = state.role === 'incoming';
   const httpFastUrl = buildHttpFastModeUrl(httpPort);
   const batchLabel = state.batchTotal > 1 ? ` · ${state.batchIndex}/${state.batchTotal}` : '';
+  const showManualPipeDownload = Boolean(
+    state.role === 'receiving' &&
+      state.mode === 'pipe' &&
+      state.pipeOffer &&
+      !state.pipeProgressStarted
+  );
+  const showSavedP2PDownload = Boolean(
+    state.role === 'receiving' && state.mode === 'done' && state.savedDownloadUrl
+  );
   const modeLabel = isIncoming
     ? `${state.mode === 'pipe' ? 'Live Relay (no disk)' : 'Direct Drop (no disk)'}${batchLabel}`
     : state.mode === 'p2p'
       ? `Direct LAN P2P${batchLabel}`
       : state.mode === 'pipe'
         ? `Live Relay (native speed)${batchLabel}`
-        : state.mode === 'done'
-          ? `Complete${batchLabel}`
-          : state.mode === 'error'
-            ? 'Failed'
-            : `Connecting...${batchLabel}`;
+        : state.mode === 'advancing'
+          ? `Preparing next file...${batchLabel}`
+          : state.mode === 'done'
+            ? `Complete${batchLabel}`
+            : state.mode === 'error'
+              ? 'Failed'
+              : `Connecting...${batchLabel}`;
 
   return (
     <AccessibleModal
@@ -1076,9 +1283,11 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         <p className="text-xs font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
           {isIncoming || state.mode === 'negotiating'
             ? formatBytes(state.size)
-            : state.mode === 'done'
-              ? `${formatBytes(state.size)} · 100%${speedText ? ` · ${speedText}` : ''}`
-              : `${formatBytes(state.transferred)} / ${formatBytes(state.size)} · ${pct}%`}
+            : state.mode === 'advancing'
+              ? `${formatBytes(state.size)} · Preparing next file...`
+              : state.mode === 'done'
+                ? `${formatBytes(state.size)} · 100%${speedText ? ` · ${speedText}` : ''}`
+                : `${formatBytes(state.transferred)} / ${formatBytes(state.size)} · ${pct}%`}
         </p>
         {!isIncoming && (state.mode === 'p2p' || state.mode === 'pipe') && (
           <p className="text-[11px] font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-muted)' }}>
@@ -1096,11 +1305,16 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             <div
               className="h-full rounded-full transition-all duration-150"
               style={{
-                width: `${state.mode === 'done' ? 100 : pct}%`,
+                width: `${state.mode === 'done' || state.mode === 'advancing' ? 100 : pct}%`,
                 background: state.mode === 'done' ? '#10B981' : 'var(--accent)',
               }}
             />
           </div>
+        )}
+        {showManualPipeDownload && state.manualDownloadPrompt && (
+          <p className="text-xs mt-2" style={{ color: 'var(--text-secondary)' }}>
+            Download did not start automatically? Click Download file below to save.
+          </p>
         )}
         {state.error && (
           <p className="text-xs mt-2" style={{ color: '#EF4444' }}>
@@ -1174,6 +1388,54 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             <Check className="w-3.5 h-3.5" aria-hidden="true" />
             Accept
           </button>
+        </div>
+      ) : showManualPipeDownload && state.pipeOffer ? (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={resetAll}
+            className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold border"
+            style={{
+              background: 'var(--surface)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            Cancel
+          </button>
+          <a
+            href={buildPipeDownloadUrl(state.pipeOffer.pipeId, state.downloadToken)}
+            download={state.pipeOffer.filename}
+            className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+            style={{ background: 'var(--accent)', color: '#fff' }}
+          >
+            <ArrowDownToLine className="w-3.5 h-3.5" aria-hidden="true" />
+            Download file
+          </a>
+        </div>
+      ) : showSavedP2PDownload && state.savedDownloadUrl ? (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={resetAll}
+            className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold border"
+            style={{
+              background: 'var(--surface)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            Done
+          </button>
+          <a
+            href={state.savedDownloadUrl}
+            download={state.filename || 'download.bin'}
+            className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+            style={{ background: 'var(--accent)', color: '#fff' }}
+          >
+            <ArrowDownToLine className="w-3.5 h-3.5" aria-hidden="true" />
+            Save again
+          </a>
         </div>
       ) : (
         <button

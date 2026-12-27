@@ -213,16 +213,27 @@ func (s *Server) handleDirectPipeDecline(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	pipeID := strings.TrimSpace(r.PathValue("pipeId"))
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&body)
+	}
+	reason := strings.TrimSpace(body.Reason)
 	offer, err := s.direct.Decline(pipeID, s.resolveClientDeviceID(r))
 	if err != nil {
 		writeDirectPipeErr(w, err)
 		return
 	}
 	if offer.SenderID != "" {
-		s.hub.SendToDevice(offer.SenderID, map[string]any{
+		msg := map[string]any{
 			"type":   "direct_pipe_declined",
 			"pipeId": offer.PipeID,
-		})
+		}
+		if reason != "" && len(reason) <= 64 {
+			msg["reason"] = reason
+		}
+		s.hub.SendToDevice(offer.SenderID, msg)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "pipeId": offer.PipeID})
 }
