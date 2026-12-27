@@ -27,9 +27,10 @@ type RoomDirectoryEntry struct {
 }
 
 type client struct {
-	conn   *ws.Conn
-	isHost bool
-	info   state.DeviceInfo
+	conn     *ws.Conn
+	isHost   bool
+	info     state.DeviceInfo
+	initSent bool
 }
 
 type Hub struct {
@@ -437,7 +438,9 @@ func (h *Hub) Broadcast(msg any) {
 	h.mu.RLock()
 	targets := make([]*client, 0, len(h.clients))
 	for c := range h.clients {
-		targets = append(targets, c)
+		if c.initSent {
+			targets = append(targets, c)
+		}
 	}
 	h.mu.RUnlock()
 
@@ -478,7 +481,9 @@ func (h *Hub) BroadcastDevices() {
 	h.lastDevices = key
 	targets := make([]*client, 0, len(h.clients))
 	for c := range h.clients {
-		targets = append(targets, c)
+		if c.initSent {
+			targets = append(targets, c)
+		}
 	}
 	h.mu.Unlock()
 
@@ -541,6 +546,9 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 		"roomSettings":     rs,
 		"officeSecurity":   officeSec,
 	})
+	h.mu.Lock()
+	c.initSent = true
+	h.mu.Unlock()
 	h.BroadcastDevices()
 
 	defer func() {

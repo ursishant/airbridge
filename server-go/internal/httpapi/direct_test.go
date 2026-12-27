@@ -78,8 +78,8 @@ func TestDirectSignalPrivateRelayAndOfflineError(t *testing.T) {
 
 	alice := dialTestWS(t, srv.URL, "?name=Alice")
 	bob := dialTestWS(t, srv.URL, "?name=Bob")
-	initA := alice.readJSON(t) // init
-	initB := bob.readJSON(t)   // init
+	initA := alice.waitForType(t, "init")
+	initB := bob.waitForType(t, "init")
 	aliceID, _ := initA["clientId"].(string)
 	bobID, _ := initB["clientId"].(string)
 
@@ -129,7 +129,7 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 	srv, upDir := newDirectTestServer(t)
 
 	bob := dialTestWS(t, srv.URL, "?name=Bob")
-	initB := bob.readJSON(t) // init
+	initB := bob.waitForType(t, "init")
 	bobID, _ := initB["clientId"].(string)
 
 	// Bootstrap verified device cookies for Alice and Eve via /api/info.
@@ -283,7 +283,7 @@ func TestDirectPipeUploadContextCancelUnblocksAndNotifiesReceiver(t *testing.T) 
 	srv, apiSrv, dp, sec, _ := newDirectTestEnv(t)
 
 	bob := dialTestWS(t, srv.URL, "?name=Bob")
-	initB := bob.readJSON(t) // init
+	initB := bob.waitForType(t, "init")
 	bobID, _ := initB["clientId"].(string)
 
 	// Create offer from alice -> bob using signed device identity.
@@ -392,8 +392,8 @@ func TestDirectPipeDeclineNotifiesCounterparty(t *testing.T) {
 
 	alice := dialTestWS(t, srv.URL, "?name=Alice")
 	bob := dialTestWS(t, srv.URL, "?name=Bob")
-	initA := alice.readJSON(t) // init
-	initB := bob.readJSON(t)   // init
+	initA := alice.waitForType(t, "init")
+	initB := bob.waitForType(t, "init")
 	aliceID, _ := initA["clientId"].(string)
 	bobID, _ := initB["clientId"].(string)
 
