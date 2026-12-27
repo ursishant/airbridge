@@ -1,12 +1,19 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,22 +102,29 @@ func TestOfficePINApprovalPairingCodeAndPersistence(t *testing.T) {
 		t.Fatalf("expected 401 wrong PIN, got %d", badRes.StatusCode)
 	}
 
-	// Right PIN returns 202 pending approval + session cookie.
+	// Right PIN returns 202 pending approval + session cookie + server-assigned deviceId.
 	okPin, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"iPad"}`))
 	okPin.Header.Set("Content-Type", "application/json")
 	okPin.Header.Set("X-Airbridge-Simulated-Peer", "1")
 	okPin.Header.Set("X-Device-Id", "dev_ipad")
 	okRes, _ := http.DefaultClient.Do(okPin)
 	cookies := okRes.Cookies()
+	var okBody struct {
+		DeviceID string `json:"deviceId"`
+	}
+	_ = json.NewDecoder(okRes.Body).Decode(&okBody)
 	okRes.Body.Close()
 	if okRes.StatusCode != http.StatusAccepted || len(cookies) == 0 {
 		t.Fatalf("expected 202 pending + cookie, got %d cookies=%d", okRes.StatusCode, len(cookies))
+	}
+	if okBody.DeviceID == "" || okBody.DeviceID == "dev_ipad" {
+		t.Fatalf("expected fresh server-assigned deviceId, got %q", okBody.DeviceID)
 	}
 
 	// Still blocked (403) until host approves.
 	waitReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/files", nil)
 	waitReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
-	waitReq.Header.Set("X-Device-Id", "dev_ipad")
+	waitReq.Header.Set("X-Device-Id", okBody.DeviceID)
 	for _, c := range cookies {
 		waitReq.AddCookie(c)
 	}
@@ -121,14 +135,14 @@ func TestOfficePINApprovalPairingCodeAndPersistence(t *testing.T) {
 	}
 
 	// Host approves device -> now 200.
-	appRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"dev_ipad","approve":true}`))
+	appRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"`+okBody.DeviceID+`","approve":true}`))
 	appRes.Body.Close()
 	if appRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 approve, got %d", appRes.StatusCode)
 	}
 	afterReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/files", nil)
 	afterReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
-	afterReq.Header.Set("X-Device-Id", "dev_ipad")
+	afterReq.Header.Set("X-Device-Id", okBody.DeviceID)
 	for _, c := range cookies {
 		afterReq.AddCookie(c)
 	}
@@ -243,5 +257,276 @@ func TestShareEncryptedHeaderDoesNotConsumeQuotaAndDenyMarkerPersists(t *testing
 	}
 	if n := sec.PruneExpiredTargeted(time.Now().UnixMilli()); n != 0 {
 		t.Fatalf("expected idempotent prune=0, got %d", n)
+	}
+}
+
+func dialTestWSWithHeaders(t *testing.T, serverURL, query string, headers map[string]string) *testWSClient {
+	t.Helper()
+	u, err := url.Parse(serverURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialTimeout("tcp", u.Host, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBytes := make([]byte, 16)
+	_, _ = rand.Read(keyBytes)
+	key := base64.StdEncoding.EncodeToString(keyBytes)
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "GET /%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n", query, u.Host, key)
+	for k, v := range headers {
+		fmt.Fprintf(&sb, "%s: %s\r\n", k, v)
+	}
+	sb.WriteString("\r\n")
+	if _, err := conn.Write([]byte(sb.String())); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		_ = conn.Close()
+		t.Fatalf("expected 101 Switching Protocols, got %d", resp.StatusCode)
+	}
+	h := sha1.New()
+	_, _ = io.WriteString(h, key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+	wantAccept := base64.StdEncoding.EncodeToString(h.Sum(nil))
+	if got := resp.Header.Get("Sec-WebSocket-Accept"); got != wantAccept {
+		_ = conn.Close()
+		t.Fatalf("bad accept header: got %q want %q", got, wantAccept)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return &testWSClient{conn: conn, br: br}
+}
+
+func cookieHeaderFromSlice(cookies []*http.Cookie) string {
+	parts := make([]string, 0, len(cookies))
+	for _, c := range cookies {
+		parts = append(parts, c.Name+"="+c.Value)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func findCookie(cookies []*http.Cookie, name string) *http.Cookie {
+	for _, c := range cookies {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+func TestVerifyPINAndRedeemCodeDoNotMintCookieForCallerSuppliedDeviceID(t *testing.T) {
+	srv, _, _, sec := newPhase4TestServer(t)
+
+	// 1. Connect victim peer WebSocket with target ID.
+	const victimID = "dev_target_marker"
+	victimWS := dialTestWSWithHeaders(t, srv.URL, "ws?deviceId="+victimID, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	victimInit := victimWS.readJSON(t)
+	if victimInit["type"] != "init" || victimInit["clientId"] != victimID {
+		t.Fatalf("expected victim init.clientId=%q, got %#v", victimID, victimInit)
+	}
+
+	// 2. Office Security disabled: POST /api/office/verify-pin with attacker-supplied X-Device-Id must NOT sign victimID.
+	reqOff, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":""}`))
+	reqOff.Header.Set("Content-Type", "application/json")
+	reqOff.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	reqOff.Header.Set("X-Device-Id", victimID)
+	resOff, err := http.DefaultClient.Do(reqOff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offCookies := resOff.Cookies()
+	var offBody map[string]any
+	_ = json.NewDecoder(resOff.Body).Decode(&offBody)
+	resOff.Body.Close()
+	if resOff.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 when office security disabled, got %d", resOff.StatusCode)
+	}
+	assignedOff, _ := offBody["deviceId"].(string)
+	if assignedOff == "" || assignedOff == victimID {
+		t.Fatalf("verify-pin (disabled) must not bind caller-supplied ID %q, got %q", victimID, assignedOff)
+	}
+	devCookieOff := findCookie(offCookies, security.DeviceCookieName)
+	if devCookieOff == nil {
+		t.Fatalf("expected %s cookie to be minted", security.DeviceCookieName)
+	}
+	if verifiedID, ok := sec.VerifyDeviceToken(devCookieOff.Value); !ok || verifiedID != assignedOff || verifiedID == victimID {
+		t.Fatalf("minted device cookie verified to %q (ok=%v), want %q (and != %q)", verifiedID, ok, assignedOff, victimID)
+	}
+
+	// Second /ws connection with the minted cookies and ?deviceId=dev_target_marker must NOT register as victimID.
+	attackerWSOff := dialTestWSWithHeaders(t, srv.URL, "ws?deviceId="+victimID, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"Cookie":                     cookieHeaderFromSlice(offCookies),
+	})
+	attackerInitOff := attackerWSOff.readJSON(t)
+	if attackerInitOff["clientId"] == victimID || attackerInitOff["clientId"] != assignedOff {
+		t.Fatalf("attacker WS hijacked victim ID: got clientId=%v, want %q", attackerInitOff["clientId"], assignedOff)
+	}
+
+	// 3. Office Security enabled with PIN + RequireApproval: verify-pin must mint cookie only for fresh server-generated ID.
+	sec.ConfigureOffice(true, true, "4829")
+	reqPend, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Attacker"}`))
+	reqPend.Header.Set("Content-Type", "application/json")
+	reqPend.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	reqPend.Header.Set("X-Device-Id", victimID)
+	resPend, err := http.DefaultClient.Do(reqPend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendCookies := resPend.Cookies()
+	var pendBody map[string]any
+	_ = json.NewDecoder(resPend.Body).Decode(&pendBody)
+	resPend.Body.Close()
+	if resPend.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 pending approval, got %d", resPend.StatusCode)
+	}
+	assignedPend, _ := pendBody["deviceId"].(string)
+	if assignedPend == "" || assignedPend == victimID {
+		t.Fatalf("verify-pin (requireApproval) must not bind caller-supplied ID %q, got %q", victimID, assignedPend)
+	}
+	devCookiePend := findCookie(pendCookies, security.DeviceCookieName)
+	if devCookiePend == nil {
+		t.Fatalf("expected %s cookie on pending approval response", security.DeviceCookieName)
+	}
+	if verifiedID, ok := sec.VerifyDeviceToken(devCookiePend.Value); !ok || verifiedID != assignedPend || verifiedID == victimID {
+		t.Fatalf("minted pending device cookie verified to %q (ok=%v), want %q", verifiedID, ok, assignedPend)
+	}
+
+	// 4. Office Security enabled with PIN (no approval): verify-pin must mint cookie only for fresh server-generated ID.
+	sec.ConfigureOffice(true, false, "4829")
+	reqPin, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Attacker"}`))
+	reqPin.Header.Set("Content-Type", "application/json")
+	reqPin.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	reqPin.Header.Set("X-Device-Id", victimID)
+	resPin, err := http.DefaultClient.Do(reqPin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinCookies := resPin.Cookies()
+	var pinBody map[string]any
+	_ = json.NewDecoder(resPin.Body).Decode(&pinBody)
+	resPin.Body.Close()
+	if resPin.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 verify-pin, got %d", resPin.StatusCode)
+	}
+	assignedPin, _ := pinBody["deviceId"].(string)
+	if assignedPin == "" || assignedPin == victimID {
+		t.Fatalf("verify-pin (enabled) must not bind caller-supplied ID %q, got %q", victimID, assignedPin)
+	}
+	devCookiePin := findCookie(pinCookies, security.DeviceCookieName)
+	if devCookiePin == nil {
+		t.Fatalf("expected %s cookie on verify-pin response", security.DeviceCookieName)
+	}
+	if verifiedID, ok := sec.VerifyDeviceToken(devCookiePin.Value); !ok || verifiedID != assignedPin || verifiedID == victimID {
+		t.Fatalf("minted pin device cookie verified to %q (ok=%v), want %q", verifiedID, ok, assignedPin)
+	}
+	attackerWSPin := dialTestWSWithHeaders(t, srv.URL, "ws?deviceId="+victimID, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"Cookie":                     cookieHeaderFromSlice(pinCookies),
+	})
+	attackerInitPin := attackerWSPin.readJSON(t)
+	if attackerInitPin["clientId"] == victimID || attackerInitPin["clientId"] != assignedPin {
+		t.Fatalf("attacker WS after verify-pin hijacked victim ID: got clientId=%v, want %q", attackerInitPin["clientId"], assignedPin)
+	}
+
+	// 5. POST /api/office/redeem-code with attacker-supplied X-Device-Id must NOT sign victimID.
+	codeRes, err := http.Post(srv.URL+"/api/office/pairing-code", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var codeOut struct {
+		Code string `json:"code"`
+	}
+	_ = json.NewDecoder(codeRes.Body).Decode(&codeOut)
+	codeRes.Body.Close()
+
+	reqRedeem, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/redeem-code", strings.NewReader(`{"code":"`+codeOut.Code+`"}`))
+	reqRedeem.Header.Set("Content-Type", "application/json")
+	reqRedeem.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	reqRedeem.Header.Set("X-Device-Id", victimID)
+	resRedeem, err := http.DefaultClient.Do(reqRedeem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redeemCookies := resRedeem.Cookies()
+	var redeemBody map[string]any
+	_ = json.NewDecoder(resRedeem.Body).Decode(&redeemBody)
+	resRedeem.Body.Close()
+	if resRedeem.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 redeem-code, got %d", resRedeem.StatusCode)
+	}
+	assignedRedeem, _ := redeemBody["deviceId"].(string)
+	if assignedRedeem == "" || assignedRedeem == victimID {
+		t.Fatalf("redeem-code must not bind caller-supplied ID %q, got %q", victimID, assignedRedeem)
+	}
+	devCookieRedeem := findCookie(redeemCookies, security.DeviceCookieName)
+	if devCookieRedeem == nil {
+		t.Fatalf("expected %s cookie on redeem-code response", security.DeviceCookieName)
+	}
+	if verifiedID, ok := sec.VerifyDeviceToken(devCookieRedeem.Value); !ok || verifiedID != assignedRedeem || verifiedID == victimID {
+		t.Fatalf("minted redeem device cookie verified to %q (ok=%v), want %q", verifiedID, ok, assignedRedeem)
+	}
+	attackerWSRedeem := dialTestWSWithHeaders(t, srv.URL, "ws?deviceId="+victimID, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"Cookie":                     cookieHeaderFromSlice(redeemCookies),
+	})
+	attackerInitRedeem := attackerWSRedeem.readJSON(t)
+	if attackerInitRedeem["clientId"] == victimID || attackerInitRedeem["clientId"] != assignedRedeem {
+		t.Fatalf("attacker WS after redeem-code hijacked victim ID: got clientId=%v, want %q", attackerInitRedeem["clientId"], assignedRedeem)
+	}
+
+	// 6. Existing verified airbridge_device cookie is preserved across verify-pin and redeem-code.
+	reusePinReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829"}`))
+	reusePinReq.Header.Set("Content-Type", "application/json")
+	reusePinReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	reusePinReq.Header.Set("X-Device-Id", victimID)
+	reusePinReq.AddCookie(devCookiePin)
+	reusePinRes, err := http.DefaultClient.Do(reusePinReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reusePinBody map[string]any
+	_ = json.NewDecoder(reusePinRes.Body).Decode(&reusePinBody)
+	reusePinCookies := reusePinRes.Cookies()
+	reusePinRes.Body.Close()
+	if reusePinBody["deviceId"] != assignedPin {
+		t.Fatalf("expected verified cookie deviceId %q to be preserved on verify-pin, got %v", assignedPin, reusePinBody["deviceId"])
+	}
+	if findCookie(reusePinCookies, security.DeviceCookieName) != nil {
+		t.Fatalf("did not expect replacement %s cookie when verified cookie already present", security.DeviceCookieName)
+	}
+
+	codeRes2, _ := http.Post(srv.URL+"/api/office/pairing-code", "application/json", nil)
+	var codeOut2 struct {
+		Code string `json:"code"`
+	}
+	_ = json.NewDecoder(codeRes2.Body).Decode(&codeOut2)
+	codeRes2.Body.Close()
+	reuseRedeemReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/redeem-code", strings.NewReader(`{"code":"`+codeOut2.Code+`"}`))
+	reuseRedeemReq.Header.Set("Content-Type", "application/json")
+	reuseRedeemReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	reuseRedeemReq.Header.Set("X-Device-Id", victimID)
+	reuseRedeemReq.AddCookie(devCookieRedeem)
+	reuseRedeemRes, err := http.DefaultClient.Do(reuseRedeemReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reuseRedeemBody map[string]any
+	_ = json.NewDecoder(reuseRedeemRes.Body).Decode(&reuseRedeemBody)
+	reuseRedeemCookies := reuseRedeemRes.Cookies()
+	reuseRedeemRes.Body.Close()
+	if reuseRedeemBody["deviceId"] != assignedRedeem {
+		t.Fatalf("expected verified cookie deviceId %q to be preserved on redeem-code, got %v", assignedRedeem, reuseRedeemBody["deviceId"])
+	}
+	if findCookie(reuseRedeemCookies, security.DeviceCookieName) != nil {
+		t.Fatalf("did not expect replacement %s cookie on redeem-code when verified cookie already present", security.DeviceCookieName)
 	}
 }

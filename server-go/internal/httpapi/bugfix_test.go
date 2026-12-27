@@ -75,7 +75,7 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 	cfgRes, _ := http.Post(srv.URL+"/api/office/configure", "application/json", strings.NewReader(`{"enabled":true,"requireApproval":true,"pin":"4829"}`))
 	cfgRes.Body.Close()
 
-	// Alice submits PIN via x-airbridge-device-id (frontend header).
+	// Alice submits PIN via x-airbridge-device-id (frontend header) and receives a server-assigned deviceId.
 	vpAlice, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Alice"}`))
 	vpAlice.Header.Set("Content-Type", "application/json")
 	vpAlice.Header.Set("X-Airbridge-Simulated-Peer", "1")
@@ -88,16 +88,20 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 	if aliceRes.StatusCode != http.StatusAccepted || aliceBody["pendingApproval"] != true {
 		t.Fatalf("expected 202 with pendingApproval=true, got %d %v", aliceRes.StatusCode, aliceBody)
 	}
+	aliceID, _ := aliceBody["deviceId"].(string)
+	if aliceID == "" || aliceID == "dev_alice" {
+		t.Fatalf("expected server-assigned deviceId for Alice, got %q", aliceID)
+	}
 
 	// Missing boolean on approve-device must return 400 (never silently approve).
-	missRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"dev_alice"}`))
+	missRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"`+aliceID+`"}`))
 	missRes.Body.Close()
 	if missRes.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 on missing approved boolean, got %d", missRes.StatusCode)
 	}
 
 	// Deny using frontend field name "approved": false.
-	denyRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"dev_alice","approved":false}`))
+	denyRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"`+aliceID+`","approved":false}`))
 	denyRes.Body.Close()
 	if denyRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 deny, got %d", denyRes.StatusCode)
@@ -116,7 +120,9 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 	// Approval-status reports denied=true and status="denied".
 	stReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/office/approval-status", nil)
 	stReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
-	stReq.Header.Set("x-airbridge-device-id", "dev_alice")
+	for _, c := range aliceCookies {
+		stReq.AddCookie(c)
+	}
 	stRes, _ := http.DefaultClient.Do(stReq)
 	var stBody map[string]any
 	_ = json.NewDecoder(stRes.Body).Decode(&stBody)
@@ -125,21 +131,23 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 		t.Fatalf("expected status=denied, got %v", stBody)
 	}
 
-	// Approve Alice, then verify a spoofer using dev_alice + PIN still gets blocked (per-session approval).
+	// Approve Alice, then verify a spoofer using Alice's deviceId + PIN still gets blocked (per-session approval).
 	vpAlice2, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Alice"}`))
 	vpAlice2.Header.Set("Content-Type", "application/json")
 	vpAlice2.Header.Set("X-Airbridge-Simulated-Peer", "1")
-	vpAlice2.Header.Set("x-airbridge-device-id", "dev_alice")
+	for _, c := range aliceCookies {
+		vpAlice2.AddCookie(c)
+	}
 	a2Res, _ := http.DefaultClient.Do(vpAlice2)
 	a2Cookies := a2Res.Cookies()
 	a2Res.Body.Close()
-	appRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"dev_alice","approved":true}`))
+	appRes, _ := http.Post(srv.URL+"/api/office/approve-device", "application/json", strings.NewReader(`{"deviceId":"`+aliceID+`","approved":true}`))
 	appRes.Body.Close()
 
 	spoof, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Eve"}`))
 	spoof.Header.Set("Content-Type", "application/json")
 	spoof.Header.Set("X-Airbridge-Simulated-Peer", "1")
-	spoof.Header.Set("x-airbridge-device-id", "dev_alice")
+	spoof.Header.Set("x-airbridge-device-id", aliceID)
 	spRes, _ := http.DefaultClient.Do(spoof)
 	spCookies := spRes.Cookies()
 	spRes.Body.Close()
@@ -154,7 +162,7 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 		t.Fatalf("spoofer reusing approved deviceId must NOT bypass host approval")
 	}
 
-	// Kick revokes Alice even when requireApproval is turned off.
+	// Kick revokes Bob even when requireApproval is turned off.
 	_ = a2Cookies
 	sec.ConfigureOffice(true, false, "4829")
 	vpBob, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/verify-pin", strings.NewReader(`{"pin":"4829","name":"Bob"}`))
@@ -163,9 +171,15 @@ func TestBugFixApprovalDenySessionSpoofAndKick(t *testing.T) {
 	vpBob.Header.Set("x-airbridge-device-id", "dev_bob")
 	bobRes, _ := http.DefaultClient.Do(vpBob)
 	bobCookies := bobRes.Cookies()
+	var bobBody map[string]any
+	_ = json.NewDecoder(bobRes.Body).Decode(&bobBody)
 	bobRes.Body.Close()
+	bobID, _ := bobBody["deviceId"].(string)
+	if bobID == "" || bobID == "dev_bob" {
+		t.Fatalf("expected server-assigned deviceId for Bob, got %q", bobID)
+	}
 
-	kRes, _ := http.Post(srv.URL+"/api/office/kick-device", "application/json", strings.NewReader(`{"deviceId":"dev_bob"}`))
+	kRes, _ := http.Post(srv.URL+"/api/office/kick-device", "application/json", strings.NewReader(`{"deviceId":"`+bobID+`"}`))
 	kRes.Body.Close()
 	bobCheck, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/files", nil)
 	bobCheck.Header.Set("X-Airbridge-Simulated-Peer", "1")

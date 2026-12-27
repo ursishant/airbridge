@@ -114,17 +114,14 @@ func (s *Server) handleOfficeVerifyPIN(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	devID := s.resolveClientDeviceID(r)
-	if devID == "" {
+	devID := s.verifiedCookieDeviceID(r)
+	mintDeviceCookie := devID == ""
+	if mintDeviceCookie {
 		devID = state.GenerateID("dev")
-	}
-	if s.verifiedCookieDeviceID(r) == "" {
-		s.sec.SetCookie(w, security.DeviceCookieName, s.sec.SignDeviceToken(devID), s.isSecureCookie(r))
 	}
 	off := s.sec.OfficeStatus()
 	sid := security.NewSessionID()
 	token := s.sec.SignSessionToken(devID, sid, off.SessionVersion)
-	s.sec.SetCookie(w, security.SessionCookieName, token, s.isSecureCookie(r))
 
 	if off.Enabled && off.RequireApproval && !isLoopbackRequest(r) {
 		name := strings.TrimSpace(body.Name)
@@ -140,6 +137,10 @@ func (s *Server) handleOfficeVerifyPIN(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many pending approval requests"})
 			return
 		}
+		if mintDeviceCookie {
+			s.sec.SetCookie(w, security.DeviceCookieName, s.sec.SignDeviceToken(devID), s.isSecureCookie(r))
+		}
+		s.sec.SetCookie(w, security.SessionCookieName, token, s.isSecureCookie(r))
 		s.sec.LogAudit("approval_requested", ip, devID)
 		s.hub.Broadcast(map[string]any{
 			"type":    "device_approval_requested",
@@ -157,6 +158,11 @@ func (s *Server) handleOfficeVerifyPIN(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+
+	if mintDeviceCookie {
+		s.sec.SetCookie(w, security.DeviceCookieName, s.sec.SignDeviceToken(devID), s.isSecureCookie(r))
+	}
+	s.sec.SetCookie(w, security.SessionCookieName, token, s.isSecureCookie(r))
 
 	s.sec.LogAudit("pin_verified", ip, devID)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -278,11 +284,9 @@ func (s *Server) handleOfficeRedeemCode(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or expired pairing code"})
 		return
 	}
-	devID := s.resolveClientDeviceID(r)
+	devID := s.verifiedCookieDeviceID(r)
 	if devID == "" {
 		devID = state.GenerateID("dev_pair")
-	}
-	if s.verifiedCookieDeviceID(r) == "" {
 		s.sec.SetCookie(w, security.DeviceCookieName, s.sec.SignDeviceToken(devID), s.isSecureCookie(r))
 	}
 	off := s.sec.OfficeStatus()
