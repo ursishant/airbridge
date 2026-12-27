@@ -143,7 +143,6 @@ function DirectDropTrayHarness() {
       mounted
         ? React.createElement(DirectDropManager, {
             myDeviceName: 'Studio Mac',
-            httpPort: 5050,
             sendDirectSignal,
             pendingSend,
             onClearPendingSend: handleClearPendingSend,

@@ -13,13 +13,14 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { LiveStatusRegion } from './LiveStatusRegion';
+import { ProgressBar } from './ProgressBar';
 import { useAnnouncer } from '../hooks/useAnnouncer';
 import { useTranslation } from '../i18n';
 import { getAuthHeaders } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import { withTransferGuard } from '../utils/transferGuard';
 import {
-  buildHttpFastModeUrl,
   isAutoAcceptPeer,
   setAutoAcceptPeer,
 } from '../utils/directPrefs';
@@ -143,7 +144,6 @@ function triggerAnchorDownload(url: string, filename: string): void {
 
 export interface DirectDropManagerProps {
   myDeviceName: string;
-  httpPort?: number | null;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -152,7 +152,6 @@ export interface DirectDropManagerProps {
 
 export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
-  httpPort,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -1591,7 +1590,6 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     let activeCount = 0;
     let pendingCount = 0;
     let clearableCount = 0;
-    let hasStreaming = false;
     for (const card of cards) {
       if (card.kind === 'outbound') {
         const s = computeOutboundBatchSummary(card);
@@ -1599,27 +1597,22 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           clearableCount += 1;
         } else {
           activeCount += 1;
-          if (card.files.some((f) => f.status === 'p2p' || f.status === 'pipe')) {
-            hasStreaming = true;
-          }
         }
       } else {
         const s = computeIncomingGroupSummary(card);
         if (s.hasPendingInvite) pendingCount += 1;
         if (s.activeCount > 0) {
           activeCount += 1;
-          hasStreaming = true;
         }
         if (s.allTerminal) clearableCount += 1;
       }
     }
     const retainedBlobBytes = computeTotalRetainedBlobBytes(cards);
-    return { activeCount, pendingCount, clearableCount, hasStreaming, retainedBlobBytes };
+    return { activeCount, pendingCount, clearableCount, retainedBlobBytes };
   }, [cards]);
 
   if (cards.length === 0) return null;
 
-  const httpFastUrl = buildHttpFastModeUrl(httpPort);
   const showBlobMemoryWarning = trayStats.retainedBlobBytes >= RETAINED_BLOB_WARN_BYTES;
   const headerParts: string[] = [];
   if (trayStats.pendingCount > 0) headerParts.push(`${trayStats.pendingCount} incoming`);
@@ -1698,21 +1691,6 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
             tabIndex={0}
             className="max-h-[min(60vh,28rem)] overflow-y-auto p-3 space-y-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
-            {httpFastUrl && trayStats.hasStreaming && (
-              <a
-                href={httpFastUrl}
-                className="apple-press w-full min-h-[34px] px-3 rounded-lg text-[11px] font-semibold border inline-flex items-center justify-center gap-1.5"
-                style={{
-                  background: 'var(--accent-soft)',
-                  borderColor: 'var(--accent)',
-                  color: 'var(--accent)',
-                }}
-              >
-                <Zap className="w-3 h-3" aria-hidden="true" />
-                Switch to HTTP fast mode
-              </a>
-            )}
-
             {showBlobMemoryWarning && (
               <div
                 data-testid="direct-drop-blob-memory-warning"
@@ -1826,10 +1804,15 @@ const OutboundBatchCardView: React.FC<OutboundBatchCardViewProps> = ({
             <h4 className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
               Direct Drop to {card.peerName}
             </h4>
-            <p className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+            <LiveStatusRegion
+              politeness="polite"
+              className="text-[11px] font-mono tabular-nums"
+              style={{ color: 'var(--text-secondary)' }}
+              data-testid="direct-drop-status"
+            >
               {statusLabel}
               {isMultiFile ? ` · ${summary.completedFiles}/${summary.totalFiles} files` : ''}
-            </p>
+            </LiveStatusRegion>
           </div>
         </div>
         <button
@@ -1858,15 +1841,16 @@ const OutboundBatchCardView: React.FC<OutboundBatchCardViewProps> = ({
           )}
         </div>
         {card.status !== 'error' && (
-          <div className="h-1.5 rounded-full mt-1.5 overflow-hidden" style={{ background: 'var(--border)' }}>
-            <div
-              className="h-full rounded-full transition-all duration-150"
-              style={{
-                width: `${summary.isComplete ? 100 : summary.percent}%`,
-                background: summary.isComplete ? 'var(--success)' : 'var(--accent)',
-              }}
-            />
-          </div>
+          <ProgressBar
+            value={summary.isComplete ? 100 : summary.percent}
+            label={`Transfer progress for ${isMultiFile ? `${summary.totalFiles} files` : card.files[0]?.filename || 'file'}`}
+            valueText={summary.isComplete ? 'Complete, 100%' : `${summary.percent}%`}
+            trackClassName="w-full h-1.5 rounded-full mt-1.5 overflow-hidden"
+            trackStyle={{ background: 'var(--border)' }}
+            fillClassName="h-full rounded-full transition-all duration-150"
+            fillStyle={{ background: summary.isComplete ? 'var(--success)' : 'var(--accent)' }}
+            data-testid="direct-drop-progress"
+          />
         )}
       </div>
 
@@ -1928,11 +1912,15 @@ const OutboundBatchCardView: React.FC<OutboundBatchCardViewProps> = ({
         })}
       </ul>
 
-      {card.error && (
-        <p className="text-[11px]" style={{ color: 'var(--status-danger-text)' }}>
-          {card.error}
-        </p>
-      )}
+      <LiveStatusRegion
+        politeness="assertive"
+        active={Boolean(card.error)}
+        className="text-[11px]"
+        style={{ color: 'var(--danger)' }}
+        data-testid="direct-drop-error"
+      >
+        {card.error}
+      </LiveStatusRegion>
 
       <div className="flex justify-end">
         <button
@@ -2021,9 +2009,14 @@ const IncomingGroupCardView: React.FC<IncomingGroupCardViewProps> = ({
                 ? `${card.peerName} wants to send`
                 : `Receiving from ${card.peerName}`}
             </h4>
-            <p className="text-[11px] font-mono tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+            <LiveStatusRegion
+              politeness="polite"
+              className="text-[11px] font-mono tabular-nums"
+              style={{ color: 'var(--text-secondary)' }}
+              data-testid="direct-drop-status"
+            >
               {subtitle}
-            </p>
+            </LiveStatusRegion>
           </div>
         </div>
         <button
@@ -2053,15 +2046,16 @@ const IncomingGroupCardView: React.FC<IncomingGroupCardViewProps> = ({
             )}
           </div>
           {!(summary.allTerminal && summary.failedFiles > 0) && (
-            <div className="h-1.5 rounded-full mt-1.5 overflow-hidden" style={{ background: 'var(--border)' }}>
-              <div
-                className="h-full rounded-full transition-all duration-150"
-                style={{
-                  width: `${summary.allTerminal ? 100 : summary.percent}%`,
-                  background: summary.allTerminal ? 'var(--success)' : 'var(--accent)',
-                }}
-              />
-            </div>
+            <ProgressBar
+              value={summary.allTerminal ? 100 : summary.percent}
+              label={`Transfer progress for ${isMultiFile ? `${summary.expectedTotal} files` : card.files[0]?.filename || 'file'}`}
+              valueText={summary.allTerminal ? 'Complete, 100%' : `${summary.percent}%`}
+              trackClassName="w-full h-1.5 rounded-full mt-1.5 overflow-hidden"
+              trackStyle={{ background: 'var(--border)' }}
+              fillClassName="h-full rounded-full transition-all duration-150"
+              fillStyle={{ background: summary.allTerminal ? 'var(--success)' : 'var(--accent)' }}
+              data-testid="direct-drop-progress"
+            />
           )}
         </div>
       )}
@@ -2146,8 +2140,8 @@ const IncomingGroupCardView: React.FC<IncomingGroupCardViewProps> = ({
                 </p>
               )}
 
-              {file.error && (
-                <p className="text-[10px] leading-snug" style={{ color: 'var(--status-danger-text)' }}>
+              {file.error && card.files.length > 1 && (
+                <p className="text-[10px] leading-snug" style={{ color: 'var(--danger)' }}>
                   {file.error}
                 </p>
               )}
@@ -2155,6 +2149,16 @@ const IncomingGroupCardView: React.FC<IncomingGroupCardViewProps> = ({
           );
         })}
       </ul>
+
+      <LiveStatusRegion
+        politeness="assertive"
+        active={Boolean(card.files.find((f) => f.error)?.error)}
+        className="text-xs leading-snug"
+        style={{ color: 'var(--danger)' }}
+        data-testid="direct-drop-error"
+      >
+        {card.files.find((f) => f.error)?.error || ''}
+      </LiveStatusRegion>
 
       {summary.hasPendingInvite && card.peerId && (
         <label
@@ -2176,7 +2180,7 @@ const IncomingGroupCardView: React.FC<IncomingGroupCardViewProps> = ({
         <button
           type="button"
           onClick={onDisableTrust}
-          className="w-full text-center text-[11px] underline underline-offset-2"
+          className="ab-target-min w-full text-center text-[11px] underline underline-offset-2"
           style={{ color: 'var(--text-tertiary)' }}
         >
           Stop auto-accepting from {card.peerName}
