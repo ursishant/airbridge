@@ -388,6 +388,41 @@ func TestVaultDestinationSwitchValidationPersistenceAndConcurrency(t *testing.T)
 	if _, err := os.Stat(filepath.Join(origUploads, "after-swap.txt")); !os.IsNotExist(err) {
 		t.Fatalf("expected after-swap.txt NOT in original directory %q", origUploads)
 	}
+
+	// Verify no temporary writability probe files were left behind in nextDir.
+	entries, err := os.ReadDir(nextDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".airbridge-write-test-") {
+			t.Fatalf("leftover writability probe file %q in %q", entry.Name(), nextDir)
+		}
+	}
+
+	// Verify an intermediate symlink escaping outside allowed roots is rejected.
+	if runtime.GOOS != "windows" {
+		escapeParent := t.TempDir()
+		escapeLink := filepath.Join(escapeParent, "escape")
+		if err := os.Symlink("/etc", escapeLink); err == nil {
+			escRes := postJSON(t, srv.URL+"/api/vault/destination", map[string]any{
+				"destination": filepath.Join(escapeLink, "ssl"),
+			}, hostHeaders)
+			escRes.Body.Close()
+			if escRes.StatusCode != http.StatusBadRequest {
+				t.Fatalf("expected 400 for intermediate symlink escape, got %d", escRes.StatusCode)
+			}
+		}
+	}
+
+	// Verify switching directly to an exact allowed root (rel == ".") succeeds.
+	backRes := postJSON(t, srv.URL+"/api/vault/destination", map[string]any{
+		"destination": origUploads,
+	}, hostHeaders)
+	backRes.Body.Close()
+	if backRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 switching back to exact allowed root %q, got %d", origUploads, backRes.StatusCode)
+	}
 }
 
 func TestOpenInFinderConfinementAndCommands(t *testing.T) {

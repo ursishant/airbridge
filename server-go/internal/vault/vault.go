@@ -113,6 +113,27 @@ func (s *Store) SwapDir(newDir string) (string, error) {
 	return next.dir, nil
 }
 
+// SwapRoot atomically replaces the active vault directory using a pre-opened,
+// caller-validated os.Root handle. Ownership of root transfers to Store on
+// success; the caller should close root only if SwapRoot returns an error.
+func (s *Store) SwapRoot(dir string, root *os.Root) (string, error) {
+	if root == nil {
+		return "", errors.New("nil root")
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	next := &rootHandle{dir: filepath.Clean(abs), root: root}
+	next.refs.Store(1)
+	s.mu.Lock()
+	old := s.handle
+	s.handle = next
+	s.mu.Unlock()
+	old.release()
+	return next.dir, nil
+}
+
 func (s *Store) Dir() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

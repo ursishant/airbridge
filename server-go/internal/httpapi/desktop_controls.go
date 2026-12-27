@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -171,13 +173,14 @@ func (s *Server) handleVaultDestination(w http.ResponseWriter, r *http.Request) 
 		rawDest = body.Directory
 	}
 
-	canonicalDir, status, errMsg := validateWritableDestinationDir(rawDest, s.cfg.UploadsDir)
+	canonicalDir, targetRoot, status, errMsg := validateWritableDestinationDir(rawDest, s.cfg.UploadsDir)
 	if errMsg != "" {
 		writeJSON(w, status, map[string]string{"error": errMsg})
 		return
 	}
 
-	if _, err := s.store.SwapDir(canonicalDir); err != nil {
+	if _, err := s.store.SwapRoot(canonicalDir, targetRoot); err != nil {
+		_ = targetRoot.Close()
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
 			"error": "Failed to switch save folder",
 		})
@@ -300,90 +303,138 @@ func allowedDestinationRoots(configuredUploadsDir string) []string {
 	return roots
 }
 
-func isPathWithinAllowedRoots(target string, roots []string) bool {
+func matchAllowedRoot(target string, roots []string) (matchedRoot string, rel string, ok bool) {
 	cleanTarget := filepath.Clean(target)
 	sep := string(filepath.Separator)
+	bestLen := -1
 	for _, root := range roots {
 		cleanRoot := filepath.Clean(root)
+		var matched bool
 		if runtime.GOOS == "windows" {
 			lt := strings.ToLower(cleanTarget)
 			lr := strings.ToLower(cleanRoot)
 			if lt == lr {
-				return true
+				matched = true
+			} else {
+				prefix := lr
+				if !strings.HasSuffix(prefix, sep) {
+					prefix += sep
+				}
+				matched = strings.HasPrefix(lt, prefix)
 			}
-			prefix := lr
-			if !strings.HasSuffix(prefix, sep) {
-				prefix += sep
+		} else {
+			if cleanTarget == cleanRoot {
+				matched = true
+			} else {
+				prefix := cleanRoot
+				if !strings.HasSuffix(prefix, sep) {
+					prefix += sep
+				}
+				matched = strings.HasPrefix(cleanTarget, prefix)
 			}
-			if strings.HasPrefix(lt, prefix) {
-				return true
-			}
+		}
+		if !matched {
 			continue
 		}
-		if cleanTarget == cleanRoot {
-			return true
+		relPath, err := filepath.Rel(cleanRoot, cleanTarget)
+		if err != nil {
+			continue
 		}
-		prefix := cleanRoot
-		if !strings.HasSuffix(prefix, sep) {
-			prefix += sep
+		relPath = filepath.Clean(relPath)
+		if relPath == ".." || strings.HasPrefix(relPath, ".."+sep) || filepath.IsAbs(relPath) {
+			continue
 		}
-		if strings.HasPrefix(cleanTarget, prefix) {
-			return true
+		if len(cleanRoot) > bestLen {
+			bestLen = len(cleanRoot)
+			matchedRoot = cleanRoot
+			rel = relPath
+			ok = true
 		}
 	}
-	return false
+	return matchedRoot, rel, ok
 }
 
-func validateWritableDestinationDir(rawPath, configuredUploadsDir string) (string, int, string) {
+func validateWritableDestinationDir(rawPath, configuredUploadsDir string) (string, *os.Root, int, string) {
 	if strings.TrimSpace(rawPath) == "" {
-		return "", http.StatusBadRequest, "Destination folder path is required"
+		return "", nil, http.StatusBadRequest, "Destination folder path is required"
 	}
 	expanded := expandHomeDir(rawPath)
 	if expanded == "" || strings.ContainsRune(expanded, '\x00') {
-		return "", http.StatusBadRequest, "Invalid destination folder path"
+		return "", nil, http.StatusBadRequest, "Invalid destination folder path"
 	}
 	resolved, err := filepath.Abs(expanded)
 	if err != nil {
-		return "", http.StatusBadRequest, "Invalid destination folder path"
+		return "", nil, http.StatusBadRequest, "Invalid destination folder path"
 	}
 	resolved = filepath.Clean(resolved)
 
 	roots := allowedDestinationRoots(configuredUploadsDir)
-	if !isPathWithinAllowedRoots(resolved, roots) {
-		return "", http.StatusBadRequest, "Selected folder must be inside your home directory, mounted drive, or temporary directory"
+	matchedRoot, rel, ok := matchAllowedRoot(resolved, roots)
+	if !ok {
+		return "", nil, http.StatusBadRequest, "Selected folder must be inside your home directory, mounted drive, or temporary directory"
 	}
 
-	info, err := os.Lstat(resolved)
+	parentRoot, err := os.OpenRoot(matchedRoot)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", http.StatusBadRequest, "Selected folder does not exist"
+			return "", nil, http.StatusBadRequest, "Selected folder does not exist"
 		}
 		if os.IsPermission(err) {
-			return "", http.StatusBadRequest, "Selected folder is not accessible"
+			return "", nil, http.StatusBadRequest, "Selected folder is not accessible"
 		}
-		return "", http.StatusBadRequest, "Failed to inspect selected folder"
+		return "", nil, http.StatusBadRequest, "Failed to inspect selected folder"
+	}
+	defer parentRoot.Close()
+
+	info, err := parentRoot.Lstat(rel)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil, http.StatusBadRequest, "Selected folder does not exist"
+		}
+		if os.IsPermission(err) {
+			return "", nil, http.StatusBadRequest, "Selected folder is not accessible"
+		}
+		return "", nil, http.StatusBadRequest, "Failed to inspect selected folder"
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return "", http.StatusBadRequest, "Symbolic links cannot be used as the save folder"
+		return "", nil, http.StatusBadRequest, "Symbolic links cannot be used as the save folder"
 	}
 	if !info.IsDir() {
-		return "", http.StatusBadRequest, "Selected path is not a folder"
+		return "", nil, http.StatusBadRequest, "Selected path is not a folder"
+	}
+
+	targetRoot, err := parentRoot.OpenRoot(rel)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil, http.StatusBadRequest, "Selected folder does not exist"
+		}
+		if os.IsPermission(err) {
+			return "", nil, http.StatusBadRequest, "Selected folder is not writable"
+		}
+		return "", nil, http.StatusBadRequest, "Selected folder resolves outside allowed storage directories"
 	}
 
 	// Verify readability and writability portably across macOS, Linux, and Windows.
-	dirHandle, err := os.Open(resolved)
+	dirHandle, err := targetRoot.Open(".")
 	if err != nil {
-		return "", http.StatusBadRequest, "Selected folder is not writable"
+		_ = targetRoot.Close()
+		return "", nil, http.StatusBadRequest, "Selected folder is not writable"
 	}
 	_ = dirHandle.Close()
 
-	probe, err := os.CreateTemp(resolved, ".airbridge-write-test-*")
-	if err != nil {
-		return "", http.StatusBadRequest, "Selected folder is not writable"
+	var randBytes [8]byte
+	if _, err := rand.Read(randBytes[:]); err != nil {
+		_ = targetRoot.Close()
+		return "", nil, http.StatusInternalServerError, "Failed to verify folder writability"
 	}
-	probeName := probe.Name()
+	probeName := ".airbridge-write-test-" + hex.EncodeToString(randBytes[:])
+	probe, err := targetRoot.OpenFile(probeName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		_ = targetRoot.Close()
+		return "", nil, http.StatusBadRequest, "Selected folder is not writable"
+	}
 	_ = probe.Close()
-	_ = os.Remove(probeName)
+	_ = targetRoot.Remove(probeName)
 
 	canonical, err := filepath.EvalSymlinks(resolved)
 	if err != nil || canonical == "" {
@@ -391,11 +442,12 @@ func validateWritableDestinationDir(rawPath, configuredUploadsDir string) (strin
 	}
 	canonical = filepath.Clean(canonical)
 
-	if !isPathWithinAllowedRoots(canonical, roots) {
-		return "", http.StatusBadRequest, "Selected folder resolves outside allowed storage directories"
+	if _, _, ok := matchAllowedRoot(canonical, roots); !ok {
+		_ = targetRoot.Close()
+		return "", nil, http.StatusBadRequest, "Selected folder resolves outside allowed storage directories"
 	}
 
-	return canonical, http.StatusOK, ""
+	return canonical, targetRoot, http.StatusOK, ""
 }
 
 func (s *Server) handleOpenInFinder(w http.ResponseWriter, r *http.Request) {
