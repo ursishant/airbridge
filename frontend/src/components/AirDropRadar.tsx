@@ -47,7 +47,8 @@ interface AirDropRadarProps {
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
   onMessagePeer?: (deviceId: string) => void;
-  onDirectDrop?: (deviceId: string, displayName: string) => void;
+  onDirectDrop?: (deviceId: string, displayName: string, mode?: 'files' | 'folder') => void;
+  onDirectDropFiles?: (deviceId: string, displayName: string, files: TraversedFile[]) => void;
   offlineDmDeviceIds?: ReadonlySet<string>;
   onUpdateRoomDirectoryEntry?: (
     deviceId: string,
@@ -101,6 +102,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onClearTargetDevices,
   onMessagePeer,
   onDirectDrop,
+  onDirectDropFiles,
   offlineDmDeviceIds,
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
@@ -190,15 +192,29 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
     e.stopPropagation();
     setIsDraggingStage(false);
     if (targetDeviceId) setHoveredTargetPeerId(null);
+    const targetEntry = targetDeviceId
+      ? effectiveDirectory.find((entry) => entry.deviceId === targetDeviceId)
+      : undefined;
+    const directDropOnline = Boolean(
+      targetDeviceId && onDirectDropFiles && isConnected && targetEntry?.isOnline
+    );
     const targetIds = targetDeviceId ? [targetDeviceId] : undefined;
+    const dispatchFiles = (files: TraversedFile[]) => {
+      if (directDropOnline && targetDeviceId && targetEntry && onDirectDropFiles) {
+        const displayName = resolvePeerLabel(targetEntry, peerPreferences[targetDeviceId]).displayName;
+        onDirectDropFiles(targetDeviceId, displayName, files);
+        return;
+      }
+      onDropFiles(files, false, targetIds);
+    };
     try {
       const scanned = await scanDataTransferItems(e.dataTransfer.items);
       if (scanned.length > 0) {
-        onDropFiles(scanned, false, targetIds);
+        dispatchFiles(scanned);
         return;
       }
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        onDropFiles(extractFilesFromList(e.dataTransfer.files), false, targetIds);
+        dispatchFiles(extractFilesFromList(e.dataTransfer.files));
       }
     } catch (error) {
       showToast(

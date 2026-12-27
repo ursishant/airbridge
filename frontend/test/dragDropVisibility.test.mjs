@@ -153,7 +153,15 @@ async function setupMockedPage(context, theme = 'light') {
     });
   });
 
+  const sentWsMessages = [];
   await page.routeWebSocket('**/ws**', (ws) => {
+    ws.onMessage((msg) => {
+      try {
+        sentWsMessages.push(JSON.parse(String(msg)));
+      } catch {
+        // ignore non-json
+      }
+    });
     const initPayload = JSON.stringify({
       type: 'init',
       deviceId: 'dev-host',
@@ -181,7 +189,7 @@ async function setupMockedPage(context, theme = 'light') {
     }, 50);
   });
 
-  return page;
+  return { page, sentWsMessages };
 }
 
 async function dispatchFileDrag(page, targetSelector, eventType, options = {}) {
@@ -237,7 +245,7 @@ async function runTests() {
 
   try {
     const context = await browser.newContext({ serviceWorkers: 'block' });
-    const page = await setupMockedPage(context, 'light');
+    const { page, sentWsMessages } = await setupMockedPage(context, 'light');
 
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
 
@@ -336,6 +344,49 @@ async function runTests() {
     await page.evaluate(() => window.dispatchEvent(new DragEvent('dragend')));
     await portal.waitFor({ state: 'detached', timeout: 5000 });
 
+    // 3b. Dropping a file onto an online peer row initiates Direct Drop instead of host vault staging
+    await dispatchFileDrag(page, 'window', 'dragenter');
+    await dispatchFileDrag(page, '[data-peer-drop-target="peer-pixel"]', 'dragover');
+    await dispatchFileDrag(page, '[data-peer-drop-target="peer-pixel"]', 'drop', {
+      fileName: 'peer-direct-notes.pdf',
+    });
+    const directModal = page.locator('[role="dialog"]');
+    await directModal.waitFor({ state: 'visible', timeout: 5000 });
+    const modalHeading = await directModal.locator('h3').textContent();
+    assert.ok(
+      modalHeading?.includes('Direct Drop to Pixel 9 Pro'),
+      `Expected Direct Drop modal for Pixel 9 Pro, got: ${modalHeading}`
+    );
+    assert.ok(
+      sentWsMessages.some(
+        (m) =>
+          m.type === 'direct_signal' &&
+          m.payload?.targetId === 'peer-pixel' &&
+          m.payload?.signal?.name === 'peer-direct-notes.pdf'
+      ),
+      'Expected direct_signal invite sent over WebSocket for peer-card drop'
+    );
+    await directModal.getByRole('button', { name: 'Cancel' }).click();
+    await directModal.waitFor({ state: 'detached', timeout: 5000 });
+
+    // 3c. Peer Direct Drop button opens menu with Send files and Send folder, and folder input has webkitdirectory
+    const directTrigger = page.getByTestId('direct-drop-trigger-peer-macbook');
+    await directTrigger.click();
+    const sendFilesItem = page.getByRole('menuitem', { name: 'Send files' });
+    const sendFolderItem = page.getByRole('menuitem', { name: 'Send folder' });
+    await sendFilesItem.waitFor({ state: 'visible', timeout: 3000 });
+    await sendFolderItem.waitFor({ state: 'visible', timeout: 3000 });
+    await saveScreenshot(page, 'peer-direct-drop-menu-light.png');
+
+    const folderInputAttrs = await page.getByTestId('direct-drop-folder-input').evaluate((el) => ({
+      webkitdirectory: el.hasAttribute('webkitdirectory'),
+      directory: el.hasAttribute('directory'),
+    }));
+    assert.equal(folderInputAttrs.webkitdirectory, true, 'Folder input must have webkitdirectory attribute');
+    assert.equal(folderInputAttrs.directory, true, 'Folder input must have directory attribute');
+    await page.keyboard.press('Escape');
+    await sendFolderItem.waitFor({ state: 'detached', timeout: 3000 });
+
     // Fallback window drop still stages files in Transfer and clears global dragging
     await dispatchFileDrag(page, 'window', 'dragenter');
     await portal.waitFor({ state: 'visible', timeout: 5000 });
@@ -375,7 +426,7 @@ async function runTests() {
 
     // 5. Capture dark-mode Transfer active drag screenshot when requested
     if (SCREENSHOT_DIR) {
-      const darkPage = await setupMockedPage(context, 'dark');
+      const { page: darkPage } = await setupMockedPage(context, 'dark');
       await darkPage.goto(baseUrl, { waitUntil: 'domcontentloaded' });
       const darkPixelRow = darkPage.locator('[data-peer-drop-target="peer-pixel"]');
       await darkPixelRow.waitFor({ state: 'visible', timeout: 15000 });

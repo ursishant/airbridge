@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Check,
+  FolderUp,
   MessageSquare,
   MoreHorizontal,
   Pencil,
@@ -8,6 +9,7 @@ import {
   PinOff,
   ShieldCheck,
   Star,
+  Upload,
   UserMinus,
   WifiOff,
   X,
@@ -109,6 +111,94 @@ const DeviceRowMenu: React.FC<DeviceRowMenuProps> = ({
   );
 };
 
+interface DirectDropRowMenuProps {
+  menuId: string;
+  deviceId: string;
+  isOpen: boolean;
+  onOpenChange: (nextOpen: boolean) => void;
+  ariaLabel: string;
+  onSelectFiles: () => void;
+  onSelectFolder: () => void;
+}
+
+const DirectDropRowMenu: React.FC<DirectDropRowMenuProps> = ({
+  menuId,
+  deviceId,
+  isOpen,
+  onOpenChange,
+  ariaLabel,
+  onSelectFiles,
+  onSelectFolder,
+}) => {
+  const { getTriggerProps, getMenuProps } = useMenuButton({
+    isOpen,
+    onOpenChange,
+    menuId,
+    omitAriaLabelledBy: true,
+  });
+
+  const triggerProps = getTriggerProps();
+  const menuProps = getMenuProps();
+
+  return (
+    <div className="relative">
+      <button
+        {...triggerProps}
+        aria-label={ariaLabel}
+        title={ariaLabel}
+        data-testid={`direct-drop-trigger-${deviceId}`}
+        className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+        style={{
+          background: 'var(--accent-soft)',
+          borderColor: 'var(--accent)',
+          color: 'var(--accent)',
+        }}
+      >
+        <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+      </button>
+
+      {isOpen && (
+        <div
+          {...menuProps}
+          aria-label={ariaLabel}
+          className="absolute end-0 top-9 z-30 w-44 rounded-xl shadow-lg py-1.5"
+          style={{
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+          }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onOpenChange(false);
+              onSelectFiles();
+            }}
+            className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+            style={{ color: 'var(--text-primary)' }}
+          >
+            <Upload className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+            <span>Send files</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onOpenChange(false);
+              onSelectFolder();
+            }}
+            className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center gap-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+            style={{ color: 'var(--text-primary)' }}
+          >
+            <FolderUp className="w-3.5 h-3.5 shrink-0" style={{ color: '#D97706' }} aria-hidden="true" />
+            <span>Send folder</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
 interface DirectoryRowEntry extends RoomDirectoryEntry {
   isServerBacked: boolean;
 }
@@ -130,7 +220,7 @@ export interface RoomDirectoryCardProps {
   onToggleTargetDevice?: (deviceId: string) => void;
   onClearTargetDevices?: () => void;
   onMessagePeer?: (deviceId: string) => void;
-  onDirectDrop?: (deviceId: string, displayName: string) => void;
+  onDirectDrop?: (deviceId: string, displayName: string, mode?: 'files' | 'folder') => void;
   offlineDmDeviceIds?: ReadonlySet<string>;
   onPeerDragOver?: (e: React.DragEvent, deviceId: string) => void;
   onPeerDragLeave?: (e: React.DragEvent, deviceId: string) => void;
@@ -186,6 +276,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const baseId = useId();
   const [activeEditor, setActiveEditor] = useState<ActiveEditorState>(null);
   const [openMenuDeviceId, setOpenMenuDeviceId] = useState<string | null>(null);
+  const [openDirectDropDeviceId, setOpenDirectDropDeviceId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState('');
   const [aliasError, setAliasError] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
@@ -474,6 +565,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const isRenamingLocal =
       activeEditor?.deviceId === entry.deviceId && activeEditor.mode === 'local';
     const isMenuOpen = openMenuDeviceId === entry.deviceId;
+    const isDirectDropMenuOpen = openDirectDropDeviceId === entry.deviceId;
     const isBusy = busyDeviceId === entry.deviceId;
     const hostActionDisabled = !isConnected || isBusy;
     const canTarget = Boolean(entry.isOnline && onToggleTargetDevice);
@@ -495,6 +587,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const hasMenuActions = hasLocalMenuGroup || hasSharedMenuGroup;
 
     const menuId = `${baseId}-menu-${entry.deviceId}`;
+    const directDropMenuId = `${baseId}-direct-drop-menu-${entry.deviceId}`;
     const localGroupId = `${baseId}-local-group-${entry.deviceId}`;
     const sharedGroupId = `${baseId}-shared-group-${entry.deviceId}`;
 
@@ -643,7 +736,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         onDragOver={entry.isOnline && onPeerDragOver ? (e) => onPeerDragOver(e, entry.deviceId) : undefined}
         onDragLeave={entry.isOnline && onPeerDragLeave ? (e) => onPeerDragLeave(e, entry.deviceId) : undefined}
         onDrop={entry.isOnline && onPeerDrop ? (e) => onPeerDrop(e, entry.deviceId) : undefined}
-        className={`relative flex flex-col gap-2 p-3 rounded-xl transition-colors ${isMenuOpen ? 'z-20' : ''}`}
+        className={`relative flex flex-col gap-2 p-3 rounded-xl transition-colors ${isMenuOpen || isDirectDropMenuOpen ? 'z-20' : ''}`}
         style={{
           background: rowBg,
           border: `1px ${rowBorderStyle} ${rowBorder}`,
@@ -703,20 +796,20 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             )}
 
             {onDirectDrop && entry.isOnline && entry.deviceId !== myDeviceId && (
-              <button
-                type="button"
-                onClick={() => onDirectDrop(entry.deviceId, resolvedName)}
-                className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                style={{
-                  background: 'var(--accent-soft)',
-                  borderColor: 'var(--accent)',
-                  color: 'var(--accent)',
+              <DirectDropRowMenu
+                menuId={directDropMenuId}
+                deviceId={entry.deviceId}
+                isOpen={isDirectDropMenuOpen}
+                onOpenChange={(nextOpen) => {
+                  if (nextOpen) setOpenMenuDeviceId(null);
+                  setOpenDirectDropDeviceId((curr) =>
+                    nextOpen ? entry.deviceId : curr === entry.deviceId ? null : curr
+                  );
                 }}
-                title={t('roomDirectory.directDropAria', { name: resolvedName })}
-                aria-label={t('roomDirectory.directDropAria', { name: resolvedName })}
-              >
-                <Zap className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+                ariaLabel={t('roomDirectory.directDropAria', { name: resolvedName })}
+                onSelectFiles={() => onDirectDrop(entry.deviceId, resolvedName, 'files')}
+                onSelectFolder={() => onDirectDrop(entry.deviceId, resolvedName, 'folder')}
+              />
             )}
 
             {onMessagePeer && (entry.isOnline || offlineDmDeviceIds?.has(entry.deviceId)) && (
@@ -741,6 +834,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                 menuId={menuId}
                 isOpen={isMenuOpen}
                 onOpenChange={(nextOpen) => {
+                  if (nextOpen) setOpenDirectDropDeviceId(null);
                   setOpenMenuDeviceId((curr) =>
                     nextOpen ? entry.deviceId : curr === entry.deviceId ? null : curr
                   );

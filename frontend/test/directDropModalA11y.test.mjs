@@ -39,6 +39,11 @@ window.__dispatchDirectEvent = (detail) => {
 };
 
 function DirectDropA11yHarness() {
+  const [pendingSend, setPendingSend] = React.useState(null);
+  window.__sentSignals = window.__sentSignals || [];
+  window.__startPendingSend = (payload) => {
+    setPendingSend(payload);
+  };
   return React.createElement(
     React.StrictMode,
     null,
@@ -54,10 +59,12 @@ function DirectDropA11yHarness() {
         React.createElement('h1', { className: 'sr-only' }, 'Direct Drop Accessibility Harness'),
         React.createElement(DirectDropManager, {
           myDeviceName: 'Test MacBook',
-          httpPort: null,
-          sendDirectSignal: () => true,
-          pendingSend: null,
-          onClearPendingSend: () => {},
+          sendDirectSignal: (targetId, signal) => {
+            window.__sentSignals.push({ targetId, signal });
+            return true;
+          },
+          pendingSend,
+          onClearPendingSend: () => setPendingSend(null),
           showToast: () => {},
         })
       )
@@ -337,6 +344,139 @@ async function runThemeSuite(browser, baseUrl, theme) {
       true,
       'Error live region must collapse back to empty sr-only after reset'
     );
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'detached' });
+
+    // 6. Incoming multi-file batch preview modal (modern invite with batchTotalBytes + batchItems)
+    await page.evaluate(() => {
+      localStorage.clear();
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-macbook',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'invite',
+          sessionId: 'dd-batch-1',
+          name: 'hero-banner.png',
+          size: 4_404_019,
+          mime: 'image/png',
+          batchId: 'batch-preview-1',
+          batchIndex: 1,
+          batchTotal: 4,
+          batchTotalBytes: 29_779_558,
+          batchItems: [
+            { name: 'hero-banner.png', relativePath: 'design-kit/hero-banner.png', size: 4_404_019 },
+            { name: 'slides-q4.pdf', relativePath: 'design-kit/slides-q4.pdf', size: 13_421_772 },
+            { name: 'demo-clip.mp4', relativePath: 'design-kit/demo-clip.mp4', size: 11_429_478 },
+            { name: 'notes.md', relativePath: 'design-kit/notes.md', size: 524_289 },
+          ],
+        },
+      });
+    });
+
+    await dialog.waitFor({ state: 'visible' });
+    await dialog.locator('[data-testid="direct-drop-batch-preview"]').waitFor({ state: 'visible' });
+    const summaryText = await dialog.locator('[data-testid="direct-drop-batch-summary"]').textContent();
+    assert.ok(summaryText?.includes('4 files'), `Expected 4 files in batch summary, got: ${summaryText}`);
+    assert.ok(summaryText?.includes('28.4 MB total'), `Expected total size in batch summary, got: ${summaryText}`);
+    await dialog.getByText('design-kit/hero-banner.png').waitFor({ state: 'visible' });
+    await dialog.getByText('design-kit/notes.md').waitFor({ state: 'visible' });
+    await dialog.getByRole('button', { name: 'Accept all' }).waitFor({ state: 'visible' });
+
+    await assertZeroAxeViolations(page, `${theme}/incoming-batch-preview`);
+    await maybeScreenshot(page, `direct-drop-${theme}-batch-preview.png`);
+
+    await dialog.getByRole('button', { name: 'Decline' }).click();
+    await dialog.waitFor({ state: 'detached' });
+
+    // 7. Legacy multi-file invite without batchItems falls back cleanly to single-file display
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-legacy',
+        fromName: 'Legacy Client',
+        signal: {
+          kind: 'invite',
+          sessionId: 'dd-legacy-1',
+          name: 'archive.zip',
+          size: 2_097_152,
+          mime: 'application/zip',
+          batchId: 'batch-legacy-1',
+          batchIndex: 1,
+          batchTotal: 3,
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible' });
+    assert.equal(await dialog.locator('[data-testid="direct-drop-batch-preview"]').count(), 0);
+    await dialog.getByText('archive.zip').waitFor({ state: 'visible' });
+    await dialog.getByRole('button', { name: 'Decline' }).click();
+    await dialog.waitFor({ state: 'detached' });
+
+    // 8. Sender retry flow: decline & signal error preserve queue, Retry re-sends from failed item, Done clears
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      const f1 = new File([new Uint8Array(1024)], 'alpha.txt', { type: 'text/plain' });
+      const f2 = new File([new Uint8Array(2048)], 'beta.txt', { type: 'text/plain' });
+      window.__startPendingSend({
+        peerId: 'peer-bob',
+        peerName: 'Bob Pixel',
+        files: [f1, f2],
+        relativePaths: ['project/alpha.txt', 'project/beta.txt'],
+        nonce: Date.now(),
+      });
+    });
+
+    await dialog.waitFor({ state: 'visible' });
+    await page.waitForFunction(() => window.__sentSignals.length === 1);
+    const firstSignal = await page.evaluate(() => window.__sentSignals[0]);
+    assert.equal(firstSignal.signal.kind, 'invite');
+    assert.equal(firstSignal.signal.batchTotal, 2);
+    assert.equal(firstSignal.signal.batchTotalBytes, 3072);
+    assert.equal(firstSignal.signal.batchItems.length, 2);
+    assert.equal(firstSignal.signal.batchItems[0].relativePath, 'project/alpha.txt');
+
+    // Peer declines -> modal stays open with Retry + Done
+    await page.evaluate((sid) => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-bob',
+        fromName: 'Bob Pixel',
+        signal: { kind: 'decline', sessionId: sid },
+      });
+    }, firstSignal.signal.sessionId);
+
+    await waitForActiveLiveRegion(errorRegion, { expectedText: 'Bob Pixel declined' });
+    const retryBtn = dialog.getByRole('button', { name: 'Retry' });
+    await retryBtn.waitFor({ state: 'visible' });
+    await dialog.getByRole('button', { name: 'Done' }).waitFor({ state: 'visible' });
+
+    await assertZeroAxeViolations(page, `${theme}/sender-error-retry`);
+    await maybeScreenshot(page, `direct-drop-${theme}-retry.png`);
+
+    // Click Retry -> re-sends invite with fresh sessionId without re-picking files
+    await retryBtn.click();
+    await page.waitForFunction(() => window.__sentSignals.length === 2);
+    const retrySignal = await page.evaluate(() => window.__sentSignals[1]);
+    assert.equal(retrySignal.signal.kind, 'invite');
+    assert.equal(retrySignal.signal.name, 'alpha.txt');
+    assert.equal(retrySignal.signal.batchIndex, 1);
+    assert.notEqual(retrySignal.signal.sessionId, firstSignal.signal.sessionId);
+
+    // Offline signal error -> still retains queue and offers Retry
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal_error',
+        targetId: 'peer-bob',
+        reason: 'peer_offline',
+      });
+    });
+    await waitForActiveLiveRegion(errorRegion, { expectedText: 'Peer is offline' });
+    await retryBtn.waitFor({ state: 'visible' });
+
+    // Done clears queue and closes modal
+    await dialog.getByRole('button', { name: 'Done' }).click();
+    await dialog.waitFor({ state: 'detached' });
   } finally {
     await context.close();
   }

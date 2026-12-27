@@ -451,17 +451,47 @@ const RoomDashboardContent: React.FC = () => {
   const [isQrOpen, setIsQrOpen] = useState(false);
   const [isCameraSnapOpen, setIsCameraSnapOpen] = useState(false);
   const directDropInputRef = useRef<HTMLInputElement | null>(null);
+  const directDropFolderInputRef = useRef<HTMLInputElement | null>(null);
   const directDropTargetRef = useRef<{ peerId: string; peerName: string } | null>(null);
   const [pendingDirectSend, setPendingDirectSend] = useState<{
     peerId: string;
     peerName: string;
     files: File[];
+    relativePaths?: string[];
     nonce: number;
   } | null>(null);
-  const handleDirectDropPick = useCallback((peerId: string, peerName: string) => {
-    directDropTargetRef.current = { peerId, peerName };
-    directDropInputRef.current?.click();
-  }, []);
+  const handleDirectDropPick = useCallback(
+    (peerId: string, peerName: string, mode: 'files' | 'folder' = 'files') => {
+      directDropTargetRef.current = { peerId, peerName };
+      const input = mode === 'folder' ? directDropFolderInputRef.current : directDropInputRef.current;
+      if (!input) return;
+      input.value = '';
+      if (mode === 'folder') {
+        Object.assign(input, { webkitdirectory: true, directory: true });
+        input.setAttribute('webkitdirectory', '');
+        input.setAttribute('directory', '');
+      }
+      input.click();
+    },
+    []
+  );
+  const handleDirectDropFiles = useCallback(
+    (peerId: string, peerName: string, items: TraversedFile[]) => {
+      const { shareable } = partitionHiddenFiles(items);
+      if (shareable.length === 0) {
+        showToast(ERR_HIDDEN_FILES, 'warning');
+        return;
+      }
+      setPendingDirectSend({
+        peerId,
+        peerName,
+        files: shareable.map((item) => item.file),
+        relativePaths: shareable.map((item) => item.relativePath),
+        nonce: Date.now(),
+      });
+    },
+    [showToast]
+  );
   const handleClearPendingDirectSend = useCallback(() => {
     setPendingDirectSend(null);
   }, []);
@@ -2000,6 +2030,7 @@ const RoomDashboardContent: React.FC = () => {
                 onClearTargetDevices={() => setSelectedTargetIds([])}
                 onMessagePeer={handleMessagePeer}
                 onDirectDrop={handleDirectDropPick}
+                onDirectDropFiles={handleDirectDropFiles}
                 offlineDmDeviceIds={offlineDmDeviceIds}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
@@ -2512,17 +2543,43 @@ const RoomDashboardContent: React.FC = () => {
         className="hidden"
         aria-hidden="true"
         tabIndex={-1}
+        data-testid="direct-drop-file-input"
         onChange={(e) => {
-          const files = e.target.files ? Array.from(e.target.files) : [];
+          const items = e.target.files ? extractFilesFromList(e.target.files) : [];
           const target = directDropTargetRef.current;
           e.target.value = '';
-          if (files.length > 0 && target) {
+          if (items.length > 0 && target) {
             setPendingDirectSend({
               peerId: target.peerId,
               peerName: target.peerName,
-              files,
+              files: items.map((item) => item.file),
+              relativePaths: items.map((item) => item.relativePath),
               nonce: Date.now(),
             });
+          }
+        }}
+      />
+      <input
+        ref={(el) => {
+          directDropFolderInputRef.current = el;
+          if (el) {
+            Object.assign(el, { webkitdirectory: true, directory: true });
+            el.setAttribute('webkitdirectory', '');
+            el.setAttribute('directory', '');
+          }
+        }}
+        type="file"
+        multiple
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+        data-testid="direct-drop-folder-input"
+        onChange={(e) => {
+          const items = e.target.files ? extractFilesFromList(e.target.files) : [];
+          const target = directDropTargetRef.current;
+          e.target.value = '';
+          if (items.length > 0 && target) {
+            handleDirectDropFiles(target.peerId, target.peerName, items);
           }
         }}
       />
