@@ -250,6 +250,7 @@ function createServerInfoBuilder(options) {
       isMac,
       isLinux,
       isHost,
+      directDropSupported: false,
       deviceId: assignedDeviceId,
       deviceToken:
         isAllowedOrigin && deviceTokenToReturn

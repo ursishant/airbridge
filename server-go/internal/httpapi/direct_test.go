@@ -231,6 +231,80 @@ func TestDownloadZipSetsExactContentLength(t *testing.T) {
 	}
 }
 
+func TestServerInfoDirectDropCapability(t *testing.T) {
+	// With DirectPipe configured, both /api/info and WS init report directDropSupported: true.
+	srvWithDirect, _ := newDirectTestServer(t)
+
+	res, err := http.Get(srvWithDirect.URL + "/api/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&info); err != nil {
+		res.Body.Close()
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if got, ok := info["directDropSupported"].(bool); !ok || !got {
+		t.Fatalf("expected /api/info directDropSupported=true when DirectPipe is configured, got %v", info["directDropSupported"])
+	}
+
+	wsWithDirect := dialTestWS(t, srvWithDirect.URL, "?id=cap_alice&name=Alice")
+	initMsg := wsWithDirect.readJSON(t)
+	serverInfo, _ := initMsg["serverInfo"].(map[string]any)
+	if got, ok := serverInfo["directDropSupported"].(bool); !ok || !got {
+		t.Fatalf("expected WS init serverInfo.directDropSupported=true when DirectPipe is configured, got %v", serverInfo["directDropSupported"])
+	}
+
+	// Without DirectPipe configured, both /api/info and WS init report directDropSupported: false.
+	base := t.TempDir()
+	upDir := filepath.Join(base, "uploads")
+	dataDir := filepath.Join(base, "data")
+	store, err := vault.Open(upDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	cs, err := clipimg.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	st := state.New()
+	hb := hub.New(st, cs)
+	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "2.0.0-beta.2"}
+	netInfo := netinfo.Info{PrimaryIP: "192.168.1.41", Hostname: "Mac"}
+	srvWithoutDirect := httptest.NewServer(New(cfg, store, netInfo, Options{
+		State:    st,
+		Clips:    cs,
+		Hub:      hb,
+		Security: security.New(),
+		Shares:   share.New(),
+	}).Handler())
+	t.Cleanup(srvWithoutDirect.Close)
+
+	res2, err := http.Get(srvWithoutDirect.URL + "/api/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info2 map[string]any
+	if err := json.NewDecoder(res2.Body).Decode(&info2); err != nil {
+		res2.Body.Close()
+		t.Fatal(err)
+	}
+	res2.Body.Close()
+	if got, ok := info2["directDropSupported"].(bool); !ok || got {
+		t.Fatalf("expected /api/info directDropSupported=false when DirectPipe is nil, got %v", info2["directDropSupported"])
+	}
+
+	wsWithoutDirect := dialTestWS(t, srvWithoutDirect.URL, "?id=cap_bob&name=Bob")
+	initMsg2 := wsWithoutDirect.readJSON(t)
+	serverInfo2, _ := initMsg2["serverInfo"].(map[string]any)
+	if got, ok := serverInfo2["directDropSupported"].(bool); !ok || got {
+		t.Fatalf("expected WS init serverInfo.directDropSupported=false when DirectPipe is nil, got %v", serverInfo2["directDropSupported"])
+	}
+}
+
 func jsonNum(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)

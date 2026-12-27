@@ -2438,6 +2438,29 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           break;
         }
 
+        case 'direct_signal': {
+          const payload =
+            msg.payload &&
+            typeof msg.payload === 'object' &&
+            !Array.isArray(msg.payload)
+              ? msg.payload
+              : {};
+          const targetId =
+            typeof payload.targetId === 'string'
+              ? payload.targetId.trim().slice(0, 80)
+              : '';
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'direct_signal_error',
+                ...(targetId ? { targetId } : {}),
+                reason: 'unsupported',
+              }),
+            );
+          }
+          break;
+        }
+
         default:
           // Ignore unrecognized or reserved system event types to prevent client message spoofing
           break;

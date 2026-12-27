@@ -227,6 +227,7 @@ export interface ServerInfo {
   isLinux?: boolean;
   isHost?: boolean;
   skipClientUploadHash?: boolean;
+  directDropSupported?: boolean;
   roomSettings?: RoomSettings;
   officeSecurity?: {
     enabled: boolean;

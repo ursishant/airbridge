@@ -52,6 +52,7 @@ interface DirectState {
   batchIndex: number;
   batchTotal: number;
   autoAccepted: boolean;
+  canRetry?: boolean;
   error?: string;
   pipeOffer?: DirectPipeOffer;
   downloadToken?: string;
@@ -81,6 +82,7 @@ const MAX_CHUNK_BYTES = 128 * 1024;
 const HIGH_WATER_BYTES = 4 * 1024 * 1024;
 const LOW_WATER_BYTES = 1024 * 1024;
 const PROGRESS_THROTTLE_MS = 100;
+export const DIRECT_INVITE_TIMEOUT_MS = 30000;
 const RTC_CONNECT_TIMEOUT_MS = 5000;
 const PIPE_DIRECT_MIN_BYTES = 32 * 1024 * 1024;
 const QUEUE_ADVANCE_DELAY_MS = 250;
@@ -147,6 +149,7 @@ function startNativePipeDownload(offer: DirectPipeOffer, downloadToken?: string)
 export interface DirectDropManagerProps {
   myDeviceName: string;
   httpPort?: number | null;
+  inviteTimeoutMs?: number;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -156,6 +159,7 @@ export interface DirectDropManagerProps {
 export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
   httpPort,
+  inviteTimeoutMs = DIRECT_INVITE_TIMEOUT_MS,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -170,6 +174,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const dcRef = useRef<RTCDataChannel | null>(null);
   const sendFileRef = useRef<File | null>(null);
   const queueRef = useRef<SendQueueState | null>(null);
+  const retryQueueRef = useRef<SendQueueState | null>(null);
   const activeSessionRef = useRef<string>('');
   const activePipeIdRef = useRef<string>('');
   const activePeerRef = useRef<string>('');
@@ -185,6 +190,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     size: 0,
     mime: 'application/octet-stream',
   });
+  const inviteTimerRef = useRef<number | null>(null);
   const fallbackTimerRef = useRef<number | null>(null);
   const queueTimerRef = useRef<number | null>(null);
   const fallbackTriggeredRef = useRef<boolean>(false);
@@ -193,6 +199,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const lastHandledNonceRef = useRef<number>(0);
 
   const cleanupTransport = useCallback(() => {
+    if (inviteTimerRef.current !== null) {
+      window.clearTimeout(inviteTimerRef.current);
+      inviteTimerRef.current = null;
+    }
     if (fallbackTimerRef.current !== null) {
       window.clearTimeout(fallbackTimerRef.current);
       fallbackTimerRef.current = null;
@@ -234,6 +244,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     cleanupTransport();
     sendFileRef.current = null;
     queueRef.current = null;
+    retryQueueRef.current = null;
     activeSessionRef.current = '';
     activePipeIdRef.current = '';
     activePeerRef.current = '';
@@ -249,8 +260,13 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         queueRef.current = null;
         return false;
       }
+      if (inviteTimerRef.current !== null) {
+        window.clearTimeout(inviteTimerRef.current);
+        inviteTimerRef.current = null;
+      }
       const sessionId = makeOpaqueId('dd');
       sendFileRef.current = file;
+      retryQueueRef.current = q;
       activeSessionRef.current = sessionId;
       activePipeIdRef.current = '';
       activePeerRef.current = q.peerId;
@@ -270,6 +286,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       if (!sent) {
         showToast('WebSocket disconnected; cannot send direct drop', 'error');
         queueRef.current = null;
+        retryQueueRef.current = null;
         return false;
       }
       setState({
@@ -288,10 +305,27 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         batchIndex: q.files.length > 1 ? q.index + 1 : 0,
         batchTotal: q.files.length > 1 ? q.files.length : 0,
         autoAccepted: false,
+        canRetry: false,
       });
+      inviteTimerRef.current = window.setTimeout(() => {
+        inviteTimerRef.current = null;
+        if (activeSessionRef.current !== sessionId) return;
+        queueRef.current = null;
+        setState((prev) => {
+          if (prev.role !== 'sending' || prev.mode !== 'negotiating' || prev.sessionId !== sessionId) {
+            return prev;
+          }
+          return {
+            ...prev,
+            mode: 'error',
+            canRetry: true,
+            error: `${q.peerName} did not respond in time. Try again or send via room upload.`,
+          };
+        });
+      }, inviteTimeoutMs);
       return true;
     },
-    [sendDirectSignal, showToast]
+    [inviteTimeoutMs, sendDirectSignal, showToast]
   );
 
   const advanceSendQueue = useCallback(() => {
@@ -689,8 +723,26 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       const type = String(data.type || '');
 
       if (type === 'direct_signal_error') {
+        cleanupTransport();
         queueRef.current = null;
-        setState((prev) => (prev.role === 'idle' ? prev : { ...prev, mode: 'error', error: 'Peer is offline' }));
+        const reason = String(data.reason || '');
+        if (reason === 'unsupported') {
+          retryQueueRef.current = null;
+        }
+        const errorMessage =
+          reason === 'unsupported'
+            ? 'Direct Drop is not supported by this server. Use standard room upload instead.'
+            : 'Peer is offline';
+        setState((prev) =>
+          prev.role === 'idle'
+            ? prev
+            : {
+                ...prev,
+                mode: 'error',
+                canRetry: reason !== 'unsupported' && Boolean(retryQueueRef.current),
+                error: errorMessage,
+              }
+        );
         return;
       }
 
@@ -891,6 +943,10 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       }
 
       if (kind === 'accept' && sessionId === activeSessionRef.current && sendFileRef.current) {
+        if (inviteTimerRef.current !== null) {
+          window.clearTimeout(inviteTimerRef.current);
+          inviteTimerRef.current = null;
+        }
         const file = sendFileRef.current;
         const receiverIsMobile = Boolean(sig.mobile);
         if (receiverIsMobile || file.size >= PIPE_DIRECT_MIN_BYTES) {
@@ -990,6 +1046,16 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     }
     resetAll();
   }, [resetAll, sendDirectSignal, state.peerId, state.pipeOffer, state.sessionId]);
+
+  const handleRetrySend = useCallback(() => {
+    const retryQueue = retryQueueRef.current;
+    if (!retryQueue) {
+      resetAll();
+      return;
+    }
+    queueRef.current = retryQueue;
+    sendInviteForQueueItem(retryQueue);
+  }, [resetAll, sendInviteForQueueItem]);
 
   const handleDisableTrust = useCallback(() => {
     if (!state.peerId) return;
@@ -1173,6 +1239,29 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           >
             <Check className="w-3.5 h-3.5" aria-hidden="true" />
             Accept
+          </button>
+        </div>
+      ) : state.role === 'sending' && state.mode === 'error' && state.canRetry ? (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={resetAll}
+            className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold border"
+            style={{
+              background: 'var(--surface)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            Close
+          </button>
+          <button
+            type="button"
+            onClick={handleRetrySend}
+            className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold"
+            style={{ background: 'var(--accent)', color: '#fff' }}
+          >
+            Retry
           </button>
         </div>
       ) : (
