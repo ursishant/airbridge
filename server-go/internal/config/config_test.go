@@ -211,3 +211,50 @@ func TestLoadMalformedConfigJSONFallsBackToDefaults(t *testing.T) {
 		t.Fatalf("expected defaults on malformed config.json, got %+v", cfg)
 	}
 }
+
+func TestLoadInterfaceFilterConfigAndEnv(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dataDir, "config.json"), []byte(`{
+  "interfaceFilterMode": "blocklist",
+  "interfacePatterns": [" 172.17.* ", "docker0", "DOCKER0", "bad(pattern)", "***", ""]
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := load("linux", envLookup(map[string]string{
+		"AIRBRIDGE_DATA_DIR": dataDir,
+	}), func() (string, error) {
+		return home, nil
+	})
+
+	wantCfgPath := filepath.Join(dataDir, "config.json")
+	if cfg.ConfigPath != wantCfgPath {
+		t.Fatalf("expected ConfigPath %q, got %q", wantCfgPath, cfg.ConfigPath)
+	}
+	if cfg.InterfaceFilterMode != "blocklist" {
+		t.Fatalf("expected InterfaceFilterMode blocklist, got %q", cfg.InterfaceFilterMode)
+	}
+	if len(cfg.InterfacePatterns) != 2 || cfg.InterfacePatterns[0] != "172.17.*" || cfg.InterfacePatterns[1] != "docker0" {
+		t.Fatalf("unexpected normalized InterfacePatterns: %#v", cfg.InterfacePatterns)
+	}
+
+	// Verify env overrides take precedence over config.json.
+	cfgEnv := load("linux", envLookup(map[string]string{
+		"AIRBRIDGE_DATA_DIR":              dataDir,
+		"AIRBRIDGE_INTERFACE_FILTER_MODE": "allowlist",
+		"AIRBRIDGE_INTERFACE_PATTERNS":    "en0, 192.168.*",
+	}), func() (string, error) {
+		return home, nil
+	})
+	if cfgEnv.InterfaceFilterMode != "allowlist" {
+		t.Fatalf("expected env override allowlist, got %q", cfgEnv.InterfaceFilterMode)
+	}
+	if len(cfgEnv.InterfacePatterns) != 2 || cfgEnv.InterfacePatterns[0] != "en0" || cfgEnv.InterfacePatterns[1] != "192.168.*" {
+		t.Fatalf("unexpected env override InterfacePatterns: %#v", cfgEnv.InterfacePatterns)
+	}
+}

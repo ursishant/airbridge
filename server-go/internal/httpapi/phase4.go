@@ -69,13 +69,16 @@ func (s *Server) savePersistentState() {
 	if s.cfg.DataDir == "" {
 		return
 	}
+	rs := s.state.RoomSettings()
 	_ = persist.Save(s.cfg.DataDir, persist.Snapshot{
-		OfficeSecurity:  s.sec.OfficeStatus(),
-		ApprovedDevices: s.sec.ApprovedList(),
-		TargetedFiles:   s.sec.TargetedSnapshot(),
-		Clipboard:       s.state.ClipboardHistory(),
-		Chat:            s.state.AllChatHistory(),
-		ShareLinks:      s.shares.Snapshot(),
+		OfficeSecurity:   s.sec.OfficeStatus(),
+		ApprovedDevices:  s.sec.ApprovedList(),
+		TargetedFiles:    s.sec.TargetedSnapshot(),
+		Clipboard:        s.state.ClipboardHistory(),
+		Chat:             s.state.AllChatHistory(),
+		ShareLinks:       s.shares.Snapshot(),
+		RoomSettings:     &rs,
+		VaultDestination: s.store.Dir(),
 	})
 }
 

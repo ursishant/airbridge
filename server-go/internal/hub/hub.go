@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -508,6 +509,28 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 	}
 
 	h.mu.Lock()
+	if !isHost {
+		maxP := h.state.RoomSettings().MaxParticipants
+		if maxP > 0 {
+			unique := make(map[string]struct{}, len(h.clients))
+			for existing := range h.clients {
+				unique[existing.info.ID] = struct{}{}
+			}
+			if _, alreadyConnected := unique[c.info.ID]; !alreadyConnected && len(unique) >= maxP {
+				currentCount := len(unique)
+				h.mu.Unlock()
+				_ = conn.WriteJSON(map[string]any{
+					"type":            "room_full",
+					"maxParticipants": maxP,
+					"currentCount":    currentCount,
+					"message":         fmt.Sprintf("Room is full (%d/%d people joined)", currentCount, maxP),
+				})
+				_ = conn.WriteClose(4003, "Room is full")
+				_ = conn.Close()
+				return
+			}
+		}
+	}
 	h.clients[c] = struct{}{}
 	h.recordRoomDirLocked(c.info)
 	dir := h.roomDirectoryLocked()

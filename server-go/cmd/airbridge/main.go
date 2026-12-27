@@ -36,9 +36,21 @@ func main() {
 	updater.CleanupOldBinary()
 
 	cfg := config.Load()
-	store, err := vault.Open(cfg.UploadsDir)
+	snap, hasSnap, snapErr := persist.Load(cfg.DataDir)
+	if snapErr != nil {
+		log.Printf("warning: failed to load persisted state: %v", snapErr)
+	}
+
+	uploadsDir := cfg.UploadsDir
+	if strings.TrimSpace(os.Getenv("AIRBRIDGE_UPLOADS_DIR")) == "" && hasSnap && strings.TrimSpace(snap.VaultDestination) != "" {
+		if stInfo, statErr := os.Lstat(snap.VaultDestination); statErr == nil && stInfo.IsDir() && stInfo.Mode()&os.ModeSymlink == 0 {
+			uploadsDir = snap.VaultDestination
+		}
+	}
+
+	store, err := vault.Open(uploadsDir)
 	if err != nil {
-		log.Fatalf("failed to open vault directory %q: %v", cfg.UploadsDir, err)
+		log.Fatalf("failed to open vault directory %q: %v", uploadsDir, err)
 	}
 	defer store.Close()
 
@@ -58,30 +70,38 @@ func main() {
 	sec := security.New()
 	sh := share.New()
 	dp := directpipe.New()
-	if snap, ok, err := persist.Load(cfg.DataDir); err == nil && ok {
+	if hasSnap {
 		st.Restore(snap.Clipboard, snap.Chat)
+		st.RestoreRoomSettings(snap.RoomSettings)
 		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
 		sec.PruneExpiredTargeted(time.Now().UnixMilli())
 		sh.Restore(snap.ShareLinks)
 	}
 	hb := hub.New(st, clipStore)
-	info := netinfo.Detect()
+	info := netinfo.DetectWithFilter(cfg.InterfaceFilterMode, cfg.InterfacePatterns)
 	embedded := embedui.FS()
 	upd := updater.New(cfg.Version, embedded != nil)
+
+	buildSnapshot := func() persist.Snapshot {
+		rs := st.RoomSettings()
+		return persist.Snapshot{
+			OfficeSecurity:   sec.OfficeStatus(),
+			ApprovedDevices:  sec.ApprovedList(),
+			TargetedFiles:    sec.TargetedSnapshot(),
+			Clipboard:        st.ClipboardHistory(),
+			Chat:             st.AllChatHistory(),
+			ShareLinks:       sh.Snapshot(),
+			RoomSettings:     &rs,
+			VaultDestination: store.Dir(),
+		}
+	}
 
 	var persistMu sync.Mutex
 	saveSnapshot := func() {
 		go func() {
 			persistMu.Lock()
 			defer persistMu.Unlock()
-			_ = persist.Save(cfg.DataDir, persist.Snapshot{
-				OfficeSecurity:  sec.OfficeStatus(),
-				ApprovedDevices: sec.ApprovedList(),
-				TargetedFiles:   sec.TargetedSnapshot(),
-				Clipboard:       st.ClipboardHistory(),
-				Chat:            st.AllChatHistory(),
-				ShareLinks:      sh.Snapshot(),
-			})
+			_ = persist.Save(cfg.DataDir, buildSnapshot())
 		}()
 	}
 
@@ -206,14 +226,7 @@ func main() {
 				return
 			case now := <-ticker.C:
 				if sec.PruneExpiredTargeted(now.UnixMilli()) > 0 {
-					_ = persist.Save(cfg.DataDir, persist.Snapshot{
-						OfficeSecurity:  sec.OfficeStatus(),
-						ApprovedDevices: sec.ApprovedList(),
-						TargetedFiles:   sec.TargetedSnapshot(),
-						Clipboard:       st.ClipboardHistory(),
-						Chat:            st.AllChatHistory(),
-						ShareLinks:      sh.Snapshot(),
-					})
+					_ = persist.Save(cfg.DataDir, buildSnapshot())
 				}
 				sec.PruneExpired()
 				dp.PruneExpired()
@@ -278,11 +291,17 @@ func main() {
 	}
 	fmt.Printf("  Save Directory:    %s\n", store.Dir())
 	fmt.Printf("  Data Directory:    %s\n", cfg.DataDir)
+	fmt.Printf("  Config File:       %s\n", cfg.ConfigPath)
+	if cfg.InterfaceFilterMode != "" && cfg.InterfaceFilterMode != "none" && len(cfg.InterfacePatterns) > 0 {
+		fmt.Printf("  Interface Filter:  %s (%s)\n", cfg.InterfaceFilterMode, strings.Join(cfg.InterfacePatterns, ", "))
+	}
 	if cfg.PublicDir != "" {
 		fmt.Printf("  Public Dir:        %s\n", cfg.PublicDir)
 	} else if embedded != nil {
 		fmt.Printf("  UI Bundle:         embedded\n")
 	}
+	fmt.Println("  Tip: Edit config.json (port, httpsPort, uploadsDir, interfaceFilterMode, interfacePatterns)")
+	fmt.Println("       or set PORT / HTTPS_PORT / AIRBRIDGE_UPLOADS_DIR env vars to customize startup.")
 	fmt.Println("============================================================")
 
 	errCh := make(chan error, 2)
@@ -320,14 +339,7 @@ func main() {
 		log.Printf("received %s, shutting down gracefully", sig)
 		stopCleanup()
 		sh.CloseAllSSE()
-		_ = persist.Save(cfg.DataDir, persist.Snapshot{
-			OfficeSecurity:  sec.OfficeStatus(),
-			ApprovedDevices: sec.ApprovedList(),
-			TargetedFiles:   sec.TargetedSnapshot(),
-			Clipboard:       st.ClipboardHistory(),
-			Chat:            st.AllChatHistory(),
-			ShareLinks:      sh.Snapshot(),
-		})
+		_ = persist.Save(cfg.DataDir, buildSnapshot())
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if httpsSrv != nil {

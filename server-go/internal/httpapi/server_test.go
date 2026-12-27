@@ -279,28 +279,28 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 	if err := json.NewDecoder(infoRes.Body).Decode(&info); err != nil {
 		t.Fatal(err)
 	}
-	expectedFlags := []string{
-		"qrJoinTickets",
-		"pairingEvents",
-		"roomSettings",
-		"vaultDestination",
-		"updateApplyRestart",
-		"networkSettings",
-		"autostart",
-		"hostDiagnostics",
-		"openFirewall",
-		"openInFinder",
+	expectedFlags := map[string]bool{
+		"qrJoinTickets":      false,
+		"pairingEvents":      false,
+		"roomSettings":       true,
+		"vaultDestination":   true,
+		"updateApplyRestart": false,
+		"networkSettings":    false,
+		"autostart":          false,
+		"hostDiagnostics":    false,
+		"openFirewall":       false,
+		"openInFinder":       true,
 	}
 	if len(info.Capabilities) != len(expectedFlags) {
 		t.Fatalf("expected %d capability flags, got %d: %#v", len(expectedFlags), len(info.Capabilities), info.Capabilities)
 	}
-	for _, flag := range expectedFlags {
+	for flag, want := range expectedFlags {
 		val, ok := info.Capabilities[flag]
 		if !ok {
 			t.Fatalf("missing capability flag %q in /api/info: %#v", flag, info.Capabilities)
 		}
-		if val {
-			t.Fatalf("expected capability flag %q to be false on Go server, got true", flag)
+		if val != want {
+			t.Fatalf("expected capability flag %q to be %v on Go server, got %v", flag, want, val)
 		}
 	}
 
@@ -316,11 +316,8 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		{http.MethodPost, "/api/office/join-ticket"},
 		{http.MethodPost, "/api/office/redeem-ticket"},
 		{http.MethodGet, "/api/office/pairing-events"},
-		{http.MethodPost, "/api/office/room-settings"},
-		{http.MethodPost, "/api/vault/destination"},
 		{http.MethodPost, "/api/update/apply-restart"},
 		{http.MethodPost, "/api/diagnostics/open-firewall"},
-		{http.MethodPost, "/api/open-in-finder"},
 	}
 	for _, tc := range unmatchedCases {
 		req, err := http.NewRequest(tc.method, srv.URL+tc.path, nil)

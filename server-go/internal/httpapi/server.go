@@ -47,6 +47,7 @@ type Server struct {
 	direct         *directpipe.Manager
 	osclip         *osclip.Watcher
 	onStateChange  func()
+	revealFn       func(targetPath string, isDir bool) (string, error)
 	upd            *updater.Updater
 	embedFS        fs.FS
 	tlsCertPEM     []byte
@@ -66,6 +67,7 @@ type Options struct {
 	DirectPipe     *directpipe.Manager
 	OSClip         *osclip.Watcher
 	OnStateChange  func()
+	RevealFunc     func(targetPath string, isDir bool) (string, error)
 	Updater        *updater.Updater
 	EmbedFS        fs.FS
 	TLSCertPEM     []byte
@@ -92,6 +94,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var dp *directpipe.Manager
 	var oc *osclip.Watcher
 	var onStateChange func()
+	var revealFn func(targetPath string, isDir bool) (string, error)
 	var upd *updater.Updater
 	var embedFS fs.FS
 	var tlsCertPEM []byte
@@ -107,6 +110,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		dp = opts[0].DirectPipe
 		oc = opts[0].OSClip
 		onStateChange = opts[0].OnStateChange
+		revealFn = opts[0].RevealFunc
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
 		tlsCertPEM = opts[0].TLSCertPEM
@@ -139,6 +143,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		direct:         dp,
 		osclip:         oc,
 		onStateChange:  onStateChange,
+		revealFn:       revealFn,
 		upd:            upd,
 		embedFS:        embedFS,
 		tlsCertPEM:     tlsCertPEM,
@@ -202,6 +207,7 @@ func (s *Server) routes() {
 	s.registerPhase4Routes()
 	s.registerPhase5Routes()
 	s.registerDirectRoutes()
+	s.registerDesktopControlRoutes()
 	s.mux.HandleFunc("/api/", s.handleAPIUnmatched)
 	s.mux.HandleFunc("/", s.handleStatic)
 }
@@ -325,14 +331,14 @@ func (s *Server) serverCapabilities() map[string]bool {
 	return map[string]bool{
 		"qrJoinTickets":      false,
 		"pairingEvents":      false,
-		"roomSettings":       false,
-		"vaultDestination":   false,
+		"roomSettings":       true,
+		"vaultDestination":   true,
 		"updateApplyRestart": false,
 		"networkSettings":    false,
 		"autostart":          false,
 		"hostDiagnostics":    false,
 		"openFirewall":       false,
-		"openInFinder":       false,
+		"openInFinder":       true,
 	}
 }
 
@@ -433,6 +439,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	skipped := make([]skippedItem, 0)
 	var pathsList []string
 	policy := strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
+	if policy == "" {
+		policy = s.state.RoomSettings().CollisionPolicy
+	}
 	fileIdx := 0
 
 	for {

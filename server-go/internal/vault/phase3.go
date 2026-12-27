@@ -69,7 +69,13 @@ func (s *Store) StatEntryFiltered(rawRel string, permit func(relPath string) boo
 	if err != nil {
 		return StatResult{}, err
 	}
-	info, err := s.root.Lstat(clean)
+	h, err := s.acquire()
+	if err != nil {
+		return StatResult{}, err
+	}
+	defer h.release()
+
+	info, err := h.root.Lstat(clean)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return StatResult{Path: rawRel, Exists: false}, nil
@@ -82,7 +88,7 @@ func (s *Store) StatEntryFiltered(rawRel string, permit func(relPath string) boo
 	size := info.Size()
 	fileCount := 0
 	if info.IsDir() {
-		count, total, excluded := s.dirStatsFiltered(filepath.ToSlash(clean), permit)
+		count, total, excluded := dirStatsFilteredHandle(h, filepath.ToSlash(clean), permit)
 		if excluded > 0 && count == 0 {
 			return StatResult{}, ErrForbidden
 		}
@@ -114,7 +120,13 @@ func (s *Store) Rename(rawOldRel, rawNewLeaf string) (string, bool, error) {
 		return "", false, ErrInvalidName
 	}
 
-	info, err := s.root.Lstat(oldClean)
+	h, err := s.acquire()
+	if err != nil {
+		return "", false, err
+	}
+	defer h.release()
+
+	info, err := h.root.Lstat(oldClean)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", false, ErrNotFound
@@ -133,7 +145,7 @@ func (s *Store) Rename(rawOldRel, rawNewLeaf string) (string, bool, error) {
 	if newClean == oldClean {
 		return filepath.ToSlash(newClean), info.IsDir(), nil
 	}
-	if newInfo, err := s.root.Lstat(newClean); err == nil {
+	if newInfo, err := h.root.Lstat(newClean); err == nil {
 		if !os.SameFile(info, newInfo) {
 			return "", false, ErrConflict
 		}
@@ -141,7 +153,7 @@ func (s *Store) Rename(rawOldRel, rawNewLeaf string) (string, bool, error) {
 		return "", false, ErrForbidden
 	}
 
-	if err := s.root.Rename(oldClean, newClean); err != nil {
+	if err := h.root.Rename(oldClean, newClean); err != nil {
 		return "", false, err
 	}
 	return filepath.ToSlash(newClean), info.IsDir(), nil
@@ -155,6 +167,15 @@ func (s *Store) FolderManifest(relDir string) (Manifest, error) {
 // FolderManifestFiltered enumerates non-hidden regular files under relDir (or
 // vault root if empty) for which permit(vaultRel) returns true.
 func (s *Store) FolderManifestFiltered(relDir string, permit func(relPath string) bool) (Manifest, error) {
+	h, err := s.acquire()
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer h.release()
+	return folderManifestFilteredHandle(h, relDir, permit)
+}
+
+func folderManifestFilteredHandle(h *rootHandle, relDir string, permit func(relPath string) bool) (Manifest, error) {
 	walkRoot := "."
 	folderName := "AirBridge_Files"
 	prefixStrip := ""
@@ -164,7 +185,7 @@ func (s *Store) FolderManifestFiltered(relDir string, permit func(relPath string
 		if err != nil {
 			return Manifest{}, err
 		}
-		info, err := s.root.Lstat(clean)
+		info, err := h.root.Lstat(clean)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return Manifest{}, ErrNotFound
@@ -184,7 +205,7 @@ func (s *Store) FolderManifestFiltered(relDir string, permit func(relPath string
 
 	files := make([]ManifestFile, 0)
 	var totalBytes int64
-	_ = fs.WalkDir(s.root.FS(), walkRoot, func(p string, d fs.DirEntry, err error) error {
+	_ = fs.WalkDir(h.root.FS(), walkRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -256,7 +277,13 @@ func (s *Store) PlanFolderZip(relDir string) (StoreZipPlan, error) {
 // PlanFolderZipFiltered enumerates permitted files under relDir (or vault root
 // if empty) and computes the exact store-only ZIP size.
 func (s *Store) PlanFolderZipFiltered(relDir string, permit func(relPath string) bool) (StoreZipPlan, error) {
-	manifest, err := s.FolderManifestFiltered(relDir, permit)
+	h, err := s.acquire()
+	if err != nil {
+		return StoreZipPlan{}, err
+	}
+	defer h.release()
+
+	manifest, err := folderManifestFilteredHandle(h, relDir, permit)
 	if err != nil {
 		return StoreZipPlan{}, err
 	}
@@ -275,7 +302,7 @@ func (s *Store) PlanFolderZipFiltered(relDir string, permit func(relPath string)
 		if err != nil {
 			continue
 		}
-		info, err := s.root.Lstat(clean)
+		info, err := h.root.Lstat(clean)
 		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
@@ -294,13 +321,19 @@ func (s *Store) PlanFolderZipFiltered(relDir string, permit func(relPath string)
 
 // PlanBatchZip computes the exact store-only ZIP byte size for already-validated vault paths.
 func (s *Store) PlanBatchZip(validated []string) (StoreZipPlan, error) {
+	h, err := s.acquire()
+	if err != nil {
+		return StoreZipPlan{}, err
+	}
+	defer h.release()
+
 	entries := make([]StoreZipEntry, 0, len(validated))
 	for _, rel := range validated {
 		clean, err := normalizeRelPath(rel)
 		if err != nil {
 			return StoreZipPlan{}, ErrForbidden
 		}
-		info, err := s.root.Lstat(clean)
+		info, err := h.root.Lstat(clean)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return StoreZipPlan{}, ErrNotFound
@@ -420,6 +453,12 @@ func (s *Store) ValidateBatchPaths(rawPaths []string) ([]string, error) {
 // ValidateBatchPathsFiltered validates a list of vault relative paths, filtering
 // expanded directory contents through permit when non-nil.
 func (s *Store) ValidateBatchPathsFiltered(rawPaths []string, permit func(relPath string) bool) ([]string, error) {
+	h, err := s.acquire()
+	if err != nil {
+		return nil, err
+	}
+	defer h.release()
+
 	out := make([]string, 0, len(rawPaths))
 	seen := make(map[string]struct{}, len(rawPaths))
 	for _, raw := range rawPaths {
@@ -427,7 +466,7 @@ func (s *Store) ValidateBatchPathsFiltered(rawPaths []string, permit func(relPat
 		if err != nil {
 			return nil, ErrForbidden
 		}
-		info, err := s.root.Lstat(clean)
+		info, err := h.root.Lstat(clean)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, ErrNotFound
@@ -439,7 +478,7 @@ func (s *Store) ValidateBatchPathsFiltered(rawPaths []string, permit func(relPat
 		}
 		slash := filepath.ToSlash(clean)
 		if info.IsDir() {
-			m, err := s.FolderManifestFiltered(slash, permit)
+			m, err := folderManifestFilteredHandle(h, slash, permit)
 			if err != nil {
 				return nil, err
 			}

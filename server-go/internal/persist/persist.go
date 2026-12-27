@@ -11,12 +11,14 @@ import (
 )
 
 type Snapshot struct {
-	OfficeSecurity  security.OfficeConfig            `json:"officeSecurity"`
-	ApprovedDevices []string                         `json:"approvedDevices"`
-	TargetedFiles   map[string]security.TargetedMeta `json:"targetedFiles"`
-	Clipboard       []state.ClipboardItem            `json:"clipboardHistory"`
-	Chat            []state.ChatMessage              `json:"chatHistory"`
-	ShareLinks      []share.PersistedLink            `json:"shareLinks,omitempty"`
+	OfficeSecurity   security.OfficeConfig            `json:"officeSecurity"`
+	ApprovedDevices  []string                         `json:"approvedDevices"`
+	TargetedFiles    map[string]security.TargetedMeta `json:"targetedFiles"`
+	Clipboard        []state.ClipboardItem            `json:"clipboardHistory"`
+	Chat             []state.ChatMessage              `json:"chatHistory"`
+	ShareLinks       []share.PersistedLink            `json:"shareLinks,omitempty"`
+	RoomSettings     *state.RoomSettings              `json:"roomSettings,omitempty"`
+	VaultDestination string                           `json:"vaultDestination,omitempty"`
 }
 
 func StatePath(dataDir string) string {

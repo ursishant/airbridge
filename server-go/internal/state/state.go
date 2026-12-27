@@ -85,11 +85,69 @@ type ChatMessage struct {
 	Attachments []ChatAttachment `json:"attachments,omitempty"`
 }
 
+const (
+	DefaultRoomName        = "AirBridge Room"
+	DefaultCollisionPolicy = "auto_suffix"
+	MaxRoomNameRunes       = 40
+	MaxParticipantsLimit   = 100
+)
+
 type RoomSettings struct {
-	Name           string `json:"name"`
-	AllowUploads   bool   `json:"allowUploads"`
-	AllowClipboard bool   `json:"allowClipboard"`
-	AllowChat      bool   `json:"allowChat"`
+	RoomName             string `json:"roomName"`
+	MaxParticipants      int    `json:"maxParticipants"`
+	AllowUploads         bool   `json:"allowUploads"`
+	AllowChat            bool   `json:"allowChat"`
+	AllowClipboard       bool   `json:"allowClipboard"`
+	CollisionPolicy      string `json:"collisionPolicy"`
+	RequireReceiveReview bool   `json:"requireReceiveReview"`
+}
+
+func DefaultRoomSettings() RoomSettings {
+	return RoomSettings{
+		RoomName:             DefaultRoomName,
+		MaxParticipants:      0,
+		AllowUploads:         true,
+		AllowChat:            true,
+		AllowClipboard:       true,
+		CollisionPolicy:      DefaultCollisionPolicy,
+		RequireReceiveReview: false,
+	}
+}
+
+func NormalizeCollisionPolicy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "overwrite":
+		return "overwrite"
+	case "skip":
+		return "skip"
+	default:
+		return DefaultCollisionPolicy
+	}
+}
+
+func IsValidCollisionPolicy(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "auto_suffix", "overwrite", "skip":
+		return true
+	default:
+		return false
+	}
+}
+
+func NormalizeRoomSettings(in RoomSettings) RoomSettings {
+	out := in
+	name := truncateRunes(strings.TrimSpace(out.RoomName), MaxRoomNameRunes)
+	if name == "" {
+		name = DefaultRoomName
+	}
+	out.RoomName = name
+	if out.MaxParticipants < 0 {
+		out.MaxParticipants = 0
+	} else if out.MaxParticipants > MaxParticipantsLimit {
+		out.MaxParticipants = MaxParticipantsLimit
+	}
+	out.CollisionPolicy = NormalizeCollisionPolicy(out.CollisionPolicy)
+	return out
 }
 
 // Store holds in-memory Phase 2 room state (Phase 4 adds JSON persistence).
@@ -102,14 +160,9 @@ type Store struct {
 
 func New() *Store {
 	return &Store{
-		clipboard: []ClipboardItem{},
-		chat:      []ChatMessage{},
-		roomSettings: RoomSettings{
-			Name:           "AirBridge Room",
-			AllowUploads:   true,
-			AllowClipboard: true,
-			AllowChat:      true,
-		},
+		clipboard:    []ClipboardItem{},
+		chat:         []ChatMessage{},
+		roomSettings: DefaultRoomSettings(),
 	}
 }
 
@@ -117,6 +170,20 @@ func (s *Store) RoomSettings() RoomSettings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.roomSettings
+}
+
+func (s *Store) SetRoomSettings(next RoomSettings) RoomSettings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.roomSettings = NormalizeRoomSettings(next)
+	return s.roomSettings
+}
+
+func (s *Store) RestoreRoomSettings(rs *RoomSettings) {
+	if rs == nil {
+		return
+	}
+	s.SetRoomSettings(*rs)
 }
 
 func (s *Store) ClipboardHistory() []ClipboardItem {

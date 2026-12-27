@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 var (
@@ -29,14 +31,39 @@ type Entry struct {
 	Path        string `json:"path"`
 }
 
-// Store confines all vault operations inside an os.Root so symlinks and ".."
-// segments cannot escape the configured uploads directory.
-type Store struct {
+type rootHandle struct {
 	dir  string
 	root *os.Root
+	refs atomic.Int64
+}
+
+func (h *rootHandle) release() {
+	if h == nil {
+		return
+	}
+	if h.refs.Add(-1) == 0 && h.root != nil {
+		_ = h.root.Close()
+	}
+}
+
+// Store confines all vault operations inside an os.Root so symlinks and ".."
+// segments cannot escape the configured uploads directory. Active handles are
+// reference-counted behind mu so SwapDir can switch destinations safely while
+// concurrent uploads or downloads finish against the previous os.Root.
+type Store struct {
+	mu     sync.RWMutex
+	handle *rootHandle
 }
 
 func Open(dir string) (*Store, error) {
+	h, err := openRootHandle(dir)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{handle: h}, nil
+}
+
+func openRootHandle(dir string) (*rootHandle, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -48,18 +75,100 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{dir: abs, root: root}, nil
+	h := &rootHandle{dir: abs, root: root}
+	h.refs.Store(1)
+	return h, nil
+}
+
+func (s *Store) acquire() (*rootHandle, error) {
+	s.mu.RLock()
+	h := s.handle
+	if h == nil {
+		s.mu.RUnlock()
+		return nil, os.ErrClosed
+	}
+	h.refs.Add(1)
+	s.mu.RUnlock()
+	return h, nil
+}
+
+// SwapDir opens a new os.Root for newDir and swaps it in atomically.
+// In-flight operations holding a reference to the previous os.Root continue
+// cleanly until they release it, at which point the old os.Root is closed.
+func (s *Store) SwapDir(newDir string) (string, error) {
+	next, err := openRootHandle(newDir)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	old := s.handle
+	s.handle = next
+	s.mu.Unlock()
+	old.release()
+	return next.dir, nil
 }
 
 func (s *Store) Dir() string {
-	return s.dir
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.handle == nil {
+		return ""
+	}
+	return s.handle.dir
 }
 
 func (s *Store) Close() error {
-	if s.root == nil {
-		return nil
+	s.mu.Lock()
+	old := s.handle
+	s.handle = nil
+	s.mu.Unlock()
+	old.release()
+	return nil
+}
+
+// ResolveForReveal validates rawRel strictly inside the active os.Root,
+// rejecting path traversal, dotfiles, and any intermediate or final symlinks,
+// and returns the absolute filesystem path and whether it is a directory.
+func (s *Store) ResolveForReveal(rawRel string) (string, bool, error) {
+	if strings.Contains(rawRel, "..") || filepath.IsAbs(rawRel) {
+		return "", false, ErrForbidden
 	}
-	return s.root.Close()
+	clean, err := normalizeRelPath(rawRel)
+	if err != nil {
+		return "", false, err
+	}
+	h, err := s.acquire()
+	if err != nil {
+		return "", false, err
+	}
+	defer h.release()
+
+	slash := filepath.ToSlash(clean)
+	parts := strings.Split(slash, "/")
+	curr := ""
+	var finalInfo os.FileInfo
+	for _, seg := range parts {
+		if curr == "" {
+			curr = seg
+		} else {
+			curr = curr + "/" + seg
+		}
+		info, statErr := h.root.Lstat(filepath.FromSlash(curr))
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				return "", false, ErrNotFound
+			}
+			return "", false, ErrForbidden
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", false, ErrForbidden
+		}
+		finalInfo = info
+	}
+	if finalInfo == nil {
+		return "", false, ErrForbidden
+	}
+	return filepath.Join(h.dir, clean), finalInfo.IsDir(), nil
 }
 
 // List returns non-hidden files and directories sorted newest-first.
@@ -71,7 +180,13 @@ func (s *Store) List() ([]Entry, error) {
 // omitting files for which permit(relPath) returns false and directories that
 // contain only unpermitted files.
 func (s *Store) ListFiltered(permit func(relPath string) bool) ([]Entry, error) {
-	dirEntries, err := os.ReadDir(s.dir)
+	h, err := s.acquire()
+	if err != nil {
+		return nil, err
+	}
+	defer h.release()
+
+	dirEntries, err := os.ReadDir(h.dir)
 	if err != nil {
 		return nil, err
 	}
@@ -82,13 +197,13 @@ func (s *Store) ListFiltered(permit func(relPath string) bool) ([]Entry, error) 
 		if shouldSkipName(name) {
 			continue
 		}
-		info, err := s.root.Lstat(name)
+		info, err := h.root.Lstat(name)
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
 		modMs := info.ModTime().UnixMilli()
 		if info.IsDir() {
-			count, total, excluded := s.dirStatsFiltered(name, permit)
+			count, total, excluded := dirStatsFilteredHandle(h, name, permit)
 			if excluded > 0 && count == 0 {
 				continue
 			}
@@ -128,10 +243,19 @@ func (s *Store) dirStats(dirName string) (int, int64) {
 }
 
 func (s *Store) dirStatsFiltered(dirName string, permit func(relPath string) bool) (int, int64, int) {
+	h, err := s.acquire()
+	if err != nil {
+		return 0, 0, 0
+	}
+	defer h.release()
+	return dirStatsFilteredHandle(h, dirName, permit)
+}
+
+func dirStatsFilteredHandle(h *rootHandle, dirName string, permit func(relPath string) bool) (int, int64, int) {
 	var count int
 	var total int64
 	var excluded int
-	_ = fs.WalkDir(s.root.FS(), dirName, func(p string, d fs.DirEntry, err error) error {
+	_ = fs.WalkDir(h.root.FS(), dirName, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -171,7 +295,13 @@ func (s *Store) OpenFile(rawRel string) (*os.File, os.FileInfo, string, error) {
 	if err != nil {
 		return nil, nil, "", err
 	}
-	info, err := s.root.Lstat(clean)
+	h, err := s.acquire()
+	if err != nil {
+		return nil, nil, "", err
+	}
+	defer h.release()
+
+	info, err := h.root.Lstat(clean)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil, "", ErrNotFound
@@ -187,7 +317,7 @@ func (s *Store) OpenFile(rawRel string) (*os.File, os.FileInfo, string, error) {
 	if !info.Mode().IsRegular() {
 		return nil, nil, "", ErrForbidden
 	}
-	f, err := s.root.Open(clean)
+	f, err := h.root.Open(clean)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil, "", ErrNotFound
@@ -203,7 +333,13 @@ func (s *Store) Delete(rawRel string) error {
 	if err != nil {
 		return err
 	}
-	info, err := s.root.Lstat(clean)
+	h, err := s.acquire()
+	if err != nil {
+		return err
+	}
+	defer h.release()
+
+	info, err := h.root.Lstat(clean)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return ErrNotFound
@@ -214,9 +350,9 @@ func (s *Store) Delete(rawRel string) error {
 		return ErrForbidden
 	}
 	if info.IsDir() {
-		return s.root.RemoveAll(clean)
+		return h.root.RemoveAll(clean)
 	}
-	return s.root.Remove(clean)
+	return h.root.Remove(clean)
 }
 
 // Exists reports whether a safe relative path already exists in the vault.
@@ -225,7 +361,13 @@ func (s *Store) Exists(rawRel string) bool {
 	if err != nil {
 		return false
 	}
-	_, err = s.root.Lstat(clean)
+	h, err := s.acquire()
+	if err != nil {
+		return false
+	}
+	defer h.release()
+
+	_, err = h.root.Lstat(clean)
 	return err == nil
 }
 
@@ -235,7 +377,13 @@ func (s *Store) EnsureDir(rawRel string) error {
 	if err != nil {
 		return err
 	}
-	return s.mkdirAllRoot(filepath.ToSlash(clean))
+	h, err := s.acquire()
+	if err != nil {
+		return err
+	}
+	defer h.release()
+
+	return mkdirAllRootHandle(h, filepath.ToSlash(clean))
 }
 
 // SaveStreamInSubdir writes an uploaded file strictly inside subdirRel under the vault root.
@@ -246,8 +394,14 @@ func (s *Store) SaveStreamInSubdir(subdirRel, rawRel string, r io.Reader) (strin
 	if err != nil {
 		return "", 0, ErrForbidden
 	}
+	h, err := s.acquire()
+	if err != nil {
+		return "", 0, err
+	}
+	defer h.release()
+
 	subdirPosix := filepath.ToSlash(cleanSubdir)
-	if err := s.mkdirAllRoot(subdirPosix); err != nil {
+	if err := mkdirAllRootHandle(h, subdirPosix); err != nil {
 		return "", 0, err
 	}
 
@@ -259,7 +413,7 @@ func (s *Store) SaveStreamInSubdir(subdirRel, rawRel string, r io.Reader) (strin
 	fullRelPosix := subdirPosix + "/" + relPosix
 	dirPosix := path.Dir(fullRelPosix)
 	base := path.Base(fullRelPosix)
-	if err := s.mkdirAllRoot(dirPosix); err != nil {
+	if err := mkdirAllRootHandle(h, dirPosix); err != nil {
 		return "", 0, err
 	}
 
@@ -273,7 +427,7 @@ func (s *Store) SaveStreamInSubdir(subdirRel, rawRel string, r io.Reader) (strin
 			name = fmt.Sprintf("%s (%d)%s", stem, attempt, ext)
 		}
 		targetPosix = dirPosix + "/" + name
-		f, err = s.root.OpenFile(filepath.FromSlash(targetPosix), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		f, err = h.root.OpenFile(filepath.FromSlash(targetPosix), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err == nil {
 			break
 		}
@@ -288,7 +442,7 @@ func (s *Store) SaveStreamInSubdir(subdirRel, rawRel string, r io.Reader) (strin
 	written, copyErr := copyWithPool(f, r)
 	closeErr := f.Close()
 	if copyErr != nil || closeErr != nil {
-		_ = s.root.Remove(filepath.FromSlash(targetPosix))
+		_ = h.root.Remove(filepath.FromSlash(targetPosix))
 		if copyErr != nil {
 			return "", 0, copyErr
 		}
@@ -360,10 +514,16 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 	if err != nil {
 		return "", 0, false, err
 	}
+	h, err := s.acquire()
+	if err != nil {
+		return "", 0, false, err
+	}
+	defer h.release()
+
 	dirPosix := path.Dir(relPosix)
 	base := path.Base(relPosix)
 	if dirPosix != "." && dirPosix != "" {
-		if err := s.mkdirAllRoot(dirPosix); err != nil {
+		if err := mkdirAllRootHandle(h, dirPosix); err != nil {
 			return "", 0, false, err
 		}
 	}
@@ -371,7 +531,7 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 	normPolicy := strings.ToLower(strings.TrimSpace(policy))
 	if normPolicy == "skip" {
 		targetOS := filepath.FromSlash(relPosix)
-		f, err := s.root.OpenFile(targetOS, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		f, err := h.root.OpenFile(targetOS, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if errors.Is(err, os.ErrExist) {
 			return relPosix, 0, true, nil
 		}
@@ -381,7 +541,7 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 		written, copyErr := copyWithPool(f, r)
 		closeErr := f.Close()
 		if copyErr != nil || closeErr != nil {
-			_ = s.root.Remove(targetOS)
+			_ = h.root.Remove(targetOS)
 			if copyErr != nil {
 				return "", 0, false, copyErr
 			}
@@ -392,10 +552,10 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 
 	if normPolicy == "overwrite" {
 		targetOS := filepath.FromSlash(relPosix)
-		if info, statErr := s.root.Lstat(targetOS); statErr == nil && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
+		if info, statErr := h.root.Lstat(targetOS); statErr == nil && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
 			return "", 0, false, ErrForbidden
 		}
-		f, err := s.root.OpenFile(targetOS, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+		f, err := h.root.OpenFile(targetOS, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 		if err != nil {
 			return "", 0, false, err
 		}
@@ -424,7 +584,7 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 		} else {
 			targetPosix = name
 		}
-		f, err = s.root.OpenFile(filepath.FromSlash(targetPosix), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		f, err = h.root.OpenFile(filepath.FromSlash(targetPosix), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err == nil {
 			break
 		}
@@ -439,7 +599,7 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 	written, copyErr := copyWithPool(f, r)
 	closeErr := f.Close()
 	if copyErr != nil || closeErr != nil {
-		_ = s.root.Remove(filepath.FromSlash(targetPosix))
+		_ = h.root.Remove(filepath.FromSlash(targetPosix))
 		if copyErr != nil {
 			return "", 0, false, copyErr
 		}
@@ -448,7 +608,7 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 	return targetPosix, written, false, nil
 }
 
-func (s *Store) mkdirAllRoot(dirPosix string) error {
+func mkdirAllRootHandle(h *rootHandle, dirPosix string) error {
 	curr := ""
 	for _, seg := range strings.Split(dirPosix, "/") {
 		if seg == "" || seg == "." {
@@ -460,10 +620,10 @@ func (s *Store) mkdirAllRoot(dirPosix string) error {
 			curr = curr + "/" + seg
 		}
 		targetOS := filepath.FromSlash(curr)
-		if err := s.root.Mkdir(targetOS, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := h.root.Mkdir(targetOS, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
-		info, err := s.root.Lstat(targetOS)
+		info, err := h.root.Lstat(targetOS)
 		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return ErrForbidden
 		}
@@ -513,20 +673,25 @@ func sanitizeUploadRelPath(raw string) (string, error) {
 
 // SaveStream writes an uploaded file with collision auto-suffixing without buffering it in memory.
 func (s *Store) SaveStream(rawName string, r io.Reader) (string, int64, error) {
+	h, err := s.acquire()
+	if err != nil {
+		return "", 0, err
+	}
+	defer h.release()
+
 	base := sanitizeFilename(rawName)
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
 
 	var target string
 	var f *os.File
-	var err error
 	for attempt := 0; attempt < 1000; attempt++ {
 		if attempt == 0 {
 			target = base
 		} else {
 			target = fmt.Sprintf("%s (%d)%s", stem, attempt, ext)
 		}
-		f, err = s.root.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		f, err = h.root.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err == nil {
 			break
 		}
@@ -541,7 +706,7 @@ func (s *Store) SaveStream(rawName string, r io.Reader) (string, int64, error) {
 	written, copyErr := copyWithPool(f, r)
 	closeErr := f.Close()
 	if copyErr != nil || closeErr != nil {
-		_ = s.root.Remove(target)
+		_ = h.root.Remove(target)
 		if copyErr != nil {
 			return "", 0, copyErr
 		}

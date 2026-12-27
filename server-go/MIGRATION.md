@@ -67,9 +67,19 @@ PORT=5051 HTTPS_PORT=5444 AIRBRIDGE_PUBLIC_DIR=../server/public go run ./cmd/air
   - `internal/embedui` & `scripts/build.sh`: Build-taggable `//go:embed all:web` (`-tags embed_ui`) with immutable `/assets/*`, `no-cache` SPA/SW/manifest headers, dotfile `404` blocking, and reproducible 5-target packaging + `SHA256SUMS.txt`.
 - [ ] **Pre-Switchover Parity Gate (Before Replacing Node Releases)**
   - Verified live via headless Chrome (Playwright) against Go on `:5051` / `:5444` serving the built React UI: zero console errors, zero page errors, zero 4xx/5xx responses, RFC 6455 WebSocket vector verified, clipboard/chat tabs live, `/api/files-raw/*` `200`, `Room Directory` online/offline rendering matches Node, and small (`12 KB`), nested folder (`paths`), `snap`, and `17 MB` parallel chunk uploads (`completed: true` + `file` payload) all succeed with `HAS_FAILED=false`.
-  - Remaining route deltas found by audit (not yet ported):
-    - Office/host helpers: `POST /api/office/room-settings`, `POST /api/office/download-token`, `POST /api/office/join-ticket`, `POST /api/office/redeem-ticket`, `GET /api/office/pairing-events`.
-    - Desktop/settings helpers: `GET /api/thumbnails/*`, `POST /api/clipboard/image/:id/copy-host`, `POST /api/open-in-finder`, `POST /api/open-url`, `POST /api/vault/destination`, `POST /api/host/stage`, `GET /api/battery`, `GET /api/diagnostics`, `POST /api/diagnostics/open-firewall`, `GET/POST /api/network-settings*`, `POST /api/update/apply-restart`.
-    - Receive-review & share-request SSE: `/api/upload-preflight/:sessionId/preview`, `/api/upload-preflight/:sessionId/decision`, `/api/share-links/:id/requests/:requestId/decision`, `/api/share/:token/events`, `/api/share/:token/request*`, `/api/share/:token/preview`.
+  - Core desktop controls ported in Phase 1 (`serverCapabilities` enabled):
+    - `roomSettings` (`POST /api/office/room-settings` with `state.json` persistence, `maxParticipants` WebSocket cap enforcement, and `room_settings_updated` broadcast).
+    - `vaultDestination` (`POST /api/vault/destination` with writability validation, mutex-protected `os.Root` swap under concurrent uploads, `state.json` persistence, and `vault_changed` / `room_settings_updated` broadcasts).
+    - `openInFinder` (`POST /api/open-in-finder` with `os.Root` confinement and native macOS `open -R`, Windows `explorer.exe /select,`, and Linux `xdg-open`).
+    - Phase 1 config fallbacks: edit `<dataDir>/config.json` (path printed on startup) for `port`, `httpsPort`, `uploadsDir`, `autoOpen`, `interfaceFilterMode`, and `interfacePatterns`, or override via `PORT`, `HTTPS_PORT`, `AIRBRIDGE_UPLOADS_DIR`, `AIRBRIDGE_INTERFACE_FILTER_MODE`, and `AIRBRIDGE_INTERFACE_PATTERNS`.
+  - **Phase 2 Gate (remaining capability flags required before replacing Node.js releases)**:
+    - `networkSettings`: `GET/POST /api/network-settings*` (live port rebinding and runtime interface filter editing).
+    - `autostart`: `GET/POST /api/network-settings/autostart` (native OS login-item / startup integration).
+    - `hostDiagnostics`: `GET /api/diagnostics` (host network and firewall status probes).
+    - `openFirewall`: `POST /api/diagnostics/open-firewall` (platform firewall rule helper).
+  - Remaining non-gated route deltas (not yet ported):
+    - Office/host helpers: `POST /api/office/download-token`, `POST /api/office/join-ticket`, `POST /api/office/redeem-ticket`, `GET /api/office/pairing-events`.
+    - Desktop/settings helpers: `GET /api/thumbnails/*`, `POST /api/open-url`, `POST /api/host/stage`, `GET /api/battery`, `POST /api/update/apply-restart`.
+    - Receive-review endpoints: `/api/upload-preflight/:sessionId/preview`, `/api/upload-preflight/:sessionId/decision`.
   - Optional: pure-Go mDNS responder (`_http._tcp.local` / `.local`) and spawning existing native tray helper binaries.
-  - Switch `.github/workflows/release.yml` only after the remaining required routes and full Playwright parity suite pass.
+  - Switch `.github/workflows/release.yml` only after the Phase 2 capability gate (`networkSettings`, `autostart`, `hostDiagnostics`, `openFirewall`), remaining required routes, and full Playwright parity suite pass.
