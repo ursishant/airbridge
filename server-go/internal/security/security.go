@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,13 @@ type AuditEvent struct {
 	Detail    string `json:"detail"`
 }
 
+type TargetedMeta struct {
+	RecipientIDs  []string `json:"recipientIds"`
+	MaxDownloads  *int     `json:"maxDownloads"`
+	DownloadCount int      `json:"downloadCount"`
+	ExpiresAt     int64    `json:"expiresAt"`
+}
+
 type pairingCode struct {
 	code      string
 	expiresAt time.Time
@@ -61,7 +69,7 @@ type rateWindow struct {
 }
 
 // Manager provides HMAC cookie signing, Office PIN/approval enforcement,
-// single-use pairing codes, rate limiting, and audit logging.
+// single-use pairing codes, rate limiting, audit logging, and targeted-file deny markers.
 type Manager struct {
 	secret     []byte
 	hostSecret string
@@ -73,6 +81,7 @@ type Manager struct {
 	revokedAt        map[string]int64
 	pending          map[string]PendingRequest
 	denied           map[string]time.Time
+	targeted         map[string]TargetedMeta
 	audit            []AuditEvent
 	codes            map[string]pairingCode
 	limiters         map[string]map[string]rateWindow
@@ -97,6 +106,7 @@ func New() *Manager {
 		revokedAt:        make(map[string]int64),
 		pending:          make(map[string]PendingRequest),
 		denied:           make(map[string]time.Time),
+		targeted:         make(map[string]TargetedMeta),
 		audit:            make([]AuditEvent, 0, 32),
 		codes:            make(map[string]pairingCode),
 		limiters:         make(map[string]map[string]rateWindow),
@@ -193,6 +203,28 @@ func (m *Manager) VerifyDeviceToken(raw string) (string, bool) {
 	return subj, true
 }
 
+// VerifiedSessionDeviceID extracts and validates the device ID from a current,
+// non-revoked signed session token (Authorization Bearer or airbridge_session cookie).
+func (m *Manager) VerifiedSessionDeviceID(r *http.Request) string {
+	raw := ExtractSessionToken(r)
+	if raw == "" {
+		return ""
+	}
+	tokDev, _, ver, iatNs, ok := m.VerifySessionToken(raw)
+	if !ok || tokDev == "" {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ver != m.office.SessionVersion {
+		return ""
+	}
+	if revNs, wasRevoked := m.revokedAt[tokDev]; wasRevoked && iatNs <= revNs {
+		return ""
+	}
+	return tokDev
+}
+
 func NewSessionID() string {
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)
@@ -265,7 +297,7 @@ func (m *Manager) ConfigureOffice(enabled, requireApproval bool, pin string) Off
 	return m.office
 }
 
-func (m *Manager) RestoreOffice(cfg OfficeConfig, approved []string) {
+func (m *Manager) RestoreOffice(cfg OfficeConfig, approved []string, targeted map[string]TargetedMeta) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if cfg.SessionVersion < 1 {
@@ -279,6 +311,12 @@ func (m *Manager) RestoreOffice(cfg OfficeConfig, approved []string) {
 	for _, id := range approved {
 		if id != "" {
 			m.approved[id] = struct{}{}
+		}
+	}
+	m.targeted = make(map[string]TargetedMeta, len(targeted))
+	for k, v := range targeted {
+		if norm := normalizeTargetedKey(k); norm != "" {
+			m.targeted[norm] = v
 		}
 	}
 }
@@ -560,6 +598,219 @@ func (m *Manager) AuditLog() []AuditEvent {
 	out := make([]AuditEvent, len(m.audit))
 	copy(out, m.audit)
 	return out
+}
+
+func normalizeTargetedKey(relPath string) string {
+	s := strings.TrimSpace(relPath)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	cleaned := path.Clean("/" + s)
+	cleaned = strings.TrimPrefix(cleaned, "/")
+	if cleaned == "" || cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+func isPermittedMeta(meta TargetedMeta, devID string, nowMs int64) bool {
+	if meta.ExpiresAt > 0 && meta.ExpiresAt <= nowMs {
+		return false
+	}
+	if meta.MaxDownloads != nil && meta.DownloadCount >= *meta.MaxDownloads {
+		return false
+	}
+	if len(meta.RecipientIDs) == 0 {
+		return false
+	}
+	for _, id := range meta.RecipientIDs {
+		if id == devID {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) SetTargetedFile(relPath string, meta TargetedMeta) {
+	key := normalizeTargetedKey(relPath)
+	if key == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.targeted[key] = meta
+}
+
+func (m *Manager) GetTargetedFile(relPath string) (TargetedMeta, bool) {
+	key := normalizeTargetedKey(relPath)
+	if key == "" {
+		return TargetedMeta{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.targeted[key]
+	return v, ok
+}
+
+func (m *Manager) TargetedSnapshot() map[string]TargetedMeta {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]TargetedMeta, len(m.targeted))
+	for k, v := range m.targeted {
+		out[k] = v
+	}
+	return out
+}
+
+// PruneExpiredTargeted replaces expired records with empty deny markers so
+// non-recipient peers stay denied even after routine cleanup.
+func (m *Manager) PruneExpiredTargeted(nowMs int64) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	expired := 0
+	for key, meta := range m.targeted {
+		if meta.ExpiresAt > 0 && meta.ExpiresAt <= nowMs {
+			isDenyMarker := len(meta.RecipientIDs) == 0 && meta.MaxDownloads == nil && meta.DownloadCount == 0
+			if !isDenyMarker {
+				m.targeted[key] = TargetedMeta{
+					RecipientIDs:  []string{},
+					MaxDownloads:  nil,
+					DownloadCount: 0,
+					ExpiresAt:     meta.ExpiresAt,
+				}
+				expired++
+			}
+		}
+	}
+	return expired
+}
+
+func (m *Manager) IsPermittedForFile(relPath string, isHost bool, devID string) bool {
+	if isHost {
+		return true
+	}
+	key := normalizeTargetedKey(relPath)
+	if key == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	meta, ok := m.targeted[key]
+	if !ok {
+		return true
+	}
+	return isPermittedMeta(meta, devID, time.Now().UnixMilli())
+}
+
+// IsPermittedForPathOrPrefix returns true if the caller is permitted to access
+// both relPath itself and every targeted file nested under relPath/.
+func (m *Manager) IsPermittedForPathOrPrefix(relPath string, isHost bool, devID string) bool {
+	if isHost {
+		return true
+	}
+	key := normalizeTargetedKey(relPath)
+	if key == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	nowMs := time.Now().UnixMilli()
+	if meta, ok := m.targeted[key]; ok {
+		if !isPermittedMeta(meta, devID, nowMs) {
+			return false
+		}
+	}
+	prefix := key + "/"
+	for k, meta := range m.targeted {
+		if strings.HasPrefix(k, prefix) && !isPermittedMeta(meta, devID, nowMs) {
+			return false
+		}
+	}
+	return true
+}
+
+// ConsumeTargetedDownload atomically checks permission and, for non-host
+// requests to a targeted file, increments DownloadCount.
+// Returns (permitted, consumed), where consumed is true when state changed.
+func (m *Manager) ConsumeTargetedDownload(relPath string, isHost bool, devID string) (permitted bool, consumed bool) {
+	if isHost {
+		return true, false
+	}
+	key := normalizeTargetedKey(relPath)
+	if key == "" {
+		return false, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	meta, ok := m.targeted[key]
+	if !ok {
+		return true, false
+	}
+	if !isPermittedMeta(meta, devID, time.Now().UnixMilli()) {
+		return false, false
+	}
+	meta.DownloadCount++
+	m.targeted[key] = meta
+	return true, true
+}
+
+// RenameTargeted moves targeted metadata from oldRel to newRel (including
+// nested keys under oldRel/ when isDir is true). Returns true if any key moved.
+func (m *Manager) RenameTargeted(oldRel, newRel string, isDir bool) bool {
+	oldKey := normalizeTargetedKey(oldRel)
+	newKey := normalizeTargetedKey(newRel)
+	if oldKey == "" || newKey == "" || oldKey == newKey {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	changed := false
+	if meta, ok := m.targeted[oldKey]; ok {
+		delete(m.targeted, oldKey)
+		m.targeted[newKey] = meta
+		changed = true
+	}
+	if isDir {
+		oldPrefix := oldKey + "/"
+		newPrefix := newKey + "/"
+		moves := make(map[string]TargetedMeta)
+		for k, meta := range m.targeted {
+			if strings.HasPrefix(k, oldPrefix) {
+				moves[newPrefix+strings.TrimPrefix(k, oldPrefix)] = meta
+				delete(m.targeted, k)
+				changed = true
+			}
+		}
+		for k, meta := range moves {
+			m.targeted[k] = meta
+		}
+	}
+	return changed
+}
+
+// DeleteTargeted removes targeted metadata for relPath and any nested keys
+// under relPath/. Returns true if any key was removed.
+func (m *Manager) DeleteTargeted(relPath string) bool {
+	key := normalizeTargetedKey(relPath)
+	if key == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	changed := false
+	if _, ok := m.targeted[key]; ok {
+		delete(m.targeted, key)
+		changed = true
+	}
+	prefix := key + "/"
+	for k := range m.targeted {
+		if strings.HasPrefix(k, prefix) {
+			delete(m.targeted, k)
+			changed = true
+		}
+	}
+	return changed
 }
 
 func GeneratePIN() string {
