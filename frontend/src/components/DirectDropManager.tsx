@@ -634,6 +634,16 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           if (!pipeId) {
             throw new LocalizedDirectDropError(t('directDrop.missingRelayPipeId'));
           }
+          if (ac.signal.aborted) {
+            void fetch(
+              serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/decline?reason=canceled`),
+              {
+                method: 'POST',
+                headers: getAuthHeaders(),
+              }
+            ).catch(() => {});
+            return;
+          }
           assignedPipeId = pipeId;
           pipeToSessionRef.current.set(pipeId, sessionId);
 
@@ -1193,12 +1203,20 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         clearDownloadStallTimer(pipeId);
 
         const outboundMatch = findOutboundFileByPipeId(cardsRef.current, pipeId);
-        if (outboundMatch) {
+        if (
+          outboundMatch &&
+          outboundMatch.file.status !== 'done' &&
+          outboundMatch.file.status !== 'error'
+        ) {
           failOutboundBatch(outboundMatch.batch.id, outboundMatch.fileIndex, errMsg, errorLang);
         }
 
         const incomingMatch = findIncomingFileByPipeId(cardsRef.current, pipeId);
-        if (incomingMatch) {
+        if (
+          incomingMatch &&
+          incomingMatch.file.status !== 'done' &&
+          incomingMatch.file.status !== 'error'
+        ) {
           cleanupSessionTransport(pipeId);
           applyCards((prev) =>
             prev.map((card) => {
@@ -1289,12 +1307,50 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       if (type === 'direct_pipe_declined') {
         const pipeId = String(data.pipeId || '');
         if (!pipeId) return;
+        const cancelMsg =
+          data.reason === 'canceled' || data.reason === 'sender_canceled'
+            ? t('directDrop.transferInterrupted')
+            : t('directDrop.receiverDeclined');
+        clearDownloadStallTimer(pipeId);
         const outboundMatch = findOutboundFileByPipeId(cardsRef.current, pipeId);
-        if (outboundMatch) {
-          failOutboundBatch(
-            outboundMatch.batch.id,
-            outboundMatch.fileIndex,
-            t('directDrop.receiverDeclined')
+        if (
+          outboundMatch &&
+          outboundMatch.file.status !== 'done' &&
+          outboundMatch.file.status !== 'error'
+        ) {
+          failOutboundBatch(outboundMatch.batch.id, outboundMatch.fileIndex, cancelMsg);
+        }
+        const incomingMatch = findIncomingFileByPipeId(cardsRef.current, pipeId);
+        if (
+          incomingMatch &&
+          incomingMatch.file.status !== 'done' &&
+          incomingMatch.file.status !== 'error'
+        ) {
+          cleanupSessionTransport(pipeId);
+          applyCards((prev) =>
+            prev.map((card) => {
+              if (card.kind !== 'incoming' || card.id !== incomingMatch.group.id) return card;
+              const nextFiles = card.files.map((f) =>
+                f.pipeId === pipeId
+                  ? {
+                      ...f,
+                      status: 'error' as const,
+                      speedBps: 0,
+                      etaSecs: 0,
+                      needsManualSave: false,
+                      error: cancelMsg,
+                      errorLang: undefined,
+                    }
+                  : f
+              );
+              return { ...card, files: nextFiles };
+            })
+          );
+          announceAssertive(
+            t('directDrop.announceDownloadFailed', {
+              filename: incomingMatch.file.filename,
+              error: cancelMsg,
+            })
           );
         }
         return;
@@ -1353,13 +1409,50 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         return;
       }
 
-      if (kind === 'decline') {
+      if (kind === 'decline' || kind === 'cancel') {
+        const reasonMsg =
+          kind === 'decline'
+            ? t('directDrop.peerDeclined', { peerName: fromName })
+            : t('directDrop.transferInterrupted');
         const outboundMatch = findOutboundFileBySessionId(cardsRef.current, sessionId);
-        if (outboundMatch) {
-          failOutboundBatch(
-            outboundMatch.batch.id,
-            outboundMatch.fileIndex,
-            t('directDrop.peerDeclined', { peerName: fromName })
+        if (
+          outboundMatch &&
+          outboundMatch.file.status !== 'done' &&
+          outboundMatch.file.status !== 'error'
+        ) {
+          failOutboundBatch(outboundMatch.batch.id, outboundMatch.fileIndex, reasonMsg);
+        }
+        const incomingMatch = findIncomingFileBySessionId(cardsRef.current, sessionId);
+        if (
+          incomingMatch &&
+          incomingMatch.file.status !== 'done' &&
+          incomingMatch.file.status !== 'error'
+        ) {
+          cleanupSessionTransport(sessionId);
+          applyCards((prev) =>
+            prev.map((card) => {
+              if (card.kind !== 'incoming' || card.id !== incomingMatch.group.id) return card;
+              const nextFiles = card.files.map((f) =>
+                f.sessionId === sessionId
+                  ? {
+                      ...f,
+                      status: 'error' as const,
+                      speedBps: 0,
+                      etaSecs: 0,
+                      needsManualSave: false,
+                      error: reasonMsg,
+                      errorLang: undefined,
+                    }
+                  : f
+              );
+              return { ...card, files: nextFiles };
+            })
+          );
+          announceAssertive(
+            t('directDrop.announceDownloadFailed', {
+              filename: incomingMatch.file.filename,
+              error: reasonMsg,
+            })
           );
         }
         return;
@@ -1605,16 +1698,43 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       const card = cardsRef.current.find((c) => c.id === cardId);
       if (!card) return;
 
-      if (card.kind === 'incoming') {
+      if (card.kind === 'outbound') {
         for (const file of card.files) {
-          if (file.pipeOffer && file.status === 'pipe' && !file.progressSeen) {
-            void fetch(
-              serverUrl(`/api/direct-pipe/${encodeURIComponent(file.pipeOffer.pipeId)}/decline`),
-              {
-                method: 'POST',
-                headers: getAuthHeaders(),
-              }
-            ).catch(() => {});
+          if (file.status === 'negotiating' || file.status === 'p2p' || file.status === 'pipe') {
+            if (file.pipeId) {
+              void fetch(
+                serverUrl(`/api/direct-pipe/${encodeURIComponent(file.pipeId)}/decline?reason=canceled`),
+                {
+                  method: 'POST',
+                  headers: getAuthHeaders(),
+                }
+              ).catch(() => {});
+            } else if (card.peerId && file.sessionId) {
+              sendDirectSignal(card.peerId, { kind: 'cancel', sessionId: file.sessionId });
+            }
+          }
+        }
+      } else {
+        for (const file of card.files) {
+          if (
+            file.status === 'incoming' ||
+            file.status === 'negotiating' ||
+            file.status === 'p2p' ||
+            file.status === 'pipe'
+          ) {
+            if (file.pipeOffer) {
+              void fetch(
+                serverUrl(
+                  `/api/direct-pipe/${encodeURIComponent(file.pipeOffer.pipeId)}/decline?reason=canceled`
+                ),
+                {
+                  method: 'POST',
+                  headers: getAuthHeaders(),
+                }
+              ).catch(() => {});
+            } else if (card.peerId && file.sessionId) {
+              sendDirectSignal(card.peerId, { kind: 'cancel', sessionId: file.sessionId });
+            }
           }
         }
       }
@@ -1625,7 +1745,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         pumpOutboundQueue();
       }
     },
-    [applyCards, cleanupCardResources, pumpOutboundQueue]
+    [applyCards, cleanupCardResources, pumpOutboundQueue, sendDirectSignal]
   );
 
   const handleManualSaveClick = useCallback(
