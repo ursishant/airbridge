@@ -19,7 +19,7 @@ type Config struct {
 	UploadsDir string
 	DataDir    string
 	PublicDir  string
-	AutoOpen   bool
+	AutoOpen   bool // Reserved for browser auto-launch wiring (see server-go/README.md).
 	DisableTLS bool
 	Version    string
 }

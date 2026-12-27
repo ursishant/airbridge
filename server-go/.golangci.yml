@@ -1,0 +1,19 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - unused
+  settings:
+    unused:
+      field-writes-are-uses: false
+      exported-fields-are-used: false
+      local-variables-are-used: false
+  exclusions:
+    rules:
+      # AUTO_OPEN / Config.AutoOpen is intentionally reserved for browser
+      # auto-launch wiring (see server-go/README.md).
+      - path: internal/config/config\.go
+        linters:
+          - unused
+        text: "field AutoOpen is unused"

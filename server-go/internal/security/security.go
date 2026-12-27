@@ -57,7 +57,6 @@ type TargetedMeta struct {
 }
 
 type pairingCode struct {
-	code      string
 	expiresAt time.Time
 	used      bool
 }
@@ -114,13 +113,6 @@ func New() *Manager {
 
 func (m *Manager) HostSecret() string {
 	return m.hostSecret
-}
-
-func (m *Manager) VerifyHostToken(raw string) bool {
-	if raw == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(raw), []byte(m.hostSecret)) == 1
 }
 
 func (m *Manager) signRaw(payload string) string {
@@ -489,7 +481,7 @@ func (m *Manager) IssuePairingCode() (string, time.Time) {
 	n, _ := rand.Int(rand.Reader, big.NewInt(900000))
 	code := fmt.Sprintf("%06d", 100000+n.Int64())
 	exp := now.Add(5 * time.Minute)
-	m.codes[code] = pairingCode{code: code, expiresAt: exp}
+	m.codes[code] = pairingCode{expiresAt: exp}
 	return code, exp
 }
 
@@ -586,13 +578,6 @@ func (m *Manager) SetTargetedFile(relPath string, meta TargetedMeta) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.targeted[relPath] = meta
-}
-
-func (m *Manager) GetTargetedFile(relPath string) (TargetedMeta, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	v, ok := m.targeted[relPath]
-	return v, ok
 }
 
 func (m *Manager) TargetedSnapshot() map[string]TargetedMeta {

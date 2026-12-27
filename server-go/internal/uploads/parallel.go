@@ -109,7 +109,6 @@ type transfer struct {
 // Manager coordinates resumable multi-chunk uploads strictly inside <dataDir>/chunks.
 type Manager struct {
 	mu        sync.Mutex
-	dir       string
 	root      *os.Root
 	transfers map[string]*transfer
 }
@@ -128,7 +127,6 @@ func Open(dataDir string) (*Manager, error) {
 		return nil, err
 	}
 	return &Manager{
-		dir:       abs,
 		root:      root,
 		transfers: make(map[string]*transfer),
 	}, nil
