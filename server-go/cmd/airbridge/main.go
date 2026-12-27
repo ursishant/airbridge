@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -68,20 +67,7 @@ func main() {
 	embedded := embedui.FS()
 	upd := updater.New(cfg.Version, embedded != nil)
 
-	var persistMu sync.Mutex
-	saveSnapshot := func() {
-		go func() {
-			persistMu.Lock()
-			defer persistMu.Unlock()
-			_ = persist.Save(cfg.DataDir, persist.Snapshot{
-				OfficeSecurity:  sec.OfficeStatus(),
-				ApprovedDevices: sec.ApprovedList(),
-				TargetedFiles:   sec.TargetedSnapshot(),
-				Clipboard:       st.ClipboardHistory(),
-				Chat:            st.AllChatHistory(),
-			})
-		}()
-	}
+	saver := persist.NewSaver(cfg.DataDir, sec, st)
 
 	clipWatcher := osclip.New(osclip.Config{
 		SeedOnStart: true,
@@ -94,7 +80,7 @@ func main() {
 			}
 			item := st.NewTextClip(text, info.Hostname, "", 0)
 			st.AddClipboard(item)
-			saveSnapshot()
+			saver.SaveAsync()
 			hb.Broadcast(map[string]any{
 				"type":    "clipboard_sync",
 				"payload": item,
@@ -129,7 +115,7 @@ func main() {
 				}
 			}
 			clipStore.PruneTo(keep)
-			saveSnapshot()
+			saver.SaveAsync()
 			hb.Broadcast(map[string]any{
 				"type":    "clipboard_sync",
 				"payload": item,
@@ -143,7 +129,7 @@ func main() {
 			go func() { _ = clipWatcher.WriteText(text) }()
 		},
 		clipWatcher.SetLastText,
-		saveSnapshot,
+		saver.SaveAsync,
 	)
 
 	var tlsBundle *tlscert.Bundle
@@ -183,7 +169,7 @@ func main() {
 		Shares:        sh,
 		DirectPipe:    dp,
 		OSClip:        clipWatcher,
-		OnStateChange: saveSnapshot,
+		OnStateChange: saver.SaveAsync,
 		Updater:       upd,
 		EmbedFS:       embedded,
 		HTTPSPort:     httpsPort,
@@ -207,13 +193,7 @@ func main() {
 				return
 			case now := <-ticker.C:
 				if sec.PruneExpiredTargeted(now.UnixMilli()) > 0 {
-					_ = persist.Save(cfg.DataDir, persist.Snapshot{
-						OfficeSecurity:  sec.OfficeStatus(),
-						ApprovedDevices: sec.ApprovedList(),
-						TargetedFiles:   sec.TargetedSnapshot(),
-						Clipboard:       st.ClipboardHistory(),
-						Chat:            st.AllChatHistory(),
-					})
+					_ = saver.SaveSync()
 				}
 				sec.PruneExpired()
 				dp.PruneExpired()
@@ -304,13 +284,7 @@ func main() {
 	case sig := <-sigCh:
 		log.Printf("received %s, shutting down gracefully", sig)
 		stopCleanup()
-		_ = persist.Save(cfg.DataDir, persist.Snapshot{
-			OfficeSecurity:  sec.OfficeStatus(),
-			ApprovedDevices: sec.ApprovedList(),
-			TargetedFiles:   sec.TargetedSnapshot(),
-			Clipboard:       st.ClipboardHistory(),
-			Chat:            st.AllChatHistory(),
-		})
+		_ = saver.SaveSync()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if httpsSrv != nil {

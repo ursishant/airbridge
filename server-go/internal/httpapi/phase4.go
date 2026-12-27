@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
@@ -55,16 +54,14 @@ func (s *Server) requiresAuthPath(p string) bool {
 }
 
 func (s *Server) savePersistentState() {
+	if s.onStateChange != nil {
+		s.onStateChange()
+		return
+	}
 	if s.cfg.DataDir == "" {
 		return
 	}
-	_ = persist.Save(s.cfg.DataDir, persist.Snapshot{
-		OfficeSecurity:  s.sec.OfficeStatus(),
-		ApprovedDevices: s.sec.ApprovedList(),
-		TargetedFiles:   s.sec.TargetedSnapshot(),
-		Clipboard:       s.state.ClipboardHistory(),
-		Chat:            s.state.AllChatHistory(),
-	})
+	_ = s.fallbackSaver.SaveSync()
 }
 
 func (s *Server) isSecureCookie(r *http.Request) bool {

@@ -4,17 +4,66 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 )
 
 type Snapshot struct {
-	OfficeSecurity  security.OfficeConfig           `json:"officeSecurity"`
-	ApprovedDevices []string                        `json:"approvedDevices"`
+	OfficeSecurity  security.OfficeConfig            `json:"officeSecurity"`
+	ApprovedDevices []string                         `json:"approvedDevices"`
 	TargetedFiles   map[string]security.TargetedMeta `json:"targetedFiles"`
-	Clipboard       []state.ClipboardItem           `json:"clipboardHistory"`
-	Chat            []state.ChatMessage             `json:"chatHistory"`
+	Clipboard       []state.ClipboardItem            `json:"clipboardHistory"`
+	Chat            []state.ChatMessage              `json:"chatHistory"`
+}
+
+func BuildSnapshot(sec *security.Manager, st *state.Store) Snapshot {
+	var snap Snapshot
+	if sec != nil {
+		snap.OfficeSecurity = sec.OfficeStatus()
+		snap.ApprovedDevices = sec.ApprovedList()
+		snap.TargetedFiles = sec.TargetedSnapshot()
+	}
+	if st != nil {
+		snap.Clipboard = st.ClipboardHistory()
+		snap.Chat = st.AllChatHistory()
+	}
+	return snap
+}
+
+// Saver builds and persists state snapshots behind a single mutex.
+type Saver struct {
+	mu      sync.Mutex
+	dataDir string
+	sec     *security.Manager
+	state   *state.Store
+}
+
+func NewSaver(dataDir string, sec *security.Manager, st *state.Store) *Saver {
+	return &Saver{
+		dataDir: dataDir,
+		sec:     sec,
+		state:   st,
+	}
+}
+
+func (s *Saver) SaveSync() error {
+	if s == nil || s.dataDir == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Save(s.dataDir, BuildSnapshot(s.sec, s.state))
+}
+
+func (s *Saver) SaveAsync() {
+	if s == nil || s.dataDir == "" {
+		return
+	}
+	go func() {
+		_ = s.SaveSync()
+	}()
 }
 
 func StatePath(dataDir string) string {

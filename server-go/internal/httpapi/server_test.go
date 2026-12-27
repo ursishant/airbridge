@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/fstest"
 
 	"github.com/ursishant/airbridge/server-go/internal/config"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
@@ -258,5 +260,64 @@ func TestDotCachePublicDirServesSpaAndBlocksDotfiles(t *testing.T) {
 	envRes.Body.Close()
 	if envRes.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 for /.env inside publicDir, got %d", envRes.StatusCode)
+	}
+}
+
+func TestStaticMissingIndexBehavior(t *testing.T) {
+	store, err := vault.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Disk mode without index.html returns HTTP 404.
+	diskAPI := New(config.Config{PublicDir: t.TempDir(), Version: "1.2.0"}, store, netinfo.Info{PrimaryIP: "127.0.0.1"})
+	diskRec := httptest.NewRecorder()
+	diskAPI.Handler().ServeHTTP(diskRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if diskRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for disk mode without index.html, got %d", diskRec.Code)
+	}
+
+	// Embedded mode without index.html falls back to placeholder HTML page.
+	embedAPI := New(config.Config{Version: "1.2.0"}, store, netinfo.Info{PrimaryIP: "127.0.0.1"}, Options{
+		EmbedFS: fstest.MapFS{},
+	})
+	embedRec := httptest.NewRecorder()
+	embedAPI.Handler().ServeHTTP(embedRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if embedRec.Code != http.StatusOK || !strings.Contains(embedRec.Body.String(), "AirBridge Go Server") {
+		t.Fatalf("expected 200 placeholder page for embedded mode without index.html, got %d %q", embedRec.Code, embedRec.Body.String())
+	}
+	if got := embedRec.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("expected Cache-Control no-cache, got %q", got)
+	}
+}
+
+func TestSavePersistentStateDelegatesToOnStateChange(t *testing.T) {
+	store, err := vault.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	var called atomic.Int32
+	dataDir := t.TempDir()
+	api := New(config.Config{DataDir: dataDir, Version: "1.2.0"}, store, netinfo.Info{PrimaryIP: "127.0.0.1"}, Options{
+		OnStateChange: func() {
+			called.Add(1)
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/office/configure", strings.NewReader(`{"enabled":true,"requireApproval":false,"pin":"1234"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec := httptest.NewRecorder()
+	api.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 configure, got %d", rec.Code)
+	}
+	if called.Load() != 1 {
+		t.Fatalf("expected OnStateChange to be called once, got %d", called.Load())
+	}
+	if _, statErr := os.Stat(filepath.Join(dataDir, "state.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected savePersistentState to delegate to OnStateChange instead of writing state.json directly")
 	}
 }
