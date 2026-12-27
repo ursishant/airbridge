@@ -167,12 +167,18 @@
   const shell = document.getElementById('island-shell');
   const expand = document.getElementById('island-expand');
   const drawer = document.getElementById('island-drawer');
-  expand?.addEventListener('click', () => {
-    const open = !shell.classList.contains('is-expanded');
+  const mobileNavLinks = Array.from(document.querySelectorAll('.island-mobile-link'));
+  function setDrawerOpen(open) {
+    if (!shell || !expand || !drawer) return;
     shell.classList.toggle('is-expanded', open);
     expand.setAttribute('aria-expanded', String(open));
     drawer.setAttribute('aria-hidden', String(!open));
+    if ('inert' in drawer) drawer.inert = !open;
     if (open) window.requestAnimationFrame(() => syncAllPillGroups());
+  }
+  if (drawer && 'inert' in drawer) drawer.inert = true;
+  expand?.addEventListener('click', () => {
+    setDrawerOpen(!shell.classList.contains('is-expanded'));
   });
   document.getElementById('theme-toggle')?.addEventListener('click', (e) => {
     const btn = e.currentTarget;
@@ -694,6 +700,10 @@
   const demoSlider = document.getElementById('demo-slider');
   const demoTabs = Array.from(document.querySelectorAll('.demo-tab'));
   const demoPanels = Array.from(document.querySelectorAll('.demo-panel'));
+  function syncDemoSlider() {
+    const active = demoTabs.find((t) => t.classList.contains('is-active'));
+    if (active) slide(demoBox, demoSlider, active);
+  }
   function setDemoTab(key, persist = true) {
     const next = DEMO_TABS.includes(key) ? key : 'transfer';
     state.activeDemoTab = next;
@@ -944,6 +954,21 @@
   const navPill = document.getElementById('nav-pill');
   const navLinks = Array.from(document.querySelectorAll('.nav-link'));
   let curNav = navLinks[0] || null;
+  function setActiveNavSection(id) {
+    const href = `#${id}`;
+    const m = navLinks.find((a) => a.getAttribute('href') === href);
+    if (m) {
+      curNav = m;
+      navLinks.forEach((a) => a.classList.toggle('is-active', a === m));
+      slide(navBox, navPill, m);
+    }
+    mobileNavLinks.forEach((a) => a.classList.toggle('is-active', a.getAttribute('href') === href));
+  }
+  mobileNavLinks.forEach((a) => a.addEventListener('click', () => {
+    const id = (a.getAttribute('href') || '').replace(/^#/, '');
+    if (id) setActiveNavSection(id);
+    setDrawerOpen(false);
+  }));
   navLinks.forEach((a) => a.addEventListener('mouseenter', () => slide(navBox, navPill, a)));
   navBox?.addEventListener('mouseleave', () => { if (curNav) slide(navBox, navPill, curNav); });
   const scrollLine = document.getElementById('scroll-line');
@@ -957,7 +982,7 @@
     let hit = 'demo';
     for (const sec of secIds) if (sec.offsetTop <= y + 260) hit = sec.id;
     const m = navLinks.find((a) => a.getAttribute('href') === `#${hit}`);
-    if (m && m !== curNav) { curNav = m; navLinks.forEach((a) => a.classList.toggle('is-active', a === m)); slide(navBox, navPill, m); }
+    if (m && m !== curNav) setActiveNavSection(hit);
   }, { passive: true });
 
   // Tactile click ripples and magnetic primary CTAs (clean neutral hover on cards)
@@ -993,7 +1018,7 @@
     if (e.key !== 'Escape') return;
     if (!pairModal.hidden) pairModal.hidden = true;
     else if (!document.getElementById('preview-modal').hidden) document.getElementById('preview-modal').hidden = true;
-    else if (shell.classList.contains('is-expanded')) { shell.classList.remove('is-expanded'); expand.setAttribute('aria-expanded', 'false'); }
+    else if (shell.classList.contains('is-expanded')) setDrawerOpen(false);
   });
 
   // Live GitHub star count (gracefully hidden if offline or rate-limited)
@@ -1077,16 +1102,21 @@
   setTerm(state.activeTermTab, false);
   updatePairUrl();
   function syncSliders() {
-    const aD = demoTabs.find((t) => t.classList.contains('is-active'));
+    syncDemoSlider();
     const aT = termTabs.find((t) => t.classList.contains('is-active'));
-    if (aD) slide(demoBox, demoSlider, aD);
     if (aT) slide(termBox, termSlider, aT);
     if (curNav) slide(navBox, navPill, curNav);
     syncAllPillGroups();
   }
+  const scheduleSyncSliders = () => window.requestAnimationFrame(syncSliders);
   window.requestAnimationFrame(syncSliders);
-  window.addEventListener('resize', syncSliders);
+  window.addEventListener('resize', scheduleSyncSliders);
+  window.addEventListener('orientationchange', scheduleSyncSliders);
   window.addEventListener('load', syncSliders);
+  if (window.matchMedia) {
+    const mobileMq = window.matchMedia('(max-width: 720px)');
+    if (typeof mobileMq.addEventListener === 'function') mobileMq.addEventListener('change', scheduleSyncSliders);
+  }
   if (typeof ResizeObserver === 'function') {
     const ro = new ResizeObserver(() => syncSliders());
     [demoBox, termBox, navBox, ...pillGroups.map((g) => g.box)].forEach((el) => { if (el) ro.observe(el); });

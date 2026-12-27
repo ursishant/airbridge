@@ -115,6 +115,7 @@ html.dark .island-shell { box-shadow: 0 22px 52px -14px rgba(0,0,0,0.8), inset 0
 .island-shell.is-expanded .island-drawer { grid-template-rows: 1fr; }
 .island-drawer-inner { overflow: hidden; padding: 0 14px; opacity: 0; transition: opacity 200ms ease, padding 280ms ease; }
 .island-shell.is-expanded .island-drawer-inner { padding: 12px 14px 14px; border-top: 1px solid var(--line); opacity: 1; }
+.island-mobile-nav { display: none; }
 .drawer-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .drawer-kicker { font-family: var(--font-mono); font-size: 0.69rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-3); }
 .drawer-actions { display: inline-flex; align-items: center; gap: 6px; }
@@ -501,11 +502,40 @@ html.dark .btn-solid { box-shadow: 0 12px 30px -10px rgba(255,255,255,0.2); }
 @media (max-width: 720px) {
   .cs-row { grid-template-columns: 1fr auto; }
   .cs-row span { grid-column: span 2; }
-  .island-nav, .island-divider, .island-star, .stage-live, .stage-lights, .demo-sep, .demo-brand strong, .demo-pair-btn { display: none; }
-  .stage-bar { justify-content: center; }
+  .island-nav, .island-divider, .island-star, .stage-lights, .demo-sep, .demo-brand strong { display: none; }
+  .island-header { padding: 12px 12px 8px; }
+  .island-row { min-height: 50px; height: auto; padding: 8px; gap: 6px; }
+  .island-brand { min-width: 0; flex: 1 1 auto; gap: 6px; }
+  .island-emblem { flex-shrink: 0; }
+  .island-wordmark { font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .island-badge { height: 20px; padding: 0 6px; gap: 4px; font-size: 0.64rem; flex-shrink: 0; }
+  .island-right { gap: 5px; }
+  .island-cta { height: 32px; padding: 0 10px; gap: 5px; font-size: 0.74rem; }
+  .island-expand { width: 32px; height: 32px; }
+  .island-drawer-inner { padding: 0 10px; }
+  .island-shell.is-expanded .island-drawer-inner { padding: 10px 10px 12px; }
+  .island-mobile-nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px; margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+  .island-mobile-link { display: inline-flex; align-items: center; justify-content: center; min-height: 32px; padding: 0 6px; border-radius: 9999px; font-size: 0.66rem; font-weight: 500; color: var(--ink-2); white-space: nowrap; transition: background-color 180ms ease, color 180ms ease; }
+  .island-mobile-link:hover { color: var(--ink); background: var(--well); }
+  .island-mobile-link.is-active { background: var(--solid-bg); color: var(--solid-fg); font-weight: 600; }
+  .drawer-top { gap: 8px; }
+  .drawer-kicker { min-width: 0; }
+  .drawer-actions { flex-shrink: 0; }
+  .drawer-text-btn { height: 32px; padding: 0 10px; white-space: nowrap; flex-shrink: 0; }
+  .drawer-icon-btn { width: 32px; height: 32px; flex-shrink: 0; }
+  .stage-bar { height: auto; min-height: 44px; padding: 8px 10px; flex-wrap: wrap; justify-content: space-between; gap: 6px 8px; }
+  .demo-address { min-width: 0; max-width: 100%; padding: 3px 8px; gap: 5px; font-size: 0.63rem; }
+  .demo-address span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stage-live { min-width: 0; max-width: 100%; gap: 5px; font-size: 0.64rem; color: var(--ink-2); }
+  .stage-live span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .demo-canvas { padding: 14px; }
-  .demo-tabs { flex: 1; justify-content: space-between; }
-  .demo-tab { padding: 0 7px; font-size: 0.7rem; }
+  .demo-island { height: auto; padding: 10px; border-radius: 18px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; row-gap: 10px; column-gap: 8px; }
+  .demo-brand { grid-column: 1; grid-row: 1; min-width: 0; }
+  .demo-pair-btn { grid-column: 2; grid-row: 1; width: 32px; height: 32px; padding: 0; justify-content: center; }
+  .demo-pair-btn span { display: none; }
+  .demo-pair-btn svg { width: 15px; height: 15px; }
+  .demo-tabs { grid-column: 1 / -1; grid-row: 2; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; gap: 2px; padding: 3px; border-radius: 9999px; background: var(--well); border: 1px solid var(--line); }
+  .demo-tab { width: 100%; min-width: 0; height: 32px; padding: 0 4px; justify-content: center; gap: 4px; font-size: 0.7rem; }
   .demo-tools-grid, .tools-room-row { grid-template-columns: 1fr; }
   .vault-search { width: 120px; }
   .vault-row { flex-wrap: wrap; }

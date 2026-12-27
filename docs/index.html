@@ -31,7 +31,7 @@
         }
       } catch (e) {}
     </script>
-    <link rel="stylesheet" href="styles.css?v=full6" />
+    <link rel="stylesheet" href="styles.css?v=full7" />
   </head>
   <body>
     <a href="#main" class="skip-link">Skip to main content</a>
@@ -81,7 +81,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               <span>Get App</span>
             </a>
-            <button type="button" class="island-expand apple-press" id="island-expand" aria-expanded="false" aria-controls="island-drawer" aria-label="Customize AirBridge theme">
+            <button type="button" class="island-expand apple-press" id="island-expand" aria-expanded="false" aria-controls="island-drawer" aria-label="Toggle navigation and theme controls">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
           </div>
@@ -89,6 +89,13 @@
 
         <div class="island-drawer" id="island-drawer" aria-hidden="true">
           <div class="island-drawer-inner">
+            <nav class="island-mobile-nav" id="island-mobile-nav" aria-label="Mobile section navigation">
+              <a href="#demo" class="island-mobile-link is-active">Live Demo</a>
+              <a href="#features" class="island-mobile-link">Playground</a>
+              <a href="#downloads" class="island-mobile-link">Downloads</a>
+              <a href="#quickstart" class="island-mobile-link">Quickstart</a>
+              <a href="#faq" class="island-mobile-link">FAQ</a>
+            </nav>
             <div class="drawer-top">
               <span class="drawer-kicker">Customize Live App &amp; Site</span>
               <div class="drawer-actions">
@@ -212,7 +219,7 @@
 
                 <span class="demo-sep" aria-hidden="true"></span>
 
-                <button type="button" class="demo-pair-btn apple-press" id="open-pair-modal">
+                <button type="button" class="demo-pair-btn apple-press" id="open-pair-modal" aria-label="Pair device via QR code" title="Pair">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><path d="M15 15h2v2h-2zM19 15h2v2h-2zM15 19h2v2h-2z"/></svg>
                   <span>Pair</span>
                 </button>
@@ -748,6 +755,6 @@
       <button type="button" class="toast-undo" id="toast-undo" hidden>Undo</button>
     </div>
 
-    <script src="app.js?v=full6" defer></script>
+    <script src="app.js?v=full7" defer></script>
   </body>
 </html>
