@@ -14,14 +14,17 @@ Before opening or updating a pull request, run the exact checks executed by `.gi
 ```bash
 npm ci --ignore-scripts
 npm run check:syntax
+npm run check:playwright-wiring
 npm run lint:non-frontend
 npm run format:check
 npm audit --audit-level=high
 node --test scripts/check-syntax.test.mjs
+node --test scripts/check-playwright-wiring.test.mjs
 ```
 
 - `npm ci --ignore-scripts`: Installs root `devDependencies` (`oxlint` and `prettier`) from `package-lock.json`.
 - `npm run check:syntax`: Validates all authored JavaScript/CommonJS/ESM files across `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` with `node --check`, and skips generated outputs (`frontend/dist/`, `server/public/`, `node_modules/`).
+- `npm run check:playwright-wiring`: Verifies every `frontend/test/*.test.mjs` and `frontend/test/*.audit.mjs` suite is referenced by a `test:*` script in `frontend/package.json` and wired into `jobs.contrast.strategy.matrix.audit` in `.github/workflows/ci.yml` (`non-frontend-lint` job in CI).
 - `npm run lint:non-frontend`: Runs `oxlint --deny-warnings` across `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` using root `.oxlintrc.json`; must exit 0 with 0 warnings and 0 errors.
 - `npm run format:check`: Runs Prettier (`--check`) across non-frontend `.js`, `.cjs`, and `.mjs` files in `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` using `.prettierrc.json` and `.prettierignore` (run `npm run format` to auto-format).
 - `npm audit --audit-level=high`: Audits root dependencies for high or critical vulnerabilities (`non-frontend-lint` job in CI).
@@ -44,6 +47,9 @@ npm run test:incoming-modal
 npm run test:command-palette
 npm run test:pairing-stage
 npm run test:drag-drop
+npm run test:undo-flows
+cd ..
+npm run check:playwright-wiring
 ```
 
 - `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json`, `tsconfig.node.json`, and `tsconfig.test.json`).
@@ -59,6 +65,8 @@ npm run test:drag-drop
 - `npm run test:command-palette`: Runs the Playwright suite for `CommandPaletteModal` sub-menus, ring picker, and non-host `OfficeSecuritySettingsModal` guards (`contrast` job in CI).
 - `npm run test:pairing-stage`: Runs the Playwright suite for `FirstRunPairingStage` and `DevicePairingQR` 6-digit pairing codes, TLS fingerprint, and guided recovery drawer (`contrast` job in CI).
 - `npm run test:drag-drop`: Runs the Playwright suite for `DragDropPortal` visibility, peer-chat dropzone handoff, and window blur cleanup (`contrast` job in CI).
+- `npm run test:undo-flows`: Runs the Playwright suites for destructive confirmation dialogs (`destructiveGuardsAndUndo.test.mjs`) and the docked Undo pill (`dockedUndoPill.test.mjs`) (`contrast` job in CI).
+- `npm run check:playwright-wiring` (from repo root): Verifies that all `frontend/test/*.test.mjs` and `frontend/test/*.audit.mjs` suites are wired into `frontend/package.json` and the `contrast` matrix in `.github/workflows/ci.yml` (`non-frontend-lint` job in CI).
 
 ### Server (`server/`)
 
@@ -135,6 +143,7 @@ VERSION=2.0.0-beta.2 PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.s
 ```bash
 node scripts/check-syntax.mjs bin scripts tools/tray-helper
 node --test scripts/check-syntax.test.mjs
+node --test scripts/check-playwright-wiring.test.mjs
 node --test scripts/release-scripts.test.mjs
 node --test scripts/standalone-entry.test.mjs
 node tools/tray-helper/build.mjs --target linux-x64 --out "$(mktemp -d)/airbridge-tray"

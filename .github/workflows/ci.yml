@@ -37,6 +37,9 @@ jobs:
       - name: Check non-frontend syntax
         run: npm run check:syntax
 
+      - name: Check Playwright test wiring
+        run: npm run check:playwright-wiring
+
       - name: Lint non-frontend JavaScript
         run: npm run lint:non-frontend
 
@@ -264,6 +267,9 @@ jobs:
       - name: Run standalone entry tests
         run: node --test scripts/standalone-entry.test.mjs
 
+      - name: Run Playwright wiring checker tests
+        run: node --test scripts/check-playwright-wiring.test.mjs
+
       - name: Compile Linux tray helper
         env:
           TRAY_HELPER_OUT: ${{ runner.temp }}/airbridge-tray
@@ -372,7 +378,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        audit: [contrast, scrollable, a11y-flows, incoming-modal, target-size, command-palette, pairing-stage, drag-drop, docs-a11y]
+        audit: [contrast, scrollable, a11y-flows, incoming-modal, target-size, command-palette, pairing-stage, drag-drop, docs-a11y, undo-flows]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
