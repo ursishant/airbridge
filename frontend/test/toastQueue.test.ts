@@ -9,9 +9,11 @@ import {
   getNextUndoWarningTimeoutMs,
   isActiveUndoExpiringSoon,
   markExpiringUndoToasts,
+  pauseStandardToast,
   pauseUndoToasts,
   pruneExpiredToasts,
   pushToastEntry,
+  resumeStandardToast,
   resumeUndoToasts,
   setUndoToastsPinned,
   type QueuedToastEntry,
@@ -174,5 +176,52 @@ describe('toastQueue two-lane behavior', () => {
     // Expires at t0 + 53_500
     queue = pruneExpiredToasts(marked.state, t0 + 53_500);
     assert.equal(getActiveUndoToastEntry(queue), null);
+  });
+
+  it('pauses, resumes, and dismisses standard toasts independently of undo toasts', () => {
+    const t0 = 80_000;
+    let queue: ToastQueueState = createEmptyToastQueue();
+
+    queue = pushToastEntry(queue, makeEntry(1, 'Use Download on HTTP or open HTTPS to copy images', t0 + 4500, false), t0);
+    queue = pushToastEntry(queue, makeEntry(2, 'Removed Pixel 9 Pro', t0 + 5000, true), t0);
+
+    // Pause standard toast at t0 + 1500 (3000ms remaining)
+    queue = pauseStandardToast(queue, t0 + 1500);
+    assert.equal(queue.standard?.paused, true);
+    assert.equal(queue.standard?.remainingMs, 3000);
+    // Next timeout should only reflect the running undo toast (3500ms remaining)
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 1500), 3500);
+
+    // Even after 10 seconds, paused standard toast does not expire while undo toast does
+    queue = pruneExpiredToasts(queue, t0 + 10_000);
+    assert.equal(getActiveStandardToastEntry(queue)?.id, 1);
+    assert.equal(getActiveUndoToastEntry(queue), null);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 10_000), null);
+
+    // Resuming standard toast schedules the remaining 3000ms
+    queue = resumeStandardToast(queue, t0 + 10_000);
+    assert.equal(queue.standard?.paused, false);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 10_000), 3000);
+
+    // Still active at t0 + 12_500, expires at t0 + 13_000
+    queue = pruneExpiredToasts(queue, t0 + 12_500);
+    assert.equal(getActiveStandardToastEntry(queue)?.id, 1);
+    queue = pruneExpiredToasts(queue, t0 + 13_000);
+    assert.equal(getActiveStandardToastEntry(queue), null);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 13_000), null);
+  });
+
+  it('dismissing a paused standard toast clears only the standard lane without disturbing undo toasts', () => {
+    const t0 = 90_000;
+    let queue: ToastQueueState = createEmptyToastQueue();
+
+    queue = pushToastEntry(queue, makeEntry(10, 'Failed to copy image', t0 + 4500, false), t0);
+    queue = pushToastEntry(queue, makeEntry(11, 'Removed iPad Air', t0 + 5000, true), t0);
+    queue = pauseStandardToast(queue, t0 + 1000);
+
+    queue = dismissToastEntry(queue, 10, t0 + 1200);
+    assert.equal(getActiveStandardToastEntry(queue), null);
+    assert.equal(getActiveUndoToastEntry(queue)?.id, 11);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 1200), 3800);
   });
 });

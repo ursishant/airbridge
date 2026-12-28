@@ -40,14 +40,16 @@ export function getUndoWarningLeadMs(
 
 /**
  * Removes expired toast entries from both lanes as of `now`.
- * Paused or pinned undo entries never expire.
+ * Paused standard entries and paused/pinned undo entries never expire.
  */
 export function pruneExpiredToasts(
   state: ToastQueueState,
   now: number
 ): ToastQueueState {
   const nextStandard =
-    state.standard && state.standard.expiresAt > now ? state.standard : null;
+    state.standard && (state.standard.paused || state.standard.expiresAt > now)
+      ? state.standard
+      : null;
 
   let undoChanged = false;
   const nextUndo: QueuedToastEntry[] = [];
@@ -93,8 +95,14 @@ export function pushToastEntry(
       undo: [...active.undo, normalizedEntry],
     };
   }
+  const normalizedStandard: QueuedToastEntry = {
+    ...entry,
+    durationMs: entry.durationMs ?? Math.max(0, entry.expiresAt - now),
+    remainingMs: entry.remainingMs ?? Math.max(0, entry.expiresAt - now),
+    paused: Boolean(entry.paused),
+  };
   return {
-    standard: entry,
+    standard: normalizedStandard,
     undo: active.undo,
   };
 }
@@ -112,6 +120,44 @@ export function dismissToastEntry(
   return {
     standard: active.standard?.id === toastId ? null : active.standard,
     undo: active.undo.filter((entry) => entry.id !== toastId),
+  };
+}
+
+/**
+ * Pauses the active standard toast entry, freezing its remaining time as of `now`.
+ */
+export function pauseStandardToast(
+  state: ToastQueueState,
+  now: number
+): ToastQueueState {
+  if (!state.standard || state.standard.paused) return state;
+  return {
+    standard: {
+      ...state.standard,
+      paused: true,
+      remainingMs: getUndoEntryRemainingMs(state.standard, now),
+    },
+    undo: state.undo,
+  };
+}
+
+/**
+ * Resumes the active standard toast entry as of `now`.
+ */
+export function resumeStandardToast(
+  state: ToastQueueState,
+  now: number
+): ToastQueueState {
+  if (!state.standard || !state.standard.paused) return state;
+  const remainingMs = getUndoEntryRemainingMs(state.standard, now);
+  return {
+    standard: {
+      ...state.standard,
+      paused: false,
+      remainingMs,
+      expiresAt: now + remainingMs,
+    },
+    undo: state.undo,
   };
 }
 
@@ -307,7 +353,7 @@ export function getNextToastTimeoutMs(
   now: number
 ): number | null {
   let earliest = Infinity;
-  if (state.standard && state.standard.expiresAt < earliest) {
+  if (state.standard && !state.standard.paused && state.standard.expiresAt < earliest) {
     earliest = state.standard.expiresAt;
   }
   for (const entry of state.undo) {

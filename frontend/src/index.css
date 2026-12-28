@@ -741,3 +741,36 @@ html[data-reduced-motion="true"] .ab-skeleton-pulse {
   color: #ffffff;
 }
 
+.ab-island-toast-error { background: rgba(244, 63, 94, 0.1); }
+.ab-island-toast-success { background: rgba(16, 185, 129, 0.1); }
+.ab-island-toast-warning { background: rgba(245, 158, 11, 0.1); }
+.ab-island-toast-info { background: rgba(14, 165, 233, 0.1); }
+.dark .ab-island-toast-error { background: rgba(244, 63, 94, 0.15); }
+.dark .ab-island-toast-success { background: rgba(16, 185, 129, 0.15); }
+.dark .ab-island-toast-warning { background: rgba(245, 158, 11, 0.15); }
+.dark .ab-island-toast-info { background: rgba(14, 165, 233, 0.15); }
+
+.ab-island-toast-inner {
+  padding: 0.5rem 0.875rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.375;
+  min-width: 0;
+}
+
+.ab-island-toast-msg {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.ab-island-max-h-0 { max-height: calc(100dvh - 6.5rem); }
+.ab-island-max-h-1 { max-height: calc(100dvh - 9.5rem); }
+.ab-island-max-h-2 { max-height: calc(100dvh - 12.5rem); }
+.ab-island-max-h-3 { max-height: calc(100dvh - 15.5rem); }
+
+

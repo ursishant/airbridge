@@ -393,6 +393,9 @@ const RoomDashboardContent: React.FC = () => {
     previewTransferReview,
     respondToTransferReview,
     activeToast,
+    pauseStandardToastTimer,
+    resumeStandardToastTimer,
+    dismissStandardToast,
     undoToasts,
     isUndoPaused,
     isUndoPinned,
@@ -1712,6 +1715,9 @@ const RoomDashboardContent: React.FC = () => {
         transferSpeedMBs={activeTransferJob?.speedMBs}
         transferElapsedSecs={activeTransferJob?.elapsedSecs}
         activeToast={activeToast}
+        onPauseStandardToast={pauseStandardToastTimer}
+        onResumeStandardToast={resumeStandardToastTimer}
+        onDismissStandardToast={dismissStandardToast}
         undoToasts={undoToasts}
         isUndoPaused={isUndoPaused}
         isUndoPinned={isUndoPinned}

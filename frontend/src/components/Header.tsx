@@ -120,6 +120,9 @@ interface HeaderProps {
   transferSpeedMBs?: number;
   transferElapsedSecs?: number;
   activeToast?: ToastInfo | string | null;
+  onPauseStandardToast?: () => void;
+  onResumeStandardToast?: () => void;
+  onDismissStandardToast?: () => void;
   undoToasts?: ToastInfo[];
   isUndoPaused?: boolean;
   isUndoPinned?: boolean;
@@ -141,6 +144,16 @@ interface HeaderProps {
 
 const ISLAND_TAB_IDS = ['overview', 'room', 'customize'] as const;
 type IslandTabId = (typeof ISLAND_TAB_IDS)[number];
+
+const LIVE_ROW_MOTION = {
+  initial: { opacity: 0, height: 0 },
+  animate: { opacity: 1, height: 'auto' },
+  exit: { opacity: 0, height: 0 },
+  transition: {
+    height: { duration: 0.16, ease: [0.16, 1, 0.3, 1] as const },
+    opacity: { duration: 0.14, ease: 'easeOut' as const },
+  },
+};
 
 export const Header: React.FC<HeaderProps> = ({
   isConnected,
@@ -171,6 +184,9 @@ export const Header: React.FC<HeaderProps> = ({
   transferSpeedMBs,
   transferElapsedSecs,
   activeToast = null,
+  onPauseStandardToast,
+  onResumeStandardToast,
+  onDismissStandardToast,
   undoToasts = [],
   isUndoPaused = false,
   isUndoPinned = false,
@@ -209,6 +225,7 @@ export const Header: React.FC<HeaderProps> = ({
   const editNameButtonRef = useRef<HTMLButtonElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
   const undoPillRef = useRef<HTMLDivElement | null>(null);
+  const toastHoldRef = useRef({ hover: false, focus: false });
   const [hasRenderedUndoPill, setHasRenderedUndoPill] = useState(false);
   const { scheduleFocus } = useFocusTransition();
   const islandPanelId = `${idPrefix}-island-panel`;
@@ -462,7 +479,15 @@ export const Header: React.FC<HeaderProps> = ({
     };
   }, []);
 
-  const hasLiveActivity = isTransferring || (!!toast && !isExpanded);
+  useEffect(() => {
+    if (!toast) {
+      toastHoldRef.current.hover = false;
+      toastHoldRef.current.focus = false;
+    }
+  }, [toast]);
+
+  const hasLiveActivity = isTransferring || !!toast;
+  const expandedPanelMaxHeightClass = `ab-island-max-h-${(activeUndoToast ? 1 : 0) + (isTransferring ? 1 : 0) + (toast ? 1 : 0)}`;
   const brandTitle =
     roomSettings?.roomName && roomSettings.roomName !== 'AirBridge Room' ? roomSettings.roomName : t('header.brand');
 
@@ -719,17 +744,15 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* ─── Live Activity Strip ─── */}
-          <AnimatePresence initial={false}>
-            {hasLiveActivity && (
-              <m.div
-                key="island-live-activity"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.18 }}
-                className={`overflow-hidden border-t ${islandBorder}`}
-              >
-                {isTransferring ? (
+          <div className={hasLiveActivity ? `border-t ${islandBorder}` : undefined}>
+            <AnimatePresence initial={false}>
+              {isTransferring && (
+                <m.div
+                  key="island-transfer-row"
+                  data-testid="island-transfer-row"
+                  {...LIVE_ROW_MOTION}
+                  className="overflow-hidden"
+                >
                   <div
                     role="progressbar"
                     aria-valuemin={0}
@@ -783,15 +806,61 @@ export const Header: React.FC<HeaderProps> = ({
                       </div>
                     </div>
                   </div>
-                ) : toast ? (
-                  <div className="px-4 py-2 flex items-center justify-center gap-2.5 text-xs">
-                    {toastIcon[toast.type]}
-                    <span className="font-medium truncate" lang={toast.lang}>{toast.message}</span>
+                </m.div>
+              )}
+              {toast && (
+                <m.div
+                  key="island-toast-row"
+                  data-testid="island-toast-row"
+                  {...LIVE_ROW_MOTION}
+                  onMouseEnter={() => {
+                    toastHoldRef.current.hover = true;
+                    onPauseStandardToast?.();
+                  }}
+                  onMouseLeave={() => {
+                    toastHoldRef.current.hover = false;
+                    if (!toastHoldRef.current.focus) onResumeStandardToast?.();
+                  }}
+                  onFocusCapture={() => {
+                    toastHoldRef.current.focus = true;
+                    onPauseStandardToast?.();
+                  }}
+                  onBlurCapture={(e) => {
+                    if (e.relatedTarget && e.currentTarget.contains(e.relatedTarget as Node)) return;
+                    toastHoldRef.current.focus = false;
+                    if (!toastHoldRef.current.hover) onResumeStandardToast?.();
+                  }}
+                  className={`overflow-hidden ab-island-toast-${toast.type} ${
+                    isTransferring ? `border-t ${islandBorder}` : ''
+                  }`}
+                >
+                  <div className="ab-island-toast-inner">
+                    <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+                      <span className="mt-0.5 sm:mt-0 shrink-0">{toastIcon[toast.type]}</span>
+                      <span className="ab-island-toast-msg" lang={toast.lang}>
+                        {toast.message}
+                      </span>
+                    </div>
+                    {(toast.onDismiss || onDismissStandardToast) && (
+                      <button
+                        type="button"
+                        data-testid="island-toast-dismiss"
+                        aria-label={t('common.dismiss')}
+                        title={t('common.dismiss')}
+                        onClick={() => {
+                          toastHoldRef.current = { hover: false, focus: false };
+                          (toast.onDismiss ?? onDismissStandardToast)?.();
+                        }}
+                        className={`ab-target-min ab-focus-inset ab-compact-btn apple-press rounded-full shrink-0 transition-colors ${islandMuted} ${islandHoverBg}`}
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
-                ) : null}
-              </m.div>
-            )}
-          </AnimatePresence>
+                </m.div>
+              )}
+            </AnimatePresence>
+          </div>
 
           {/* ─── Expanded Dynamic Island Panel ─── */}
           <AnimatePresence initial={false}>
@@ -809,9 +878,8 @@ export const Header: React.FC<HeaderProps> = ({
                 className={`overflow-hidden border-t ${islandBorder}`}
               >
                 <div
-                  className={`p-4 space-y-4 overflow-y-auto ${
-                    activeUndoToast ? 'max-h-[calc(100dvh-9.5rem)]' : 'max-h-[calc(100dvh-6.5rem)]'
-                  }`}
+                  data-testid="island-expanded-scroll-body"
+                  className={`p-4 space-y-4 overflow-y-auto ${expandedPanelMaxHeightClass}`}
                 >
                   {/* Dynamic Island Sub-Tabs */}
                   <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
