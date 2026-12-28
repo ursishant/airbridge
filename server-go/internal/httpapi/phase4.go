@@ -74,6 +74,80 @@ func (s *Server) isSecureCookie(r *http.Request) bool {
 	return r.TLS != nil
 }
 
+func (s *Server) ensureOfficeDeviceCookie(w http.ResponseWriter, r *http.Request) (devID, devToken string) {
+	devID = s.resolveClientDeviceID(r)
+	if devID == "" {
+		devID = state.GenerateID("dev")
+	}
+	devToken = s.sec.SignDeviceToken(devID)
+	if s.verifiedCookieDeviceID(r) != devID {
+		s.sec.SetCookie(w, security.DeviceCookieName, devToken, s.isSecureCookie(r))
+	}
+	return devID, devToken
+}
+
+func (s *Server) issueOfficeSessionCookie(w http.ResponseWriter, r *http.Request, devID string) (security.OfficeConfig, string, string) {
+	off := s.sec.OfficeStatus()
+	sid := security.NewSessionID()
+	token := s.sec.SignSessionToken(devID, sid, off.SessionVersion)
+	s.sec.SetCookie(w, security.SessionCookieName, token, s.isSecureCookie(r))
+	return off, sid, token
+}
+
+func (s *Server) broadcastPairingCredentialConsumed(kind, devID, deviceName, fallbackName string) string {
+	devName := strings.TrimSpace(deviceName)
+	if devName == "" {
+		devName = strings.TrimSpace(fallbackName)
+	}
+	if devName == "" {
+		devName = "LAN Device"
+	}
+	s.pairingSSE.emitCredentialConsumed(kind, devID, devName)
+	s.hub.Broadcast(map[string]any{
+		"type":       "pairing_credential_consumed",
+		"kind":       kind,
+		"deviceName": devName,
+		"consumedAt": time.Now().UnixMilli(),
+	})
+	return devName
+}
+
+func (s *Server) requestOfficeApproval(w http.ResponseWriter, r *http.Request, ip, devID, devToken, sid, sessionToken, deviceName, rawOS, auditAction string, extraFields map[string]any) {
+	name := strings.TrimSpace(deviceName)
+	if name == "" {
+		name = "LAN Device"
+	}
+	osName := strings.TrimSpace(rawOS)
+	if osName == "" {
+		osName = sniffOSFromUA(r.UserAgent())
+	}
+	reqItem, accepted := s.sec.RequestApproval(devID, sid, name, ip, osName)
+	if !accepted {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many pending approval requests"})
+		return
+	}
+	s.sec.LogAudit(auditAction, ip, devID)
+	s.hub.Broadcast(map[string]any{
+		"type":    "device_approval_requested",
+		"device":  reqItem,
+		"request": reqItem,
+	})
+	resp := map[string]any{
+		"success":           true,
+		"deviceId":          devID,
+		"deviceToken":       devToken,
+		"token":             sessionToken,
+		"approved":          false,
+		"pendingApproval":   true,
+		"isPendingApproval": true,
+		"requiresApproval":  true,
+	}
+	for k, v := range extraFields {
+		resp[k] = v
+	}
+	writeJSON(w, http.StatusAccepted, resp)
+}
+
 func (s *Server) handleOfficeConfigure(w http.ResponseWriter, r *http.Request) {
 	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can configure office security"})
@@ -127,49 +201,11 @@ func (s *Server) handleOfficeVerifyPIN(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	devID := s.resolveClientDeviceID(r)
-	if devID == "" {
-		devID = state.GenerateID("dev")
-	}
-	devToken := s.sec.SignDeviceToken(devID)
-	if s.verifiedCookieDeviceID(r) != devID {
-		s.sec.SetCookie(w, security.DeviceCookieName, devToken, s.isSecureCookie(r))
-	}
-	off := s.sec.OfficeStatus()
-	sid := security.NewSessionID()
-	token := s.sec.SignSessionToken(devID, sid, off.SessionVersion)
-	s.sec.SetCookie(w, security.SessionCookieName, token, s.isSecureCookie(r))
+	devID, devToken := s.ensureOfficeDeviceCookie(w, r)
+	off, sid, token := s.issueOfficeSessionCookie(w, r, devID)
 
 	if off.Enabled && off.RequireApproval && !isLoopbackRequest(r) {
-		name := strings.TrimSpace(body.Name)
-		if name == "" {
-			name = "LAN Device"
-		}
-		osName := strings.TrimSpace(body.OS)
-		if osName == "" {
-			osName = sniffOSFromUA(r.UserAgent())
-		}
-		reqItem, accepted := s.sec.RequestApproval(devID, sid, name, ip, osName)
-		if !accepted {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many pending approval requests"})
-			return
-		}
-		s.sec.LogAudit("approval_requested", ip, devID)
-		s.hub.Broadcast(map[string]any{
-			"type":    "device_approval_requested",
-			"device":  reqItem,
-			"request": reqItem,
-		})
-		writeJSON(w, http.StatusAccepted, map[string]any{
-			"success":           true,
-			"deviceId":          devID,
-			"deviceToken":       devToken,
-			"token":             token,
-			"approved":          false,
-			"pendingApproval":   true,
-			"isPendingApproval": true,
-			"requiresApproval":  true,
-		})
+		s.requestOfficeApproval(w, r, ip, devID, devToken, sid, token, body.Name, body.OS, "approval_requested", nil)
 		return
 	}
 
@@ -306,32 +342,9 @@ func (s *Server) handleOfficeRedeemCode(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or expired pairing code"})
 		return
 	}
-	devID := s.resolveClientDeviceID(r)
-	if devID == "" {
-		devID = state.GenerateID("dev")
-	}
-	devToken := s.sec.SignDeviceToken(devID)
-	if s.verifiedCookieDeviceID(r) != devID {
-		s.sec.SetCookie(w, security.DeviceCookieName, devToken, s.isSecureCookie(r))
-	}
-	devName := strings.TrimSpace(body.DeviceName)
-	if devName == "" {
-		devName = strings.TrimSpace(body.Name)
-	}
-	if devName == "" {
-		devName = "LAN Device"
-	}
-	s.pairingSSE.emitCredentialConsumed("code", devID, devName)
-	s.hub.Broadcast(map[string]any{
-		"type":       "pairing_credential_consumed",
-		"kind":       "code",
-		"deviceName": devName,
-		"consumedAt": time.Now().UnixMilli(),
-	})
-	off := s.sec.OfficeStatus()
-	sid := security.NewSessionID()
-	tok := s.sec.SignSessionToken(devID, sid, off.SessionVersion)
-	s.sec.SetCookie(w, security.SessionCookieName, tok, s.isSecureCookie(r))
+	devID, devToken := s.ensureOfficeDeviceCookie(w, r)
+	s.broadcastPairingCredentialConsumed("code", devID, body.DeviceName, body.Name)
+	_, sid, tok := s.issueOfficeSessionCookie(w, r, devID)
 	// A host-issued single-use 6-digit pairing code grants session approval directly (matching Node).
 	s.sec.ApproveSession(sid)
 	s.sec.DecideApproval(devID, true)
@@ -534,36 +547,11 @@ func (s *Server) handleOfficeRedeemTicket(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	devID := s.resolveClientDeviceID(r)
-	if devID == "" {
-		devID = state.GenerateID("dev")
-	}
-	devToken := s.sec.SignDeviceToken(devID)
-	if s.verifiedCookieDeviceID(r) != devID {
-		s.sec.SetCookie(w, security.DeviceCookieName, devToken, s.isSecureCookie(r))
-	}
+	devID, devToken := s.ensureOfficeDeviceCookie(w, r)
+	devName := s.broadcastPairingCredentialConsumed("ticket", devID, body.DeviceName, body.Name)
 
-	devName := strings.TrimSpace(body.DeviceName)
-	if devName == "" {
-		devName = strings.TrimSpace(body.Name)
-	}
-	if devName == "" {
-		devName = "LAN Device"
-	}
-
-	s.pairingSSE.emitCredentialConsumed("ticket", devID, devName)
-	s.hub.Broadcast(map[string]any{
-		"type":       "pairing_credential_consumed",
-		"kind":       "ticket",
-		"deviceName": devName,
-		"consumedAt": time.Now().UnixMilli(),
-	})
-
-	off := s.sec.OfficeStatus()
 	alreadyAuthed, _ := s.sec.IsAuthorized(r, isLoopbackRequest(r), devID)
-	sid := security.NewSessionID()
-	tok := s.sec.SignSessionToken(devID, sid, off.SessionVersion)
-	s.sec.SetCookie(w, security.SessionCookieName, tok, s.isSecureCookie(r))
+	off, sid, tok := s.issueOfficeSessionCookie(w, r, devID)
 
 	if off.Enabled && off.RequireApproval && !isLoopbackRequest(r) {
 		if alreadyAuthed {
@@ -581,33 +569,10 @@ func (s *Server) handleOfficeRedeemTicket(w http.ResponseWriter, r *http.Request
 			})
 			return
 		}
-		osName := strings.TrimSpace(body.OS)
-		if osName == "" {
-			osName = sniffOSFromUA(r.UserAgent())
-		}
-		reqItem, accepted := s.sec.RequestApproval(devID, sid, devName, ip, osName)
-		if !accepted {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many pending approval requests"})
-			return
-		}
-		s.sec.LogAudit("ticket_redeemed_pending", ip, devID)
-		s.hub.Broadcast(map[string]any{
-			"type":    "device_approval_requested",
-			"device":  reqItem,
-			"request": reqItem,
-		})
-		writeJSON(w, http.StatusAccepted, map[string]any{
-			"success":           true,
-			"enabled":           true,
-			"deviceId":          devID,
-			"deviceToken":       devToken,
-			"token":             tok,
-			"approved":          false,
-			"pendingApproval":   true,
-			"isPendingApproval": true,
-			"requiresApproval":  true,
-			"statusCode":        "OFFICE_QR_TICKET_PENDING_APPROVAL",
-			"message":           "QR join ticket verified. Waiting for host approval.",
+		s.requestOfficeApproval(w, r, ip, devID, devToken, sid, tok, devName, body.OS, "ticket_redeemed_pending", map[string]any{
+			"enabled":    true,
+			"statusCode": "OFFICE_QR_TICKET_PENDING_APPROVAL",
+			"message":    "QR join ticket verified. Waiting for host approval.",
 		})
 		return
 	}
@@ -737,6 +702,30 @@ func (s *Server) handleOfficeAudit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"events": s.sec.AuditLog()})
 }
 
+func (s *Server) createShareLink(w http.ResponseWriter, opts share.CreateOptions) (*share.Link, bool) {
+	link, err := s.shares.CreateFromOptions(opts)
+	if err != nil {
+		if errors.Is(err, share.ErrInvalidPIN) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error(), "errorCode": "SHARE_INVALID_PIN_FORMAT"})
+			return nil, false
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return nil, false
+	}
+	return link, true
+}
+
+func (s *Server) finishShareLinkCreate(w http.ResponseWriter, link share.Link) {
+	s.saveConfigState()
+	s.hub.Broadcast(map[string]any{
+		"type":   "share_links_updated",
+		"action": "created",
+		"id":     link.ID,
+		"path":   link.Path,
+	})
+	writeJSON(w, http.StatusCreated, s.shareLinkResponse(link))
+}
+
 func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Only the host machine can create share links"})
@@ -781,42 +770,32 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		autoAccept = *body.AutoAccept
 	}
 
+	opts := share.CreateOptions{
+		Mode:           mode,
+		Name:           strings.TrimSpace(body.Name),
+		PIN:            strings.TrimSpace(body.PIN),
+		RequirePIN:     requirePIN,
+		MaxDownloads:   maxDL,
+		SingleUse:      body.SingleUse,
+		AutoAccept:     autoAccept,
+		ExpiresIn:      body.ExpiresIn,
+		ExpiresMinutes: body.ExpiresMinutes,
+	}
+
 	if mode == "receive" {
-		link, err := s.shares.CreateFromOptions(share.CreateOptions{
-			Mode:           "receive",
-			Name:           strings.TrimSpace(body.Name),
-			PIN:            strings.TrimSpace(body.PIN),
-			RequirePIN:     requirePIN,
-			MaxDownloads:   maxDL,
-			SingleUse:      body.SingleUse,
-			AutoAccept:     autoAccept,
-			ExpiresIn:      body.ExpiresIn,
-			ExpiresMinutes: body.ExpiresMinutes,
-		})
-		if err != nil {
-			if errors.Is(err, share.ErrInvalidPIN) {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error(), "errorCode": "SHARE_INVALID_PIN_FORMAT"})
-				return
-			}
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		link, ok := s.createShareLink(w, opts)
+		if !ok {
 			return
 		}
 		store, release := s.acquireStore()
-		err = store.EnsureDir(link.DropFolder)
+		err := store.EnsureDir(link.DropFolder)
 		release()
 		if err != nil {
 			_, _ = s.shares.Delete(link.ID)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create drop folder"})
 			return
 		}
-		s.saveConfigState()
-		s.hub.Broadcast(map[string]any{
-			"type":   "share_links_updated",
-			"action": "created",
-			"id":     link.ID,
-			"path":   link.Path,
-		})
-		writeJSON(w, http.StatusCreated, s.shareLinkResponse(*link))
+		s.finishShareLinkCreate(w, *link)
 		return
 	}
 
@@ -882,34 +861,12 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	link, err := s.shares.CreateFromOptions(share.CreateOptions{
-		Mode:           "send",
-		Items:          items,
-		Name:           strings.TrimSpace(body.Name),
-		PIN:            strings.TrimSpace(body.PIN),
-		RequirePIN:     requirePIN,
-		MaxDownloads:   maxDL,
-		SingleUse:      body.SingleUse,
-		AutoAccept:     autoAccept,
-		ExpiresIn:      body.ExpiresIn,
-		ExpiresMinutes: body.ExpiresMinutes,
-	})
-	if err != nil {
-		if errors.Is(err, share.ErrInvalidPIN) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error(), "errorCode": "SHARE_INVALID_PIN_FORMAT"})
-			return
-		}
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	opts.Items = items
+	link, ok := s.createShareLink(w, opts)
+	if !ok {
 		return
 	}
-	s.saveConfigState()
-	s.hub.Broadcast(map[string]any{
-		"type":   "share_links_updated",
-		"action": "created",
-		"id":     link.ID,
-		"path":   link.Path,
-	})
-	writeJSON(w, http.StatusCreated, s.shareLinkResponse(*link))
+	s.finishShareLinkCreate(w, *link)
 }
 
 func (s *Server) shareLinkResponse(l share.Link) map[string]any {
@@ -1225,6 +1182,62 @@ func (s *Server) notifyTransferConsumed(consumed share.Link) {
 	}
 }
 
+func (s *Server) validateShareAccess(w http.ResponseWriter, r *http.Request, tok string, requireSendMode, includeRequirePin bool) (share.Link, bool) {
+	link, err := s.shares.ValidateActive(tok)
+	if err != nil {
+		writeShareErr(w, err)
+		return share.Link{}, false
+	}
+	if requireSendMode && link.Mode == "receive" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "This link is configured for receiving uploads only"})
+		return share.Link{}, false
+	}
+	if !s.checkShareAccess(r, link) {
+		if includeRequirePin {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Share PIN verification required", "requirePin": true})
+		} else {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Share PIN verification required"})
+		}
+		return share.Link{}, false
+	}
+	return link, true
+}
+
+func (s *Server) consumeShareDownload(w http.ResponseWriter, tok string) (share.Link, bool) {
+	consumed, err := s.shares.ConsumeDownload(tok)
+	if err != nil {
+		writeShareErr(w, err)
+		return share.Link{}, false
+	}
+	s.saveConfigState()
+	s.hub.Broadcast(map[string]any{
+		"type":          "share_links_updated",
+		"action":        "consumed",
+		"id":            consumed.ID,
+		"path":          consumed.Path,
+		"downloadCount": consumed.DownloadCount,
+	})
+	s.notifyTransferConsumed(consumed)
+	return consumed, true
+}
+
+func (s *Server) serveSharePlannedZip(w http.ResponseWriter, r *http.Request, store *vault.Store, tok string, plan vault.StoreZipPlan, archiveName string) {
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if _, ok := s.consumeShareDownload(w, tok); !ok {
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
+	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(archiveName, `"`, "_")+`.zip"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
+}
+
 func (s *Server) handleShareRequestAccess(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !isLoopbackRequest(r) && !s.sec.AllowRate("share_req_access", ip, 60, time.Minute) {
@@ -1235,13 +1248,8 @@ func (s *Server) handleShareRequestAccess(w http.ResponseWriter, r *http.Request
 		return
 	}
 	tok := r.PathValue("token")
-	link, err := s.shares.ValidateActive(tok)
-	if err != nil {
-		writeShareErr(w, err)
-		return
-	}
-	if !s.checkShareAccess(r, link) {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Share PIN verification required", "requirePin": true})
+	link, ok := s.validateShareAccess(w, r, tok, false, true)
+	if !ok {
 		return
 	}
 
@@ -1337,13 +1345,7 @@ func (s *Server) handleShareRequestAccess(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleShareRequestStatus(w http.ResponseWriter, r *http.Request) {
 	tok := r.PathValue("token")
-	link, err := s.shares.ValidateActive(tok)
-	if err != nil {
-		writeShareErr(w, err)
-		return
-	}
-	if !s.checkShareAccess(r, link) {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Share PIN verification required", "requirePin": true})
+	if _, ok := s.validateShareAccess(w, r, tok, false, true); !ok {
 		return
 	}
 	statusRes, err := s.shares.GetAccessRequestStatus(tok, r.PathValue("requestId"), clientIP(r))
@@ -1489,17 +1491,8 @@ func (s *Server) handleShareEncryptedHeader(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Rate limit exceeded"})
 		return
 	}
-	link, err := s.shares.ValidateActive(r.PathValue("token"))
-	if err != nil {
-		writeShareErr(w, err)
-		return
-	}
-	if link.Mode == "receive" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "This link is configured for receiving uploads only"})
-		return
-	}
-	if !s.checkShareAccess(r, link) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Share PIN verification required"})
+	link, ok := s.validateShareAccess(w, r, r.PathValue("token"), true, false)
+	if !ok {
 		return
 	}
 	items := link.Items()
@@ -1549,17 +1542,8 @@ func (s *Server) handleShareEncryptedHeader(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleSharePreview(w http.ResponseWriter, r *http.Request) {
 	tok := r.PathValue("token")
-	link, err := s.shares.ValidateActive(tok)
-	if err != nil {
-		writeShareErr(w, err)
-		return
-	}
-	if link.Mode == "receive" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "This link is configured for receiving uploads only"})
-		return
-	}
-	if !s.checkShareAccess(r, link) {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Share PIN verification required", "requirePin": true})
+	link, ok := s.validateShareAccess(w, r, tok, true, true)
+	if !ok {
 		return
 	}
 	if link.SingleUse || link.MaxDownloads > 0 {
@@ -1620,17 +1604,8 @@ func (s *Server) handleSharePreview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	tok := r.PathValue("token")
-	link, err := s.shares.ValidateActive(tok)
-	if err != nil {
-		writeShareErr(w, err)
-		return
-	}
-	if link.Mode == "receive" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "This link is configured for receiving uploads only"})
-		return
-	}
-	if !s.checkShareAccess(r, link) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Share PIN verification required"})
+	link, ok := s.validateShareAccess(w, r, tok, true, false)
+	if !ok {
 		return
 	}
 
@@ -1670,31 +1645,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "No files available in shared bundle"})
 			return
 		}
-		if r.Method == http.MethodHead {
-			w.Header().Set("Content-Type", "application/zip")
-			w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		consumed, err := s.shares.ConsumeDownload(tok)
-		if err != nil {
-			writeShareErr(w, err)
-			return
-		}
-		s.saveConfigState()
-		s.hub.Broadcast(map[string]any{
-			"type":          "share_links_updated",
-			"action":        "consumed",
-			"id":            consumed.ID,
-			"path":          consumed.Path,
-			"downloadCount": consumed.DownloadCount,
-		})
-		s.notifyTransferConsumed(consumed)
-		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-		w.Header().Set("Content-Disposition", `attachment; filename="AirBridge_Share_`+strings.ReplaceAll(consumed.ID, `"`, "_")+`.zip"`)
-		w.Header().Set("Cache-Control", "no-store")
-		_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
+		s.serveSharePlannedZip(w, r, store, tok, plan, "AirBridge_Share_"+link.ID)
 		return
 	}
 
@@ -1713,31 +1664,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 			return
 		}
-		if r.Method == http.MethodHead {
-			w.Header().Set("Content-Type", "application/zip")
-			w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		consumed, err := s.shares.ConsumeDownload(tok)
-		if err != nil {
-			writeShareErr(w, err)
-			return
-		}
-		s.saveConfigState()
-		s.hub.Broadcast(map[string]any{
-			"type":          "share_links_updated",
-			"action":        "consumed",
-			"id":            consumed.ID,
-			"path":          consumed.Path,
-			"downloadCount": consumed.DownloadCount,
-		})
-		s.notifyTransferConsumed(consumed)
-		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-		w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(target.Name, `"`, "_")+`.zip"`)
-		w.Header().Set("Cache-Control", "no-store")
-		_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
+		s.serveSharePlannedZip(w, r, store, tok, plan, target.Name)
 		return
 	}
 
@@ -1752,20 +1679,9 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, baseName, info.ModTime(), f)
 		return
 	}
-	consumed, err := s.shares.ConsumeDownload(tok)
-	if err != nil {
-		writeShareErr(w, err)
+	if _, ok := s.consumeShareDownload(w, tok); !ok {
 		return
 	}
-	s.saveConfigState()
-	s.hub.Broadcast(map[string]any{
-		"type":          "share_links_updated",
-		"action":        "consumed",
-		"id":            consumed.ID,
-		"path":          consumed.Path,
-		"downloadCount": consumed.DownloadCount,
-	})
-	s.notifyTransferConsumed(consumed)
 	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, baseName, info.ModTime(), f)
