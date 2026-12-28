@@ -46,8 +46,12 @@ func newPhase3TestServer(t *testing.T) (*httptest.Server, string) {
 	hb := hub.New(st, cs)
 	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
 	info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host-mac", LocalHostname: "host-mac.local", OSDisplay: "macOS", IsMac: true}
-	srv := httptest.NewServer(New(cfg, store, info, Options{State: st, Clips: cs, Hub: hb, Uploads: mgr}).Handler())
-	t.Cleanup(srv.Close)
+	api := New(cfg, store, info, Options{State: st, Clips: cs, Hub: hb, Uploads: mgr})
+	srv := httptest.NewServer(api.Handler())
+	t.Cleanup(func() {
+		srv.Close()
+		_ = api.configWriter.Flush()
+	})
 	return srv, upDir
 }
 

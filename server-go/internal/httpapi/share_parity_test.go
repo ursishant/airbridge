@@ -283,10 +283,12 @@ func TestShareSSELiveEventsAndCleanup(t *testing.T) {
 	hostTok := sec.HostSecret()
 	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
 	info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host"}
-	srv := httptest.NewServer(New(cfg, store, info, Options{Security: sec, Shares: sh}).Handler())
+	api := New(cfg, store, info, Options{Security: sec, Shares: sh})
+	srv := httptest.NewServer(api.Handler())
 	t.Cleanup(func() {
 		sh.CloseAllSSE()
 		srv.Close()
+		_ = api.configWriter.Flush()
 	})
 
 	_ = os.WriteFile(filepath.Join(upDir, "live.txt"), []byte("live"), 0o644)
@@ -480,10 +482,12 @@ func TestShareLinksPersistAcrossRestartWith0600StateFile(t *testing.T) {
 		hb := hub.New(st, cs)
 		cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
 		info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host"}
-		srv := httptest.NewServer(New(cfg, store, info, Options{State: st, Clips: cs, Hub: hb, Uploads: mgr, Security: sec, Shares: sh}).Handler())
+		api := New(cfg, store, info, Options{State: st, Clips: cs, Hub: hb, Uploads: mgr, Security: sec, Shares: sh})
+		srv := httptest.NewServer(api.Handler())
 		cleanup := func() {
 			sh.CloseAllSSE()
 			srv.Close()
+			_ = api.configWriter.Flush()
 			_ = mgr.Close()
 			_ = cs.Close()
 			_ = store.Close()

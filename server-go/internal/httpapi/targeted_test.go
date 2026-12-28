@@ -51,15 +51,19 @@ func newTargetedTestServer(t *testing.T) (*httptest.Server, string, *security.Ma
 	var persistCount atomic.Int32
 	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
 	info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host-mac", LocalHostname: "host-mac.local", OSDisplay: "macOS", IsMac: true}
-	srv := httptest.NewServer(New(cfg, store, info, Options{
+	api := New(cfg, store, info, Options{
 		State:         st,
 		Clips:         cs,
 		Hub:           hb,
 		Uploads:       mgr,
 		Security:      sec,
 		OnStateChange: func() { persistCount.Add(1) },
-	}).Handler())
-	t.Cleanup(srv.Close)
+	})
+	srv := httptest.NewServer(api.Handler())
+	t.Cleanup(func() {
+		srv.Close()
+		_ = api.configWriter.Flush()
+	})
 	return srv, upDir, sec, &persistCount
 }
 

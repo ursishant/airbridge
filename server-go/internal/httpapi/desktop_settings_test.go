@@ -88,6 +88,7 @@ func newDesktopTestEnv(t *testing.T, extraOpts ...func(*Options)) *desktopTestEn
 	ts := httptest.NewServer(api.Handler())
 	t.Cleanup(func() {
 		ts.Close()
+		_ = api.configWriter.Flush()
 		cur, rel := api.acquireStore()
 		rel()
 		if cur != nil {

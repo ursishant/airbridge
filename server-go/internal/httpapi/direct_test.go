@@ -53,15 +53,19 @@ func newDirectTestServerWithSec(t *testing.T) (*httptest.Server, string, *securi
 	sec := security.New()
 	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "2.0.0-beta.2"}
 	info := netinfo.Info{PrimaryIP: "192.168.1.41", Hostname: "Mac"}
-	srv := httptest.NewServer(New(cfg, store, info, Options{
+	api := New(cfg, store, info, Options{
 		State:      st,
 		Clips:      cs,
 		Hub:        hb,
 		Security:   sec,
 		Shares:     share.New(),
 		DirectPipe: dp,
-	}).Handler())
-	t.Cleanup(srv.Close)
+	})
+	srv := httptest.NewServer(api.Handler())
+	t.Cleanup(func() {
+		srv.Close()
+		_ = api.configWriter.Flush()
+	})
 	return srv, upDir, sec
 }
 

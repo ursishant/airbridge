@@ -67,6 +67,7 @@ func newHostSyncTestServer(t *testing.T) (*Server, *state.Store, *security.Manag
 		Security: sec,
 		OSClip:   oc,
 	})
+	t.Cleanup(func() { _ = srv.configWriter.Flush() })
 	return srv, st, sec
 }
 
