@@ -11,6 +11,8 @@ import {
   directDropReducer,
   INITIAL_DIRECT_DROP_STATE,
   isActiveTransferPhase,
+  resolveDirectPipeDone,
+  resolveLiveRelayFinalSpeed,
 } from '../utils/directDropMachine';
 import type { DirectPipeOffer } from '../utils/directDropMachine';
 import {
@@ -133,6 +135,8 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const queueTimerRef = useRef<number | null>(null);
   const lastHandledNonceRef = useRef<number>(0);
   const transportRegistryRef = useRef<DirectDropTransportRegistry | null>(null);
+  const serverPipeSpeedRef = useRef<{ transferId: string; speedBps: number } | null>(null);
+  const completedSenderTransferIdRef = useRef<string | null>(null);
 
   const getTransportRegistry = useCallback(() => {
     if (!transportRegistryRef.current) {
@@ -261,6 +265,71 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     }, QUEUE_ADVANCE_DELAY_MS);
     return true;
   }, [clearQueueTimer, sendInviteForQueueItem]);
+
+  const completeSenderTransfer = useCallback(
+    ({
+      transferId,
+      file,
+      transferred = file.size,
+      total = file.size,
+      speedBps,
+      transport,
+    }: {
+      transferId: string;
+      file: File;
+      transferred?: number;
+      total?: number;
+      speedBps: number;
+      transport: 'pipe' | 'p2p';
+    }): boolean => {
+      if (completedSenderTransferIdRef.current === transferId) {
+        return false;
+      }
+      const latest = stateRef.current;
+      if (
+        latest.phase === 'idle' ||
+        !isActiveTransferPhase(latest.phase) ||
+        latest.role !== 'sending' ||
+        latest.transferId !== transferId
+      ) {
+        return false;
+      }
+      completedSenderTransferIdRef.current = transferId;
+      if (serverPipeSpeedRef.current?.transferId === transferId) {
+        serverPipeSpeedRef.current = null;
+      }
+      const q = queueRef.current;
+      const batchCount = q && q.files.length > 1 ? q.files.length : 0;
+      const queuedNext = advanceSendQueue();
+      dispatch({
+        type: 'COMPLETE',
+        transferId,
+        transferred,
+        total,
+        speedBps,
+        hasMoreInBatch: queuedNext,
+      });
+      if (!queuedNext) {
+        if (transport === 'pipe') {
+          showToast(
+            batchCount > 1
+              ? t('directDrop.sentFilesRelay', { count: batchCount })
+              : t('directDrop.sentFileRelay', { filename: file.name }),
+            'success'
+          );
+        } else {
+          showToast(
+            batchCount > 1
+              ? t('directDrop.sentFilesP2p', { count: batchCount })
+              : t('directDrop.sentFileP2p', { filename: file.name }),
+            'success'
+          );
+        }
+      }
+      return true;
+    },
+    [advanceSendQueue, showToast, t]
+  );
 
   const pipeSenderTransferId =
     state.phase === 'transferring_pipe' && state.role === 'sending' ? state.transferId : null;
@@ -412,7 +481,6 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
         if (handle.signal.aborted) return;
         const totalSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
-        const latest = stateRef.current;
         const transferred =
           uploadResult.transferred !== undefined && uploadResult.transferred >= 0
             ? uploadResult.transferred
@@ -421,29 +489,27 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           uploadResult.total !== undefined && uploadResult.total > 0
             ? uploadResult.total
             : file.size;
+        const recordedSpeed =
+          serverPipeSpeedRef.current?.transferId === pipeSenderTransferId
+            ? serverPipeSpeedRef.current.speedBps
+            : null;
         const speedBps =
           uploadResult.speedBps !== undefined && uploadResult.speedBps > 0
             ? uploadResult.speedBps
-            : latest.phase === 'transferring_pipe' && latest.serverProgressSeen && latest.speedBps > 0
-              ? latest.speedBps
-              : file.size / totalSec;
-        const queuedNext = advanceSendQueue();
-        dispatch({
-          type: 'COMPLETE',
+            : resolveLiveRelayFinalSpeed(
+                stateRef.current,
+                pipeSenderTransferId,
+                recordedSpeed,
+                file.size / totalSec
+              );
+        completeSenderTransfer({
           transferId: pipeSenderTransferId,
+          file,
           transferred,
           total,
           speedBps,
-          hasMoreInBatch: queuedNext,
+          transport: 'pipe',
         });
-        if (!queuedNext) {
-          showToast(
-            hasBatch
-              ? t('directDrop.sentFilesRelay', { count: q!.files.length })
-              : t('directDrop.sentFileRelay', { filename: file.name }),
-            'success'
-          );
-        }
       } catch (err) {
         if (handle.signal.aborted || isAbortError(err) || (err instanceof Error && err.message === 'aborted')) {
           return;
@@ -460,7 +526,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         dispatch({ type: 'TRANSPORT_ERROR', transferId: pipeSenderTransferId, error: msg, errorLang });
       }
     })();
-  }, [advanceSendQueue, getTransportRegistry, locale, myDeviceName, pipeSenderTransferId, showToast, t]);
+  }, [completeSenderTransfer, getTransportRegistry, locale, myDeviceName, pipeSenderTransferId, t]);
 
   const beginSenderWebRTC = useCallback(
     async (transferId: string, sessionId: string, peerId: string, file: File) => {
@@ -527,24 +593,12 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         )
           .then(({ speedBps }) => {
             if (handle.signal.aborted) return;
-            const q = queueRef.current;
-            const queuedNext = advanceSendQueue();
-            dispatch({
-              type: 'COMPLETE',
+            completeSenderTransfer({
               transferId,
-              transferred: file.size,
-              total: file.size,
+              file,
               speedBps,
-              hasMoreInBatch: queuedNext,
+              transport: 'p2p',
             });
-            if (!queuedNext) {
-              showToast(
-                q && q.files.length > 1
-                  ? t('directDrop.sentFilesP2p', { count: q.files.length })
-                  : t('directDrop.sentFileP2p', { filename: file.name }),
-                'success'
-              );
-            }
           })
           .catch((err) => {
             if (handle.signal.aborted || isAbortError(err)) return;
@@ -568,7 +622,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         }
       }
     },
-    [advanceSendQueue, getTransportRegistry, sendDirectSignal, showToast, t]
+    [completeSenderTransfer, getTransportRegistry, sendDirectSignal, t]
   );
 
   useEffect(() => {
@@ -638,18 +692,19 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
       if (type === 'direct_pipe_done') {
         const pipeId = String(data.pipeId || '');
-        if (!pipeId || cur.phase !== 'transferring_pipe' || cur.pipeId !== pipeId) return;
-        if (cur.role !== 'receiving') return;
         const transferred = Number(data.transferred) || 0;
         const total = Number(data.total) || 0;
         const speedBps = Number(data.speedBps) || 0;
-        dispatch({
-          type: 'COMPLETE',
-          transferId: cur.transferId,
-          transferred,
-          total: total > 0 ? total : undefined,
-          speedBps: speedBps > 0 ? speedBps : undefined,
-        });
+        const resolution = resolveDirectPipeDone(cur, { pipeId, transferred, total, speedBps });
+        if (resolution.kind === 'complete_receiver') {
+          dispatch(resolution.action);
+        } else if (resolution.kind === 'record_sender_speed') {
+          serverPipeSpeedRef.current = {
+            transferId: resolution.action.transferId,
+            speedBps: resolution.speedBps,
+          };
+          dispatch(resolution.action);
+        }
         return;
       }
 
