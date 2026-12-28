@@ -1,6 +1,7 @@
 package share
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/binary"
@@ -9,7 +10,7 @@ import (
 	"fmt"
 	"io"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -648,8 +649,8 @@ func (s *Store) List() []Link {
 	for _, l := range s.byID {
 		out = append(out, l.clone())
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt > out[j].CreatedAt
+	slices.SortFunc(out, func(a, b Link) int {
+		return cmp.Compare(b.CreatedAt, a.CreatedAt)
 	})
 	return out
 }
@@ -687,8 +688,8 @@ func (s *Store) ListFiltered(mode, relPath string) []Link {
 		}
 		out = append(out, l.clone())
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt > out[j].CreatedAt
+	slices.SortFunc(out, func(a, b Link) int {
+		return cmp.Compare(b.CreatedAt, a.CreatedAt)
 	})
 	return out
 }
@@ -880,8 +881,8 @@ func (s *Store) Snapshot() []PersistedLink {
 			CreatedAt:     l.CreatedAt,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt > out[j].CreatedAt
+	slices.SortFunc(out, func(a, b PersistedLink) int {
+		return cmp.Compare(b.CreatedAt, a.CreatedAt)
 	})
 	return out
 }

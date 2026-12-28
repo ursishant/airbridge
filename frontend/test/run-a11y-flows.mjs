@@ -14,6 +14,7 @@ export const A11Y_FLOW_SUITES = [
   'test/colocatedLiveRegions.test.mjs',
   'test/activeLinksDrawer.test.mjs',
   'test/incomingTransferModalEscape.test.mjs',
+  'test/vaultInlineRenameFocus.test.mjs',
   'test/dynamicIslandKeyboard.test.mjs',
   'test/clipboardLightboxA11y.test.mjs',
   'test/peerChatAndBadgesA11y.test.mjs',
@@ -66,7 +67,11 @@ function formatFailureDetail(result) {
 
 export function runSuite(suite, options = {}) {
   const cwd = options.cwd ?? FRONTEND_ROOT;
-  const env = options.env ?? process.env;
+  const baseEnv = options.env ?? process.env;
+  const tempCacheDir = baseEnv.VITE_CACHE_DIR
+    ? null
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-vite-a11y-'));
+  const env = tempCacheDir ? { ...baseEnv, VITE_CACHE_DIR: tempCacheDir } : baseEnv;
   const startedAt = Date.now();
 
   return new Promise((resolve) => {
@@ -79,6 +84,13 @@ export function runSuite(suite, options = {}) {
         return;
       }
       settled = true;
+      if (tempCacheDir) {
+        try {
+          fs.rmSync(tempCacheDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup of per-suite temporary Vite cache directory.
+        }
+      }
       const durationMs = Date.now() - startedAt;
       const passed = !outcome.error && outcome.signal === null && outcome.code === 0;
       resolve({
@@ -169,15 +181,8 @@ export async function runSuites(suites = A11Y_FLOW_SUITES, options = {}) {
 
   let nextIndex = 0;
   let completedCount = 0;
-  const cacheRoot = env.VITE_CACHE_DIR
-    ? null
-    : fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-a11y-vite-'));
 
-  async function worker(workerIndex) {
-    const workerEnv = cacheRoot
-      ? { ...env, VITE_CACHE_DIR: path.join(cacheRoot, `worker-${workerIndex}`) }
-      : env;
-
+  async function worker() {
     while (nextIndex < totalCount) {
       const currentIndex = nextIndex;
       nextIndex += 1;
@@ -187,7 +192,7 @@ export async function runSuites(suites = A11Y_FLOW_SUITES, options = {}) {
         process.stdout.write(`[START] ${suite}\n`);
       }
 
-      const result = await runSuite(suite, { cwd, env: workerEnv });
+      const result = await runSuite(suite, { cwd, env });
       results[currentIndex] = result;
       completedCount += 1;
 
@@ -197,14 +202,8 @@ export async function runSuites(suites = A11Y_FLOW_SUITES, options = {}) {
     }
   }
 
-  try {
-    const workers = Array.from({ length: concurrency }, (_, workerIndex) => worker(workerIndex));
-    await Promise.all(workers);
-  } finally {
-    if (cacheRoot) {
-      fs.rmSync(cacheRoot, { recursive: true, force: true });
-    }
-  }
+  const workers = Array.from({ length: concurrency }, () => worker());
+  await Promise.all(workers);
 
   const totalDurationMs = Date.now() - startedAt;
   const passedResults = results.filter((entry) => entry.passed);
