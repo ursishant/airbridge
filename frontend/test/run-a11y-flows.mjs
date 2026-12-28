@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -64,7 +66,12 @@ function formatFailureDetail(result) {
 
 export function runSuite(suite, options = {}) {
   const cwd = options.cwd ?? FRONTEND_ROOT;
-  const env = options.env ?? process.env;
+  const baseEnv = options.env ?? process.env;
+  const ownsCacheDir = !baseEnv.VITE_CACHE_DIR;
+  const cacheDir = ownsCacheDir
+    ? fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-a11y-vite-'))
+    : baseEnv.VITE_CACHE_DIR;
+  const env = ownsCacheDir ? { ...baseEnv, VITE_CACHE_DIR: cacheDir } : baseEnv;
   const startedAt = Date.now();
 
   return new Promise((resolve) => {
@@ -77,6 +84,13 @@ export function runSuite(suite, options = {}) {
         return;
       }
       settled = true;
+      if (ownsCacheDir && cacheDir) {
+        try {
+          fs.rmSync(cacheDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort temp cache cleanup
+        }
+      }
       const durationMs = Date.now() - startedAt;
       const passed = !outcome.error && outcome.signal === null && outcome.code === 0;
       resolve({

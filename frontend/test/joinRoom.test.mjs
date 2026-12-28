@@ -819,8 +819,9 @@ async function testOfficeLockModalFallbackDeniedAndExpired(browser, baseUrl) {
         pendingApprovalRequests: [],
       };
 
-      // Deliver initial locked/pending state over WebSocket, then disconnect once waiting UI is visible
-      let activeWs = null;
+      // Deliver initial locked/pending state over WebSocket once the client identifies,
+      // then disconnect once waiting UI is visible
+      const activeSockets = new Set();
       let allowConnect = true;
       await page.routeWebSocket(/\/ws/, (ws) => {
         if (!allowConnect) {
@@ -829,8 +830,14 @@ async function testOfficeLockModalFallbackDeniedAndExpired(browser, baseUrl) {
           } catch {}
           return;
         }
-        activeWs = ws;
-        setTimeout(() => {
+        activeSockets.add(ws);
+        let sentAuthRequired = false;
+        ws.onClose(() => {
+          activeSockets.delete(ws);
+        });
+        ws.onMessage(() => {
+          if (sentAuthRequired || !allowConnect) return;
+          sentAuthRequired = true;
           try {
             ws.send(
               JSON.stringify({
@@ -839,7 +846,7 @@ async function testOfficeLockModalFallbackDeniedAndExpired(browser, baseUrl) {
               })
             );
           } catch {}
-        }, 50);
+        });
       });
 
       await page.route('**/api/info', (route) =>
@@ -886,14 +893,17 @@ async function testOfficeLockModalFallbackDeniedAndExpired(browser, baseUrl) {
       });
 
       await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('text=Waiting for Host Approval', { timeout: 10000 });
+      await page.waitForSelector('text=Waiting for Host Approval', { timeout: 20000 });
       assert.equal(pollCount, 0, `OfficeLockModal (${scenario.name}): expected no fallback polling while WebSocket is connected`);
 
       // Simulate WebSocket drop so OfficeLockModal switches to fallback polling
       allowConnect = false;
-      try {
-        activeWs?.close();
-      } catch {}
+      for (const ws of activeSockets) {
+        try {
+          ws.close();
+        } catch {}
+      }
+      activeSockets.clear();
 
       await page.waitForSelector(`#office-pin-error:has-text("${scenario.expectedError}")`, { timeout: 6000 });
       const errorMeta = await page.evaluate(() => {
