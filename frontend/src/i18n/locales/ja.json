@@ -1388,5 +1388,12 @@
   "tools.openUrlError": "URL の送信中にエラーが発生しました",
   "tools.ringingPhones": "ペアリング済みのスマートフォンを鳴らしています...",
   "tools.chimePlayedOnHost": "{host} でチャイムを鳴らしました",
-  "clipboard.triggerBrowserFailed": "ブラウザを起動できませんでした"
+  "clipboard.triggerBrowserFailed": "ブラウザを起動できませんでした",
+  "officeSecurity.browseFolder": "参照",
+  "officeSecurity.browsingFolder": "開いています...",
+  "officeSecurity.browseFolderAria": "保存フォルダを参照",
+  "officeSecurity.saveFolderPresetsAria": "保存フォルダのクイックプリセット",
+  "incomingTransfer.browseFolder": "参照",
+  "incomingTransfer.browsingFolder": "開いています...",
+  "incomingTransfer.browseFolderAria": "保存先フォルダを参照"
 }

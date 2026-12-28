@@ -1388,5 +1388,12 @@
   "tools.openUrlError": "发送链接时出错",
   "tools.ringingPhones": "正在呼叫已配对的手机...",
   "tools.chimePlayedOnHost": "已在 {host} 上播放提示音",
-  "clipboard.triggerBrowserFailed": "无法唤起浏览器"
+  "clipboard.triggerBrowserFailed": "无法唤起浏览器",
+  "officeSecurity.browseFolder": "浏览",
+  "officeSecurity.browsingFolder": "打开中...",
+  "officeSecurity.browseFolderAria": "浏览保存文件夹",
+  "officeSecurity.saveFolderPresetsAria": "快捷保存文件夹预设",
+  "incomingTransfer.browseFolder": "浏览",
+  "incomingTransfer.browsingFolder": "打开中...",
+  "incomingTransfer.browseFolderAria": "浏览目标文件夹"
 }

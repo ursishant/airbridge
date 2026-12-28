@@ -1388,5 +1388,12 @@
   "tools.openUrlError": "URL भेजने में त्रुटि",
   "tools.ringingPhones": "पेयर किए गए फ़ोन बज रहे हैं...",
   "tools.chimePlayedOnHost": "{host} पर अलर्ट ध्वनि बजाई गई",
-  "clipboard.triggerBrowserFailed": "ब्राउज़र खोलने में विफल"
+  "clipboard.triggerBrowserFailed": "ब्राउज़र खोलने में विफल",
+  "officeSecurity.browseFolder": "ब्राउज़ करें",
+  "officeSecurity.browsingFolder": "खुल रहा है...",
+  "officeSecurity.browseFolderAria": "सहेजने का फ़ोल्डर ब्राउज़ करें",
+  "officeSecurity.saveFolderPresetsAria": "त्वरित सहेजने के फ़ोल्डर प्रीसेट",
+  "incomingTransfer.browseFolder": "ब्राउज़ करें",
+  "incomingTransfer.browsingFolder": "खुल रहा है...",
+  "incomingTransfer.browseFolderAria": "गंतव्य फ़ोल्डर ब्राउज़ करें"
 }

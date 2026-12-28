@@ -1388,5 +1388,12 @@
   "tools.openUrlError": "Erreur lors de l’envoi de l’URL",
   "tools.ringingPhones": "Sonnerie sur les téléphones jumelés...",
   "tools.chimePlayedOnHost": "Sonnerie jouée sur {host}",
-  "clipboard.triggerBrowserFailed": "Impossible de lancer le navigateur"
+  "clipboard.triggerBrowserFailed": "Impossible de lancer le navigateur",
+  "officeSecurity.browseFolder": "Parcourir",
+  "officeSecurity.browsingFolder": "Ouverture...",
+  "officeSecurity.browseFolderAria": "Parcourir pour choisir le dossier de sauvegarde",
+  "officeSecurity.saveFolderPresetsAria": "Dossiers de sauvegarde rapides",
+  "incomingTransfer.browseFolder": "Parcourir",
+  "incomingTransfer.browsingFolder": "Ouverture...",
+  "incomingTransfer.browseFolderAria": "Parcourir pour choisir le dossier de destination"
 }

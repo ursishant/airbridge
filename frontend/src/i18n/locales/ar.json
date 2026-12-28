@@ -1388,5 +1388,12 @@
   "tools.openUrlError": "حدث خطأ أثناء إرسال الرابط",
   "tools.ringingPhones": "جارٍ رنين الهواتف المقترنة...",
   "tools.chimePlayedOnHost": "تم تشغيل نغمة التنبيه على {host}",
-  "clipboard.triggerBrowserFailed": "فشل فتح المتصفح"
+  "clipboard.triggerBrowserFailed": "فشل فتح المتصفح",
+  "officeSecurity.browseFolder": "استعراض",
+  "officeSecurity.browsingFolder": "جارٍ الفتح...",
+  "officeSecurity.browseFolderAria": "استعراض لاختيار مجلد الحفظ",
+  "officeSecurity.saveFolderPresetsAria": "إعدادات سريعة لمجلد الحفظ",
+  "incomingTransfer.browseFolder": "استعراض",
+  "incomingTransfer.browsingFolder": "جارٍ الفتح...",
+  "incomingTransfer.browseFolderAria": "استعراض لاختيار مجلد الوجهة"
 }

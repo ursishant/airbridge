@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,6 +71,8 @@ type Server struct {
 	detectNetFn     func(netinfo.NetworkSettings) netinfo.Info
 	openFileManager func(targetPath string, isDir bool) (string, error)
 	openFirewall    func() (bool, string, error)
+	pickFolder      func(ctx context.Context, initialPath string) (string, bool, error)
+	pickFolderBusy  atomic.Bool
 
 	runtimeMu      sync.RWMutex
 	httpPort       int
@@ -113,6 +116,7 @@ type Options struct {
 	DetectNet       func(netinfo.NetworkSettings) netinfo.Info
 	OpenFileManager func(targetPath string, isDir bool) (string, error)
 	OpenFirewall    func() (bool, string, error)
+	PickFolder      func(ctx context.Context, initialPath string) (string, bool, error)
 }
 
 func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Options) *Server {
@@ -151,6 +155,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var detectNet func(netinfo.NetworkSettings) netinfo.Info
 	var openFM func(string, bool) (string, error)
 	var openFW func() (bool, string, error)
+	var pickFld func(context.Context, string) (string, bool, error)
 	if len(opts) > 0 {
 		st = opts[0].State
 		cs = opts[0].Clips
@@ -178,6 +183,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		detectNet = opts[0].DetectNet
 		openFM = opts[0].OpenFileManager
 		openFW = opts[0].OpenFirewall
+		pickFld = opts[0].PickFolder
 	}
 	if st == nil {
 		st = state.New()
@@ -222,6 +228,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		detectNetFn:     detectNet,
 		openFileManager: openFM,
 		openFirewall:    openFW,
+		pickFolder:      pickFld,
 		httpPort:        cfg.Port,
 		httpsPort:       httpsPort,
 		tlsCertPEM:      tlsCertPEM,
@@ -588,6 +595,7 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"hostDiagnostics":    true,
 		"openFirewall":       true,
 		"openInFinder":       true,
+		"folderPicker":       true,
 	}
 }
 
@@ -706,6 +714,34 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
+const errOverwriteTargetedForbidden = "Forbidden: cannot overwrite another recipient's targeted file"
+
+// resolveUploadCollisionPolicy returns the effective collision policy for an upload.
+// Non-host peers cannot escalate to "overwrite" when the room policy does not allow it.
+func (s *Server) resolveUploadCollisionPolicy(r *http.Request, requested string) string {
+	roomPolicy := state.NormalizeCollisionPolicy(s.state.RoomSettings().CollisionPolicy)
+	trimmed := strings.TrimSpace(requested)
+	if trimmed == "" {
+		return roomPolicy
+	}
+	reqPolicy := state.NormalizeCollisionPolicy(trimmed)
+	if !isLoopbackRequest(r) && reqPolicy == "overwrite" {
+		return roomPolicy
+	}
+	return reqPolicy
+}
+
+func (s *Server) checkUploadOverwriteAllowed(r *http.Request, store *vault.Store, rawRel string) (int, string) {
+	normRel, err := vault.SanitizeUploadRelPath(rawRel)
+	if err != nil {
+		return http.StatusForbidden, "Forbidden"
+	}
+	if store.Exists(normRel) && !s.isFilePermitted(r, normRel) {
+		return http.StatusForbidden, errOverwriteTargetedForbidden
+	}
+	return 0, ""
+}
+
 func (s *Server) requireUploadsAllowed(w http.ResponseWriter, r *http.Request) bool {
 	if !isLoopbackRequest(r) && !s.state.RoomSettings().AllowUploads {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Uploads are disabled by the room host"})
@@ -739,10 +775,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	saved := make([]uploadedItem, 0)
 	skipped := make([]skippedItem, 0)
 	var pathsList []string
-	policy := strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
-	if policy == "" {
-		policy = s.state.RoomSettings().CollisionPolicy
-	}
+	requestedPolicy := strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
 	fileIdx := 0
 
 	for {
@@ -763,7 +796,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 				_ = json.Unmarshal(val, &pathsList)
 			case "collisionPolicy":
 				if p := strings.TrimSpace(string(val)); p != "" {
-					policy = p
+					requestedPolicy = p
 				}
 			}
 			continue
@@ -773,8 +806,17 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			relCandidate = pathsList[fileIdx]
 		}
 		fileIdx++
+		effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
+		requestedOverwrite := strings.EqualFold(strings.TrimSpace(requestedPolicy), "overwrite")
+		if effectivePolicy == "overwrite" || requestedOverwrite {
+			if status, msg := s.checkUploadOverwriteAllowed(r, store, relCandidate); status != 0 {
+				_ = part.Close()
+				writeJSON(w, status, map[string]string{"error": msg})
+				return
+			}
+		}
 		reader := s.rateLimiter.WrapReader(r.Context(), part)
-		savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(relCandidate, policy, reader)
+		savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(relCandidate, effectivePolicy, reader)
 		_ = part.Close()
 		if saveErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save uploaded file"})

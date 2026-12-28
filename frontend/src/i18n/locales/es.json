@@ -1388,5 +1388,12 @@
   "tools.openUrlError": "Error al enviar la URL",
   "tools.ringingPhones": "Haciendo sonar los teléfonos emparejados...",
   "tools.chimePlayedOnHost": "Sonido reproducido en {host}",
-  "clipboard.triggerBrowserFailed": "No se pudo abrir el navegador"
+  "clipboard.triggerBrowserFailed": "No se pudo abrir el navegador",
+  "officeSecurity.browseFolder": "Explorar",
+  "officeSecurity.browsingFolder": "Abriendo...",
+  "officeSecurity.browseFolderAria": "Explorar carpeta de guardado",
+  "officeSecurity.saveFolderPresetsAria": "Accesos rápidos de carpeta de guardado",
+  "incomingTransfer.browseFolder": "Explorar",
+  "incomingTransfer.browsingFolder": "Abriendo...",
+  "incomingTransfer.browseFolderAria": "Explorar carpeta de destino"
 }
