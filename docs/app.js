@@ -180,6 +180,46 @@
     surface: SURFACES.includes(savedPrefs?.surface) ? savedPrefs.surface : 'default',
     radius: RADII.includes(savedPrefs?.radius) ? savedPrefs.radius : 'default',
   };
+  // Shared ARIA radiogroup controller (aria-checked, .is-active, roving tabindex, arrow/Home/End navigation)
+  function syncRadioGroup(group, activeRadio) {
+    if (!group) return;
+    const radios = Array.from(group.querySelectorAll('[role="radio"]'));
+    if (radios.length === 0) return;
+    const matched = activeRadio && radios.includes(activeRadio) ? activeRadio : null;
+    const focusTarget = matched || radios[0];
+    radios.forEach((radio) => {
+      const checked = radio === matched;
+      radio.classList.toggle('is-active', checked);
+      radio.setAttribute('aria-checked', String(checked));
+      radio.tabIndex = radio === focusTarget ? 0 : -1;
+    });
+  }
+  function bindRadioGroup(group, onSelect) {
+    if (!group) return;
+    group.addEventListener('keydown', (e) => {
+      const radios = Array.from(group.querySelectorAll('[role="radio"]'));
+      if (radios.length === 0) return;
+      const current = e.target instanceof Element ? e.target.closest('[role="radio"]') : null;
+      const idx = current ? radios.indexOf(current) : -1;
+      if (idx === -1) return;
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+        nextIdx = (idx + 1) % radios.length;
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        nextIdx = (idx - 1 + radios.length) % radios.length;
+      } else if (e.key === 'Home') {
+        nextIdx = 0;
+      } else if (e.key === 'End') {
+        nextIdx = radios.length - 1;
+      }
+      if (nextIdx === -1) return;
+      e.preventDefault();
+      const nextRadio = radios[nextIdx];
+      onSelect(nextRadio);
+      nextRadio.focus();
+    });
+  }
+
   let curAccent = prefs.accent;
   function savePrefs() { writeJson(PREFS_KEY, prefs); }
   function applyAccent(key, persist = true) {
@@ -188,7 +228,10 @@
     html.setAttribute('data-accent', curAccent);
     const lbl = document.getElementById('accent-name');
     if (lbl) lbl.textContent = ACCENTS[curAccent];
-    document.querySelectorAll('.swatch').forEach((b) => b.classList.toggle('is-active', b.dataset.accent === curAccent));
+    document.querySelectorAll('.swatch-group, .demo-swatches').forEach((group) => {
+      const active = group.querySelector(`.swatch[data-accent="${curAccent}"]`);
+      syncRadioGroup(group, active);
+    });
     if (persist) savePrefs();
   }
   function applyTheme(mode, persist = true) {
@@ -203,7 +246,8 @@
     const next = SURFACES.includes(mode) ? mode : 'default';
     prefs.surface = next;
     html.setAttribute('data-surface-style', next);
-    document.querySelectorAll('button[data-surface]').forEach((x) => x.classList.toggle('is-active', x.dataset.surface === next));
+    const group = document.querySelector('button[data-surface]')?.closest('[role="radiogroup"]');
+    syncRadioGroup(group, group?.querySelector(`button[data-surface="${next}"]`) || null);
     syncAllPillGroups();
     if (persist) savePrefs();
   }
@@ -211,7 +255,8 @@
     const next = RADII.includes(mode) ? mode : 'default';
     prefs.radius = next;
     html.setAttribute('data-radius', next);
-    document.querySelectorAll('button[data-radius]').forEach((x) => x.classList.toggle('is-active', x.dataset.radius === next));
+    const group = document.querySelector('button[data-radius]')?.closest('[role="radiogroup"]');
+    syncRadioGroup(group, group?.querySelector(`button[data-radius="${next}"]`) || null);
     syncAllPillGroups();
     if (persist) savePrefs();
   }
@@ -243,19 +288,28 @@
     applyTheme(next);
     toast(next === 'light' ? 'Light mode' : 'Dark mode');
   });
-  document.querySelectorAll('.swatch').forEach((b) => b.addEventListener('click', () => {
+  function selectSwatch(b) {
+    if (!b) return;
     if (!reduced) { b.classList.remove('is-bounce'); void b.offsetWidth; b.classList.add('is-bounce'); }
     applyAccent(b.dataset.accent);
     toast(`${ACCENTS[curAccent]} accent`);
-  }));
-  document.querySelectorAll('button[data-surface]').forEach((b) => b.addEventListener('click', () => {
+  }
+  function selectSurface(b) {
+    if (!b) return;
     applySurface(b.dataset.surface);
     toast(`Surface: ${b.textContent}`);
-  }));
-  document.querySelectorAll('button[data-radius]').forEach((b) => b.addEventListener('click', () => {
+  }
+  function selectRadius(b) {
+    if (!b) return;
     applyRadius(b.dataset.radius);
     toast(`Corners: ${b.textContent}`);
-  }));
+  }
+  document.querySelectorAll('.swatch').forEach((b) => b.addEventListener('click', () => selectSwatch(b)));
+  document.querySelectorAll('.swatch-group, .demo-swatches').forEach((group) => bindRadioGroup(group, selectSwatch));
+  document.querySelectorAll('button[data-surface]').forEach((b) => b.addEventListener('click', () => selectSurface(b)));
+  bindRadioGroup(document.querySelector('button[data-surface]')?.closest('[role="radiogroup"]'), selectSurface);
+  document.querySelectorAll('button[data-radius]').forEach((b) => b.addEventListener('click', () => selectRadius(b)));
+  bindRadioGroup(document.querySelector('button[data-radius]')?.closest('[role="radiogroup"]'), selectRadius);
 
   // State for full interactive AirBridge sandbox
   const VFILTERS = ['all', 'file', 'folder', 'locked'];
@@ -827,25 +881,37 @@
   openPairBtn?.addEventListener('click', () => openPairModal(openPairBtn, '#open-pair-modal'));
   mobilePairBtn?.addEventListener('click', () => openPairModal(mobilePairBtn, '#mobile-pair-btn'));
   bindModalDialog(pairModal, document.getElementById('close-pair-modal'));
-  document.querySelectorAll('[data-pair-mode]').forEach((b) => b.addEventListener('click', () => {
-    document.querySelectorAll('[data-pair-mode]').forEach((x) => x.classList.toggle('is-active', x === b));
+  function selectPairMode(b) {
+    if (!b) return;
+    const group = b.closest('[role="radiogroup"]');
+    syncRadioGroup(group, b);
     syncPillGroup(b.closest('.seg-group'));
     const qr = b.dataset.pairMode === 'qr';
     document.getElementById('pair-qr-pane').hidden = !qr;
     document.getElementById('pair-code-pane').hidden = qr;
-  }));
-  document.querySelectorAll('[data-pair-proto]').forEach((b) => b.addEventListener('click', () => {
+  }
+  function selectPairProto(b) {
+    if (!b) return;
     pairProto = b.dataset.pairProto;
-    document.querySelectorAll('[data-pair-proto]').forEach((x) => x.classList.toggle('is-active', x === b));
+    const group = b.closest('[role="radiogroup"]');
+    syncRadioGroup(group, b);
     syncPillGroup(b.closest('.seg-group'));
     updatePairUrl();
-  }));
-  document.querySelectorAll('[data-pair-host]').forEach((b) => b.addEventListener('click', () => {
+  }
+  function selectPairHost(b) {
+    if (!b) return;
     pairHost = b.dataset.pairHost;
-    document.querySelectorAll('[data-pair-host]').forEach((x) => x.classList.toggle('is-active', x === b));
+    const group = b.closest('[role="radiogroup"]');
+    syncRadioGroup(group, b);
     syncPillGroup(b.closest('.seg-group'));
     updatePairUrl();
-  }));
+  }
+  document.querySelectorAll('[data-pair-mode]').forEach((b) => b.addEventListener('click', () => selectPairMode(b)));
+  bindRadioGroup(document.querySelector('[data-pair-mode]')?.closest('[role="radiogroup"]'), selectPairMode);
+  document.querySelectorAll('[data-pair-proto]').forEach((b) => b.addEventListener('click', () => selectPairProto(b)));
+  bindRadioGroup(document.querySelector('[data-pair-proto]')?.closest('[role="radiogroup"]'), selectPairProto);
+  document.querySelectorAll('[data-pair-host]').forEach((b) => b.addEventListener('click', () => selectPairHost(b)));
+  bindRadioGroup(document.querySelector('[data-pair-host]')?.closest('[role="radiogroup"]'), selectPairHost);
   const pairCopyBtn = document.getElementById('pair-copy-btn');
   const pairCopyStatus = document.getElementById('pair-copy-status');
   let pairCopyTimer = null;

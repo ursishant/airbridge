@@ -66,7 +66,7 @@ function startDocsServer() {
 
 async function collectUndersizedTargets(page) {
   return page.evaluate((minPx) => {
-    const selector = 'a[href], button, input, select, textarea, [role="button"], [role="tab"]';
+    const selector = 'a[href], button, input, select, textarea, [role="button"], [role="tab"], [role="radio"]';
     const elements = Array.from(document.querySelectorAll(selector));
     const violations = [];
     for (const el of elements) {
@@ -312,6 +312,196 @@ async function run() {
         failures.push(`[links] Release link aria-label must start with visible text "${link.text}" and include version/platform: "${link.ariaLabel}"`);
       }
     }
+
+    // 8. ARIA radiogroup semantics, roving tabindex, arrow-key navigation, quick-accent subset fallback, and Label in Name
+    const bootRadiogroups = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('[role="radiogroup"]')).map((g) => {
+        const radios = Array.from(g.querySelectorAll('[role="radio"]'));
+        return {
+          label: (g.getAttribute('aria-label') || '').trim(),
+          radioCount: radios.length,
+          checkedCount: radios.filter((r) => r.getAttribute('aria-checked') === 'true').length,
+          tabbableCount: radios.filter((r) => r.getAttribute('tabindex') === '0').length,
+          invalidAttrs: radios.filter(
+            (r) =>
+              !['true', 'false'].includes(r.getAttribute('aria-checked') || '') ||
+              !['0', '-1'].includes(r.getAttribute('tabindex') || '') ||
+              (r.getAttribute('aria-checked') === 'true') !== r.classList.contains('is-active'),
+          ).length,
+        };
+      }),
+    );
+    const totalRadios = bootRadiogroups.reduce((sum, g) => sum + g.radioCount, 0);
+    const totalTabbable = bootRadiogroups.reduce((sum, g) => sum + g.tabbableCount, 0);
+    if (bootRadiogroups.length !== 7 || totalRadios !== 24 || totalTabbable !== 7) {
+      failures.push(
+        `[radiogroup] Expected 7 radiogroups, 24 radios, and 7 tab stops at boot; got groups=${bootRadiogroups.length}, radios=${totalRadios}, tabbable=${totalTabbable}`,
+      );
+    }
+    for (const g of bootRadiogroups) {
+      if (!g.label || g.checkedCount !== 1 || g.tabbableCount !== 1 || g.invalidAttrs > 0) {
+        failures.push(`[radiogroup] Invalid initial state for group "${g.label}": ${JSON.stringify(g)}`);
+      }
+    }
+
+    // Arrow-key navigation, wrap-around, Home/End, and no page scroll on theme drawer radiogroups
+    await page.click('#island-expand');
+    await page.waitForTimeout(80);
+    const beforeScrollY = await page.evaluate(() => window.scrollY);
+    await page.focus('.swatch-group [role="radio"][tabindex="0"]');
+    await page.keyboard.press('ArrowRight');
+    const afterRight = await page.evaluate(() => ({
+      activeAccent: document.activeElement?.getAttribute('data-accent'),
+      checked: document.activeElement?.getAttribute('aria-checked'),
+      tabindex: document.activeElement?.getAttribute('tabindex'),
+      scrollY: window.scrollY,
+    }));
+    if (afterRight.activeAccent !== 'indigo' || afterRight.checked !== 'true' || afterRight.tabindex !== '0' || afterRight.scrollY !== beforeScrollY) {
+      failures.push(`[radiogroup] ArrowRight on accent radiogroup failed: ${JSON.stringify(afterRight)}`);
+    }
+
+    await page.keyboard.press('ArrowDown');
+    const afterDown = await page.evaluate(() => document.activeElement?.getAttribute('data-accent'));
+    if (afterDown !== 'teal') {
+      failures.push(`[radiogroup] ArrowDown on accent radiogroup expected "teal", got "${afterDown}"`);
+    }
+
+    await page.keyboard.press('End');
+    const afterEnd = await page.evaluate(() => document.activeElement?.getAttribute('data-accent'));
+    if (afterEnd !== 'slate') {
+      failures.push(`[radiogroup] End on accent radiogroup expected "slate", got "${afterEnd}"`);
+    }
+
+    await page.keyboard.press('ArrowRight');
+    const afterWrapRight = await page.evaluate(() => document.activeElement?.getAttribute('data-accent'));
+    if (afterWrapRight !== 'blue') {
+      failures.push(`[radiogroup] ArrowRight wrap-around on accent radiogroup expected "blue", got "${afterWrapRight}"`);
+    }
+
+    await page.keyboard.press('ArrowLeft');
+    const afterWrapLeft = await page.evaluate(() => document.activeElement?.getAttribute('data-accent'));
+    if (afterWrapLeft !== 'slate') {
+      failures.push(`[radiogroup] ArrowLeft wrap-around on accent radiogroup expected "slate", got "${afterWrapLeft}"`);
+    }
+
+    await page.keyboard.press('Home');
+    const afterHome = await page.evaluate(() => document.activeElement?.getAttribute('data-accent'));
+    if (afterHome !== 'blue') {
+      failures.push(`[radiogroup] Home on accent radiogroup expected "blue", got "${afterHome}"`);
+    }
+
+    // Surface & Corner radius arrow navigation
+    await page.focus('button[data-surface][tabindex="0"]');
+    await page.keyboard.press('ArrowRight');
+    const surfaceState = await page.evaluate(() => ({
+      active: document.activeElement?.getAttribute('data-surface'),
+      checked: document.activeElement?.getAttribute('aria-checked'),
+      tabbable: document.querySelectorAll('button[data-surface][tabindex="0"]').length,
+    }));
+    if (surfaceState.active !== 'soft' || surfaceState.checked !== 'true' || surfaceState.tabbable !== 1) {
+      failures.push(`[radiogroup] Surface radiogroup arrow navigation failed: ${JSON.stringify(surfaceState)}`);
+    }
+    await page.keyboard.press('ArrowUp');
+
+    await page.focus('button[data-radius][tabindex="0"]');
+    await page.keyboard.press('ArrowRight');
+    const radiusState = await page.evaluate(() => ({
+      active: document.activeElement?.getAttribute('data-radius'),
+      checked: document.activeElement?.getAttribute('aria-checked'),
+      tabbable: document.querySelectorAll('button[data-radius][tabindex="0"]').length,
+    }));
+    if (radiusState.active !== 'rounded' || radiusState.checked !== 'true' || radiusState.tabbable !== 1) {
+      failures.push(`[radiogroup] Corner radius radiogroup arrow navigation failed: ${JSON.stringify(radiusState)}`);
+    }
+    await page.keyboard.press('ArrowLeft');
+
+    // Quick-accent 4-swatch subset fallback when non-subset accent is chosen in drawer
+    for (const nonSubset of ['indigo', 'teal', 'amber', 'slate']) {
+      await page.click(`.swatch-group [data-accent="${nonSubset}"]`);
+      const quickState = await page.evaluate(() =>
+        Array.from(document.querySelectorAll('.demo-swatches [role="radio"]')).map((r) => ({
+          accent: r.getAttribute('data-accent'),
+          checked: r.getAttribute('aria-checked'),
+          active: r.classList.contains('is-active'),
+          tabindex: r.getAttribute('tabindex'),
+        })),
+      );
+      const anyChecked = quickState.some((r) => r.checked !== 'false' || r.active);
+      const firstTabbable = quickState[0]?.tabindex === '0';
+      const restUntabbable = quickState.slice(1).every((r) => r.tabindex === '-1');
+      if (anyChecked || !firstTabbable || !restUntabbable) {
+        failures.push(`[radiogroup] Quick-accent fallback failed for "${nonSubset}": ${JSON.stringify(quickState)}`);
+      }
+    }
+
+    // Close drawer, open Tools tab, and verify quick-accent arrow navigation from fallback state
+    await page.click('#island-expand');
+    await page.click('.demo-tab[data-demo="tools"]');
+    await page.focus('.demo-swatches [role="radio"][tabindex="0"]');
+    await page.keyboard.press('ArrowRight');
+    const afterQuickArrow = await page.evaluate(() => ({
+      activeAccent: document.activeElement?.getAttribute('data-accent'),
+      quickChecked: document.querySelector('.demo-swatches [data-accent="emerald"]')?.getAttribute('aria-checked'),
+      drawerChecked: document.querySelector('.swatch-group [data-accent="emerald"]')?.getAttribute('aria-checked'),
+    }));
+    if (afterQuickArrow.activeAccent !== 'emerald' || afterQuickArrow.quickChecked !== 'true' || afterQuickArrow.drawerChecked !== 'true') {
+      failures.push(`[radiogroup] Quick-accent ArrowRight sync failed: ${JSON.stringify(afterQuickArrow)}`);
+    }
+
+    // Pair modal radiogroups (mode, protocol, host)
+    await page.click('#open-pair-modal');
+    await page.focus('[data-pair-mode][tabindex="0"]');
+    await page.keyboard.press('ArrowRight');
+    await page.focus('[data-pair-proto][tabindex="0"]');
+    await page.keyboard.press('ArrowRight');
+    await page.focus('[data-pair-host][tabindex="0"]');
+    await page.keyboard.press('ArrowRight');
+    const pairState = await page.evaluate(() => ({
+      codeChecked: document.querySelector('[data-pair-mode="code"]')?.getAttribute('aria-checked'),
+      codePaneVisible: !document.getElementById('pair-code-pane')?.hidden,
+      httpsChecked: document.querySelector('[data-pair-proto="https"]')?.getAttribute('aria-checked'),
+      localChecked: document.querySelector('[data-pair-host="local"]')?.getAttribute('aria-checked'),
+      url: document.getElementById('pair-url-display')?.textContent,
+      tabbableInModal: document.querySelectorAll('#pair-modal [role="radio"][tabindex="0"]').length,
+    }));
+    if (
+      pairState.codeChecked !== 'true' ||
+      !pairState.codePaneVisible ||
+      pairState.httpsChecked !== 'true' ||
+      pairState.localChecked !== 'true' ||
+      !pairState.url?.startsWith('https://airbridge-host.local:') ||
+      pairState.tabbableInModal !== 3
+    ) {
+      failures.push(`[radiogroup] Pair modal radiogroup arrow navigation failed: ${JSON.stringify(pairState)}`);
+    }
+    await page.click('#close-pair-modal');
+
+    // Label in Name on #mobile-handoff-url (SC 2.5.3)
+    const handoffLabelCheck = await page.evaluate(() => {
+      const card = document.getElementById('mobile-handoff-card');
+      const fallback = document.getElementById('mobile-handoff-fallback');
+      const input = document.getElementById('mobile-handoff-url');
+      const label = document.querySelector('label[for="mobile-handoff-url"]');
+      if (card) card.hidden = false;
+      if (fallback) fallback.hidden = false;
+      return {
+        hasAriaLabel: input?.hasAttribute('aria-label'),
+        labelText: (label?.textContent || '').trim(),
+        associatedLabelText: (input?.labels?.[0]?.textContent || '').trim(),
+      };
+    });
+    if (
+      handoffLabelCheck.hasAriaLabel ||
+      !handoffLabelCheck.labelText ||
+      handoffLabelCheck.associatedLabelText !== handoffLabelCheck.labelText
+    ) {
+      failures.push(`[label-in-name] #mobile-handoff-url must use <label for="mobile-handoff-url"> without aria-label override: ${JSON.stringify(handoffLabelCheck)}`);
+    }
+    const matchedTextboxCount = await page.getByRole('textbox', { name: handoffLabelCheck.labelText }).count();
+    if (matchedTextboxCount !== 1) {
+      failures.push(`[label-in-name] Expected 1 textbox named "${handoffLabelCheck.labelText}", found ${matchedTextboxCount}`);
+    }
+    await runAxe(page, 'desktop/mobile-handoff-fallback', failures);
 
     await context.close();
   } finally {

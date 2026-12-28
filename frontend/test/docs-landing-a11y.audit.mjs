@@ -587,6 +587,155 @@ async function verifyMobileChatScrollable(page, theme, failures, screenshotDir) 
   console.log(`  [PASS] ${label}: #chat-messages focus-visible & keyboard scroll`);
 }
 
+async function verifyRadiogroupTabStops(page, label, failures) {
+  // Verify keyboard Tab stops across drawer (3 groups), demo tools (1 group), and pair modal (3 groups) = 7 total stops
+  const counts = await page.evaluate(() => {
+    const groups = Array.from(document.querySelectorAll('[role="radiogroup"]'));
+    return {
+      groupCount: groups.length,
+      radioCount: document.querySelectorAll('[role="radiogroup"] [role="radio"]').length,
+      tabStopCount: document.querySelectorAll('[role="radiogroup"] [role="radio"][tabindex="0"]').length,
+    };
+  });
+  if (counts.groupCount !== 7 || counts.radioCount !== 24 || counts.tabStopCount !== 7) {
+    failures.push({
+      label,
+      reason: `Expected 7 radiogroup tab stops across 24 radios, got ${JSON.stringify(counts)}`,
+    });
+    return;
+  }
+
+  // Open drawer and verify Tab visits only 1 radio per radiogroup inside #island-drawer
+  await page.click('#island-expand');
+  await page.focus('#theme-toggle');
+  const visitedDrawerRadios = [];
+  for (let i = 0; i < 6; i += 1) {
+    await page.keyboard.press('Tab');
+    const info = await page.evaluate(() => {
+      const el = document.activeElement;
+      return {
+        inDrawer: Boolean(el?.closest('#island-drawer')),
+        isRadio: el?.getAttribute('role') === 'radio',
+        groupLabel: el?.closest('[role="radiogroup"]')?.getAttribute('aria-label') || null,
+      };
+    });
+    if (!info.inDrawer) break;
+    if (info.isRadio) visitedDrawerRadios.push(info.groupLabel);
+  }
+  await page.keyboard.press('Escape');
+
+  if (
+    visitedDrawerRadios.length !== 3 ||
+    new Set(visitedDrawerRadios).size !== 3
+  ) {
+    failures.push({
+      label,
+      reason: `Expected Tab through #island-drawer to visit 3 distinct radiogroup stops (not 14), visited: ${JSON.stringify(visitedDrawerRadios)}`,
+    });
+    return;
+  }
+
+  console.log(`  [PASS] ${label}: 7 radiogroup roving-tabindex stops across 24 options`);
+}
+
+async function verifyMobileDockFocusClearance(page, label, failures, screenshotPath) {
+  const dockInfo = await page.evaluate(() => {
+    const scrollPaddingBottom = Number.parseFloat(window.getComputedStyle(document.documentElement).scrollPaddingBottom || '0');
+    const dock = document.getElementById('mobile-dock');
+    const rect = dock ? dock.getBoundingClientRect() : null;
+    return {
+      scrollPaddingBottom,
+      dockVisible: Boolean(rect && rect.height > 0 && rect.width > 0),
+      dockTop: rect ? Number(rect.top.toFixed(1)) : 0,
+      dockBottom: rect ? Number(rect.bottom.toFixed(1)) : 0,
+    };
+  });
+
+  if (!dockInfo.dockVisible || dockInfo.scrollPaddingBottom < 88) {
+    failures.push({
+      label,
+      reason: `Expected visible #mobile-dock and html scroll-padding-bottom >= 88px, got ${JSON.stringify(dockInfo)}`,
+    });
+    return;
+  }
+
+  // Start at top of page, focus #copy-term above #faq, then Tab through #faq and lower-page controls
+  await page.evaluate(() => {
+    window.scrollTo(0, 0);
+  });
+  await page.focus('#copy-term');
+
+  let checkedLowerControls = 0;
+  let maxOverlap = 0;
+  let worstOverlapDetail = null;
+  let capturedScreenshot = false;
+
+  for (let i = 0; i < 30; i += 1) {
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(80);
+    const state = await page.evaluate(() => {
+      const active = document.activeElement;
+      const dock = document.getElementById('mobile-dock');
+      if (!active || !dock || active.closest('#mobile-dock')) {
+        return { skip: true, inDock: Boolean(active?.closest('#mobile-dock')) };
+      }
+      const inLowerSection = Boolean(
+        active.closest('#faq, .cta-banner, footer') || active.matches('#faq summary'),
+      );
+      if (!inLowerSection) {
+        return { skip: true, inDock: false };
+      }
+      const a = active.getBoundingClientRect();
+      const d = dock.getBoundingClientRect();
+      const overlap = Math.max(0, Math.min(a.bottom, d.bottom) - Math.max(a.top, d.top));
+      return {
+        skip: false,
+        inFaq: Boolean(active.closest('#faq')),
+        tag: active.tagName.toLowerCase(),
+        id: active.id || '',
+        text: (active.getAttribute('aria-label') || active.textContent || '').trim().slice(0, 40),
+        activeTop: Number(a.top.toFixed(1)),
+        activeBottom: Number(a.bottom.toFixed(1)),
+        dockTop: Number(d.top.toFixed(1)),
+        dockBottom: Number(d.bottom.toFixed(1)),
+        overlap: Number(overlap.toFixed(1)),
+      };
+    });
+
+    if (state.inDock) break;
+    if (state.skip) continue;
+
+    checkedLowerControls += 1;
+    if (state.overlap > maxOverlap) {
+      maxOverlap = state.overlap;
+      worstOverlapDetail = state;
+    }
+    if (screenshotPath && !capturedScreenshot && state.inFaq && state.id === 'chat-input') {
+      fs.mkdirSync(path.dirname(screenshotPath), { recursive: true });
+      await page.screenshot({ path: screenshotPath });
+      capturedScreenshot = true;
+    }
+  }
+
+  if (checkedLowerControls === 0) {
+    failures.push({
+      label,
+      reason: 'Did not reach any lower-page (#faq / CTA / footer) controls via Tab',
+    });
+    return;
+  }
+
+  if (maxOverlap > 0) {
+    failures.push({
+      label,
+      reason: `Keyboard-focused lower-page control overlapped #mobile-dock by ${maxOverlap}px: ${JSON.stringify(worstOverlapDetail)}`,
+    });
+    return;
+  }
+
+  console.log(`  [PASS] ${label}: zero #mobile-dock overlap across ${checkedLowerControls} focused lower-page controls`);
+}
+
 async function runSuiteForTheme(browser, baseUrl, theme, failures, screenshotDir) {
   console.log(`\nAuditing docs/index.html (${theme} theme):`);
 
@@ -642,35 +791,52 @@ async function runSuiteForTheme(browser, baseUrl, theme, failures, screenshotDir
 
     await verifyRemovedVaultRowFallback(page, `desktop-${theme}`, failures);
     await verifyQuickstartFocusIndicators(page, theme, failures, screenshotDir);
+    await verifyRadiogroupTabStops(page, `desktop-${theme}`, failures);
   } finally {
     await desktopContext.close();
   }
 
-  // Mobile viewport (375x812)
-  const mobileContext = await browser.newContext({
-    viewport: { width: 375, height: 812 },
-    serviceWorkers: 'block',
-    reducedMotion: 'reduce',
-  });
-  await mobileContext.addInitScript((selectedTheme) => {
-    localStorage.setItem('airbridge_site_prefs_v1', JSON.stringify({ theme: selectedTheme }));
-  }, theme);
+  // Mobile viewports (375x812 and 390x844)
+  for (const mobileVp of [
+    { name: 'mobile-375', width: 375, height: 812 },
+    { name: 'mobile-390', width: 390, height: 844 },
+  ]) {
+    const mobileContext = await browser.newContext({
+      viewport: { width: mobileVp.width, height: mobileVp.height },
+      serviceWorkers: 'block',
+      reducedMotion: 'reduce',
+    });
+    await mobileContext.addInitScript((selectedTheme) => {
+      localStorage.setItem('airbridge_site_prefs_v1', JSON.stringify({ theme: selectedTheme }));
+    }, theme);
 
-  try {
-    const page = await mobileContext.newPage();
-    await setupOfflineRoutes(page);
-    await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('#chat-messages', { timeout: 10000 });
+    try {
+      const page = await mobileContext.newPage();
+      await setupOfflineRoutes(page);
+      await page.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#chat-messages', { timeout: 10000 });
 
-    const axeOk = await runAxeFocusChecks(page, `mobile-${theme}`, failures);
-    if (axeOk) {
-      console.log(`  [PASS] mobile-${theme}: axe aria-hidden-focus & scrollable-region-focusable`);
+      if (mobileVp.width === 375) {
+        const axeOk = await runAxeFocusChecks(page, `mobile-${theme}`, failures);
+        if (axeOk) {
+          console.log(`  [PASS] mobile-${theme}: axe aria-hidden-focus & scrollable-region-focusable`);
+        }
+
+        await verifyDrawerInertAndEscape(page, `mobile-${theme}`, failures);
+        await verifyMobileChatScrollable(page, theme, failures, screenshotDir);
+      }
+
+      await verifyMobileDockFocusClearance(
+        page,
+        `${mobileVp.name}-${theme}`,
+        failures,
+        screenshotDir && mobileVp.width === 390
+          ? path.join(screenshotDir, `docs-mobile-dock-clearance-${theme}.png`)
+          : null,
+      );
+    } finally {
+      await mobileContext.close();
     }
-
-    await verifyDrawerInertAndEscape(page, `mobile-${theme}`, failures);
-    await verifyMobileChatScrollable(page, theme, failures, screenshotDir);
-  } finally {
-    await mobileContext.close();
   }
 }
 
