@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, X } from 'lucide-react';
 import { renameVaultItem, selectRenameInput } from '../utils/vaultRename';
 import { useTranslation } from '../i18n';
+import { InlineTextInput } from './InlineTextInput';
 
 export interface VaultInlineRenameFormProps {
   targetPath: string;
@@ -73,9 +74,8 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
           {parentPrefix}
         </span>
       )}
-      <input
+      <InlineTextInput
         ref={renameInputRef}
-        type="text"
         value={renameValue}
         onChange={(e) => setRenameValue(e.target.value)}
         onKeyDown={(e) => {
@@ -88,17 +88,9 @@ export const VaultInlineRenameForm: React.FC<VaultInlineRenameFormProps> = ({
         aria-label={`${t('common.rename')} ${initialName}`}
         placeholder={t('vaultRename.placeholder')}
         data-testid={`${testIdPrefix}-input`}
-        className={
-          isGrid
-            ? 'h-7 px-2 rounded-md text-xs font-medium outline-none w-full min-w-0'
-            : 'h-8 px-2.5 rounded-lg text-xs sm:text-sm font-medium outline-none w-full max-w-md'
-        }
-        style={{
-          background: isGrid ? 'var(--surface)' : 'var(--surface-alt)',
-          color: 'var(--text-primary)',
-          border: '1.5px solid var(--accent)',
-          boxShadow: isGrid ? '0 0 0 2px var(--accent-soft)' : '0 0 0 3px var(--accent-soft)',
-        }}
+        size={isGrid ? 'compact' : 'default'}
+        focusMode={isGrid ? 'inset' : 'outset'}
+        className={isGrid ? undefined : 'max-w-md'}
       />
       <button
         type="submit"

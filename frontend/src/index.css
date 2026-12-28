@@ -328,6 +328,58 @@ button, [role="button"], a {
     box-shadow: 0 0 0 2px var(--focus-ring-offset);
   }
 
+  /* ── Shared inline text input primitive (WCAG 2.2 SC 2.4.7 Focus Visible) ── */
+  .ab-inline-input {
+    @apply w-full min-w-0 font-medium transition-colors duration-150;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--ab-radius-input);
+    color: var(--text-primary);
+  }
+  .ab-inline-input::placeholder {
+    color: var(--text-tertiary);
+  }
+  .ab-inline-input:hover:not(:disabled):not(:focus) {
+    border-color: var(--border-hover);
+  }
+  .ab-inline-input:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .ab-inline-input:focus {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .ab-inline-input:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 2px var(--focus-ring-offset);
+  }
+  .ab-inline-input-compact {
+    @apply h-7 px-2 rounded-md text-xs;
+  }
+  .ab-inline-input-default {
+    @apply h-8 px-2.5 rounded-lg text-xs sm:text-sm;
+  }
+  .ab-inline-input-mono {
+    @apply font-mono font-normal text-xs;
+  }
+  .ab-inline-input-inset:focus {
+    outline: 2px solid transparent;
+    outline-offset: -2px;
+    border-color: var(--focus-ring);
+    box-shadow: inset 0 0 0 2px var(--accent-soft);
+  }
+  .ab-inline-input-inset:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+    border-color: var(--focus-ring);
+    box-shadow: inset 0 0 0 4px var(--focus-ring-offset);
+  }
+
   .digit-input {
     background: var(--surface-alt);
     border: 1.5px solid var(--input-border);

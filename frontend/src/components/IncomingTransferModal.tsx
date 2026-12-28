@@ -1,6 +1,7 @@
 import React, { useState, useId, useRef, useEffect } from 'react';
 import { X, Folder, Image as ImageIcon, FileText, Pencil, Check, AlertTriangle } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import { InlineTextInput } from './InlineTextInput';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
 import { useTranslation } from '../i18n';
@@ -332,8 +333,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
             </p>
             {isEditingFolder ? (
               <div className="mt-1.5 flex items-center gap-2">
-                <input
-                  type="text"
+                <InlineTextInput
                   aria-label={t('incomingTransfer.folderOverrideLabel')}
                   value={folderOverrideInput}
                   onChange={(e) => setFolderOverrideInput(e.target.value)}
@@ -350,7 +350,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                     }
                   }}
                   placeholder={t('incomingTransfer.destinationPlaceholder')}
-                  className="w-full rounded-md bg-white dark:bg-[#0B0B0C] border border-blue-500 px-2.5 py-1 font-mono text-xs text-[#0F1115] dark:text-white ring-2 ring-blue-500/25 focus:outline-none"
+                  size="compact"
+                  mono
+                  focusMode="inset"
                 />
                 <button
                   type="button"
@@ -432,9 +434,8 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                 <div className="min-w-0 flex-1">
                   {isEditing ? (
                     <div className="flex items-center gap-1.5">
-                      <input
+                      <InlineTextInput
                         ref={renameInputRef}
-                        type="text"
                         aria-label={t('incomingTransfer.editFilenameAria', { path: file.relativePath })}
                         value={editDraft}
                         onChange={(e) => setEditDraft(e.target.value)}
@@ -455,7 +456,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                             cancelInlineRename(file.relativePath);
                           }
                         }}
-                        className="w-full max-w-xs rounded-md bg-white dark:bg-[#0B0B0C] border border-blue-500 px-2.5 py-1 text-sm font-medium text-[#0F1115] dark:text-white ring-2 ring-blue-500/30 focus:outline-none"
+                        size="default"
+                        focusMode="inset"
+                        className="max-w-xs"
                       />
                     </div>
                   ) : (
