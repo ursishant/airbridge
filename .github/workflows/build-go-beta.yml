@@ -1,10 +1,13 @@
 name: Build Go Beta Binaries
 
 on:
+  push:
+    tags:
+      - 'go-beta-*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Go beta version string (leading v is stripped, e.g. 2.0.0-beta.2)'
+        description: 'Go beta semver version string (leading v is stripped, e.g. 2.0.0-beta.2)'
         required: true
         type: string
       release_tag:
@@ -17,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.release_tag || github.run_id }}
+  group: go-release-${{ github.event_name == 'workflow_dispatch' && (inputs.release_tag || github.run_id) || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -26,6 +29,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Resolve and validate version
+        id: resolve-version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG_RE='^go-beta-(0|[1-9][0-9]*)$'
+            if [[ "$GITHUB_REF_NAME" =~ $TAG_RE ]]; then
+              VERSION="2.0.0-beta.${BASH_REMATCH[1]}"
+            else
+              echo "error: tag '${GITHUB_REF_NAME}' must match go-beta-<N> (e.g. go-beta-1)" >&2
+              exit 1
+            fi
+          else
+            VERSION="${INPUT_VERSION#v}"
+          fi
+          SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
+          if [[ ! "$VERSION" =~ $SEMVER_RE ]]; then
+            echo "error: invalid semver version '${VERSION}' (expected MAJOR.MINOR.PATCH with optional pre-release/build metadata)" >&2
+            exit 1
+          fi
+          echo "Resolved Go beta version: ${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,14 +85,9 @@ jobs:
 
       - name: Cross-compile all Go beta targets
         env:
-          INPUT_VERSION: ${{ inputs.version }}
+          VERSION: ${{ steps.resolve-version.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${INPUT_VERSION#v}"
-          if [[ -z "$VERSION" || ! "$VERSION" =~ ^[0-9A-Za-z._+-]+$ ]]; then
-            echo "error: invalid version '${INPUT_VERSION}'" >&2
-            exit 1
-          fi
           VERSION="$VERSION" PUBLIC_SRC="${PWD}/server/public" ./server-go/scripts/build.sh
 
       - name: Verify checksums
@@ -74,10 +99,9 @@ jobs:
 
       - name: Smoke test linux-x64 binary
         env:
-          INPUT_VERSION: ${{ inputs.version }}
+          VERSION: ${{ steps.resolve-version.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${INPUT_VERSION#v}"
           ARCHIVE="${PWD}/server-go/dist/AirBridge-v${VERSION}-linux-x64.tar.xz"
           TEST_DIR="${RUNNER_TEMP}/airbridge-go-smoke"
           rm -rf "$TEST_DIR"
@@ -114,7 +138,7 @@ jobs:
           curl -sf "http://127.0.0.1:5059/api/info" | grep -q '"port":5059' || { cat "${TEST_DIR}/server.log"; exit 1; }
           curl -sf "http://127.0.0.1:5059/" | grep -qi 'AirBridge' || { cat "${TEST_DIR}/server.log"; exit 1; }
           curl -sf "http://127.0.0.1:5059/join" >/dev/null || { cat "${TEST_DIR}/server.log"; exit 1; }
-          curl -sf "http://127.0.0.1:5059/api/update/status" | grep -q '"currentVersion"' || { cat "${TEST_DIR}/server.log"; exit 1; }
+          curl -sf "http://127.0.0.1:5059/api/update/status" | grep -Fq "\"currentVersion\":\"${VERSION}\"" || { cat "${TEST_DIR}/server.log"; exit 1; }
           echo "Smoke test passed for linux-x64 (v${VERSION})"
 
       - name: Upload Go beta artifacts
@@ -128,9 +152,9 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Attest & Upload Go Beta Assets
+    name: Attest & Publish Go Beta Pre-Release
     needs: build
-    if: ${{ inputs.release_tag != '' }}
+    if: ${{ github.event_name == 'push' || inputs.release_tag != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -148,15 +172,18 @@ jobs:
         working-directory: release-assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           sha256sum -c SHA256SUMS.txt
-          IS_PRERELEASE="$(gh release view "$RELEASE_TAG" --repo "$REPO" --json isPrerelease --jq '.isPrerelease')"
-          if [ "$IS_PRERELEASE" != "true" ]; then
-            echo "error: release '${RELEASE_TAG}' must already exist and be marked as a pre-release" >&2
-            exit 1
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            IS_PRERELEASE="$(gh release view "$RELEASE_TAG" --repo "$REPO" --json isPrerelease --jq '.isPrerelease')"
+            if [ "$IS_PRERELEASE" != "true" ]; then
+              echo "error: release '${RELEASE_TAG}' must already exist and be marked as a pre-release" >&2
+              exit 1
+            fi
           fi
           ls -lh
 
@@ -166,11 +193,23 @@ jobs:
           subject-path: |
             release-assets/AirBridge-v*
 
-      - name: Upload assets to GitHub pre-release
+      - name: Publish GitHub pre-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh release upload "$RELEASE_TAG" release-assets/* --repo "$REPO" --clobber
+          if [ "$EVENT_NAME" = "push" ]; then
+            gh release create "$GITHUB_REF_NAME" \
+              release-assets/* \
+              --repo "$REPO" \
+              --title "AirBridge Go Engine ${GITHUB_REF_NAME}" \
+              --prerelease \
+              --generate-notes \
+              --verify-tag
+          else
+            gh release upload "$RELEASE_TAG" release-assets/* --repo "$REPO" --clobber
+          fi
