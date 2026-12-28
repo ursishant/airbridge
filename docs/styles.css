@@ -108,6 +108,8 @@ html.dark .island-shell { box-shadow: 0 22px 52px -14px rgba(0,0,0,0.8), inset 0
 .star-count[hidden] { display: none; }
 .island-cta { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 13px; border-radius: 9999px; background: var(--solid-bg); color: var(--solid-fg); font-size: 0.8rem; font-weight: 700; white-space: nowrap; }
 .island-cta svg { width: 13px; height: 13px; }
+html[data-visitor-os="mobile"] .island-cta,
+html[data-visitor-os="mobile"] .hero .hero-actions { display: none; }
 .island-expand { width: 30px; height: 30px; flex-shrink: 0; border-radius: 9999px; border: 1px solid var(--line); background: var(--well); color: var(--ink-2); display: inline-flex; align-items: center; justify-content: center; }
 .island-expand svg { width: 15px; height: 15px; transition: transform 280ms var(--ease-spring); }
 .island-shell.is-expanded .island-expand svg { transform: rotate(180deg); }
@@ -118,7 +120,8 @@ html.dark .island-shell { box-shadow: 0 22px 52px -14px rgba(0,0,0,0.8), inset 0
 .island-shell.is-expanded .island-drawer-inner { padding: 12px 14px 14px; border-top: 1px solid var(--line); opacity: 1; }
 .drawer-nav { display: none; }
 .drawer-nav-link { display: inline-flex; align-items: center; justify-content: center; min-height: 30px; padding: 0 11px; border-radius: 9999px; border: 1px solid var(--line); background: var(--well); color: var(--ink-2); font-size: 0.78rem; font-weight: 600; white-space: nowrap; }
-.drawer-nav-link:hover, .drawer-nav-link.is-active { color: var(--ink); border-color: var(--line-strong); }
+.drawer-nav-link:hover { color: var(--ink); border-color: var(--line-strong); }
+.drawer-nav-link.is-active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
 .drawer-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 10px; }
 .drawer-kicker { font-family: var(--font-mono); font-size: 0.69rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-3); }
 .drawer-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
@@ -171,9 +174,14 @@ html.dark .btn-solid { box-shadow: 0 12px 30px -10px rgba(255,255,255,0.2); }
 .mobile-handoff-badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 9999px; background: var(--accent-soft); border: 1px solid var(--accent-line); font-family: var(--font-mono); font-size: 0.68rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); }
 .mobile-handoff-title { margin-top: 10px; font-size: 1.12rem; font-weight: 700; line-height: 1.25; color: var(--ink); }
 .mobile-handoff-copy { margin: 6px 0 0; font-size: 0.88rem; line-height: 1.55; color: var(--ink-2); }
-.mobile-handoff-actions { margin-top: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.mobile-handoff-link { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; min-height: 24px; font-size: 0.84rem; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.mobile-handoff-actions { margin-top: 16px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.mobile-handoff-actions .app-btn { width: 100%; padding: 0 12px; }
+.mobile-handoff-footer { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
+.mobile-handoff-link { display: inline-flex; align-items: center; justify-content: center; min-height: 24px; font-size: 0.82rem; font-weight: 600; color: var(--accent); white-space: nowrap; }
 .mobile-handoff-link:hover { color: var(--accent-hover); text-decoration: underline; }
+.mobile-handoff-secondary { display: inline-flex; align-items: center; gap: 14px; }
+.mobile-handoff-sublink { display: inline-flex; align-items: center; justify-content: center; min-height: 24px; font-size: 0.82rem; font-weight: 500; color: var(--ink-2); white-space: nowrap; }
+.mobile-handoff-sublink:hover { color: var(--ink); text-decoration: underline; }
 .mobile-handoff-fallback { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
 .mobile-handoff-fallback[hidden] { display: none; }
 .mobile-handoff-fallback-lbl { font-size: 0.76rem; font-weight: 500; color: var(--ink-3); }
@@ -572,9 +580,7 @@ dialog.modal-backdrop::backdrop { background: rgba(0,0,0,0.52); backdrop-filter:
   .vault-search { width: 120px; }
   .vault-row { flex-wrap: wrap; }
   .mobile-handoff-card { padding: 18px 16px; }
-  .mobile-handoff-actions { flex-direction: column; align-items: stretch; }
-  .mobile-handoff-actions .app-btn { width: 100%; }
-  .mobile-handoff-link { margin-left: 0; text-align: center; padding: 6px 0; }
+  .mobile-handoff-actions .app-btn { font-size: 0.82rem; gap: 6px; padding: 0 10px; }
   .toast { bottom: calc(80px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 24px); }
 
   .mobile-dock { display: block; position: fixed; left: 10px; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 50; max-width: 480px; margin-inline: auto; }
@@ -593,6 +599,7 @@ dialog.modal-backdrop::backdrop { background: rgba(0,0,0,0.52); backdrop-filter:
   .stage-bar { gap: 6px; padding: 0 8px; }
   .demo-address { padding: 3px 7px; gap: 4px; font-size: 0.6rem; }
   .stage-live { padding: 3px 7px; gap: 4px; font-size: 0.6rem; }
+  .mobile-handoff-actions { grid-template-columns: 1fr; }
   .mobile-dock { left: 6px; right: 6px; }
   .mobile-dock-inner { gap: 3px; padding: 5px 5px; }
   .dock-links { gap: 1px; padding-inline: 1px; }

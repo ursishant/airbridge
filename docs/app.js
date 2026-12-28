@@ -241,7 +241,11 @@
     setDrawerOpen(!shell.classList.contains('is-expanded'));
   });
   document.querySelectorAll('.drawer-nav-link').forEach((link) => {
-    link.addEventListener('click', () => setDrawerOpen(false));
+    link.addEventListener('click', () => {
+      const id = (link.getAttribute('href') || '').replace(/^#/, '');
+      if (id) setActiveSection(id);
+      setDrawerOpen(false);
+    });
   });
   document.getElementById('theme-toggle')?.addEventListener('click', (e) => {
     const btn = e.currentTarget;
@@ -1087,6 +1091,7 @@
   const navBox = document.getElementById('island-nav');
   const navPill = document.getElementById('nav-pill');
   const navLinks = Array.from(document.querySelectorAll('.nav-link'));
+  const drawerNavLinks = Array.from(document.querySelectorAll('.drawer-nav-link'));
   const dockLinks = Array.from(document.querySelectorAll('.dock-link'));
   let curNav = navLinks[0] || null;
   let curHit = 'demo';
@@ -1098,6 +1103,12 @@
       navLinks.forEach((a) => a.classList.toggle('is-active', a === m));
       slide(navBox, navPill, m);
     }
+    drawerNavLinks.forEach((a) => {
+      const isAct = a.getAttribute('href') === `#${hit}`;
+      a.classList.toggle('is-active', isAct);
+      if (isAct) a.setAttribute('aria-current', 'location');
+      else a.removeAttribute('aria-current');
+    });
     dockLinks.forEach((a) => {
       const isAct = a.getAttribute('href') === `#${hit}`;
       a.classList.toggle('is-active', isAct);
@@ -1114,6 +1125,12 @@
   const scrollLine = document.getElementById('scroll-line');
   const islandHdr = document.getElementById('island-header');
   const secIds = ['demo', 'features', 'downloads', 'quickstart', 'faq'].map((id) => document.getElementById(id)).filter(Boolean);
+  {
+    const initialY = window.scrollY || 0;
+    let initialHit = 'demo';
+    for (const sec of secIds) if (sec.offsetTop <= initialY + 260) initialHit = sec.id;
+    setActiveSection(initialHit);
+  }
   window.addEventListener('scroll', () => {
     const y = window.scrollY || 0;
     const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
@@ -1242,8 +1259,9 @@
         });
         toast('Shared AirBridge desktop link');
         return;
-      } catch {
-        // Web Share declined or failed: fall back to clipboard copy
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        // Non-abort Web Share failure: fall back to clipboard copy
       }
     }
     await copyMobileShareUrl();
@@ -1294,6 +1312,7 @@
     const ctaBtn = document.getElementById('cta-dl-btn');
     const ctaLbl = document.getElementById('cta-dl-label');
     if (osKey === 'mobile') {
+      html.setAttribute('data-visitor-os', 'mobile');
       if (mobileHandoffCard) mobileHandoffCard.hidden = false;
       if (mobileFallbackInput) mobileFallbackInput.value = getCanonicalShareUrl();
       if (heroBtn) {
