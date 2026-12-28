@@ -133,9 +133,11 @@ const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     return () => {
       if (!vid) return;
       try {
-        vid.pause();
-        vid.muted = true;
+        if (!vid.paused) {
+          vid.pause();
+        }
         if (!vid.isConnected) {
+          vid.muted = true;
           vid.removeAttribute('src');
           vid.load();
         }
@@ -728,9 +730,11 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
     return () => {
       if (!audio) return;
       try {
-        audio.pause();
-        audio.muted = true;
+        if (!audio.paused) {
+          audio.pause();
+        }
         if (!audio.isConnected) {
+          audio.muted = true;
           audio.removeAttribute('src');
           audio.load();
         }

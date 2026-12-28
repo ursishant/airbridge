@@ -309,16 +309,20 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
   const pauseInlineMedia = useCallback(() => {
     const videoEl = inlineVideoRef.current;
-    if (videoEl) {
+    if (videoEl && !videoEl.paused) {
       try {
         videoEl.pause();
-      } catch {}
+      } catch {
+        // Ignore pause errors on detached media elements
+      }
     }
     const audioEl = inlineAudioRef.current;
-    if (audioEl) {
+    if (audioEl && !audioEl.paused) {
       try {
         audioEl.pause();
-      } catch {}
+      } catch {
+        // Ignore pause errors on detached media elements
+      }
     }
   }, []);
 
