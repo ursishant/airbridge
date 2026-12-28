@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -62,9 +64,22 @@ function formatFailureDetail(result) {
   return `exit ${result.code}`;
 }
 
+function createIsolatedViteCacheDir(cwd) {
+  const nodeModulesDir = path.join(cwd, 'node_modules');
+  const baseDir = fs.existsSync(nodeModulesDir) ? nodeModulesDir : os.tmpdir();
+  return fs.mkdtempSync(path.join(baseDir, '.vite-a11y-'));
+}
+
 export function runSuite(suite, options = {}) {
   const cwd = options.cwd ?? FRONTEND_ROOT;
-  const env = options.env ?? process.env;
+  const baseEnv = options.env ?? process.env;
+  let tempCacheDir = null;
+  const env = baseEnv.VITE_CACHE_DIR
+    ? baseEnv
+    : {
+        ...baseEnv,
+        VITE_CACHE_DIR: (tempCacheDir = createIsolatedViteCacheDir(cwd)),
+      };
   const startedAt = Date.now();
 
   return new Promise((resolve) => {
@@ -77,6 +92,9 @@ export function runSuite(suite, options = {}) {
         return;
       }
       settled = true;
+      if (tempCacheDir) {
+        fs.rmSync(tempCacheDir, { recursive: true, force: true });
+      }
       const durationMs = Date.now() - startedAt;
       const passed = !outcome.error && outcome.signal === null && outcome.code === 0;
       resolve({
