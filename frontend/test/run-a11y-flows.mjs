@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -167,8 +169,19 @@ export async function runSuites(suites = A11Y_FLOW_SUITES, options = {}) {
 
   let nextIndex = 0;
   let completedCount = 0;
+  const isolateViteCache = concurrency > 1 && !env.VITE_CACHE_DIR;
+  const workerCacheDirs = [];
 
-  async function worker() {
+  async function worker(workerIndex) {
+    let workerEnv = env;
+    if (isolateViteCache) {
+      const cacheDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), `airbridge-a11y-vite-w${workerIndex}-`),
+      );
+      workerCacheDirs.push(cacheDir);
+      workerEnv = { ...env, VITE_CACHE_DIR: cacheDir };
+    }
+
     while (nextIndex < totalCount) {
       const currentIndex = nextIndex;
       nextIndex += 1;
@@ -178,7 +191,7 @@ export async function runSuites(suites = A11Y_FLOW_SUITES, options = {}) {
         process.stdout.write(`[START] ${suite}\n`);
       }
 
-      const result = await runSuite(suite, { cwd, env });
+      const result = await runSuite(suite, { cwd, env: workerEnv });
       results[currentIndex] = result;
       completedCount += 1;
 
@@ -188,8 +201,14 @@ export async function runSuites(suites = A11Y_FLOW_SUITES, options = {}) {
     }
   }
 
-  const workers = Array.from({ length: concurrency }, () => worker());
-  await Promise.all(workers);
+  try {
+    const workers = Array.from({ length: concurrency }, (_unused, index) => worker(index));
+    await Promise.all(workers);
+  } finally {
+    for (const dir of workerCacheDirs) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
 
   const totalDurationMs = Date.now() - startedAt;
   const passedResults = results.filter((entry) => entry.passed);

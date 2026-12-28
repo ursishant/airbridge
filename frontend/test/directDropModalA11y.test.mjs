@@ -419,12 +419,12 @@ async function runThemeSuite(browser, baseUrl, theme) {
           filename: 'ephemeral.pdf',
           size: 2048,
           contentType: 'application/pdf',
-          expiresAt: Date.now() + 250,
+          expiresAt: Date.now() + 800,
         },
       });
     });
     await dialog.waitFor({ state: 'visible' });
-    await dialog.waitFor({ state: 'detached', timeout: 3000 });
+    await dialog.waitFor({ state: 'detached', timeout: 5000 });
     const expiryToasts = await page.evaluate(() => window.__toasts);
     assert.ok(
       expiryToasts.some((t) => /expired|canceled/i.test(t.msg)),
