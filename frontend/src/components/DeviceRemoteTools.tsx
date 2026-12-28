@@ -1,13 +1,19 @@
 import { serverUrl } from '../utils/serverUrl';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ExternalLink, Globe, QrCode, WifiOff } from 'lucide-react';
-import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
-import { deduplicateDevices } from '../hooks/useWebSocket';
+import type {
+  ConnectedDevice,
+  RoomDirectoryEntry,
+  ServerInfo,
+  ShowLocalizedToastFn,
+  ShowToastOptions,
+} from '../hooks/useWebSocket';
+import { createLocalizedToast, deduplicateDevices } from '../hooks/useWebSocket';
 import { getAuthHeaders } from '../utils/device';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import type { PeerPreference } from '../utils/peerPreferences';
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 
@@ -34,6 +40,7 @@ interface DeviceRemoteToolsProps {
     type?: 'info' | 'success' | 'error' | 'warning',
     options?: ShowToastOptions
   ) => void;
+  showLocalizedToast?: ShowLocalizedToastFn;
   onOpenPairing?: () => void;
   onOpenDiagnostics?: () => void;
 }
@@ -54,10 +61,13 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onRestorePeerPreference,
   onSetPeerNickname,
   showToast,
+  showLocalizedToast: showLocalizedToastProp,
   onOpenPairing,
   onOpenDiagnostics,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const fallbackLocalizedToast = useMemo(() => createLocalizedToast(showToast), [showToast]);
+  const showLocalizedToast = showLocalizedToastProp ?? fallbackLocalizedToast;
   const [remoteUrl, setRemoteUrl] = useState('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
   const [fallbackConnectedAt] = useState(() => Date.now());
@@ -82,16 +92,20 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       });
 
       if (res.ok) {
-        showToast(`Opened on ${hostLabel}`);
+        showLocalizedToast('tools.openedOnHost', 'success', { host: hostLabel });
         setRemoteUrl('');
       } else if (res.status === 403) {
         const data = await res.json().catch(() => null);
-        showToast(data?.error || `Only ${hostLabel} can open URLs in the host browser`);
+        if (data?.error) {
+          showToast(data.error, 'error', { lang: getDeferredEnglishLang(locale) });
+        } else {
+          showLocalizedToast('tools.onlyHostCanOpenUrls', 'error', { host: hostLabel });
+        }
       } else {
-        showToast('Failed to open URL');
+        showLocalizedToast('tools.openUrlFailed', 'error');
       }
     } catch {
-      showToast('Error sending URL');
+      showLocalizedToast('tools.openUrlError', 'error');
     }
   };
 
@@ -99,14 +113,14 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     if (!isConnected) return;
     setIsRingingLocal(true);
     onRingPhone();
-    showToast('Ringing paired phones...');
+    showLocalizedToast('tools.ringingPhones', 'info');
     setTimeout(() => setIsRingingLocal(false), 5000);
   };
 
   const triggerPingMac = () => {
     if (!isConnected) return;
     onPingMac();
-    showToast(`Chime played on ${hostLabel}`);
+    showLocalizedToast('tools.chimePlayedOnHost', 'info', { host: hostLabel });
   };
 
   const cleanDevices = deduplicateDevices(devices);

@@ -1,3 +1,5 @@
+import type { TranslationKey } from '../i18n/types';
+
 export const IMAGE_EXTENSIONS = new Set([
   'jpg',
   'jpeg',
@@ -157,3 +159,24 @@ export function filterIndexedVaultFiles<
   }
   return filtered;
 }
+
+const GENERIC_CLASSIFICATION_LABEL_KEYS: Record<string, TranslationKey> = {
+  FOLDER: 'fileTransfer.typeBadgeFolder',
+  FILE: 'fileTransfer.typeBadgeFile',
+  IMG: 'fileTransfer.typeBadgeImage',
+  VID: 'fileTransfer.typeBadgeVideo',
+  AUDIO: 'fileTransfer.typeBadgeAudio',
+};
+
+/**
+ * Localizes generic classification badge labels (FOLDER, FILE, IMG, VID, AUDIO)
+ * while preserving uppercase technical file extensions (e.g., PDF, PNG, MP4, APK).
+ */
+export function localizeVaultClassificationLabel(
+  label: string,
+  t: (key: TranslationKey) => string
+): string {
+  const key = GENERIC_CLASSIFICATION_LABEL_KEYS[label];
+  return key ? t(key) : label;
+}
+

@@ -849,12 +849,12 @@ describe('i18n core locale resolution & typed catalogs', () => {
     const folderSrc = readSrc('../src/components/FolderBrowser.tsx');
     assert.ok(folderSrc.includes("folderBrowser.searchClearedSingle"));
     assert.ok(folderSrc.includes("folderBrowser.searchNoMatches"));
-    assert.ok(folderSrc.includes('DeferredEnglishText'));
+    assert.ok(!folderSrc.includes('DeferredEnglishText'), 'FolderBrowser.tsx must have zero DeferredEnglishText wrappers');
 
     const fileTransferSrc = readSrc('../src/components/FileTransfer.tsx');
     assert.ok(fileTransferSrc.includes("t('fileTransfer.filterAll'"));
     assert.ok(fileTransferSrc.includes("t('fileTransfer.deleteFolderTitle')"));
-    assert.ok(fileTransferSrc.includes('DeferredEnglishText'));
+    assert.ok(!fileTransferSrc.includes('DeferredEnglishText'), 'FileTransfer.tsx must have zero DeferredEnglishText wrappers');
 
     const vaultActionSrc = readSrc('../src/components/VaultItemActionBar.tsx');
     assert.ok(vaultActionSrc.includes("t('vaultItem.decryptAndSave')"));
@@ -1160,8 +1160,12 @@ describe('i18n core locale resolution & typed catalogs', () => {
             j++;
           }
           const literal = expr.slice(i + 1, j);
+          const isTranslateCallKey =
+            /\btranslate\s*\(/.test(expr.slice(0, i)) &&
+            /^[a-z][a-zA-Z0-9]*\.[a-zA-Z0-9_.]+$/.test(literal);
           if (
             !isTranslationKey &&
+            !isTranslateCallKey &&
             !isComparison &&
             !isNonUiMethodArg &&
             !isObjectProp &&
@@ -1309,22 +1313,44 @@ describe('i18n core locale resolution & typed catalogs', () => {
       `Found untagged hardcoded English in localized components:\n${strictViolations.join('\n')}`
     );
 
-    // 2. Component-wide showToast regression guard across frontend/src/components/
+    // 2. Untagged showToast regression guard across frontend/src/components/*.tsx,
+    // frontend/src/RoomDashboardApp.tsx, and frontend/src/hooks/useWebSocket.ts.
     // Explicit allowlist for pre-existing legacy components (do not expand; localize instead).
     const legacyToastAllowlist = new Set([
       'CameraRapidSnap.tsx',
-      'DeviceRemoteTools.tsx',
       'NetworkTroubleshooterModal.tsx',
-      'UniversalClipboard.tsx',
     ]);
+    const srcDir = path.resolve(testDir, '../src');
+    const scannedFiles: Array<{ relPath: string; fullPath: string; fileName: string }> = [
+      ...fs
+        .readdirSync(componentsDir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith('.tsx'))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((entry) => ({
+          relPath: `components/${entry.name}`,
+          fullPath: path.join(componentsDir, entry.name),
+          fileName: entry.name,
+        })),
+      {
+        relPath: 'RoomDashboardApp.tsx',
+        fullPath: path.join(srcDir, 'RoomDashboardApp.tsx'),
+        fileName: 'RoomDashboardApp.tsx',
+      },
+      {
+        relPath: 'hooks/useWebSocket.ts',
+        fullPath: path.join(srcDir, 'hooks/useWebSocket.ts'),
+        fileName: 'useWebSocket.ts',
+      },
+    ];
+
     const toastViolations: string[] = [];
-    for (const entry of fs.readdirSync(componentsDir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith('.tsx')) continue;
-      if (legacyToastAllowlist.has(entry.name)) continue;
-      const content = fs.readFileSync(path.join(componentsDir, entry.name), 'utf8');
-      if (content.includes('H58_DEFERRED_EN')) continue;
+    for (const target of scannedFiles) {
+      if (target.relPath.startsWith('components/') && legacyToastAllowlist.has(target.fileName)) {
+        continue;
+      }
+      const content = fs.readFileSync(target.fullPath, 'utf8');
       for (const issue of scanUntaggedEnglish(content, { checkJsx: false, checkToast: true })) {
-        toastViolations.push(`${entry.name}:${issue}`);
+        toastViolations.push(`${target.relPath}:${issue}`);
       }
     }
     assert.deepEqual(
@@ -1332,5 +1358,167 @@ describe('i18n core locale resolution & typed catalogs', () => {
       [],
       `Found untagged hardcoded English in showToast calls:\n${toastViolations.join('\n')}`
     );
+
+    // 3. Per-file deferred-English CI ratchet across components/*.tsx, RoomDashboardApp.tsx,
+    // and hooks/useWebSocket.ts. Any file not listed here has a baseline of { deferredText: 0, deferredToast: 0 }.
+    // Follow-up PRs translating batches of deferred toasts MUST lower the recorded counts below.
+    const DEFERRED_ENGLISH_BASELINE: Record<
+      string,
+      { deferredText: number; deferredToast: number }
+    > = {
+      'components/AirDropRadar.tsx': { deferredText: 0, deferredToast: 1 },
+      'components/DeviceRemoteTools.tsx': { deferredText: 0, deferredToast: 1 },
+      'components/FileTransfer.tsx': { deferredText: 0, deferredToast: 15 },
+      'components/FolderBrowser.tsx': { deferredText: 0, deferredToast: 2 },
+      'components/MediaPreviewSurface.tsx': { deferredText: 1, deferredToast: 0 },
+      'components/ShareDownloadPage.tsx': { deferredText: 1, deferredToast: 0 },
+      'components/UniversalClipboard.tsx': { deferredText: 0, deferredToast: 1 },
+      'RoomDashboardApp.tsx': { deferredText: 3, deferredToast: 38 },
+      'hooks/useWebSocket.ts': { deferredText: 0, deferredToast: 57 },
+    };
+
+    const countDeferredEnglish = (content: string): { deferredText: number; deferredToast: number } => {
+      const noComments = content
+        .replace(/\/\*[\s\S]*?\*\//g, (s) => s.replace(/[^\n]/g, ' '))
+        .replace(/\/\/[^\n]*/g, (s) => ' '.repeat(s.length));
+
+      const deferredText = (noComments.match(/<DeferredEnglishText\b/g) || []).length;
+      const showDeferredToastCalls = (noComments.match(/\bshowDeferredToast\s*\(/g) || []).length;
+      const directDeferredShowToast = (
+        noComments.match(
+          /\bshowToast(?:Ref\.current)?\??\.?\s*\([^;]*?(?:deferredEnLang|getDeferredEnglishLang)/g
+        ) || []
+      ).length;
+      const definesWrapper = /\bconst\s+showDeferredToast\s*=/.test(noComments) ? 1 : 0;
+      const deferredToast =
+        showDeferredToastCalls + Math.max(0, directDeferredShowToast - definesWrapper);
+
+      return { deferredText, deferredToast };
+    };
+
+    const ratchetViolations: string[] = [];
+    for (const target of scannedFiles) {
+      const content = fs.readFileSync(target.fullPath, 'utf8');
+      const actual = countDeferredEnglish(content);
+      const expected = DEFERRED_ENGLISH_BASELINE[target.relPath] ?? {
+        deferredText: 0,
+        deferredToast: 0,
+      };
+
+      if (actual.deferredText > expected.deferredText) {
+        ratchetViolations.push(
+          `${target.relPath}: DeferredEnglishText count increased (${actual.deferredText} > baseline ${expected.deferredText}). Localize copy with t() instead.`
+        );
+      } else if (actual.deferredText < expected.deferredText) {
+        ratchetViolations.push(
+          `${target.relPath}: DeferredEnglishText count decreased (${actual.deferredText} < baseline ${expected.deferredText}). Lower DEFERRED_ENGLISH_BASELINE['${target.relPath}'].deferredText to ${actual.deferredText}.`
+        );
+      }
+
+      if (actual.deferredToast > expected.deferredToast) {
+        ratchetViolations.push(
+          `${target.relPath}: deferred English toast count increased (${actual.deferredToast} > baseline ${expected.deferredToast}). Use showLocalizedToast() instead.`
+        );
+      } else if (actual.deferredToast < expected.deferredToast) {
+        ratchetViolations.push(
+          `${target.relPath}: deferred English toast count decreased (${actual.deferredToast} < baseline ${expected.deferredToast}). Lower DEFERRED_ENGLISH_BASELINE['${target.relPath}'].deferredToast to ${actual.deferredToast}.`
+        );
+      }
+    }
+
+    assert.deepEqual(
+      ratchetViolations,
+      [],
+      `Deferred-English CI ratchet violations:\n${ratchetViolations.join('\n')}`
+    );
+  });
+
+  it('localizes Shared Vault, FolderBrowser, DeviceRemoteTools, and UniversalClipboard copy and wires typed showLocalizedToast', async () => {
+    await Promise.all(SUPPORTED_LOCALES.map((loc) => loadLocaleCatalog(loc)));
+
+    const newKeys: TranslationKey[] = [
+      'fileTransfer.encryptedBadge',
+      'fileTransfer.typeBadgeFolder',
+      'fileTransfer.typeBadgeFile',
+      'fileTransfer.typeBadgeImage',
+      'fileTransfer.typeBadgeVideo',
+      'fileTransfer.typeBadgeAudio',
+      'fileTransfer.transferUpShort',
+      'fileTransfer.transferDownShort',
+      'fileTransfer.savesTo',
+      'fileTransfer.saveHintIos',
+      'fileTransfer.saveHintMobile',
+      'fileTransfer.saveHintBrowser',
+      'fileTransfer.pendingRequestsBadge',
+      'fileTransfer.fileManagerExplorer',
+      'fileTransfer.fileManagerFinder',
+      'fileTransfer.httpUpgradeBannerNotice',
+      'folderBrowser.noMatchingFilesTitle',
+      'folderBrowser.noMatchingFilesDesc',
+      'tools.openedOnHost',
+      'tools.onlyHostCanOpenUrls',
+      'tools.openUrlFailed',
+      'tools.openUrlError',
+      'tools.ringingPhones',
+      'tools.chimePlayedOnHost',
+      'clipboard.triggerBrowserFailed',
+    ];
+
+    const sampleParams = {
+      location: 'Downloads',
+      count: 3,
+      folder: 'Design Assets',
+      query: 'logo',
+      host: 'macOS',
+    };
+
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of newKeys) {
+        const rendered = translate(locale, key, sampleParams);
+        assert.ok(rendered.trim().length > 0, `${locale}.${key} must be non-empty`);
+        assert.notEqual(rendered, key, `${locale}.${key} must resolve from catalog`);
+        assert.ok(
+          !/\{[a-zA-Z0-9_]+\}/.test(rendered),
+          `${locale}.${key} has unresolved placeholder: ${rendered}`
+        );
+      }
+
+      if (locale !== 'en') {
+        assert.notEqual(
+          translate(locale, 'fileTransfer.encryptedBadge'),
+          translate('en', 'fileTransfer.encryptedBadge'),
+          `${locale}: fileTransfer.encryptedBadge must be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'folderBrowser.noMatchingFilesTitle'),
+          translate('en', 'folderBrowser.noMatchingFilesTitle'),
+          `${locale}: folderBrowser.noMatchingFilesTitle must be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'tools.ringingPhones'),
+          translate('en', 'tools.ringingPhones'),
+          `${locale}: tools.ringingPhones must be localized`
+        );
+      }
+    }
+
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const readSrc = (rel: string) => fs.readFileSync(path.resolve(testDir, rel), 'utf8');
+
+    const wsSrc = readSrc('../src/hooks/useWebSocket.ts');
+    assert.ok(wsSrc.includes('export type ShowLocalizedToastFn'), 'useWebSocket.ts must export ShowLocalizedToastFn');
+    assert.ok(wsSrc.includes('export function createLocalizedToast'), 'useWebSocket.ts must export createLocalizedToast');
+    assert.ok(wsSrc.includes('const showLocalizedToast = useCallback<ShowLocalizedToastFn>'), 'useWebSocket.ts must define typed showLocalizedToast');
+    assert.ok(wsSrc.includes('showLocalizedToast,'), 'useWebSocket.ts must return showLocalizedToast');
+    assert.ok(wsSrc.includes('getDeferredEnglishLang(activeLocale)'), 'useWebSocket.ts must tag deferred English toasts with getDeferredEnglishLang');
+
+    const toolsSrc = readSrc('../src/components/DeviceRemoteTools.tsx');
+    assert.ok(toolsSrc.includes("showLocalizedToast('tools.openedOnHost', 'success'"));
+    assert.ok(toolsSrc.includes("showLocalizedToast('tools.ringingPhones', 'info')"));
+    assert.ok(toolsSrc.includes("showLocalizedToast('tools.chimePlayedOnHost', 'info'"));
+
+    const clipboardSrc = readSrc('../src/components/UniversalClipboard.tsx');
+    assert.ok(clipboardSrc.includes("showLocalizedToast('tools.openedOnHost', 'success'"));
+    assert.ok(clipboardSrc.includes("showLocalizedToast('chat.openOnHostFailed', 'error'"));
   });
 });

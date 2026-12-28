@@ -42,6 +42,7 @@ import { getPreviewKind, isPreviewableFile } from '../utils/filePreview';
 import {
   indexVaultFiles,
   filterIndexedVaultFiles,
+  localizeVaultClassificationLabel,
   type VaultFileClassification,
   type VaultFilterCategory,
 } from '../utils/fileClassification';
@@ -98,7 +99,6 @@ import { useActiveDownloadForKey, useTransferActions } from '../hooks/useTransfe
 import { formatDurationMs, formatByteCount } from '../utils/formatDuration';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import type { ShowToastOptions } from '../hooks/useWebSocket';
-import { DeferredEnglishText } from './DeferredEnglishText';
 
 export interface TransferTimingRecord {
   kind: 'upload' | 'download';
@@ -446,14 +446,14 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
             <div className="min-w-0 flex-1 space-y-1">
               <VaultInlineRenameForm {...renameFormProps} />
               <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-                <DeferredEnglishText>{isEncrypted ? 'Encrypted' : classification.label}</DeferredEnglishText>
+                <span>{isEncrypted ? t('fileTransfer.encryptedBadge') : localizeVaultClassificationLabel(classification.label, t)}</span>
                 <span>·</span>
                 {isDirectory ? (
                   <span className="truncate">
-                    <DeferredEnglishText>{file.fileCount || 0} items</DeferredEnglishText> · {formatByteCount(file.size)}
+                    {t('fileTransfer.itemsCount', { count: file.fileCount || 0 })} · <span dir="ltr">{formatByteCount(file.size)}</span>
                   </span>
                 ) : (
-                  <span>{formatByteCount(file.size)}</span>
+                  <span dir="ltr">{formatByteCount(file.size)}</span>
                 )}
               </span>
             </div>
@@ -481,20 +481,20 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
               >
                 {isEncrypted ? (
                   <>
-                    <span>{formatByteCount(file.size)}</span>
+                    <span dir="ltr">{formatByteCount(file.size)}</span>
                     <span>·</span>
-                    <DeferredEnglishText style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</DeferredEnglishText>
+                    <span style={{ color: 'var(--success)', fontWeight: 600 }}>{t('fileTransfer.encryptedBadge')}</span>
                   </>
                 ) : (
                   <>
-                    <DeferredEnglishText>{classification.label}</DeferredEnglishText>
+                    <span>{localizeVaultClassificationLabel(classification.label, t)}</span>
                     <span>·</span>
                     {isDirectory ? (
                       <span className="truncate">
-                        <DeferredEnglishText>{file.fileCount || 0} items</DeferredEnglishText> · {formatByteCount(file.size)}
+                        {t('fileTransfer.itemsCount', { count: file.fileCount || 0 })} · <span dir="ltr">{formatByteCount(file.size)}</span>
                       </span>
                     ) : (
-                      <span>{formatByteCount(file.size)}</span>
+                      <span dir="ltr">{formatByteCount(file.size)}</span>
                     )}
                   </>
                 )}
@@ -502,8 +502,8 @@ const VaultTableRow = React.memo<VaultTableRowProps>((props) => {
                   <>
                     <span>·</span>
                     <span style={{ color: 'var(--success)' }}>
-                      <DeferredEnglishText>{timing.kind === 'upload' ? 'Up' : 'Down'}</DeferredEnglishText> {formatDurationMs(timing.durationMs)}
-                      {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
+                      <span>{timing.kind === 'upload' ? t('fileTransfer.transferUpShort') : t('fileTransfer.transferDownShort')}</span>{' '}
+                      <span dir="ltr">{formatDurationMs(timing.durationMs)}{timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}</span>
                     </span>
                   </>
                 )}
@@ -745,19 +745,19 @@ const VaultGridCard = React.memo<VaultGridCardProps>((props) => {
             </p>
           )}
           <p className="text-[11px] font-mono tabular-nums mt-0.5 truncate" style={{ color: 'var(--text-tertiary)' }}>
-            <DeferredEnglishText>{classification.label}</DeferredEnglishText> ·{' '}
+            <span>{localizeVaultClassificationLabel(classification.label, t)}</span> ·{' '}
             {isDirectory ? (
               <>
-                <DeferredEnglishText>{file.fileCount || 0} items</DeferredEnglishText> · {formatByteCount(file.size)}
+                <span>{t('fileTransfer.itemsCount', { count: file.fileCount || 0 })}</span> · <span dir="ltr">{formatByteCount(file.size)}</span>
               </>
             ) : (
-              formatByteCount(file.size)
+              <span dir="ltr">{formatByteCount(file.size)}</span>
             )}
             {timing ? (
               <>
                 {' · '}
-                <DeferredEnglishText>{timing.kind === 'upload' ? 'Up' : 'Down'}</DeferredEnglishText>{' '}
-                {formatDurationMs(timing.durationMs)}
+                <span>{timing.kind === 'upload' ? t('fileTransfer.transferUpShort') : t('fileTransfer.transferDownShort')}</span>{' '}
+                <span dir="ltr">{formatDurationMs(timing.durationMs)}</span>
               </>
             ) : (
               ''
@@ -1542,9 +1542,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             </span>
           )}
           {isMobile && (
-            <DeferredEnglishText className="w-full text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
-              Saves to: {mobileSaveHint}
-            </DeferredEnglishText>
+            <span className="w-full text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+              {t('fileTransfer.savesTo', {
+                location: isIos
+                  ? t('fileTransfer.saveHintIos')
+                  : isMobile
+                    ? t('fileTransfer.saveHintMobile')
+                    : t('fileTransfer.saveHintBrowser'),
+              })}
+            </span>
           )}
         </div>
 
@@ -1578,7 +1584,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             />
             <span>{t('fileTransfer.activeLinks')} ({activeShareLinks.length})</span>
             {pendingShareRequestCount > 0 && (
-              <DeferredEnglishText
+              <span
                 className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold leading-none"
                 style={{
                   background: 'rgba(245, 158, 11, 0.16)',
@@ -1586,8 +1592,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   color: 'var(--status-warning-text)',
                 }}
               >
-                {pendingShareRequestCount} pending
-              </DeferredEnglishText>
+                {t('fileTransfer.pendingRequestsBadge', { count: pendingShareRequestCount })}
+              </span>
             )}
           </button>
 
@@ -1691,7 +1697,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                         title={isWindows || serverInfo?.isWindows ? t('fileTransfer.revealInExplorer') : t('fileTransfer.revealInFinder')}
                       >
                         <FolderOpen className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} />
-                        <DeferredEnglishText>{isWindows || serverInfo?.isWindows ? 'Explorer' : 'Finder'}</DeferredEnglishText>
+                        <span>{isWindows || serverInfo?.isWindows ? t('fileTransfer.fileManagerExplorer') : t('fileTransfer.fileManagerFinder')}</span>
                       </button>
                     )}
                   </div>
@@ -1970,9 +1976,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         >
           <div className="flex items-center gap-2 min-w-0">
             <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
-            <DeferredEnglishText style={{ color: 'var(--text-secondary)' }}>
-              Connected over plain HTTP. Switching to HTTPS reloads your session on the secure origin.
-            </DeferredEnglishText>
+            <span style={{ color: 'var(--text-secondary)' }}>
+              {t('fileTransfer.httpUpgradeBannerNotice')}
+            </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button

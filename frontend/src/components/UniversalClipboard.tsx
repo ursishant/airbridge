@@ -13,7 +13,13 @@ import {
   Pencil,
   Pin,
 } from 'lucide-react';
-import type { ClipboardItem, RoomDirectoryEntry } from '../hooks/useWebSocket';
+import {
+  createLocalizedToast,
+  type ClipboardItem,
+  type RoomDirectoryEntry,
+  type ShowLocalizedToastFn,
+  type ShowToastFn,
+} from '../hooks/useWebSocket';
 import { M3ClipboardIcon, M3CopyIcon, M3CheckIcon, M3SendIcon } from './M3Icons';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { ConfirmModal } from './ConfirmModal';
@@ -38,7 +44,7 @@ import {
 import type { PeerPreference } from '../utils/peerPreferences';
 import { requestHostAction } from '../utils/hostActions';
 import { formatByteCount } from '../utils/formatDuration';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import { tokenizeTextWithLinks } from '../utils/urlLinks';
 
 const ClipboardQrModal = LazyClipboardQrModal.Component;
@@ -509,7 +515,8 @@ interface UniversalClipboardProps {
   isWindows?: boolean;
   hostLabel?: string;
   isHost?: boolean;
-  showToast: (msg: string, type?: 'info' | 'success' | 'error' | 'warning') => void;
+  showToast: ShowToastFn;
+  showLocalizedToast?: ShowLocalizedToastFn;
   initialDraft?: string;
   onConsumeDraft?: () => void;
 }
@@ -530,10 +537,13 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   hostLabel,
   isHost = false,
   showToast,
+  showLocalizedToast: showLocalizedToastProp,
   initialDraft,
   onConsumeDraft,
 }) => {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const fallbackLocalizedToast = useMemo(() => createLocalizedToast(showToast), [showToast]);
+  const showLocalizedToast = showLocalizedToastProp ?? fallbackLocalizedToast;
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
   const [pinningIds, setPinningIds] = useState<Set<string>>(() => new Set());
@@ -626,21 +636,32 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   }, [isHost, showToast, t]);
 
   const handleOpenRemoteMacUrl = useCallback(async (url: string) => {
+    const forbiddenError = t('tools.onlyHostCanOpenUrls', { host: resolvedHostLabel });
+    const fallbackError = t('chat.openOnHostFailed', { host: resolvedHostLabel });
+    const networkError = t('clipboard.triggerBrowserFailed');
     const result = await requestHostAction(
       '/api/open-url',
       { url },
       {
-        forbiddenError: `Only ${resolvedHostLabel} can open URLs in the host browser`,
-        fallbackError: `Failed to open on ${resolvedHostLabel}`,
-        networkError: 'Failed to trigger browser',
+        forbiddenError,
+        fallbackError,
+        networkError,
       }
     );
     if (result.ok) {
-      showToast(`Opened on ${resolvedHostLabel}`);
+      showLocalizedToast('tools.openedOnHost', 'success', { host: resolvedHostLabel });
+    } else if (result.error) {
+      const isLocalizedClientError =
+        result.error === forbiddenError ||
+        result.error === fallbackError ||
+        result.error === networkError;
+      showToast(result.error, 'error', {
+        lang: isLocalizedClientError ? undefined : getDeferredEnglishLang(locale),
+      });
     } else {
-      showToast(result.error || `Failed to open on ${resolvedHostLabel}`, 'error');
+      showLocalizedToast('chat.openOnHostFailed', 'error', { host: resolvedHostLabel });
     }
-  }, [resolvedHostLabel, showToast]);
+  }, [locale, resolvedHostLabel, showLocalizedToast, showToast, t]);
 
   const handleTogglePin = useCallback(async (item: ClipboardItem) => {
     if (!onTogglePinClipboardItem) return;

@@ -23,7 +23,7 @@ import {
 } from '../utils/vaultItemActions';
 import { isAbortError } from '../utils/abortError';
 import { isPreviewableFile } from '../utils/filePreview';
-import { classifyVaultFile } from '../utils/fileClassification';
+import { classifyVaultFile, localizeVaultClassificationLabel } from '../utils/fileClassification';
 import { getAuthHeaders } from '../utils/device';
 import { isEncryptedPayloadFilename } from '../utils/e2ee';
 import type { TransferJob } from '../utils/transferManager';
@@ -32,7 +32,6 @@ import { formatByteCount, formatDurationMs } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import type { ShowToastOptions, ToastInfo } from '../hooks/useWebSocket';
-import { DeferredEnglishText } from './DeferredEnglishText';
 import {
   shouldRefreshFolderForFileDeleted,
   shouldRefreshFolderForFilesArrived,
@@ -278,9 +277,9 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
               onCancel={onCancelRename}
             />
             <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums truncate" style={{ color: 'var(--text-tertiary)' }}>
-              <DeferredEnglishText>{isEncrypted ? 'Encrypted' : typeLabel}</DeferredEnglishText>
+              <span>{isEncrypted ? t('fileTransfer.encryptedBadge') : localizeVaultClassificationLabel(typeLabel, t)}</span>
               <span>·</span>
-              <span>{formatByteCount(entry.size)}</span>
+              <span dir="ltr">{formatByteCount(entry.size)}</span>
             </span>
           </div>
         </div>
@@ -321,23 +320,23 @@ const FolderBrowserRow = React.memo<FolderBrowserRowProps>(({
             >
               {isEncrypted ? (
                 <>
-                  <span>{formatByteCount(entry.size)}</span>
+                  <span dir="ltr">{formatByteCount(entry.size)}</span>
                   <span>·</span>
-                  <DeferredEnglishText style={{ color: 'var(--success)', fontWeight: 600 }}>Encrypted</DeferredEnglishText>
+                  <span style={{ color: 'var(--success)', fontWeight: 600 }}>{t('fileTransfer.encryptedBadge')}</span>
                 </>
               ) : (
                 <>
-                  <DeferredEnglishText>{typeLabel}</DeferredEnglishText>
+                  <span>{localizeVaultClassificationLabel(typeLabel, t)}</span>
                   <span>·</span>
-                  <span>{formatByteCount(entry.size)}</span>
+                  <span dir="ltr">{formatByteCount(entry.size)}</span>
                 </>
               )}
               {timing && (
                 <>
                   <span>·</span>
                   <span style={{ color: 'var(--success)' }}>
-                    <DeferredEnglishText>Down</DeferredEnglishText> {formatDurationMs(timing.durationMs)}
-                    {timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}
+                    <span>{t('fileTransfer.transferDownShort')}</span>{' '}
+                    <span dir="ltr">{formatDurationMs(timing.durationMs)}{timing.speedMBs ? ` (${timing.speedMBs} MB/s)` : ''}</span>
                   </span>
                 </>
               )}
@@ -727,12 +726,12 @@ export const FolderBrowser: React.FC<FolderBrowserProps> = ({
           >
             <Search className="w-5 h-5" style={{ color: 'var(--text-tertiary)' }} />
           </div>
-          <DeferredEnglishText as="p" className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-            No matching files
-          </DeferredEnglishText>
-          <DeferredEnglishText as="p" className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
-            No files in {folder.name} match &ldquo;{trimmedQuery}&rdquo;.
-          </DeferredEnglishText>
+          <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {t('folderBrowser.noMatchingFilesTitle')}
+          </p>
+          <p className="text-xs max-w-sm" style={{ color: 'var(--text-tertiary)' }}>
+            {t('folderBrowser.noMatchingFilesDesc', { folder: folder.name, query: trimmedQuery })}
+          </p>
           <button
             type="button"
             onClick={() => setFolderSearchQuery('')}

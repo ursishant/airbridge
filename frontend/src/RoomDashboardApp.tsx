@@ -417,6 +417,7 @@ const RoomDashboardContent: React.FC = () => {
     retryOutboxMessage,
     clearChat,
     showToast,
+    showLocalizedToast,
   } = useWebSocket({
     onToast: (toast) => {
       const politeness = toast.type === 'error' || toast.type === 'warning' ? 'assertive' : 'polite';
@@ -803,7 +804,7 @@ const RoomDashboardContent: React.FC = () => {
         })
         .catch(() => {
           setHostAutoClipSyncOverride(prev);
-          showToast('Failed to update host clipboard sync', 'error');
+          showDeferredToast('Failed to update host clipboard sync', 'error');
         })
         .finally(() => {
           setIsUpdatingHostClipSync(false);
@@ -2297,6 +2298,7 @@ const RoomDashboardContent: React.FC = () => {
                 hostLabel={getHostLabel(serverInfo)}
                 isHost={Boolean(serverInfo?.isHost)}
                 showToast={showToast}
+                showLocalizedToast={showLocalizedToast}
                 initialDraft={sharedClipboardDraft}
                 onConsumeDraft={() => setSharedClipboardDraft('')}
               />
@@ -2396,6 +2398,7 @@ const RoomDashboardContent: React.FC = () => {
                 onOpenPairing={handleReopenPairingStage}
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
                 showToast={showToast}
+                showLocalizedToast={showLocalizedToast}
               />
             </Suspense>
           </m.div>

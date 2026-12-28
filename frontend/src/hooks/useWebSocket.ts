@@ -60,11 +60,13 @@ import {
 } from '../utils/toastQueue';
 import {
   getBrowserLanguages,
+  getDeferredEnglishLang,
   getSavedLanguagePreference,
   resolveLocale,
   translate,
   translatePreflightError,
 } from '../i18n/locale';
+import type { TranslationKey, TranslationParams } from '../i18n/types';
 import {
   ROOM_DIRECTORY_UNDO_WINDOW_MS,
   createDeferredRemovalQueue,
@@ -113,9 +115,11 @@ export interface ServerRestartInfo extends ResolvedRestartTarget {
   timestamp: number;
 }
 
+export type ToastType = 'info' | 'success' | 'error' | 'warning';
+
 export interface ToastInfo {
   message: string;
-  type: 'info' | 'success' | 'error' | 'warning';
+  type: ToastType;
   id?: number;
   lang?: string;
   actionLabel?: string;
@@ -133,6 +137,26 @@ export interface ShowToastOptions {
   restoreFocusTarget?: () => HTMLElement | null;
   dismissFocusTarget?: () => HTMLElement | null;
   durationMs?: number;
+}
+
+export type ShowToastFn = (
+  msg: string,
+  type?: ToastType,
+  options?: ShowToastOptions
+) => void;
+
+export type ShowLocalizedToastFn = (
+  key: TranslationKey,
+  type: ToastType,
+  params?: TranslationParams,
+  options?: ShowToastOptions
+) => void;
+
+export function createLocalizedToast(showToastFn: ShowToastFn): ShowLocalizedToastFn {
+  return (key, type, params, options) => {
+    const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+    showToastFn(translate(activeLocale, key, params), type, options);
+  };
 }
 
 export interface DisconnectInfo {
@@ -1028,6 +1052,23 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     [syncToastQueue]
   );
 
+  const showLocalizedToast = useCallback<ShowLocalizedToastFn>(
+    (key, type, params, options) => {
+      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+      showToast(translate(activeLocale, key, params), type, options);
+    },
+    [showToast]
+  );
+
+  // H58_DEFERRED_EN: tags deferred English operational toasts with lang="en" in non-English locales
+  const showDeferredToast = useCallback(
+    (msg: string, type?: ToastType) => {
+      const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
+      showToast(msg, type, { lang: getDeferredEnglishLang(activeLocale) });
+    },
+    [showToast]
+  );
+
   const applyRoomDirectory = useCallback((entries: RoomDirectoryEntry[]) => {
     applyRoomDirectoryUpdate(entries, {
       deferredRemovalQueue: deferredRemovalQueueRef.current,
@@ -1276,7 +1317,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               setIsAuthenticated(false);
               setDownloadToken('');
               setSessionAuthToken('');
-              showToast('Incorrect Office Room PIN');
+              showDeferredToast('Incorrect Office Room PIN');
               break;
             }
 
@@ -1445,7 +1486,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 currentCount: Number(data.currentCount) || 0,
                 message: reason,
               });
-              showToast(reason, 'error');
+              showDeferredToast(reason, 'error');
               break;
             }
 
@@ -1455,7 +1496,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               setConnectionState('kicked');
               setKickedInfo({ message: reason, timestamp: Date.now() });
               setLastCloseEvent({ code: 4004, reason, timestamp: Date.now() });
-              showToast(reason, 'warning');
+              showDeferredToast(reason, 'warning');
               break;
             }
 
@@ -1620,7 +1661,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               ) {
                 navigator.clipboard.writeText(incoming.text).catch(() => {});
               }
-              showToast(
+              showDeferredToast(
                 incoming.kind === 'image'
                   ? `Synced image from ${incoming.from}`
                   : `Synced clipboard from ${incoming.from}`
@@ -1658,7 +1699,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 ? !isSelfUpload
                 : Boolean(data.sender && data.sender.toLowerCase() !== deviceNameRef.current.toLowerCase());
               if (isFromOtherPeer && data.sender) {
-                showToast(`Received ${files.length} file(s) from ${data.sender}!`);
+                showDeferredToast(`Received ${files.length} file(s) from ${data.sender}!`);
                 notifyIfHidden({
                   enabled: desktopNotificationsEnabledRef.current,
                   title: `Files received from ${data.sender}`,
@@ -1795,7 +1836,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 break;
               }
               if (data.message) {
-                showToast(data.message, data.toastType === 'error' ? 'error' : 'info');
+                showDeferredToast(data.message, data.toastType === 'error' ? 'error' : 'info');
               }
               break;
             }
@@ -1811,7 +1852,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                     pendingApprovalRequests: [...currentPending, data.device],
                   };
                 });
-                showToast(`Access requested by ${data.device.name}`);
+                showDeferredToast(`Access requested by ${data.device.name}`);
                 if (
                   shouldNotifyPeerEvent({
                     myDeviceId: myDeviceIdRef.current,
@@ -1908,13 +1949,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                     if (hasLiveDevicesRef.current && devicesRef.current.length > 0) {
                       flushOutboxForDevices(devicesRef.current);
                     }
-                    showToast('Host Approved Access! Workspace Unlocked');
+                    showDeferredToast('Host Approved Access! Workspace Unlocked');
                   } else {
                     isOfficeLockedRef.current = true;
                     setIsOfficeLocked(true);
                     setIsAuthenticated(false);
                     setDownloadToken('');
-                    showToast('Host Denied Access to this Workspace');
+                    showDeferredToast('Host Denied Access to this Workspace');
                   }
                 }
               }
@@ -1933,7 +1974,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 if (data.deviceId === myDeviceIdRef.current) {
                   setIsOfficeLocked(true);
                   setIsAuthenticated(false);
-                  showToast('Access revoked by host');
+                  showDeferredToast('Access revoked by host');
                 }
               }
               break;
@@ -1988,7 +2029,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 (m) => m.targetId === resolvedTargetId && m.id !== rejectedId
               ).length;
               if (currentPeerCount >= OUTBOX_LIMIT_PER_PEER && !existingOutbox) {
-                showToast('Outbox is full for this peer', 'error');
+                showDeferredToast('Outbox is full for this peer', 'error');
                 break;
               }
 
@@ -2068,7 +2109,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 setChatMessages([]);
                 void clearChatHistory();
               }
-              showToast('Chat history cleared');
+              showDeferredToast('Chat history cleared');
               break;
             }
 
@@ -2316,7 +2357,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, flushOutboxForDevices]);
+  }, [isAndroid, isIOS, isMac, myOs, showToast, showDeferredToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, flushOutboxForDevices]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -2357,10 +2398,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             if (data.downloadToken) setDownloadToken(data.downloadToken, 120000);
             if (data.pendingApproval) {
               setIsOfficeLocked(true);
-              showToast('Ticket verified. Waiting for host approval...');
+              showDeferredToast('Ticket verified. Waiting for host approval...');
             }
           } else {
-            showToast(
+            showDeferredToast(
               formatApiError({
                 status: res.status,
                 data,
@@ -2370,7 +2411,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           }
         })
         .catch(() => {
-          showToast('Could not verify QR join ticket.');
+          showDeferredToast('Could not verify QR join ticket.');
         })
         .finally(startRealtime);
     } else if (shouldVerifyQueryPin) {
@@ -2481,7 +2522,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         activeWs.close();
       }
     };
-  }, [connect, initialQueryAuth, refreshInfo, showToast, markDirectoryOffline]);
+  }, [connect, initialQueryAuth, refreshInfo, showToast, showDeferredToast, markDirectoryOffline]);
 
   // Office PIN Verification
   const verifyAndSetOfficePin = useCallback(async (pin: string): Promise<{ success: boolean; pendingApproval?: boolean; message?: string } | boolean> => {
@@ -2528,7 +2569,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
         if (data.pendingApproval) {
           setIsOfficeLocked(true);
-          showToast('Request sent! Waiting for host approval...');
+          showDeferredToast('Request sent! Waiting for host approval...');
           return { success: true, pendingApproval: true, message: data.message };
         }
 
@@ -2548,17 +2589,17 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         } else {
           connect();
         }
-        showToast('Office Workspace Unlocked');
+        showDeferredToast('Office Workspace Unlocked');
         return { success: true, pendingApproval: false };
       }
 
-      showToast(data.error || 'Incorrect Office PIN');
+      showDeferredToast(data.error || 'Incorrect Office PIN');
       return { success: false, message: data.error };
     } catch {
-      showToast('PIN Verification Failed');
+      showDeferredToast('PIN Verification Failed');
       return { success: false, message: 'Connection error' };
     }
-  }, [connect, flushOutboxForDevices, showToast]);
+  }, [connect, flushOutboxForDevices, showDeferredToast]);
 
   // Office Security Configuration (Enable/Disable/Change PIN & Toggle Device Approval)
   const configureOfficeSecurity = useCallback(async (enabled: boolean, newPin?: string, requireApproval?: boolean): Promise<boolean> => {
@@ -2600,7 +2641,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             approvedDevices: data.approvedDevices || prev.approvedDevices || [],
           };
         });
-        showToast(enabled ? 'Office Security & Space Configured' : 'Office Security Disabled');
+        showDeferredToast(enabled ? 'Office Security & Space Configured' : 'Office Security Disabled');
         return true;
       }
       const errData = await res.json().catch(() => ({}));
@@ -2608,13 +2649,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         typeof errData?.error === 'string' && errData.error.trim()
           ? errData.error.trim()
           : `Failed to update office security (${res.status})`;
-      showToast(errMessage, 'error');
+      showDeferredToast(errMessage, 'error');
       return false;
     } catch {
-      showToast('Failed to update office security', 'error');
+      showDeferredToast('Failed to update office security', 'error');
       return false;
     }
-  }, [showToast]);
+  }, [showDeferredToast]);
 
   // Host Action: Approve or Deny Colleague Device
   const handleApproveDevice = useCallback(async (deviceId: string, approved: boolean): Promise<boolean> => {
@@ -2642,26 +2683,26 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             approvedDevices: approvedList,
           };
         });
-        showToast(approved ? 'Colleague Approved! Access Granted' : 'Device Access Denied');
+        showDeferredToast(approved ? 'Colleague Approved! Access Granted' : 'Device Access Denied');
         return true;
       }
-      showToast(data.error || 'Failed to approve device');
+      showDeferredToast(data.error || 'Failed to approve device');
       return false;
     } catch {
-      showToast('Error connecting to server');
+      showDeferredToast('Error connecting to server');
       return false;
     }
-  }, [showToast]);
+  }, [showDeferredToast]);
 
   // Methods to trigger
   const sendClipboard = useCallback((text: string) => {
     if (!text.trim()) return false;
     if (!serverInfo?.isHost && !roomSettings.allowClipboard) {
-      showToast('Clipboard sync is disabled by the room host', 'error');
+      showDeferredToast('Clipboard sync is disabled by the room host', 'error');
       return false;
     }
     if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      showToast('Not connected to the room', 'error');
+      showDeferredToast('Not connected to the room', 'error');
       return false;
     }
     const isUrl = /^https?:\/\//i.test(text.trim());
@@ -2679,19 +2720,19 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     wsRef.current.send(JSON.stringify({ type: 'clipboard_sync', payload: item }));
     return true;
-  }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
+  }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showDeferredToast]);
 
   const sendClipboardImage = useCallback(async (fileOrBlob: Blob, filename?: string): Promise<ClipboardItem | null> => {
     if (!serverInfo?.isHost && !roomSettings.allowClipboard) {
-      showToast('Clipboard sync is disabled by the room host', 'error');
+      showDeferredToast('Clipboard sync is disabled by the room host', 'error');
       return null;
     }
     if (isOfficeLocked) {
-      showToast('Room is locked. Unlock to sync images.', 'error');
+      showDeferredToast('Room is locked. Unlock to sync images.', 'error');
       return null;
     }
     if (fileOrBlob.size > 10 * 1024 * 1024) {
-      showToast('Clipboard image exceeds the 10 MB limit', 'error');
+      showDeferredToast('Clipboard image exceeds the 10 MB limit', 'error');
       return null;
     }
     try {
@@ -2711,7 +2752,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.item) {
-        showToast(data.error || 'Failed to sync clipboard image', 'error');
+        showDeferredToast(data.error || 'Failed to sync clipboard image', 'error');
         return null;
       }
       const synced: ClipboardItem = data.item;
@@ -2725,10 +2766,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       void putClipboardItem(synced);
       return synced;
     } catch {
-      showToast('Failed to sync clipboard image', 'error');
+      showDeferredToast('Failed to sync clipboard image', 'error');
       return null;
     }
-  }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showToast]);
+  }, [deviceName, isOfficeLocked, roomSettings.allowClipboard, serverInfo?.isHost, showDeferredToast]);
 
   const toggleClipboardPin = useCallback(async (id: string, pinned?: boolean): Promise<boolean> => {
     if (!id) return false;
@@ -2755,13 +2796,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         void putClipboardItem(updated);
         return true;
       }
-      showToast(data.error || 'Failed to update pin state', 'error');
+      showDeferredToast(data.error || 'Failed to update pin state', 'error');
       return false;
     } catch {
-      showToast('Failed to update pin state', 'error');
+      showDeferredToast('Failed to update pin state', 'error');
       return false;
     }
-  }, [showToast]);
+  }, [showDeferredToast]);
 
   const deleteClipboardItem = useCallback(async (id: string): Promise<boolean> => {
     if (!id) return false;
@@ -2780,13 +2821,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         void deleteCachedClipboardItem(id);
         return true;
       }
-      showToast(data.error || 'Failed to delete clipboard item', 'error');
+      showDeferredToast(data.error || 'Failed to delete clipboard item', 'error');
       return false;
     } catch {
-      showToast('Failed to delete clipboard item', 'error');
+      showDeferredToast('Failed to delete clipboard item', 'error');
       return false;
     }
-  }, [showToast]);
+  }, [showDeferredToast]);
 
   const clearClipboard = useCallback(async (): Promise<boolean> => {
     if (isClearingClipboardRef.current) return false;
@@ -2811,15 +2852,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }
         return true;
       }
-      showToast(data.error || 'Failed to clear clipboard history', 'error');
+      showDeferredToast(data.error || 'Failed to clear clipboard history', 'error');
       return false;
     } catch {
-      showToast('Failed to clear clipboard history', 'error');
+      showDeferredToast('Failed to clear clipboard history', 'error');
       return false;
     } finally {
       isClearingClipboardRef.current = false;
     }
-  }, [showToast]);
+  }, [showDeferredToast]);
 
   const sendDirectSignal = useCallback((targetId: string, signal: Record<string, unknown>): boolean => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -2841,9 +2882,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         payload.targetDeviceId = normalizedDeviceId;
       }
       wsRef.current.send(JSON.stringify(payload));
-      showToast(formatRingToastMessage(target, targetLabel));
+      showDeferredToast(formatRingToastMessage(target, targetLabel));
     }
-  }, [showToast]);
+  }, [showDeferredToast]);
 
   const dismissRing = useCallback(() => {
     setIsRinging(false);
@@ -2855,9 +2896,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       wsRef.current.send(JSON.stringify({
         type: 'ping_mac',
       }));
-      showToast('Ping sent to host speakers');
+      showDeferredToast('Ping sent to host speakers');
     }
-  }, [showToast]);
+  }, [showDeferredToast]);
 
   const updateDeviceName = useCallback((newName: string) => {
     setDeviceName(newName);
@@ -2880,11 +2921,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const cleanAttachments = Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined;
     if (!trimmedText && !cleanAttachments) return false;
     if (!serverInfo?.isHost && !roomSettings.allowChat) {
-      showToast('Peer chat is disabled by the room host', 'error');
+      showDeferredToast('Peer chat is disabled by the room host', 'error');
       return false;
     }
     if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      showToast('Not connected to the room', 'error');
+      showDeferredToast('Not connected to the room', 'error');
       return false;
     }
     const cleanTargetId = typeof targetId === 'string' && targetId.trim().length > 0 ? targetId.trim() : undefined;
@@ -2908,7 +2949,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     wsRef.current.send(JSON.stringify({ type: 'send_message', payload: newMsg }));
     return true;
-  }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showToast]);
+  }, [deviceName, myDeviceId, isOfficeLocked, roomSettings.allowChat, serverInfo?.isHost, showDeferredToast]);
 
   const queueChatMessage = useCallback((
     text: string,
@@ -2919,13 +2960,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const cleanTargetId = typeof targetId === 'string' ? targetId.trim() : '';
     if (!trimmed || !cleanTargetId) return false;
     if (!serverInfo?.isHost && !roomSettings.allowChat) {
-      showToast('Peer chat is disabled by the room host', 'error');
+      showDeferredToast('Peer chat is disabled by the room host', 'error');
       return false;
     }
 
     const peerCount = outboxMessagesRef.current.filter((m) => m.targetId === cleanTargetId).length;
     if (peerCount >= OUTBOX_LIMIT_PER_PEER) {
-      showToast(`Outbox limit reached (${OUTBOX_LIMIT_PER_PEER} queued messages for this peer)`, 'error');
+      showDeferredToast(`Outbox limit reached (${OUTBOX_LIMIT_PER_PEER} queued messages for this peer)`, 'error');
       return false;
     }
 
@@ -2950,7 +2991,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     setOutboxMessages(nextOutbox);
     void putOutboxMessage(entry);
     return true;
-  }, [deviceName, myDeviceId, roomSettings.allowChat, serverInfo?.isHost, showToast]);
+  }, [deviceName, myDeviceId, roomSettings.allowChat, serverInfo?.isHost, showDeferredToast]);
 
   const updateOutboxMessage = useCallback((id: string, text: string): boolean => {
     if (!id) return false;
@@ -2989,7 +3030,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     const item = outboxMessagesRef.current.find((m) => m.id === id);
     if (!item) return false;
     if (!serverInfo?.isHost && !roomSettings.allowChat) {
-      showToast('Peer chat is disabled by the room host', 'error');
+      showDeferredToast('Peer chat is disabled by the room host', 'error');
       return false;
     }
 
@@ -3047,7 +3088,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     setOutboxMessages(nextOutbox);
     void putOutboxMessage(queuedEntry);
     return true;
-  }, [roomSettings.allowChat, serverInfo?.isHost, showToast]);
+  }, [roomSettings.allowChat, serverInfo?.isHost, showDeferredToast]);
 
   const clearChat = useCallback(async (): Promise<boolean> => {
     if (isClearingChatRef.current) return false;
@@ -3067,20 +3108,20 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         void clearBroadcastChatHistory();
         return true;
       }
-      showToast(data.error || 'Failed to clear chat history', 'error');
+      showDeferredToast(data.error || 'Failed to clear chat history', 'error');
       return false;
     } catch {
-      showToast('Failed to clear chat history', 'error');
+      showDeferredToast('Failed to clear chat history', 'error');
       return false;
     } finally {
       isClearingChatRef.current = false;
     }
-  }, [showToast]);
+  }, [showDeferredToast]);
 
   // Customizable Room Settings (Room Name, Member Limit, Permissions)
   const updateRoomSettings = useCallback(async (patch: Partial<RoomSettings>): Promise<boolean> => {
     if (!isCapabilitySupported(serverInfoRef.current?.capabilities, 'roomSettings')) {
-      showToast(DEFAULT_FEATURE_UNAVAILABLE_MESSAGE, 'info');
+      showDeferredToast(DEFAULT_FEATURE_UNAVAILABLE_MESSAGE, 'info');
       return false;
     }
     const requestSeq = ++roomSettingsRequestSeqRef.current;
@@ -3109,7 +3150,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       if (requestSeq === roomSettingsRequestSeqRef.current) {
         setRoomSettings(confirmedRoomSettingsRef.current);
         setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
-        showToast(
+        showDeferredToast(
           formatApiError({
             status: res.status,
             data,
@@ -3123,18 +3164,18 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       if (requestSeq === roomSettingsRequestSeqRef.current) {
         setRoomSettings(confirmedRoomSettingsRef.current);
         setServerInfo((prev) => (prev ? { ...prev, roomSettings: confirmedRoomSettingsRef.current } : prev));
-        showToast('Failed to update room settings', 'error');
+        showDeferredToast('Failed to update room settings', 'error');
       }
       return false;
     } finally {
       inFlightRoomSettingsRef.current = Math.max(0, inFlightRoomSettingsRef.current - 1);
     }
-  }, [showToast]);
+  }, [showDeferredToast]);
 
   // Switch active host save folder at runtime (Host-only)
   const updateVaultDestination = useCallback(async (destination: string): Promise<{ ok: boolean; downloadsDir?: string; error?: string }> => {
     if (!isCapabilitySupported(serverInfoRef.current?.capabilities, 'vaultDestination')) {
-      showToast(DEFAULT_FEATURE_UNAVAILABLE_MESSAGE, 'info');
+      showDeferredToast(DEFAULT_FEATURE_UNAVAILABLE_MESSAGE, 'info');
       return { ok: false, error: DEFAULT_FEATURE_UNAVAILABLE_MESSAGE };
     }
     try {
@@ -3150,7 +3191,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           const nextDir = data.downloadsDir.trim();
           setServerInfo((prev) => (prev ? { ...prev, downloadsDir: nextDir } : prev));
         }
-        showToast(`Save folder updated to ${data.downloadsDir || destination}`, 'success');
+        showDeferredToast(`Save folder updated to ${data.downloadsDir || destination}`, 'success');
         return { ok: true, downloadsDir: data.downloadsDir };
       }
       const errMsg = formatApiError({
@@ -3158,14 +3199,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         data,
         fallback: 'Failed to update save folder',
       });
-      showToast(errMsg, 'error');
+      showDeferredToast(errMsg, 'error');
       return { ok: false, error: errMsg };
     } catch {
       const errMsg = 'Failed to update save folder';
-      showToast(errMsg, 'error');
+      showDeferredToast(errMsg, 'error');
       return { ok: false, error: errMsg };
     }
-  }, [showToast]);
+  }, [showDeferredToast]);
 
   // Prune expired pending transfer review prompts automatically
   useEffect(() => {
@@ -3262,17 +3303,17 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         body: JSON.stringify({ deviceId }),
       });
       if (res.ok) {
-        showToast('Participant removed from room', 'info');
+        showDeferredToast('Participant removed from room', 'info');
         return true;
       }
       const data = await res.json().catch(() => ({}));
-      showToast(data.error || 'Failed to remove participant', 'error');
+      showDeferredToast(data.error || 'Failed to remove participant', 'error');
       return false;
     } catch {
-      showToast('Failed to remove participant', 'error');
+      showDeferredToast('Failed to remove participant', 'error');
       return false;
     }
-  }, [showToast]);
+  }, [showDeferredToast]);
 
   // Update room directory alias or pinned state (Host-only)
   const updateRoomDirectoryEntry = useCallback(
@@ -3613,6 +3654,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     retryOutboxMessage,
     clearChat,
     showToast,
+    showLocalizedToast,
     handleApproveDevice,
   };
 }
