@@ -1367,5 +1367,10 @@
   "directDrop.batchOverflowMany": "+ {count} archivos más",
   "directDrop.acceptAll": "Aceptar todo",
   "roomDirectory.directDropSendFiles": "Enviar archivos",
-  "roomDirectory.directDropSendFolder": "Enviar carpeta"
+  "roomDirectory.directDropSendFolder": "Enviar carpeta",
+  "undoPill.keepOpen": "Mantener abierto",
+  "undoPill.paused": "En pausa",
+  "undoPill.expiringSoon": "Por vencer",
+  "undoPill.expiringSoonAnnouncement": "La opción para deshacer vencerá pronto. Pulsa Mantener abierto para desactivar el temporizador.",
+  "undoPill.removalCompleted": "Eliminación completada."
 }

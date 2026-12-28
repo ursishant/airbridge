@@ -1367,5 +1367,10 @@
   "directDrop.batchOverflowMany": "+ 他 {count} 件のファイル",
   "directDrop.acceptAll": "すべて受け入れる",
   "roomDirectory.directDropSendFiles": "ファイルを送信",
-  "roomDirectory.directDropSendFolder": "フォルダを送信"
+  "roomDirectory.directDropSendFolder": "フォルダを送信",
+  "undoPill.keepOpen": "開いたまま",
+  "undoPill.paused": "一時停止中",
+  "undoPill.expiringSoon": "まもなく終了",
+  "undoPill.expiringSoonAnnouncement": "元に戻すの期限が近づいています。タイマーを無効にするには開いたままを押してください。",
+  "undoPill.removalCompleted": "削除が完了しました。"
 }

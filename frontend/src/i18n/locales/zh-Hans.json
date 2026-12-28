@@ -1367,5 +1367,10 @@
   "directDrop.batchOverflowMany": "+ 另外 {count} 个文件",
   "directDrop.acceptAll": "全部接受",
   "roomDirectory.directDropSendFiles": "发送文件",
-  "roomDirectory.directDropSendFolder": "发送文件夹"
+  "roomDirectory.directDropSendFolder": "发送文件夹",
+  "undoPill.keepOpen": "保持打开",
+  "undoPill.paused": "已暂停",
+  "undoPill.expiringSoon": "即将过期",
+  "undoPill.expiringSoonAnnouncement": "撤销即将过期。按保持打开以关闭计时器。",
+  "undoPill.removalCompleted": "移除已完成。"
 }

@@ -1367,5 +1367,10 @@
   "directDrop.batchOverflowMany": "+ {count} weitere Dateien",
   "directDrop.acceptAll": "Alle annehmen",
   "roomDirectory.directDropSendFiles": "Dateien senden",
-  "roomDirectory.directDropSendFolder": "Ordner senden"
+  "roomDirectory.directDropSendFolder": "Ordner senden",
+  "undoPill.keepOpen": "Offen lassen",
+  "undoPill.paused": "Pausiert",
+  "undoPill.expiringSoon": "Läuft bald ab",
+  "undoPill.expiringSoonAnnouncement": "Rückgängig läuft bald ab. Wählen Sie Offen lassen, um den Timer zu deaktivieren.",
+  "undoPill.removalCompleted": "Entfernen abgeschlossen."
 }
