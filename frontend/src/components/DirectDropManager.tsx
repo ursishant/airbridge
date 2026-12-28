@@ -11,6 +11,8 @@ import {
   directDropReducer,
   INITIAL_DIRECT_DROP_STATE,
   isActiveTransferPhase,
+  isTerminalPhase,
+  resolveDirectPipeDeclineReason,
 } from '../utils/directDropMachine';
 import type { DirectPipeOffer } from '../utils/directDropMachine';
 import {
@@ -660,16 +662,21 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
       if (type === 'direct_pipe_declined') {
         const pipeId = String(data.pipeId || '');
-        if (cur.phase === 'idle') return;
+        if (cur.phase === 'idle' || isTerminalPhase(cur.phase)) return;
         if (pipeId && cur.pipeId && cur.pipeId !== pipeId) return;
         clearQueueTimer();
         queueRef.current = null;
         sendFileRef.current = null;
         getTransportRegistry().teardown(cur.transferId);
+        const reasonCategory = resolveDirectPipeDeclineReason(data.reason);
         const reason =
-          data.reason === 'canceled' || data.reason === 'sender_canceled'
-            ? t('directDrop.transferInterrupted')
-            : t('directDrop.receiverDeclined');
+          reasonCategory === 'timeout'
+            ? t('directDrop.inviteTimeout', {
+                peerName: cur.peerName || t('directDrop.lanDevice'),
+              })
+            : reasonCategory === 'canceled'
+              ? t('directDrop.transferInterrupted')
+              : t('directDrop.receiverDeclined');
         dispatch({
           type: 'PEER_CANCEL',
           transferId: cur.transferId,

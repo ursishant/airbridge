@@ -168,6 +168,18 @@ export type DirectDropAction =
       type: 'RESET';
     };
 
+export type DirectPipeDeclineReasonCategory = 'timeout' | 'canceled' | 'declined';
+
+export function resolveDirectPipeDeclineReason(reason: unknown): DirectPipeDeclineReasonCategory {
+  if (reason === 'timeout') {
+    return 'timeout';
+  }
+  if (reason === 'canceled' || reason === 'sender_canceled') {
+    return 'canceled';
+  }
+  return 'declined';
+}
+
 export function isActiveTransferPhase(phase: DirectDropPhase): boolean {
   return phase === 'negotiating' || phase === 'transferring_p2p' || phase === 'transferring_pipe';
 }

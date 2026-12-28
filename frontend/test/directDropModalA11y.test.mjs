@@ -34,6 +34,10 @@ import { DirectDropManager } from '/src/components/DirectDropManager.tsx';
 import { setAutoAcceptPeer } from '/src/utils/directPrefs.ts';
 
 window.__setAutoAcceptPeer = setAutoAcceptPeer;
+window.__toasts = [];
+window.__clearToasts = () => {
+  window.__toasts.length = 0;
+};
 window.__dispatchDirectEvent = (detail) => {
   window.dispatchEvent(new CustomEvent('airbridge_direct_event', { detail }));
 };
@@ -58,7 +62,9 @@ function DirectDropA11yHarness() {
           sendDirectSignal: () => true,
           pendingSend: null,
           onClearPendingSend: () => {},
-          showToast: () => {},
+          showToast: (message, type) => {
+            window.__toasts.push({ message, type });
+          },
         })
       )
     )
@@ -356,6 +362,72 @@ async function runThemeSuite(browser, baseUrl, theme) {
       true,
       'Error live region must collapse back to empty sr-only after reset'
     );
+
+    // 6. direct_pipe_declined dismisses active modal and maps timeout, canceled, and declined to localized toasts
+    const reasonCases = [
+      {
+        pipeId: 'pipe-timeout-1',
+        reason: 'timeout',
+        expectedToast: 'Bob MacBook did not respond in time. Make sure they are online and try again.',
+      },
+      {
+        pipeId: 'pipe-canceled-1',
+        reason: 'canceled',
+        expectedToast: 'Transfer interrupted',
+      },
+      {
+        pipeId: 'pipe-declined-1',
+        reason: 'declined',
+        expectedToast: 'Receiver declined the transfer',
+      },
+    ];
+
+    for (const testCase of reasonCases) {
+      await page.evaluate((pipeId) => {
+        window.__clearToasts();
+        window.__dispatchDirectEvent({
+          type: 'direct_pipe_offer',
+          offer: {
+            pipeId,
+            senderId: 'peer-bob',
+            senderName: 'Bob MacBook',
+            targetId: 'peer-local',
+            filename: 'slide-deck.pdf',
+            size: 1024,
+            contentType: 'application/pdf',
+            expiresAt: Date.now() + 60000,
+          },
+        });
+      }, testCase.pipeId);
+
+      await dialog.waitFor({ state: 'visible', timeout: 5000 });
+
+      await page.evaluate(({ pipeId, reason }) => {
+        window.__dispatchDirectEvent({
+          type: 'direct_pipe_declined',
+          pipeId,
+          reason,
+          canceledBy: 'peer-bob',
+        });
+      }, testCase);
+
+      await dialog.waitFor({ state: 'detached', timeout: 5000 });
+      const toasts = await page.evaluate(() => window.__toasts.slice());
+      assert.equal(toasts.length, 1, `Expected 1 toast for reason=${testCase.reason}, got ${JSON.stringify(toasts)}`);
+      assert.equal(toasts[0].message, testCase.expectedToast);
+
+      // Duplicate/echoed direct_pipe_declined while already canceled must not emit a second toast
+      await page.evaluate(({ pipeId, reason }) => {
+        window.__dispatchDirectEvent({
+          type: 'direct_pipe_declined',
+          pipeId,
+          reason,
+          canceledBy: 'peer-bob',
+        });
+      }, testCase);
+      const toastsAfterDup = await page.evaluate(() => window.__toasts.slice());
+      assert.equal(toastsAfterDup.length, 1, 'Duplicate direct_pipe_declined in terminal phase must be ignored');
+    }
   } finally {
     await context.close();
   }

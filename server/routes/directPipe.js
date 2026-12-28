@@ -60,6 +60,7 @@ function writeDirectPipeErr(res, err) {
         return;
       case DIRECT_PIPE_ERROR_CODES.DECLINED:
       case DIRECT_PIPE_ERROR_CODES.TIMEOUT:
+      case DIRECT_PIPE_ERROR_CODES.ABORTED:
         res.status(410).json({ error: err.message });
         return;
       case DIRECT_PIPE_ERROR_CODES.BUSY:
@@ -70,6 +71,16 @@ function writeDirectPipeErr(res, err) {
     }
   }
   res.status(500).json({ error: 'Direct pipe error' });
+}
+
+function emitDirectPipeParticipants(sendToDevice, offer, msg) {
+  if (!offer || typeof sendToDevice !== 'function') return;
+  if (offer.senderId) {
+    sendToDevice(offer.senderId, msg);
+  }
+  if (offer.targetId && offer.targetId !== offer.senderId) {
+    sendToDevice(offer.targetId, msg);
+  }
 }
 
 function createDirectPipeRouter(options) {
@@ -87,12 +98,7 @@ function createDirectPipeRouter(options) {
   );
 
   function emitParticipants(offer, msg) {
-    if (offer.senderId) {
-      sendToDevice(offer.senderId, msg);
-    }
-    if (offer.targetId && offer.targetId !== offer.senderId) {
-      sendToDevice(offer.targetId, msg);
-    }
+    emitDirectPipeParticipants(sendToDevice, offer, msg);
   }
 
   router.post('/offer', requireOfficeAuth, (req, res) => {
@@ -181,6 +187,8 @@ function createDirectPipeRouter(options) {
     const pipeId =
       typeof req.params.pipeId === 'string' ? req.params.pipeId.trim() : '';
     const callerId = resolveCallerDeviceId(req);
+    const pipe = directPipeManager.get(pipeId);
+    const offer = pipe ? { ...pipe.offer } : null;
 
     try {
       const bytes = await directPipeManager.streamUpload(pipeId, callerId, req);
@@ -192,6 +200,26 @@ function createDirectPipeRouter(options) {
       }
       return undefined;
     } catch (err) {
+      if (
+        pipe &&
+        offer &&
+        pipe.done &&
+        !pipe.dlStarted &&
+        !pipe.declined &&
+        !pipe.expired
+      ) {
+        const reason =
+          err instanceof DirectPipeError &&
+          err.code === DIRECT_PIPE_ERROR_CODES.TIMEOUT
+            ? 'timeout'
+            : 'canceled';
+        emitParticipants(offer, {
+          type: 'direct_pipe_declined',
+          pipeId: offer.pipeId,
+          reason,
+          canceledBy: callerId,
+        });
+      }
       if (!res.headersSent && !res.destroyed) {
         writeDirectPipeErr(res, err);
       }
@@ -330,15 +358,20 @@ function createDirectPipeRouter(options) {
     const pipeId =
       typeof req.params.pipeId === 'string' ? req.params.pipeId.trim() : '';
     const callerId = resolveCallerDeviceId(req);
+    const rawReason =
+      req.query && typeof req.query.reason === 'string'
+        ? req.query.reason.trim().slice(0, 64)
+        : '';
+    const reason = rawReason || 'declined';
 
     try {
       const offer = directPipeManager.decline(pipeId, callerId);
-      if (offer.senderId) {
-        sendToDevice(offer.senderId, {
-          type: 'direct_pipe_declined',
-          pipeId: offer.pipeId,
-        });
-      }
+      emitParticipants(offer, {
+        type: 'direct_pipe_declined',
+        pipeId: offer.pipeId,
+        reason,
+        canceledBy: callerId,
+      });
       return res.status(200).json({
         success: true,
         pipeId: offer.pipeId,
@@ -352,4 +385,4 @@ function createDirectPipeRouter(options) {
   return router;
 }
 
-module.exports = { createDirectPipeRouter };
+module.exports = { createDirectPipeRouter, emitDirectPipeParticipants };

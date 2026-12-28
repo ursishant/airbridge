@@ -125,7 +125,10 @@ const {
 } = require('./routes/chat');
 const { createClipboardRouter } = require('./routes/clipboard');
 const { createFilesRouter } = require('./routes/files');
-const { createDirectPipeRouter } = require('./routes/directPipe');
+const {
+  createDirectPipeRouter,
+  emitDirectPipeParticipants,
+} = require('./routes/directPipe');
 const { createHostStageRouter } = require('./routes/hostStage');
 const { createDirectPipeManager } = require('./lib/directPipe');
 const {
@@ -2693,7 +2696,16 @@ function sendToDevice(targetId, payload) {
   return delivered;
 }
 
-const directPipeManager = createDirectPipeManager();
+const directPipeManager = createDirectPipeManager({
+  onExpire: (offer) => {
+    emitDirectPipeParticipants(sendToDevice, offer, {
+      type: 'direct_pipe_declined',
+      pipeId: offer.pipeId,
+      reason: 'timeout',
+      canceledBy: '',
+    });
+  },
+});
 const directPipePruneInterval = setInterval(() => {
   directPipeManager.pruneExpired();
 }, 60000);

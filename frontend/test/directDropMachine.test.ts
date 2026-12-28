@@ -4,6 +4,7 @@ import {
   directDropReducer,
   INITIAL_DIRECT_DROP_STATE,
   isActiveTransferPhase,
+  resolveDirectPipeDeclineReason,
 } from '../src/utils/directDropMachine.ts';
 import type { DirectDropState, DirectPipeOffer } from '../src/utils/directDropMachine.ts';
 
@@ -256,5 +257,15 @@ describe('directDropReducer', () => {
       source: 'client_pipe',
     });
     assert.equal(afterClient, afterServer);
+  });
+
+  it('maps direct_pipe_declined reasons to timeout, canceled, or declined categories', () => {
+    assert.equal(resolveDirectPipeDeclineReason('timeout'), 'timeout');
+    assert.equal(resolveDirectPipeDeclineReason('canceled'), 'canceled');
+    assert.equal(resolveDirectPipeDeclineReason('sender_canceled'), 'canceled');
+    assert.equal(resolveDirectPipeDeclineReason('declined'), 'declined');
+    assert.equal(resolveDirectPipeDeclineReason(''), 'declined');
+    assert.equal(resolveDirectPipeDeclineReason(undefined), 'declined');
+    assert.equal(resolveDirectPipeDeclineReason('unknown_reason'), 'declined');
   });
 });

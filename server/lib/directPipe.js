@@ -56,6 +56,8 @@ function createDirectPipeManager(options = {}) {
       ? options.highWaterMark
       : STREAM_HIGH_WATER_MARK;
   const nowFn = typeof options.now === 'function' ? options.now : Date.now;
+  const onExpire =
+    typeof options.onExpire === 'function' ? options.onExpire : null;
 
   const pipes = new Map();
 
@@ -136,6 +138,7 @@ function createDirectPipeManager(options = {}) {
       uploadStarted: false,
       dlStarted: false,
       declined: false,
+      expired: false,
       done: false,
       createdAt,
     };
@@ -351,7 +354,9 @@ function createDirectPipeManager(options = {}) {
     }
   }
 
-  function pruneExpired() {
+  function pruneExpired(onExpireArg) {
+    const notifyExpired =
+      typeof onExpireArg === 'function' ? onExpireArg : onExpire;
     const now = nowFn();
     const stale = [];
     for (const [id, pipe] of pipes.entries()) {
@@ -365,8 +370,12 @@ function createDirectPipeManager(options = {}) {
       const err = createPipeError(DIRECT_PIPE_ERROR_CODES.TIMEOUT);
       for (const pipe of stale) {
         pipe.done = true;
+        pipe.expired = true;
         settleWaiter(pipe, err);
         destroyPipeStream(pipe, err);
+        if (notifyExpired) {
+          notifyExpired({ ...pipe.offer });
+        }
       }
     }
     return stale.length;
