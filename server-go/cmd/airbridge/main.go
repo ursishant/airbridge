@@ -34,9 +34,24 @@ import (
 )
 
 func main() {
+	cliOpts, cliErr := parseCLI(os.Args[1:])
+	if cliErr != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n\n", cliErr)
+		writeUsage(os.Stderr)
+		os.Exit(2)
+	}
+	if cliOpts.Help {
+		writeUsage(os.Stdout)
+		os.Exit(0)
+	}
+	if cliOpts.Version {
+		fmt.Fprintf(os.Stdout, "AirBridge v%s\n", config.Version)
+		os.Exit(0)
+	}
+
 	updater.CleanupOldBinary()
 
-	cfg := config.Load()
+	cfg := config.LoadWithDataDir(cliOpts.DataDir)
 
 	st := state.New()
 	sec := security.New()
@@ -58,25 +73,51 @@ func main() {
 		}
 	}
 
-	// Restore persisted vaultDestination on boot unless AIRBRIDGE_UPLOADS_DIR is explicitly set.
+	// Restore persisted vaultDestination on boot unless AIRBRIDGE_UPLOADS_DIR or --uploads-dir is explicitly set.
 	uploadsDir := cfg.UploadsDir
-	if strings.TrimSpace(os.Getenv("AIRBRIDGE_UPLOADS_DIR")) == "" {
+	if !cliOpts.has("uploads-dir") && strings.TrimSpace(os.Getenv("AIRBRIDGE_UPLOADS_DIR")) == "" {
 		if persistedDest := st.VaultDestination(); persistedDest != "" && vault.IsUsableDirectory(persistedDest) {
 			uploadsDir = persistedDest
 		}
 	}
 
-	// Resolve startup HTTP/HTTPS ports from persisted networkSettings unless env vars override.
+	// Resolve startup HTTP/HTTPS ports from persisted networkSettings unless env vars or CLI flags override.
 	startupNet := netinfo.ResolveStartupNetworkConfig(os.Getenv, st.NetworkSettings())
-	if strings.TrimSpace(os.Getenv("PORT")) == "" {
+	if !cliOpts.has("port") && strings.TrimSpace(os.Getenv("PORT")) == "" {
 		cfg.Port = startupNet.HTTPPort
 	}
-	if strings.TrimSpace(os.Getenv("HTTPS_PORT")) == "" {
+	if !cliOpts.has("https-port") && strings.TrimSpace(os.Getenv("HTTPS_PORT")) == "" {
 		cfg.HTTPSPort = startupNet.HTTPSPort
 	}
-	if strings.TrimSpace(os.Getenv("DISABLE_HTTPS")) == "" {
+	if !cliOpts.has("disable-https") && strings.TrimSpace(os.Getenv("DISABLE_HTTPS")) == "" {
 		cfg.DisableTLS = !startupNet.HTTPSEnabled
 	}
+
+	applyCLIFlags(&cfg, cliOpts)
+	if cliOpts.has("uploads-dir") && cliOpts.UploadsDir != "" {
+		uploadsDir = cfg.UploadsDir
+	}
+
+	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+	httpLn, httpLnErr := net.Listen("tcp", addr)
+	if httpLnErr != nil {
+		exitCode := handleBindError(
+			cfg.Port,
+			addr,
+			httpLnErr,
+			cfg.AutoOpen,
+			os.Stdout,
+			os.Stderr,
+			probeRunningAirBridge,
+			openBrowser,
+		)
+		os.Exit(exitCode)
+	}
+	listenPort := cfg.Port
+	if tcpAddr, ok := httpLn.Addr().(*net.TCPAddr); ok {
+		listenPort = tcpAddr.Port
+	}
+	tunedHTTPLn := &tunedListener{Listener: httpLn}
 
 	store, err := vault.Open(uploadsDir)
 	if err != nil {
@@ -290,7 +331,6 @@ func main() {
 		}()
 	}
 
-	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           api.Handler(),
@@ -307,16 +347,6 @@ func main() {
 			ErrorLog:          httpsErrLog,
 		}
 	}
-
-	httpLn, httpLnErr := net.Listen("tcp", addr)
-	if httpLnErr != nil {
-		log.Fatalf("failed to listen on %s: %v", addr, httpLnErr)
-	}
-	listenPort := cfg.Port
-	if tcpAddr, ok := httpLn.Addr().(*net.TCPAddr); ok {
-		listenPort = tcpAddr.Port
-	}
-	tunedHTTPLn := &tunedListener{Listener: httpLn}
 
 	lc := lifecycle.New(lifecycle.Config{
 		Host:    cfg.Host,
@@ -350,23 +380,11 @@ func main() {
 	api.SetLifecycle(lc)
 	api.UpdateRuntime(listenPort, httpsPort, tlsBundle, tlsStatus, tlsErrMsg)
 
-	fmt.Println("============================================================")
-	fmt.Printf("   AirBridge (Go engine v%s) - Phase 5 Side-by-Side\n", cfg.Version)
-	fmt.Println("============================================================")
-	fmt.Printf("  Default (LAN IP):  http://%s:%d\n", info.PrimaryIP, listenPort)
-	fmt.Printf("  Localhost:         http://localhost:%d\n", listenPort)
-	if httpsPort > 0 && tlsBundle != nil {
-		fmt.Printf("  HTTPS (LAN IP):    https://%s:%d\n", info.PrimaryIP, httpsPort)
-		fmt.Printf("  TLS Fingerprint:   %s\n", tlsBundle.Fingerprint)
+	tlsFingerprint := ""
+	if tlsBundle != nil {
+		tlsFingerprint = tlsBundle.Fingerprint
 	}
-	fmt.Printf("  Save Directory:    %s\n", store.Dir())
-	fmt.Printf("  Data Directory:    %s\n", cfg.DataDir)
-	if cfg.PublicDir != "" {
-		fmt.Printf("  Public Dir:        %s\n", cfg.PublicDir)
-	} else if embedded != nil {
-		fmt.Printf("  UI Bundle:         embedded\n")
-	}
-	fmt.Println("============================================================")
+	writeStartupBanner(os.Stdout, cfg, info, listenPort, httpsPort, tlsFingerprint, store.Dir(), embedded != nil)
 
 	errCh := make(chan error, 2)
 	go func() {

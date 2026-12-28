@@ -338,3 +338,50 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingUIFallbackPageHasCleanCopy(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := vault.Open(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Host:       "127.0.0.1",
+		Port:       5050,
+		UploadsDir: tmp,
+		DataDir:    tmp,
+		Version:    "1.2.0",
+	}
+	api := New(cfg, store, netinfo.Info{
+		PrimaryIP: "127.0.0.1",
+		Hostname:  "test-host",
+	}, Options{})
+	srv := httptest.NewServer(api.Handler())
+	defer srv.Close()
+
+	res, err := http.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for missing-UI fallback page, got %d", res.StatusCode)
+	}
+	if ct := res.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("expected text/html Content-Type, got %q", ct)
+	}
+	bodyBytes, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(bodyBytes)
+	if !strings.Contains(body, "AirBridge is running") || !strings.Contains(body, "web interface assets") {
+		t.Fatalf("expected plain-language running/unavailable message, got:\n%s", body)
+	}
+	for _, forbidden := range []string{"Phase 5", "Side-by-Side", "AIRBRIDGE_PUBLIC_DIR", "-tags embed_ui"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("fallback HTML must not contain %q, got:\n%s", forbidden, body)
+		}
+	}
+}

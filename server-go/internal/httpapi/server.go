@@ -1499,7 +1499,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
-		_, _ = io.WriteString(w, "<!doctype html><html><body><h1>AirBridge Go Server</h1><p>Phase 5 API, WebSockets &amp; TLS ready. Pass AIRBRIDGE_PUBLIC_DIR or build with -tags embed_ui to serve the React UI.</p></body></html>")
+		_, _ = io.WriteString(w, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>AirBridge</title></head><body><h1>AirBridge is running</h1><p>The AirBridge server is active, but the web interface assets are currently unavailable.</p></body></html>")
 		return
 	}
 

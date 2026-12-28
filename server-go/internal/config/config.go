@@ -39,6 +39,21 @@ func Load() Config {
 	return load(runtime.GOOS, os.Getenv, os.UserHomeDir)
 }
 
+// LoadWithDataDir loads configuration using dataDir (if non-empty) as the
+// data directory for config.json lookup before applying environment overrides.
+func LoadWithDataDir(dataDir string) Config {
+	trimmed := strings.TrimSpace(dataDir)
+	if trimmed == "" {
+		return Load()
+	}
+	return load(runtime.GOOS, func(key string) string {
+		if key == "AIRBRIDGE_DATA_DIR" {
+			return trimmed
+		}
+		return os.Getenv(key)
+	}, os.UserHomeDir)
+}
+
 func load(goos string, getenv func(string) string, userHomeDir func() (string, error)) Config {
 	home, _ := userHomeDir()
 	defaultUploads := filepath.Join(home, "Downloads", "AirBridge")
