@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bufio"
 	"io"
+	"io/fs"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -54,33 +56,102 @@ func (s *Store) PlanFolderZip(relDir string) (StoreZipPlan, error) {
 }
 
 // PlanFolderZipFiltered enumerates permitted files under relDir (or vault root
-// if empty) and computes the exact store-only ZIP size.
+// if empty) in a single directory walk and computes the exact store-only ZIP size.
 func (s *Store) PlanFolderZipFiltered(relDir string, permit func(relPath string) bool) (StoreZipPlan, error) {
-	manifest, err := s.FolderManifestFiltered(relDir, permit)
-	if err != nil {
-		return StoreZipPlan{}, err
-	}
-	basePrefix := ""
+	walkRoot := "."
+	prefixStrip := ""
 	if strings.TrimSpace(relDir) != "" {
-		clean, err := normalizeRelPath(relDir)
+		clean, info, err := s.resolveSafeEntry(relDir)
 		if err != nil {
 			return StoreZipPlan{}, err
 		}
-		basePrefix = filepath.ToSlash(clean) + "/"
-	}
-	entries := make([]StoreZipEntry, 0, len(manifest.Files))
-	for _, mf := range manifest.Files {
-		vaultRel := basePrefix + mf.RelativePath
-		_, info, err := s.resolveSafeEntry(vaultRel)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
+		if !info.IsDir() {
+			return StoreZipPlan{}, ErrForbidden
 		}
+		walkRoot = filepath.ToSlash(clean)
+		prefixStrip = walkRoot + "/"
+	}
+
+	entries := make([]StoreZipEntry, 0)
+	_ = s.walkRegularFiles(walkRoot, func(p string, info fs.FileInfo) error {
+		if permit != nil && !permit(p) {
+			return nil
+		}
+		rel := strings.TrimPrefix(p, prefixStrip)
 		entries = append(entries, StoreZipEntry{
-			VaultRel:    vaultRel,
-			ArchiveName: strings.TrimPrefix(mf.RelativePath, "/"),
+			VaultRel:    p,
+			ArchiveName: strings.TrimPrefix(rel, "/"),
 			Size:        info.Size(),
 			ModTime:     info.ModTime().UTC(),
 		})
+		return nil
+	})
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].ArchiveName < entries[j].ArchiveName
+	})
+	return StoreZipPlan{
+		Entries:   entries,
+		TotalSize: calcStoreZipSize(entries),
+	}, nil
+}
+
+// PlanBatchZipRaw validates raw vault paths, expands directories in a single
+// walk, deduplicates entries, and computes the exact store-only ZIP plan.
+func (s *Store) PlanBatchZipRaw(rawPaths []string) (StoreZipPlan, error) {
+	return s.PlanBatchZipRawFiltered(rawPaths, nil)
+}
+
+// PlanBatchZipRawFiltered validates raw vault paths, expands directories in a
+// single walk (filtering expanded directory contents through permit when
+// non-nil), deduplicates entries by VaultRel, and computes the exact store-only
+// ZIP plan.
+func (s *Store) PlanBatchZipRawFiltered(rawPaths []string, permit func(relPath string) bool) (StoreZipPlan, error) {
+	entries := make([]StoreZipEntry, 0, len(rawPaths))
+	seen := make(map[string]struct{}, len(rawPaths))
+	for _, raw := range rawPaths {
+		clean, info, err := s.resolveSafeEntry(strings.TrimSpace(raw))
+		if err != nil {
+			return StoreZipPlan{}, err
+		}
+		slash := filepath.ToSlash(clean)
+		if info.IsDir() {
+			var dirEntries []StoreZipEntry
+			_ = s.walkRegularFiles(slash, func(p string, fileInfo fs.FileInfo) error {
+				if permit != nil && !permit(p) {
+					return nil
+				}
+				if _, dup := seen[p]; dup {
+					return nil
+				}
+				dirEntries = append(dirEntries, StoreZipEntry{
+					VaultRel:    p,
+					ArchiveName: strings.TrimPrefix(p, "/"),
+					Size:        fileInfo.Size(),
+					ModTime:     fileInfo.ModTime().UTC(),
+				})
+				return nil
+			})
+			sort.Slice(dirEntries, func(i, j int) bool {
+				return dirEntries[i].ArchiveName < dirEntries[j].ArchiveName
+			})
+			for _, e := range dirEntries {
+				seen[e.VaultRel] = struct{}{}
+				entries = append(entries, e)
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			return StoreZipPlan{}, ErrForbidden
+		}
+		if _, dup := seen[slash]; !dup {
+			seen[slash] = struct{}{}
+			entries = append(entries, StoreZipEntry{
+				VaultRel:    slash,
+				ArchiveName: strings.TrimPrefix(slash, "/"),
+				Size:        info.Size(),
+				ModTime:     info.ModTime().UTC(),
+			})
+		}
 	}
 	return StoreZipPlan{
 		Entries:   entries,
