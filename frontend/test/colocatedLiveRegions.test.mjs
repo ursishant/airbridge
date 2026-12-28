@@ -47,6 +47,8 @@ import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
 import { PeerChat } from '/src/components/PeerChat.tsx';
 import { MediaPreviewSurface } from '/src/components/MediaPreviewSurface.tsx';
+import { VaultDecryptModal } from '/src/components/VaultDecryptModal.tsx';
+import { EncryptedDecryptPanel } from '/src/components/EncryptedDecryptPanel.tsx';
 import { TransferManagerContext } from '/src/hooks/useTransferManager.ts';
 
 const MOCK_TRANSFER_MANAGER = {
@@ -862,7 +864,80 @@ function ColocatedLiveRegionsHarness() {
     );
   }
 
+  if (flow === 'vault-decrypt-aria') {
+    return React.createElement(VaultDecryptAriaHarness);
+  }
+
   return null;
+}
+
+function VaultDecryptAriaHarness() {
+  const [passphrase, setPassphrase] = React.useState('');
+  const [decryptError, setDecryptError] = React.useState(null);
+  return React.createElement(
+    'main',
+    { className: 'min-h-screen p-6 space-y-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+    React.createElement('h1', { className: 'sr-only' }, 'Vault Decrypt ARIA Harness'),
+    React.createElement(VaultDecryptModal, {
+      decryptTarget: {
+        name: 'vault-secret.pdf.abenc',
+        path: '/uploads/vault-secret.pdf.abenc',
+        size: 4096,
+      },
+      webCryptoReady: true,
+      httpsSwitchUrl: null,
+      decryptPassphrase: passphrase,
+      onPassphraseChange: (value) => {
+        setPassphrase(value);
+        if (decryptError) setDecryptError(null);
+      },
+      isDecrypting: false,
+      decryptStage: 'idle',
+      decryptProgress: null,
+      decryptError,
+      onSubmit: (e) => {
+        e.preventDefault();
+        setDecryptError('Incorrect passphrase. Please try again.');
+      },
+      onClose: () => {},
+    }),
+    React.createElement(
+      'div',
+      { className: 'grid gap-4 max-w-md' },
+      React.createElement(EncryptedDecryptPanel, {
+        layout: 'compact',
+        webCryptoReady: true,
+        httpsSwitchUrl: null,
+        passphrase: 'wrong',
+        onPassphraseChange: () => {},
+        isDecrypting: false,
+        decryptStage: 'idle',
+        decryptProgress: null,
+        errorMessage: 'Item 1 error',
+        onSubmit: (e) => e.preventDefault(),
+        testIdPrefix: 'dual-panel-a',
+        inputTestId: 'dual-panel-a-input',
+        inputAriaLabel: 'Passphrase for item A',
+        formActions: React.createElement('button', { type: 'submit', className: 'ab-btn ab-btn-success h-9 px-3 text-xs' }, 'Decrypt A'),
+      }),
+      React.createElement(EncryptedDecryptPanel, {
+        layout: 'compact',
+        webCryptoReady: true,
+        httpsSwitchUrl: null,
+        passphrase: 'wrong',
+        onPassphraseChange: () => {},
+        isDecrypting: false,
+        decryptStage: 'idle',
+        decryptProgress: null,
+        errorMessage: 'Item 2 error',
+        onSubmit: (e) => e.preventDefault(),
+        testIdPrefix: 'dual-panel-b',
+        inputTestId: 'dual-panel-b-input',
+        inputAriaLabel: 'Passphrase for item B',
+        formActions: React.createElement('button', { type: 'submit', className: 'ab-btn ab-btn-success h-9 px-3 text-xs' }, 'Decrypt B'),
+      })
+    )
+  );
 }
 
 loadLocaleCatalog('en').then(() => {
@@ -1071,6 +1146,15 @@ async function testShareDownloadPage(browser, baseUrl) {
     });
 
     await page.route('**/api/share/tok-pin/verify', async (route) => {
+      const body = route.request().postDataJSON?.() || {};
+      if (body.pin === '0000') {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Incorrect PIN' }),
+        });
+        return;
+      }
       await verifyGate;
       await route.fulfill({
         status: 200,
@@ -1111,9 +1195,27 @@ async function testShareDownloadPage(browser, baseUrl) {
 
     const pinInput = page.getByLabel('4-digit share PIN');
     await pinInput.waitFor({ state: 'visible' });
-    await pinInput.fill('4281');
+    const pinErrorRegion = page.locator('[data-testid="share-pin-error"]');
+    const pinErrorId = await pinErrorRegion.getAttribute('id');
+    assert.ok(pinErrorId && pinErrorId.length > 0, 'Share PIN error LiveStatusRegion must expose a non-empty id');
+    assert.equal(await pinInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await pinInput.getAttribute('aria-describedby'), null);
 
+    // Trigger PIN error and verify aria-invalid + aria-describedby association
+    await pinInput.fill('0000');
     const unlockButton = page.getByRole('button', { name: 'Unlock' });
+    await unlockButton.click();
+    await waitForActiveLiveRegion(pinErrorRegion);
+    assert.equal(await pinInput.getAttribute('aria-invalid'), 'true');
+    assert.equal(await pinInput.getAttribute('aria-describedby'), pinErrorId);
+    await maybeScreenshot(page, 'a11y-share-download-pin-error.png');
+    await runAxeAudit(page, 'ShareDownloadPage (PIN error)');
+
+    // Typing a new digit clears error state and removes aria-describedby
+    await pinInput.fill('4281');
+    assert.equal(await pinInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await pinInput.getAttribute('aria-describedby'), null);
+
     await unlockButton.click();
 
     // PIN submit button retains accessible name and aria-busy="true" while verifying
@@ -3265,6 +3367,10 @@ async function testDecryptionProgressBar(browser, baseUrl) {
     assert.equal(((await page.locator(stageSelector).textContent()) || '').trim(), '');
     assert.equal(await page.locator(errorSelector).count(), 1);
     assert.equal(await page.locator(errorSelector).evaluate((el) => el.classList.contains('sr-only')), true);
+    const decryptErrorId = await page.locator(errorSelector).getAttribute('id');
+    assert.ok(decryptErrorId && decryptErrorId.length > 0, 'EncryptedDecryptPanel error LiveStatusRegion must expose a non-empty id');
+    assert.equal(await passphraseInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await passphraseInput.getAttribute('aria-describedby'), null);
 
     await passphraseInput.fill('wrong-passphrase');
     await page.locator('form button[type="submit"]').click();
@@ -3293,7 +3399,15 @@ async function testDecryptionProgressBar(browser, baseUrl) {
     await page.evaluate(() => window.__finishEncryptedStream?.());
     await waitForActiveLiveRegion(page.locator(errorSelector));
     assert.equal(await page.locator(errorSelector).evaluate((el) => el.classList.contains('sr-only')), false);
+    assert.equal(await passphraseInput.getAttribute('aria-invalid'), 'true');
+    assert.equal(await passphraseInput.getAttribute('aria-describedby'), decryptErrorId);
+    await maybeScreenshot(page, 'a11y-decryption-error.png');
     await runAxeAudit(page, 'ShareDownloadPage (decryption error)');
+
+    // Editing passphrase clears error state and removes aria-describedby
+    await passphraseInput.fill('retry-passphrase');
+    assert.equal(await passphraseInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await passphraseInput.getAttribute('aria-describedby'), null);
 
     console.log('  [PASS] Decryption ProgressBar & stage-only LiveStatusRegion');
   } finally {
@@ -3708,6 +3822,145 @@ async function testPeerChatUploadLiveRegionsStandalone(browser, baseUrl) {
   }
 }
 
+async function testEncryptedBundleAndVaultDecryptAria(browser, baseUrl) {
+  console.log('Testing encrypted bundle & VaultDecryptModal ARIA error associations...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    // 1. Bundle share with two encrypted items in ShareDownloadPage
+    const bundlePage = await context.newPage();
+    await bundlePage.addInitScript(() => {
+      window.showSaveFilePicker = async () => ({
+        createWritable: async () => ({
+          write: async () => {},
+          close: async () => {},
+          abort: async () => {},
+        }),
+      });
+    });
+
+    await bundlePage.route('**/api/share/tok-enc-bundle/meta', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          mode: 'send',
+          name: 'Encrypted Bundle',
+          isDirectory: false,
+          isBundle: true,
+          size: 128,
+          fileCount: 2,
+          items: [
+            { index: 0, name: 'alpha.txt.abenc', isDirectory: false, size: 64, fileCount: null },
+            { index: 1, name: 'beta.txt.abenc', isDirectory: false, size: 64, fileCount: null },
+          ],
+          expiresAt: Date.now() + 3600000,
+          requirePin: false,
+          singleUse: false,
+          autoAccept: true,
+          downloadCount: 0,
+          uploadCount: 0,
+          verified: true,
+        }),
+      });
+    });
+
+    await bundlePage.route('**/api/share/tok-enc-bundle/events**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: ': connected\n\n',
+      });
+    });
+
+    await bundlePage.route('**/api/share/tok-enc-bundle/encrypted-header**', async (route) => {
+      await route.fulfill({
+        status: 415,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Header preflight unsupported', code: 'unsupported_media_type' }),
+      });
+    });
+
+    await bundlePage.route('**/api/share/tok-enc-bundle/download**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '64' },
+        body: Buffer.alloc(64, 7),
+      });
+    });
+
+    await bundlePage.goto(`${baseUrl}/colocated-live-regions.html?flow=share-download&token=tok-enc-bundle`, {
+      waitUntil: 'domcontentloaded',
+    });
+
+    const unlockBtn0 = bundlePage.locator('[data-testid="share-bundle-unlock-0"]');
+    await unlockBtn0.waitFor({ state: 'visible' });
+    await unlockBtn0.click();
+
+    const item0Input = bundlePage.locator('[data-testid="share-bundle-passphrase-0"]');
+    const item0Error = bundlePage.locator('[data-testid="share-bundle-decrypt-error-0"]');
+    await item0Input.waitFor({ state: 'visible' });
+    const item0ErrorId = await item0Error.getAttribute('id');
+    assert.ok(item0ErrorId && item0ErrorId.length > 0, 'Bundle item 0 error LiveStatusRegion must expose an id');
+    assert.equal(await item0Input.getAttribute('aria-invalid'), 'false');
+    assert.equal(await item0Input.getAttribute('aria-describedby'), null);
+
+    await item0Input.fill('bad-pass');
+    await bundlePage.locator('[data-testid="share-bundle-decrypt-form-0"] button[type="submit"]').click();
+    await waitForActiveLiveRegion(item0Error);
+    assert.equal(await item0Input.getAttribute('aria-invalid'), 'true');
+    assert.equal(await item0Input.getAttribute('aria-describedby'), item0ErrorId);
+    await runAxeAudit(bundlePage, 'ShareDownloadPage (bundle item 0 decrypt error)');
+
+    // Expand second encrypted bundle item and verify distinct error region ID
+    await bundlePage.locator('[data-testid="share-bundle-unlock-1"]').click();
+    const item1Input = bundlePage.locator('[data-testid="share-bundle-passphrase-1"]');
+    const item1Error = bundlePage.locator('[data-testid="share-bundle-decrypt-error-1"]');
+    await item1Input.waitFor({ state: 'visible' });
+    const item1ErrorId = await item1Error.getAttribute('id');
+    assert.ok(item1ErrorId && item1ErrorId.length > 0, 'Bundle item 1 error LiveStatusRegion must expose an id');
+    assert.notEqual(item1ErrorId, item0ErrorId, 'Distinct encrypted bundle items must produce distinct error region IDs');
+
+    // 2. VaultDecryptModal + two simultaneous EncryptedDecryptPanel instances
+    const vaultPage = await context.newPage();
+    await vaultPage.goto(`${baseUrl}/colocated-live-regions.html?flow=vault-decrypt-aria`, {
+      waitUntil: 'domcontentloaded',
+    });
+
+    const dialog = vaultPage.getByRole('dialog');
+    await dialog.waitFor({ state: 'visible' });
+    const vaultInput = dialog.locator('input[type="password"]');
+    const vaultError = dialog.locator('[data-testid="vault-decrypt-error"]');
+    const vaultErrorId = await vaultError.getAttribute('id');
+    assert.ok(vaultErrorId && vaultErrorId.length > 0, 'VaultDecryptModal error LiveStatusRegion must expose an id');
+    assert.equal(await vaultInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await vaultInput.getAttribute('aria-describedby'), null);
+
+    await vaultInput.fill('wrong-pass');
+    await dialog.locator('button[type="submit"]').click();
+    await waitForActiveLiveRegion(vaultError);
+    assert.equal(await vaultInput.getAttribute('aria-invalid'), 'true');
+    assert.equal(await vaultInput.getAttribute('aria-describedby'), vaultErrorId);
+    await maybeScreenshot(vaultPage, 'a11y-vault-decrypt-error.png');
+    await runAxeAudit(vaultPage, 'VaultDecryptModal (error)');
+
+    await vaultInput.fill('updated-pass');
+    assert.equal(await vaultInput.getAttribute('aria-invalid'), 'false');
+    assert.equal(await vaultInput.getAttribute('aria-describedby'), null);
+
+    // Two simultaneous EncryptedDecryptPanel instances have distinct error region IDs
+    const dualAErrorId = await vaultPage.locator('[data-testid="dual-panel-a-error"]').getAttribute('id');
+    const dualBErrorId = await vaultPage.locator('[data-testid="dual-panel-b-error"]').getAttribute('id');
+    assert.ok(dualAErrorId && dualBErrorId, 'Simultaneous EncryptedDecryptPanel instances must expose error IDs');
+    assert.notEqual(dualAErrorId, dualBErrorId, 'Simultaneous EncryptedDecryptPanel instances must not emit duplicate error IDs');
+    assert.equal(await vaultPage.locator('[data-testid="dual-panel-a-input"]').getAttribute('aria-describedby'), dualAErrorId);
+    assert.equal(await vaultPage.locator('[data-testid="dual-panel-b-input"]').getAttribute('aria-describedby'), dualBErrorId);
+
+    console.log('  [PASS] Encrypted bundle & VaultDecryptModal ARIA error associations');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -3773,6 +4026,7 @@ async function main() {
     await testPairingQrLiveRegions(browser, baseUrl);
     await testIncomingTransferModalError(browser, baseUrl);
     await testDecryptionProgressBar(browser, baseUrl);
+    await testEncryptedBundleAndVaultDecryptAria(browser, baseUrl);
     await testLazyBoundary(browser, baseUrl);
     await testLiveAnnouncerMigratedFlows(browser, baseUrl);
     await testRoomDirectoryPendingRemovalsStandalone(browser, baseUrl);
@@ -3782,7 +4036,7 @@ async function main() {
     await server.close();
   }
 
-  console.log('\nAll 21 colocated live region and LiveAnnouncerProvider flows passed.');
+  console.log('\nAll 22 colocated live region and LiveAnnouncerProvider flows passed.');
 }
 
 main().catch((err) => {

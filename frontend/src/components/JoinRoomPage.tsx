@@ -471,6 +471,8 @@ export const JoinRoomPage: React.FC = () => {
         ? 'var(--status-success-text)'
         : 'var(--text-secondary)';
 
+  const isError = statusTone === 'error' && Boolean(statusMessage);
+
   const renderDigitInput = (index: number) => (
     <input
       key={index}
@@ -484,6 +486,8 @@ export const JoinRoomPage: React.FC = () => {
       maxLength={1}
       autoComplete={index === 0 ? 'one-time-code' : 'off'}
       aria-label={t('joinRoom.digitLabel', { index: index + 1 })}
+      aria-invalid={isError}
+      aria-describedby={isError ? 'join-status' : undefined}
       data-index={index}
       value={digits[index]}
       disabled={inputsDisabled}

@@ -175,6 +175,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   useTheme();
   const { t, locale } = useTranslation();
   const previewTitleId = useId();
+  const pinErrorId = useId();
 
   const [meta, setMeta] = useState<ShareMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1898,6 +1899,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       }}
                       placeholder="••••"
                       aria-label={t('shareDownload.pinAriaLabel')}
+                      aria-invalid={Boolean(pinError)}
+                      aria-describedby={pinError ? pinErrorId : undefined}
                       className="ab-input text-center font-mono text-base tracking-[0.35em] font-semibold"
                     />
                     <button
@@ -1919,6 +1922,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                   </div>
 
                   <LiveStatusRegion
+                    id={pinErrorId}
                     politeness="assertive"
                     active={Boolean(pinError)}
                     lang={getFallbackLang(locale, pinErrorIsFallback)}
