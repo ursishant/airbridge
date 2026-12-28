@@ -1364,6 +1364,13 @@
   "undoPill.expiringSoon": "Expiring soon",
   "undoPill.expiringSoonAnnouncement": "Undo expiring soon. Press Keep open to turn off the timer.",
   "undoPill.removalCompleted": "Removal completed.",
+  "officeSecurity.browseFolder": "Browse",
+  "officeSecurity.browsingFolder": "Browsing...",
+  "officeSecurity.browseFolderAria": "Browse for save folder",
+  "officeSecurity.saveFolderPresetsAria": "Quick save folder presets",
+  "incomingTransfer.browseFolder": "Browse",
+  "incomingTransfer.browsingFolder": "Browsing...",
+  "incomingTransfer.browseFolderAria": "Browse for destination folder",
   "ws.incorrectOfficePin": "Incorrect Office Room PIN",
   "ws.syncedImageFrom": "Synced image from {from}",
   "ws.syncedClipboardFrom": "Synced clipboard from {from}",
@@ -1498,5 +1505,6 @@
   "tools.ringingPairedPhones": "Ringing paired phones...",
   "tools.chimePlayedOnHost": "Chime played on {host}",
   "tools.openOnHostFailed": "Failed to open on {host}",
-  "tools.triggerBrowserFailed": "Failed to trigger browser"
+  "tools.triggerBrowserFailed": "Failed to trigger browser",
+  "ws.folderPickerFailed": "Failed to open native folder picker"
 }

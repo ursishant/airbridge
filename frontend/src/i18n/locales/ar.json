@@ -1364,6 +1364,13 @@
   "undoPill.expiringSoon": "تنتهي المهلة قريباً",
   "undoPill.expiringSoonAnnouncement": "تنتهي مهلة التراجع قريباً. اضغط على إبقاء مفتوحاً لإيقاف المؤقت.",
   "undoPill.removalCompleted": "اكتملت الإزالة.",
+  "officeSecurity.browseFolder": "استعراض",
+  "officeSecurity.browsingFolder": "جارٍ الفتح...",
+  "officeSecurity.browseFolderAria": "استعراض لاختيار مجلد الحفظ",
+  "officeSecurity.saveFolderPresetsAria": "إعدادات سريعة لمجلد الحفظ",
+  "incomingTransfer.browseFolder": "استعراض",
+  "incomingTransfer.browsingFolder": "جارٍ الفتح...",
+  "incomingTransfer.browseFolderAria": "استعراض لاختيار مجلد الوجهة",
   "ws.incorrectOfficePin": "رمز PIN لغرفة المكتب غير صحيح",
   "ws.syncedImageFrom": "تمت مزامنة صورة من {from}",
   "ws.syncedClipboardFrom": "تمت مزامنة الحافظة من {from}",
@@ -1498,5 +1505,6 @@
   "tools.ringingPairedPhones": "جارٍ الرنين على الهواتف المقترنة...",
   "tools.chimePlayedOnHost": "تم تشغيل نغمة التنبيه على {host}",
   "tools.openOnHostFailed": "فشل الفتح على {host}",
-  "tools.triggerBrowserFailed": "فشل تشغيل المتصفح"
+  "tools.triggerBrowserFailed": "فشل تشغيل المتصفح",
+  "ws.folderPickerFailed": "تعذّر فتح منتقي المجلدات الأصلي"
 }

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } fr
 import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
 import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink, FileText } from 'lucide-react';
 import { Header } from './components/Header';
+import { isCapabilitySupported } from './utils/serverCapabilities';
 import { SlidingIndicator } from './components/SlidingIndicator';
 import {
   ACCENT_PRESETS,
@@ -365,6 +366,7 @@ const RoomDashboardContent: React.FC = () => {
     roomFullInfo,
     updateRoomSettings,
     updateVaultDestination,
+    pickVaultFolder,
     kickDevice,
     updateRoomDirectoryEntry,
     removeRoomDirectoryEntry,
@@ -2078,7 +2080,6 @@ const RoomDashboardContent: React.FC = () => {
                 onSetPeerNickname={setPeerNickname}
                 onOpenQR={remoteDevices.length === 0 ? handleReopenPairingStage : () => setIsQrOpen(true)}
                 onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
-                onRingDevice={ringDevice}
                 onDropFiles={handleGlobalUpload}
                 showToast={showToast}
                 onOpenCameraSnap={() => setIsCameraSnapOpen(true)}
@@ -2274,7 +2275,6 @@ const RoomDashboardContent: React.FC = () => {
               onToggleAutoReceiveDrops={toggleAutoReceiveDrops}
               mobileTurboParallel={mobileTurboParallel}
               onToggleMobileTurboParallel={toggleMobileTurboParallel}
-              encryptEnabled={encryptEnabled}
               showToast={showToast}
               decryptTarget={decryptTarget}
               onDecryptTargetChange={setDecryptTarget}
@@ -2561,6 +2561,7 @@ const RoomDashboardContent: React.FC = () => {
             roomSettings={roomSettings}
             onUpdateRoomSettings={updateRoomSettings}
             onUpdateVaultDestination={updateVaultDestination}
+            onPickVaultFolder={pickVaultFolder}
             onConfigureSecurity={configureOfficeSecurity}
             onApproveDevice={handleApproveDevice}
             onServerStopped={() => markServerStopped()}
@@ -2575,6 +2576,8 @@ const RoomDashboardContent: React.FC = () => {
             key={pendingTransferReviews[0].sessionId}
             session={pendingTransferReviews[0]}
             queueCount={pendingTransferReviews.length}
+            canPickFolder={isCapabilitySupported(serverInfo?.capabilities, 'folderPicker')}
+            onPickFolder={pickVaultFolder}
             onPreview={previewTransferReview}
             onRespond={respondToTransferReview}
           />

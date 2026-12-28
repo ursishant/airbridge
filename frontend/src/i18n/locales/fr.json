@@ -1364,6 +1364,13 @@
   "undoPill.expiringSoon": "Expire bientôt",
   "undoPill.expiringSoonAnnouncement": "Annulation bientôt expirée. Appuyez sur Garder ouvert pour désactiver le minuteur.",
   "undoPill.removalCompleted": "Suppression terminée.",
+  "officeSecurity.browseFolder": "Parcourir",
+  "officeSecurity.browsingFolder": "Ouverture...",
+  "officeSecurity.browseFolderAria": "Parcourir pour choisir le dossier de sauvegarde",
+  "officeSecurity.saveFolderPresetsAria": "Dossiers de sauvegarde rapides",
+  "incomingTransfer.browseFolder": "Parcourir",
+  "incomingTransfer.browsingFolder": "Ouverture...",
+  "incomingTransfer.browseFolderAria": "Parcourir pour choisir le dossier de destination",
   "ws.incorrectOfficePin": "Code PIN de la salle de bureau incorrect",
   "ws.syncedImageFrom": "Image synchronisée depuis {from}",
   "ws.syncedClipboardFrom": "Presse-papiers synchronisé depuis {from}",
@@ -1498,5 +1505,6 @@
   "tools.ringingPairedPhones": "Sonnerie sur les téléphones jumelés...",
   "tools.chimePlayedOnHost": "Carillon joué sur {host}",
   "tools.openOnHostFailed": "Impossible d'ouvrir sur {host}",
-  "tools.triggerBrowserFailed": "Impossible de lancer le navigateur"
+  "tools.triggerBrowserFailed": "Impossible de lancer le navigateur",
+  "ws.folderPickerFailed": "Impossible d’ouvrir le sélecteur de dossiers natif"
 }

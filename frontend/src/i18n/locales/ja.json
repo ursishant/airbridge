@@ -1364,6 +1364,13 @@
   "undoPill.expiringSoon": "まもなく終了",
   "undoPill.expiringSoonAnnouncement": "元に戻すの期限が近づいています。タイマーを無効にするには開いたままを押してください。",
   "undoPill.removalCompleted": "削除が完了しました。",
+  "officeSecurity.browseFolder": "参照",
+  "officeSecurity.browsingFolder": "開いています...",
+  "officeSecurity.browseFolderAria": "保存フォルダを参照",
+  "officeSecurity.saveFolderPresetsAria": "保存フォルダのクイックプリセット",
+  "incomingTransfer.browseFolder": "参照",
+  "incomingTransfer.browsingFolder": "開いています...",
+  "incomingTransfer.browseFolderAria": "保存先フォルダを参照",
   "ws.incorrectOfficePin": "オフィスルームのPINが正しくありません",
   "ws.syncedImageFrom": "{from}から画像を同期しました",
   "ws.syncedClipboardFrom": "{from}からクリップボードを同期しました",
@@ -1498,5 +1505,6 @@
   "tools.ringingPairedPhones": "ペアリング済みのスマートフォンを呼び出しています...",
   "tools.chimePlayedOnHost": "{host}でチャイムを鳴らしました",
   "tools.openOnHostFailed": "{host}で開けませんでした",
-  "tools.triggerBrowserFailed": "ブラウザを起動できませんでした"
+  "tools.triggerBrowserFailed": "ブラウザを起動できませんでした",
+  "ws.folderPickerFailed": "ネイティブのフォルダ選択ダイアログを開けませんでした"
 }

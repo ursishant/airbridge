@@ -1364,6 +1364,13 @@
   "undoPill.expiringSoon": "Por vencer",
   "undoPill.expiringSoonAnnouncement": "La opción para deshacer vencerá pronto. Pulsa Mantener abierto para desactivar el temporizador.",
   "undoPill.removalCompleted": "Eliminación completada.",
+  "officeSecurity.browseFolder": "Explorar",
+  "officeSecurity.browsingFolder": "Abriendo...",
+  "officeSecurity.browseFolderAria": "Explorar carpeta de guardado",
+  "officeSecurity.saveFolderPresetsAria": "Accesos rápidos de carpeta de guardado",
+  "incomingTransfer.browseFolder": "Explorar",
+  "incomingTransfer.browsingFolder": "Abriendo...",
+  "incomingTransfer.browseFolderAria": "Explorar carpeta de destino",
   "ws.incorrectOfficePin": "PIN de sala de oficina incorrecto",
   "ws.syncedImageFrom": "Imagen sincronizada desde {from}",
   "ws.syncedClipboardFrom": "Portapapeles sincronizado desde {from}",
@@ -1498,5 +1505,6 @@
   "tools.ringingPairedPhones": "Haciendo sonar teléfonos vinculados...",
   "tools.chimePlayedOnHost": "Sonido reproducido en {host}",
   "tools.openOnHostFailed": "No se pudo abrir en {host}",
-  "tools.triggerBrowserFailed": "No se pudo abrir el navegador"
+  "tools.triggerBrowserFailed": "No se pudo abrir el navegador",
+  "ws.folderPickerFailed": "No se pudo abrir el selector de carpetas nativo"
 }

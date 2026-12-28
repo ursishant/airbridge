@@ -1364,6 +1364,13 @@
   "undoPill.expiringSoon": "Läuft bald ab",
   "undoPill.expiringSoonAnnouncement": "Rückgängig läuft bald ab. Wählen Sie Offen lassen, um den Timer zu deaktivieren.",
   "undoPill.removalCompleted": "Entfernen abgeschlossen.",
+  "officeSecurity.browseFolder": "Durchsuchen",
+  "officeSecurity.browsingFolder": "Wird geöffnet...",
+  "officeSecurity.browseFolderAria": "Speicherordner durchsuchen",
+  "officeSecurity.saveFolderPresetsAria": "Schnellauswahl für Speicherordner",
+  "incomingTransfer.browseFolder": "Durchsuchen",
+  "incomingTransfer.browsingFolder": "Wird geöffnet...",
+  "incomingTransfer.browseFolderAria": "Zielordner durchsuchen",
   "ws.incorrectOfficePin": "Falscher Büroraum-PIN",
   "ws.syncedImageFrom": "Bild von {from} synchronisiert",
   "ws.syncedClipboardFrom": "Zwischenablage von {from} synchronisiert",
@@ -1498,5 +1505,6 @@
   "tools.ringingPairedPhones": "Gekoppelte Telefone werden angeklingelt...",
   "tools.chimePlayedOnHost": "Signalton auf {host} abgespielt",
   "tools.openOnHostFailed": "Konnte nicht auf {host} geöffnet werden",
-  "tools.triggerBrowserFailed": "Browser konnte nicht geöffnet werden"
+  "tools.triggerBrowserFailed": "Browser konnte nicht geöffnet werden",
+  "ws.folderPickerFailed": "Nativer Ordnerauswahldialog konnte nicht geöffnet werden"
 }

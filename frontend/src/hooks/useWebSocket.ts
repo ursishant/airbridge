@@ -2,6 +2,7 @@ import { serverUrl } from '../utils/serverUrl';
 import {
   formatApiError,
   isCapabilitySupported,
+  isFeatureUnavailableResponse,
   type ServerCapabilities,
 } from '../utils/serverCapabilities';
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -94,6 +95,14 @@ import {
 } from '../utils/pairing';
 
 export type { RoomDirectoryEntry, PendingOutboxMessage, RingTarget };
+
+export interface PickVaultFolderResult {
+  ok: boolean;
+  cancelled?: boolean;
+  path?: string;
+  error?: string;
+  unavailable?: boolean;
+}
 
 const RECENT_UPLOADED_FILES_LIMIT = 100;
 const RECONNECT_BACKOFF_MS = [1500, 3000, 6000, 12000, 15000] as const;
@@ -1535,8 +1544,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 isHostRef.current = data.isHost;
               }
               setIsAuthenticated(true);
-              if (data.isHost && data.hostToken) {
-                setHostToken(data.hostToken);
+              const initHostToken =
+                typeof data.hostToken === 'string' && data.hostToken
+                  ? data.hostToken
+                  : typeof data.serverInfo?.hostToken === 'string' && data.serverInfo.hostToken
+                    ? data.serverInfo.hostToken
+                    : '';
+              if (data.isHost && initHostToken) {
+                setHostToken(initHostToken);
               }
               if (data.officeSecurity) {
                 if (data.officeSecurity.pin) {
@@ -3303,6 +3318,63 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
+  // Open a native OS directory picker on the host machine (Host-only)
+  const pickVaultFolder = useCallback(async (
+    initialPath?: string
+  ): Promise<PickVaultFolderResult> => {
+    if (!isCapabilitySupported(serverInfoRef.current?.capabilities, 'folderPicker')) {
+      const unavailableMsg = translate(getActiveLocale(), 'errors.featureUnavailable');
+      showToast(unavailableMsg, 'info');
+      return {
+        ok: false,
+        unavailable: true,
+        error: unavailableMsg,
+      };
+    }
+    try {
+      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
+      const trimmedInitial = typeof initialPath === 'string' ? initialPath.trim() : '';
+      const res = await fetch(serverUrl('/api/vault/pick-folder'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(trimmedInitial ? { initialPath: trimmedInitial } : {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.cancelled) {
+          return { ok: true, cancelled: true };
+        }
+        const pickedPath = typeof data.path === 'string' ? data.path.trim() : '';
+        if (pickedPath) {
+          return { ok: true, cancelled: false, path: pickedPath };
+        }
+        return { ok: true, cancelled: true };
+      }
+      const unavailable = isFeatureUnavailableResponse(res.status, data);
+      const activeLocale = getActiveLocale();
+      const fallbackMsg = translate(activeLocale, 'ws.folderPickerFailed');
+      const unavailableMsg = translate(activeLocale, 'errors.featureUnavailable');
+      const errMsg = formatApiError({
+        status: res.status,
+        data,
+        fallback: fallbackMsg,
+        unavailableMessage: unavailableMsg,
+      });
+      showToast(
+        errMsg,
+        unavailable ? 'info' : 'error',
+        errMsg === fallbackMsg || errMsg === unavailableMsg
+          ? undefined
+          : { lang: getFallbackLang(activeLocale, true) }
+      );
+      return { ok: false, unavailable, error: errMsg };
+    } catch {
+      const errMsg = translate(getActiveLocale(), 'ws.folderPickerFailed');
+      showToast(errMsg, 'error');
+      return { ok: false, error: errMsg };
+    }
+  }, [showToast]);
+
   // Prune expired pending transfer review prompts automatically
   useEffect(() => {
     if (pendingTransferReviews.length === 0) return;
@@ -3715,6 +3787,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     roomFullInfo,
     updateRoomSettings,
     updateVaultDestination,
+    pickVaultFolder,
     kickDevice,
     updateRoomDirectoryEntry,
     removeRoomDirectoryEntry,
