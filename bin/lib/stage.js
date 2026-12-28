@@ -43,11 +43,38 @@ function readHostRuntimeToken(port, env = process.env, options = {}) {
   return record ? record.token : null;
 }
 
+function resolveLocalStageHostToken({
+  host,
+  port,
+  env = process.env,
+  info = null,
+  appDataDir,
+  platform,
+  homeDir,
+} = {}) {
+  if (!isLoopbackHost(host)) {
+    return null;
+  }
+  const diskToken = readHostRuntimeToken(port, env, {
+    appDataDir,
+    platform,
+    homeDir,
+  });
+  if (isValidHostRuntimeToken(diskToken)) {
+    return diskToken;
+  }
+  if (info && isValidHostRuntimeToken(info.hostToken)) {
+    return info.hostToken;
+  }
+  return null;
+}
+
 async function stageLocalPaths(options) {
   const {
     baseUrl,
     paths,
     hostToken,
+    info = null,
     recipients = [],
     excludePatterns = [],
     sender = os.hostname(),
@@ -57,10 +84,15 @@ async function stageLocalPaths(options) {
   if (!Array.isArray(paths) || paths.length === 0) {
     throw new Error('At least one file or folder path is required.');
   }
-  if (!isValidHostRuntimeToken(hostToken)) {
+  const stageUrl = resolveLoopbackStageUrl(baseUrl);
+  const effectiveHostToken = isValidHostRuntimeToken(hostToken)
+    ? hostToken
+    : info && isValidHostRuntimeToken(info.hostToken)
+      ? info.hostToken
+      : null;
+  if (!effectiveHostToken) {
     throw new Error('Host runtime token is required for local staging.');
   }
-  const stageUrl = resolveLoopbackStageUrl(baseUrl);
   const hasExcludes =
     Array.isArray(excludePatterns) && excludePatterns.length > 0;
 
@@ -79,7 +111,7 @@ async function stageLocalPaths(options) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-AirBridge-Host-Token': hostToken,
+      'X-AirBridge-Host-Token': effectiveHostToken,
     },
     body: JSON.stringify(body),
   });
@@ -119,5 +151,6 @@ async function stageLocalPaths(options) {
 module.exports = {
   getAppDataDir,
   readHostRuntimeToken,
+  resolveLocalStageHostToken,
   stageLocalPaths,
 };

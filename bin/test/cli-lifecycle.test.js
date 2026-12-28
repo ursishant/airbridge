@@ -11,7 +11,14 @@ const path = require('node:path');
 const { parseArgs } = require('../lib/args');
 const { runCli } = require('../airbridge');
 const { upsertHostProfile } = require('../lib/hostProfiles');
-const { probeAirBridge, getServerStatus } = require('../lib/serverControl');
+const {
+  probeAirBridge,
+  getServerStatus,
+  stopServer,
+  restartServer,
+  resolveLoopbackHostToken,
+} = require('../lib/serverControl');
+const { resolveLocalStageHostToken, stageLocalPaths } = require('../lib/stage');
 
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-cli-life-'));
 
@@ -555,6 +562,444 @@ describe('serverControl HTTP probing', () => {
         assert.equal(status.status, 'ready');
         assert.equal(status.updateStatus, null);
         assert.equal(status.version, null);
+      },
+    );
+  });
+});
+
+describe('loopback /api/info hostToken fallback without disk token file', () => {
+  const VALID_PROBE_TOKEN = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'.repeat(2);
+  const VALID_DISK_TOKEN = 'f0e1d2c3b4a5968778695a4b3c2d1e0f'.repeat(2);
+
+  it('resolveLoopbackHostToken prefers disk token, falls back to valid loopback probe token, and rejects invalid or remote targets', () => {
+    assert.equal(
+      resolveLoopbackHostToken({
+        host: '127.0.0.1',
+        runtime: { token: VALID_DISK_TOKEN },
+        info: { hostToken: VALID_PROBE_TOKEN },
+      }),
+      VALID_DISK_TOKEN,
+    );
+    assert.equal(
+      resolveLoopbackHostToken({
+        host: 'localhost',
+        runtime: null,
+        info: { hostToken: VALID_PROBE_TOKEN },
+      }),
+      VALID_PROBE_TOKEN,
+    );
+    assert.equal(
+      resolveLoopbackHostToken({
+        host: '::1',
+        runtime: { token: 'not-valid' },
+        info: { hostToken: VALID_PROBE_TOKEN },
+      }),
+      VALID_PROBE_TOKEN,
+    );
+    assert.equal(
+      resolveLoopbackHostToken({
+        host: '192.168.1.20',
+        runtime: { token: VALID_DISK_TOKEN },
+        info: { hostToken: VALID_PROBE_TOKEN },
+      }),
+      null,
+    );
+    for (const badToken of ['', 'short', 'g'.repeat(64), null, 12345]) {
+      assert.equal(
+        resolveLoopbackHostToken({
+          host: '127.0.0.1',
+          runtime: null,
+          info: { hostToken: badToken },
+        }),
+        null,
+      );
+    }
+  });
+
+  it('stops a loopback server using GET /api/info hostToken when host-token-<port>.json is absent', async () => {
+    const emptyDataDir = path.join(TMP_ROOT, 'go-stop-no-token-file');
+    fs.mkdirSync(emptyDataDir, { recursive: true });
+    let receivedStopToken = null;
+    let serverRef = null;
+
+    await withMockHttpServer(
+      (req, res) => {
+        if (req.url === '/api/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ...createValidAirBridgeInfo(req.socket.localPort),
+              hostToken: VALID_PROBE_TOKEN,
+            }),
+          );
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/network-settings/stop') {
+          receivedStopToken = req.headers['x-airbridge-host-token'] || null;
+          if (receivedStopToken !== VALID_PROBE_TOKEN) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Forbidden' }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: true, stopping: true }));
+          setTimeout(() => {
+            serverRef?.closeAllConnections?.();
+            serverRef?.close();
+          }, 20);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      },
+      async ({ port, server }) => {
+        serverRef = server;
+        const stopIo = createCaptureIo({
+          env: { AIRBRIDGE_DATA_DIR: emptyDataDir },
+          appDataDir: emptyDataDir,
+        });
+        const code = await runCli(
+          ['stop', '--port', String(port), '--json'],
+          stopIo,
+        );
+        assert.equal(code, 0, stopIo.getErr());
+        const payload = JSON.parse(stopIo.getOut());
+        assert.equal(payload.stopped, true);
+        assert.equal(payload.wasRunning, true);
+        assert.equal(payload.httpPort, port);
+        assert.equal(receivedStopToken, VALID_PROBE_TOKEN);
+      },
+    );
+  });
+
+  it('restarts a loopback server in-process using GET /api/info hostToken when host-token-<port>.json is absent', async () => {
+    const emptyDataDir = path.join(TMP_ROOT, 'go-restart-no-token-file');
+    fs.mkdirSync(emptyDataDir, { recursive: true });
+    let receivedRestartToken = null;
+
+    await withMockHttpServer(
+      (req, res) => {
+        if (req.url === '/api/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ...createValidAirBridgeInfo(req.socket.localPort),
+              hostToken: VALID_PROBE_TOKEN,
+            }),
+          );
+          return;
+        }
+        if (
+          req.method === 'POST' &&
+          req.url === '/api/network-settings/restart'
+        ) {
+          receivedRestartToken = req.headers['x-airbridge-host-token'] || null;
+          if (receivedRestartToken !== VALID_PROBE_TOKEN) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Forbidden' }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              success: true,
+              restarting: true,
+              targetRuntime: { httpPort: req.socket.localPort },
+            }),
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      },
+      async ({ port }) => {
+        const restartIo = createCaptureIo({
+          env: { AIRBRIDGE_DATA_DIR: emptyDataDir },
+          appDataDir: emptyDataDir,
+        });
+        const code = await runCli(
+          ['restart', '--port', String(port), '--json'],
+          restartIo,
+        );
+        assert.equal(code, 0, restartIo.getErr());
+        const payload = JSON.parse(restartIo.getOut());
+        assert.equal(payload.restarted, true);
+        assert.equal(payload.inProcess, true);
+        assert.equal(payload.running, true);
+        assert.equal(payload.httpPort, port);
+        assert.equal(receivedRestartToken, VALID_PROBE_TOKEN);
+      },
+    );
+  });
+
+  it('rejects invalid probe hostToken values and throws a clear actionable stopServer error without calling lifecycle endpoints', async () => {
+    const emptyDataDir = path.join(TMP_ROOT, 'invalid-probe-token-dir');
+    fs.mkdirSync(emptyDataDir, { recursive: true });
+    let lifecycleCalls = 0;
+
+    const fakeProbe = async () => ({
+      status: 'ready',
+      info: {
+        ...createValidAirBridgeInfo(5099),
+        hostToken: 'not-a-valid-hex-token',
+      },
+    });
+    const fakeFetch = async () => {
+      lifecycleCalls += 1;
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    };
+
+    await assert.rejects(
+      () =>
+        stopServer({
+          host: '127.0.0.1',
+          port: 5099,
+          portExplicit: true,
+          appDataDir: emptyDataDir,
+          env: {},
+          probeImpl: fakeProbe,
+          fetchImpl: fakeFetch,
+          timeoutMs: 300,
+        }),
+      (err) => {
+        assert.match(err.message, /Unable to stop AirBridge server/);
+        assert.match(err.message, /airbridge status --port 5099/);
+        assert.match(err.message, /stop the process listening on port 5099/i);
+        return true;
+      },
+    );
+
+    await assert.rejects(
+      () =>
+        restartServer({
+          host: '127.0.0.1',
+          port: 5099,
+          portExplicit: true,
+          appDataDir: emptyDataDir,
+          env: {},
+          probeImpl: fakeProbe,
+          fetchImpl: fakeFetch,
+          timeoutMs: 300,
+        }),
+      /Unable to stop AirBridge server/,
+    );
+
+    assert.equal(lifecycleCalls, 0);
+  });
+
+  it('never sends x-airbridge-host-token to non-loopback targets in stopServer, restartServer, or stageLocalPaths', async () => {
+    let fetchCalled = false;
+    const guardFetch = async () => {
+      fetchCalled = true;
+      return new Response('{}', { status: 200 });
+    };
+    const remoteProbe = async () => ({
+      status: 'ready',
+      info: {
+        ...createValidAirBridgeInfo(5050),
+        hostToken: VALID_PROBE_TOKEN,
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        stopServer({
+          host: '192.168.1.20',
+          port: 5050,
+          portExplicit: true,
+          probeImpl: remoteProbe,
+          fetchImpl: guardFetch,
+        }),
+      /only supported from the host machine/i,
+    );
+    await assert.rejects(
+      () =>
+        restartServer({
+          host: '192.168.1.20',
+          port: 5050,
+          portExplicit: true,
+          probeImpl: remoteProbe,
+          fetchImpl: guardFetch,
+        }),
+      /only supported from the host machine/i,
+    );
+    assert.equal(
+      resolveLocalStageHostToken({
+        host: '192.168.1.20',
+        port: 5050,
+        env: {},
+        info: { hostToken: VALID_PROBE_TOKEN },
+      }),
+      null,
+    );
+    await assert.rejects(
+      () =>
+        stageLocalPaths({
+          baseUrl: 'http://192.168.1.20:5050',
+          paths: ['/tmp/example.txt'],
+          info: { hostToken: VALID_PROBE_TOKEN },
+          fetchImpl: guardFetch,
+        }),
+      /restricted to loopback/i,
+    );
+    assert.equal(fetchCalled, false);
+  });
+
+  it('airbridge send invokes POST /api/host/stage using loopback GET /api/info hostToken when no token file exists on disk', async () => {
+    const emptyDataDir = path.join(TMP_ROOT, 'go-send-no-token-file');
+    const workDir = path.join(TMP_ROOT, 'go-send-work');
+    fs.mkdirSync(emptyDataDir, { recursive: true });
+    fs.mkdirSync(workDir, { recursive: true });
+    const sampleFile = path.join(workDir, 'hello.txt');
+    fs.writeFileSync(sampleFile, 'hello go server\n', 'utf8');
+
+    let stageRequest = null;
+
+    await withMockHttpServer(
+      (req, res) => {
+        if (req.url === '/api/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ...createValidAirBridgeInfo(req.socket.localPort),
+              hostToken: VALID_PROBE_TOKEN,
+            }),
+          );
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/host/stage') {
+          const chunks = [];
+          req.on('data', (chunk) => chunks.push(chunk));
+          req.on('end', () => {
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            stageRequest = {
+              hostToken: req.headers['x-airbridge-host-token'] || null,
+              body,
+            };
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                staged: true,
+                files: [
+                  {
+                    id: 'file-1',
+                    originalName: 'hello.txt',
+                    size: 16,
+                  },
+                ],
+                skippedHidden: [],
+              }),
+            );
+          });
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      },
+      async ({ port }) => {
+        const sendIo = createCaptureIo({
+          cwd: workDir,
+          env: { AIRBRIDGE_DATA_DIR: emptyDataDir },
+          appDataDir: emptyDataDir,
+        });
+        const code = await runCli(
+          [
+            'send',
+            '--port',
+            String(port),
+            '--no-autostart',
+            '--json',
+            sampleFile,
+          ],
+          sendIo,
+        );
+        assert.equal(code, 0, sendIo.getErr());
+        assert.ok(stageRequest, 'expected POST /api/host/stage to be called');
+        assert.equal(stageRequest.hostToken, VALID_PROBE_TOKEN);
+        assert.deepEqual(stageRequest.body.paths, [sampleFile]);
+        const output = JSON.parse(sendIo.getOut());
+        assert.equal(output.staged, true);
+      },
+    );
+  });
+
+  it('airbridge send falls back to streaming upload when POST /api/host/stage returns 501', async () => {
+    const emptyDataDir = path.join(TMP_ROOT, 'go-send-501-fallback');
+    const workDir = path.join(TMP_ROOT, 'go-send-501-work');
+    fs.mkdirSync(emptyDataDir, { recursive: true });
+    fs.mkdirSync(workDir, { recursive: true });
+    const sampleFile = path.join(workDir, 'fallback.txt');
+    fs.writeFileSync(sampleFile, 'fallback content\n', 'utf8');
+
+    let stageAttemptedWithToken = null;
+    let uploadCalled = false;
+
+    await withMockHttpServer(
+      (req, res) => {
+        if (req.url === '/api/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ...createValidAirBridgeInfo(req.socket.localPort),
+              hostToken: VALID_PROBE_TOKEN,
+            }),
+          );
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/host/stage') {
+          stageAttemptedWithToken =
+            req.headers['x-airbridge-host-token'] || null;
+          res.writeHead(501, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              code: 'FEATURE_UNAVAILABLE',
+              error: 'This action is not available on this server.',
+            }),
+          );
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/upload') {
+          uploadCalled = true;
+          req.resume();
+          req.on('end', () => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                files: [
+                  {
+                    id: 'upload-1',
+                    originalName: 'fallback.txt',
+                    size: 17,
+                  },
+                ],
+              }),
+            );
+          });
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      },
+      async ({ port }) => {
+        const sendIo = createCaptureIo({
+          cwd: workDir,
+          env: { AIRBRIDGE_DATA_DIR: emptyDataDir },
+          appDataDir: emptyDataDir,
+        });
+        const code = await runCli(
+          [
+            'send',
+            '--port',
+            String(port),
+            '--no-autostart',
+            '--json',
+            sampleFile,
+          ],
+          sendIo,
+        );
+        assert.equal(code, 0, sendIo.getErr());
+        assert.equal(stageAttemptedWithToken, VALID_PROBE_TOKEN);
+        assert.equal(uploadCalled, true);
       },
     );
   });

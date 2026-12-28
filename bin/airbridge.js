@@ -1822,14 +1822,16 @@ async function runCli(argv, io = {}) {
     }
 
     if (parsed.command === 'send') {
-      const { isLoopbackHost } = require('./lib/serverControl');
       const {
         validateExcludePatterns,
         loadExcludePatternsFromFile,
       } = require('../server/lib/excludePatterns');
       const { createProgressReporter, formatBytes } = require('./lib/progress');
       const { uploadPathsStreaming, uploadStdin } = require('./lib/upload');
-      const { readHostRuntimeToken, stageLocalPaths } = require('./lib/stage');
+      const {
+        resolveLocalStageHostToken,
+        stageLocalPaths,
+      } = require('./lib/stage');
       const target = resolveCommandTarget(parsed, profileOptions);
       const hasDashTarget =
         Array.isArray(parsed.paths) && parsed.paths.includes('-');
@@ -1951,9 +1953,15 @@ async function runCli(argv, io = {}) {
               !io.disableLocalStage &&
               !parsed.encrypt &&
               !parsed.throttleBytesPerSec &&
-              !parsed.resume &&
-              isLoopbackHost(target.host)
-                ? readHostRuntimeToken(target.port, env)
+              !parsed.resume
+                ? resolveLocalStageHostToken({
+                    host: target.host,
+                    port: target.port,
+                    env,
+                    info: serverState && serverState.info,
+                    appDataDir: io.appDataDir,
+                    homeDir: io.homeDir,
+                  })
                 : null;
 
             if (hostToken) {
@@ -1973,12 +1981,16 @@ async function runCli(argv, io = {}) {
                   ? response.skippedHidden
                   : [];
               } catch (stageErr) {
-                // Fall back to CLI-filtered HTTP upload if the host token is stale
+                // Fall back to CLI-filtered HTTP upload if the host token is stale,
+                // if the server does not implement /api/host/stage (501/405),
                 // or if an older server does not recognize excludePatterns.
                 if (
                   (stageErr &&
                     stageErr.statusCode === 403 &&
                     /verified host token/i.test(stageErr.message)) ||
+                  (stageErr &&
+                    (stageErr.statusCode === 501 ||
+                      stageErr.statusCode === 405)) ||
                   (stageErr && stageErr.excludeUnsupported === true)
                 ) {
                   response = null;

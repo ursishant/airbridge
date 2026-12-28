@@ -3,6 +3,7 @@
 const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -300,6 +301,72 @@ describe('serviceControl orchestrator', () => {
     assert.equal(result.contextMenu.skipped, true);
     assert.equal(result.server.stopped, false);
     assert.match(result.server.error, /simulated stop failure/);
+  });
+
+  it('uninstallService stops a loopback server via GET /api/info hostToken when host-token-<port>.json is absent', async () => {
+    const homeDir = path.join(TMP_ROOT, 'uninstall-probe-home');
+    const appDataDir = path.join(TMP_ROOT, 'uninstall-probe-appdata');
+    fs.mkdirSync(appDataDir, { recursive: true });
+    const probeToken = 'b2c3d4e5f60718293a4b5c6d7e8f90a1'.repeat(2);
+    let receivedStopToken = null;
+
+    const server = http.createServer((req, res) => {
+      if (req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            hostname: 'go-host.local',
+            primaryIp: '127.0.0.1',
+            allIps: ['127.0.0.1'],
+            platform: 'linux',
+            port: req.socket.localPort,
+            officeSecurity: { enabled: false },
+            roomSettings: { roomName: 'Studio' },
+            hostToken: probeToken,
+          }),
+        );
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/api/network-settings/stop') {
+        receivedStopToken = req.headers['x-airbridge-host-token'] || null;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, stopping: true }));
+        setTimeout(() => {
+          server.closeAllConnections?.();
+          server.close();
+        }, 20);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    try {
+      const result = await uninstallService({
+        platform: 'linux',
+        homeDir,
+        appDataDir,
+        env: { AIRBRIDGE_DATA_DIR: appDataDir },
+        port,
+        portExplicit: true,
+        uninstallContextMenu: false,
+        disableAutostartImpl: async () => ({ removed: false }),
+      });
+
+      assert.equal(result.action, 'uninstall');
+      assert.equal(result.server.stopped, true);
+      assert.equal(result.server.wasRunning, true);
+      assert.equal(result.server.error, null);
+      assert.equal(result.server.httpPort, port);
+      assert.equal(receivedStopToken, probeToken);
+    } finally {
+      await new Promise((resolve) => {
+        server.closeAllConnections?.();
+        server.close(resolve);
+      });
+    }
   });
 });
 

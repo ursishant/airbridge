@@ -12,6 +12,7 @@ const { getAppDataDir } = require('../../server/lib/stateStore');
 const { resolveConfiguredPort } = require('./portConfig');
 const {
   getHostTokenFilePath,
+  isValidHostRuntimeToken,
   readHostRuntimeTokenRecord,
 } = require('../../server/security/hostRuntimeToken');
 const {
@@ -1010,14 +1011,35 @@ async function ensureServerRunning(options) {
   );
 }
 
+function resolveLoopbackHostToken({ host, runtime = null, info = null } = {}) {
+  if (!isLoopbackHost(host)) {
+    return null;
+  }
+  if (runtime && isValidHostRuntimeToken(runtime.token)) {
+    return runtime.token;
+  }
+  if (info && isValidHostRuntimeToken(info.hostToken)) {
+    return info.hostToken;
+  }
+  return null;
+}
+
 async function callHostLifecycleEndpoint(
   baseUrl,
   endpointPath,
   token,
   fetchImpl = fetch,
 ) {
-  const targetUrl = new URL(endpointPath, baseUrl).toString();
-  const response = await fetchImpl(targetUrl, {
+  const targetUrl = new URL(endpointPath, baseUrl);
+  if (!isLoopbackHost(targetUrl.hostname)) {
+    throw new Error(
+      'Host lifecycle requests are restricted to loopback server addresses.',
+    );
+  }
+  if (!isValidHostRuntimeToken(token)) {
+    throw new Error('A valid host runtime token is required.');
+  }
+  const response = await fetchImpl(targetUrl.toString(), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1180,17 +1202,43 @@ async function stopServer(options = {}) {
     };
   }
 
+  const hostToken = resolveLoopbackHostToken({
+    host: resolved.host,
+    runtime,
+    info: probe.info,
+  });
+  const probeToken =
+    isLoopbackHost(resolved.host) &&
+    probe.info &&
+    isValidHostRuntimeToken(probe.info.hostToken)
+      ? probe.info.hostToken
+      : null;
+
   let stoppedViaApi = false;
-  if (runtime && runtime.token) {
+  if (hostToken) {
     try {
       const apiRes = await callHostLifecycleEndpoint(
         resolved.baseUrl,
         '/api/network-settings/stop',
-        runtime.token,
+        hostToken,
         fetchImpl,
       );
       if (apiRes.ok) {
         stoppedViaApi = true;
+      } else if (
+        apiRes.status === 403 &&
+        probeToken &&
+        probeToken !== hostToken
+      ) {
+        const fallbackRes = await callHostLifecycleEndpoint(
+          resolved.baseUrl,
+          '/api/network-settings/stop',
+          probeToken,
+          fetchImpl,
+        );
+        if (fallbackRes.ok) {
+          stoppedViaApi = true;
+        }
       }
     } catch {}
   }
@@ -1217,7 +1265,10 @@ async function stopServer(options = {}) {
     };
   }
 
-  if (runtime && runtime.pid && isProcessAlive(runtime.pid)) {
+  const hasLivePid = Boolean(
+    runtime && runtime.pid && isProcessAlive(runtime.pid),
+  );
+  if (hasLivePid) {
     try {
       process.kill(runtime.pid, 'SIGTERM');
     } catch {}
@@ -1241,8 +1292,14 @@ async function stopServer(options = {}) {
     };
   }
 
+  if (!hostToken && !hasLivePid) {
+    throw new Error(
+      `Unable to stop AirBridge server at ${resolved.baseUrl}: no host runtime token (from disk or loopback /api/info) or live PID was available. Check the port with "airbridge status --port ${resolved.port}" or stop the process listening on port ${resolved.port} manually.`,
+    );
+  }
+
   throw new Error(
-    `Unable to stop AirBridge server at ${resolved.baseUrl}. Host runtime token or PID metadata was unavailable.`,
+    `Unable to stop AirBridge server at ${resolved.baseUrl}. Check the port with "airbridge status --port ${resolved.port}" or stop the process listening on port ${resolved.port} manually.`,
   );
 }
 
@@ -1273,14 +1330,38 @@ async function restartServer(options = {}) {
       port: resolved.port,
       portExplicit: true,
     });
+  const hostToken = resolveLoopbackHostToken({
+    host: resolved.host,
+    runtime,
+    info: probe.info,
+  });
+  const probeToken =
+    isLoopbackHost(resolved.host) &&
+    probe.info &&
+    isValidHostRuntimeToken(probe.info.hostToken)
+      ? probe.info.hostToken
+      : null;
 
-  if (runtime && runtime.token) {
-    const apiRes = await callHostLifecycleEndpoint(
+  if (hostToken) {
+    let apiRes = await callHostLifecycleEndpoint(
       resolved.baseUrl,
       '/api/network-settings/restart',
-      runtime.token,
+      hostToken,
       fetchImpl,
     );
+    if (
+      !apiRes.ok &&
+      apiRes.status === 403 &&
+      probeToken &&
+      probeToken !== hostToken
+    ) {
+      apiRes = await callHostLifecycleEndpoint(
+        resolved.baseUrl,
+        '/api/network-settings/restart',
+        probeToken,
+        fetchImpl,
+      );
+    }
     if (!apiRes.ok) {
       const reason =
         (apiRes.payload && apiRes.payload.error) ||
@@ -1294,7 +1375,7 @@ async function restartServer(options = {}) {
     const deadline = Date.now() + timeoutMs;
     await delay(100);
     while (Date.now() < deadline) {
-      const nextProbe = await probeAirBridge(
+      const nextProbe = await probeImpl(
         nextBaseUrl,
         Math.min(1000, Math.max(100, deadline - Date.now())),
         probeOptions,
@@ -1339,6 +1420,7 @@ module.exports = {
   ensureServerRunning,
   resolveConfiguredPort,
   findRuntimeTokenMetadata,
+  resolveLoopbackHostToken,
   resolveTargetServerEndpoint,
   resolveCliConnectionTarget,
   getServerStatus,
