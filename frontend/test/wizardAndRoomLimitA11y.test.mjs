@@ -30,9 +30,15 @@ import '/src/index.css';
 import { I18nProvider } from '/src/i18n/index.ts';
 import { SecurityTabPanel } from '/src/components/SecurityTabPanel.tsx';
 
-function SecurityLimitHarness({ initialIsHost, initialLimit }) {
+function SecurityLimitHarness({
+  initialIsHost,
+  initialLimit,
+  canRequireReceiveReview,
+  initialReceiveReview,
+}) {
   const [maxParticipants, setMaxParticipants] = useState(initialLimit);
   const [customLimit, setCustomLimit] = useState(String(initialLimit));
+  const [receiveReview, setReceiveReview] = useState(initialReceiveReview);
 
   const handleSelectPreset = (val) => {
     setMaxParticipants(val);
@@ -70,7 +76,7 @@ function SecurityLimitHarness({ initialIsHost, initialLimit }) {
       customPin: '',
       localEnabled: false,
       localRequireApproval: false,
-      localRequireReceiveReview: false,
+      localRequireReceiveReview: receiveReview,
       defaultFolderInput: '~/Downloads/AirBridge',
       isSavingDefaultFolder: false,
       defaultFolderError: '',
@@ -86,11 +92,12 @@ function SecurityLimitHarness({ initialIsHost, initialLimit }) {
       installedVersionTag: 'v1.1.0',
       hasUpdateVaultDestination: false,
       hasUpdateRoomSettings: true,
+      canRequireReceiveReview,
       hasApproveDevice: false,
       onToggleProtection: () => {},
       onDefaultFolderInputChange: () => {},
       onSaveDefaultFolder: (e) => e.preventDefault(),
-      onToggleReceiveReview: () => {},
+      onToggleReceiveReview: () => setReceiveReview((prev) => !prev),
       onCustomLimitChange: (val) => setCustomLimit(val),
       onCustomLimitBlur: handleCustomLimitBlur,
       onSelectRoomLimitPreset: handleSelectPreset,
@@ -111,16 +118,22 @@ function HarnessApp() {
   const mode = params.get('mode') || 'security';
   const isHost = params.get('isHost') !== 'false';
   const limit = Number.parseInt(params.get('limit') || '0', 10) || 0;
+  const canRequireReceiveReview = params.get('receiveReview') !== 'false';
+  const initialReceiveReview = params.get('receiveReviewChecked') === 'true';
 
   if (mode === 'security') {
     return React.createElement(SecurityLimitHarness, {
       initialIsHost: isHost,
       initialLimit: limit,
+      canRequireReceiveReview,
+      initialReceiveReview,
     });
   }
   return React.createElement(SecurityLimitHarness, {
     initialIsHost: true,
     initialLimit: 0,
+    canRequireReceiveReview: true,
+    initialReceiveReview: false,
   });
 }
 
@@ -273,6 +286,74 @@ async function testSecurityTabPanelRoomLimitSemantics(browser, baseUrl) {
   }
 }
 
+async function testSecurityTabPanelReceiveReviewCapability(browser, baseUrl) {
+  console.log('Testing SecurityTabPanel receiveReview capability gating...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    reducedMotion: 'reduce',
+  });
+
+  try {
+    const page = await context.newPage();
+
+    // 1. Supported (default): switch is enabled and interactive.
+    await page.goto(`${baseUrl}/wizard-room-limit-a11y.html?mode=security&isHost=true&receiveReview=true`);
+    const enabledToggle = page.getByRole('switch', { name: 'Toggle Per-Transfer Receive Review' });
+    await enabledToggle.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await enabledToggle.isDisabled(), false, 'Receive Review switch must be enabled when supported');
+    assert.equal(await enabledToggle.getAttribute('aria-checked'), 'false');
+    await enabledToggle.click();
+    assert.equal(
+      await enabledToggle.getAttribute('aria-checked'),
+      'true',
+      'Clicking enabled Receive Review switch must toggle aria-checked to true'
+    );
+
+    // 2. Unsupported (capabilities.receiveReview: false): switch is disabled, unchecked, and explains unavailability.
+    await page.goto(
+      `${baseUrl}/wizard-room-limit-a11y.html?mode=security&isHost=true&receiveReview=false&receiveReviewChecked=true`
+    );
+    const disabledToggle = page.getByRole('switch', { name: 'Toggle Per-Transfer Receive Review' });
+    await disabledToggle.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(
+      await disabledToggle.isDisabled(),
+      true,
+      'Receive Review switch must be disabled when receiveReview capability is false'
+    );
+    assert.equal(
+      await disabledToggle.getAttribute('aria-checked'),
+      'false',
+      'Disabled Receive Review switch must always report aria-checked="false"'
+    );
+    const toggleText = await disabledToggle.textContent();
+    assert.match(
+      toggleText || '',
+      /not supported on this server yet/i,
+      'Disabled Receive Review switch must show a clear user-facing unavailable message'
+    );
+    assert.doesNotMatch(
+      toggleText || '',
+      /\bgo\b/i,
+      'Unavailable message must not expose internal server engine names'
+    );
+
+    await maybeScreenshot(page, 'security-receive-review-unavailable.png');
+
+    const toggleAxe = await new AxeBuilder({ page })
+      .include('[role="switch"][aria-label="Toggle Per-Transfer Receive Review"]')
+      .analyze();
+    assert.deepEqual(
+      toggleAxe.violations,
+      [],
+      `Expected 0 axe violations on disabled Receive Review switch, got: ${JSON.stringify(toggleAxe.violations)}`
+    );
+
+    console.log('  [PASS] SecurityTabPanel receiveReview capability gating');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -323,6 +404,7 @@ async function main() {
 
   try {
     await testSecurityTabPanelRoomLimitSemantics(browser, baseUrl);
+    await testSecurityTabPanelReceiveReviewCapability(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();

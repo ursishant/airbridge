@@ -180,6 +180,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const isHost = Boolean(serverInfo?.isHost);
   const canUseQrJoinTickets = isCapabilitySupported(serverInfo?.capabilities, 'qrJoinTickets');
   const canUpdateRoomSettings = isCapabilitySupported(serverInfo?.capabilities, 'roomSettings');
+  const canRequireReceiveReview = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'receiveReview'
+  );
   const canUpdateVaultDestination = isCapabilitySupported(
     serverInfo?.capabilities,
     'vaultDestination'
@@ -310,7 +314,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setDefaultFolderError('');
   }
 
-  const requireReceiveReview = Boolean(roomSettings?.requireReceiveReview);
+  const requireReceiveReview = canRequireReceiveReview && Boolean(roomSettings?.requireReceiveReview);
   const [localRequireReceiveReview, setLocalRequireReceiveReview] = useState(requireReceiveReview);
   const [prevRequireReceiveReview, setPrevRequireReceiveReview] = useState(requireReceiveReview);
   if (requireReceiveReview !== prevRequireReceiveReview) {
@@ -1351,7 +1355,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   };
 
   const handleToggleReceiveReview = async () => {
-    if (!onUpdateRoomSettings) return;
+    if (!onUpdateRoomSettings || !canRequireReceiveReview) return;
     const next = !localRequireReceiveReview;
     setLocalRequireReceiveReview(next);
     try {
@@ -1679,6 +1683,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               installedVersionTag={installedVersionTag}
               hasUpdateVaultDestination={Boolean(onUpdateVaultDestination) && canUpdateVaultDestination}
               hasUpdateRoomSettings={Boolean(onUpdateRoomSettings) && canUpdateRoomSettings}
+              canRequireReceiveReview={canRequireReceiveReview}
               hasApproveDevice={Boolean(onApproveDevice)}
               onToggleProtection={() => void handleToggle()}
               onDefaultFolderInputChange={(value) => {

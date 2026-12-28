@@ -3083,6 +3083,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       showToast(DEFAULT_FEATURE_UNAVAILABLE_MESSAGE, 'info');
       return false;
     }
+    if (
+      patch.requireReceiveReview === true &&
+      !isCapabilitySupported(serverInfoRef.current?.capabilities, 'receiveReview')
+    ) {
+      showToast(DEFAULT_FEATURE_UNAVAILABLE_MESSAGE, 'info');
+      return false;
+    }
     const requestSeq = ++roomSettingsRequestSeqRef.current;
     inFlightRoomSettingsRef.current += 1;
     // Optimistically apply immediately so rapid stepper/preset clicks never flash stale values

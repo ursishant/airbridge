@@ -145,6 +145,9 @@ func NormalizeRoomSettings(in RoomSettings) RoomSettings {
 		out.MaxParticipants = 0
 	}
 	out.CollisionPolicy = NormalizeCollisionPolicy(out.CollisionPolicy)
+	// Per-transfer receive review is not yet implemented on the Go backend;
+	// always normalize persisted values to false so hosts are not misled.
+	out.RequireReceiveReview = false
 	return out
 }
 

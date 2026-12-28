@@ -392,6 +392,7 @@
   "officeSecurity.saveFolderUpdateFailed": "保存フォルダーを更新できませんでした",
   "officeSecurity.receiveReviewTitle": "転送ごとの受信確認",
   "officeSecurity.receiveReviewDesc": "受信ファイルを保存する前に毎回確認し、フォルダー選択・名前変更・重複解決を行えます。",
+  "officeSecurity.receiveReviewUnavailableDesc": "このサーバーでは受信確認はまだサポートされていません。受信した転送は自動的に保存されます。",
   "officeSecurity.receiveReviewAriaLabel": "転送ごとの受信確認を切り替え",
   "officeSecurity.receiveReviewSaveFailed": "受信確認設定を更新できませんでした",
   "officeSecurity.tlsFingerprintLabel": "ローカル HTTPS SHA-256 フィンガープリント",

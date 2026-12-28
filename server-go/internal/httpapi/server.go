@@ -581,6 +581,7 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"qrJoinTickets":      true,
 		"pairingEvents":      true,
 		"roomSettings":       true,
+		"receiveReview":      false,
 		"vaultDestination":   true,
 		"updateApplyRestart": false,
 		"networkSettings":    true,

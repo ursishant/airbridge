@@ -392,6 +392,7 @@
   "officeSecurity.saveFolderUpdateFailed": "सेव फ़ोल्डर अपडेट नहीं किया जा सका",
   "officeSecurity.receiveReviewTitle": "प्रति-ट्रांसफ़र रिसीव समीक्षा",
   "officeSecurity.receiveReviewDesc": "आने वाले ट्रांसफ़र सहेजने से पहले हमेशा पूछें ताकि आप फ़ोल्डर चुन सकें, नाम बदल सकें या डुप्लिकेट हल कर सकें।",
+  "officeSecurity.receiveReviewUnavailableDesc": "इस सर्वर पर रिसीव समीक्षा अभी समर्थित नहीं है। आने वाले ट्रांसफ़र अपने आप सहेजे जाते हैं।",
   "officeSecurity.receiveReviewAriaLabel": "प्रति-ट्रांसफ़र रिसीव समीक्षा टॉगल करें",
   "officeSecurity.receiveReviewSaveFailed": "रिसीव समीक्षा सेटिंग अपडेट करने में विफल",
   "officeSecurity.tlsFingerprintLabel": "लोकल HTTPS SHA-256 फ़िंगरप्रिंट",

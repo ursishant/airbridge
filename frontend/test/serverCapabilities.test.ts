@@ -16,6 +16,7 @@ const ALL_CAPABILITY_KEYS: ServerCapabilityKey[] = [
   'qrJoinTickets',
   'pairingEvents',
   'roomSettings',
+  'receiveReview',
   'vaultDestination',
   'updateApplyRestart',
   'networkSettings',
@@ -37,10 +38,12 @@ describe('serverCapabilities defaults and lookup', () => {
   it('respects explicit false flags while keeping omitted flags enabled', () => {
     const partial = {
       qrJoinTickets: false,
+      receiveReview: false,
       openInFinder: false,
       hostDiagnostics: true,
     };
     assert.equal(isCapabilitySupported(partial, 'qrJoinTickets'), false);
+    assert.equal(isCapabilitySupported(partial, 'receiveReview'), false);
     assert.equal(isCapabilitySupported(partial, 'openInFinder'), false);
     assert.equal(isCapabilitySupported(partial, 'hostDiagnostics'), true);
     assert.equal(isCapabilitySupported(partial, 'roomSettings'), true);

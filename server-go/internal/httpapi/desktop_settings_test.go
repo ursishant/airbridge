@@ -178,7 +178,7 @@ func TestRoomSettingsUpdatePersistBroadcastAndEnforce(t *testing.T) {
 		"allowChat":            false,
 		"allowClipboard":       true,
 		"collisionPolicy":      "skip",
-		"requireReceiveReview": true,
+		"requireReceiveReview": false,
 	}, nil)
 	if res.StatusCode != http.StatusOK || body["success"] != true {
 		t.Fatalf("expected 200 success, got %d: %v", res.StatusCode, body)
@@ -210,7 +210,7 @@ func TestRoomSettingsUpdatePersistBroadcastAndEnforce(t *testing.T) {
 	if err != nil || !ok || snap.RoomSettings == nil {
 		t.Fatalf("expected persisted roomSettings in config.json, ok=%v err=%v", ok, err)
 	}
-	if snap.RoomSettings.RoomName != "Design Studio" || snap.RoomSettings.MaxParticipants != 1 || snap.RoomSettings.CollisionPolicy != "skip" || !snap.RoomSettings.RequireReceiveReview || snap.RoomSettings.AllowChat {
+	if snap.RoomSettings.RoomName != "Design Studio" || snap.RoomSettings.MaxParticipants != 1 || snap.RoomSettings.CollisionPolicy != "skip" || snap.RoomSettings.RequireReceiveReview || snap.RoomSettings.AllowChat {
 		t.Fatalf("unexpected persisted roomSettings: %+v", snap.RoomSettings)
 	}
 
@@ -597,5 +597,99 @@ func TestDiagnosticsRedactsHostBinaryPathForPeers(t *testing.T) {
 	}
 	if strings.Contains(hostCmd, "which node") {
 		t.Fatalf("host firewall command must not reference node: %s", hostCmd)
+	}
+}
+
+func TestReceiveReviewCapabilityGateAndNormalization(t *testing.T) {
+	env := newDesktopTestEnv(t)
+
+	// 1. GET /api/info advertises capabilities.receiveReview: false.
+	res, infoBody := doDesktopHostJSON(t, http.MethodGet, env.srv.URL+"/api/info", "", nil, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from /api/info, got %d", res.StatusCode)
+	}
+	caps, ok := infoBody["capabilities"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected capabilities map in /api/info, got %T", infoBody["capabilities"])
+	}
+	if caps["receiveReview"] != false {
+		t.Fatalf("expected capabilities.receiveReview=false in /api/info, got %v", caps["receiveReview"])
+	}
+
+	// 2. WebSocket init also advertises capabilities.receiveReview: false.
+	hostWS := dialTestWS(t, env.srv.URL, "?name=Host")
+	initMsg := hostWS.readJSON(t)
+	if initMsg["type"] != "init" {
+		t.Fatalf("expected init WS message, got %v", initMsg["type"])
+	}
+	wsServerInfo, ok := initMsg["serverInfo"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected serverInfo object in WS init, got %T", initMsg["serverInfo"])
+	}
+	wsCaps, ok := wsServerInfo["capabilities"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected capabilities map in WS init serverInfo, got %T", wsServerInfo["capabilities"])
+	}
+	if wsCaps["receiveReview"] != false {
+		t.Fatalf("expected capabilities.receiveReview=false in WS init, got %v", wsCaps["receiveReview"])
+	}
+
+	// 3. POST /api/office/room-settings with requireReceiveReview: true returns 501 FEATURE_UNAVAILABLE
+	// and does not persist or mutate state.
+	res, errBody := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{
+		"requireReceiveReview": true,
+		"allowUploads":         false,
+	}, nil)
+	if res.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("expected 501 for requireReceiveReview=true, got %d: %v", res.StatusCode, errBody)
+	}
+	if errBody["code"] != "FEATURE_UNAVAILABLE" {
+		t.Fatalf("expected code FEATURE_UNAVAILABLE, got %v", errBody["code"])
+	}
+	if env.st.RoomSettings().RequireReceiveReview {
+		t.Fatal("expected RequireReceiveReview to remain false after 501 rejection")
+	}
+	if !env.st.RoomSettings().AllowUploads {
+		t.Fatal("expected AllowUploads to remain untouched when request was rejected with 501")
+	}
+	if _, statErr := os.Stat(persist.ConfigPath(env.dataDir)); !os.IsNotExist(statErr) {
+		t.Fatal("expected config.json not to be written after 501 rejection")
+	}
+
+	// 4. POST /api/office/room-settings with requireReceiveReview: false and other settings returns 200.
+	res, okBody := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{
+		"requireReceiveReview": false,
+		"allowUploads":         false,
+		"maxParticipants":      5,
+	}, nil)
+	if res.StatusCode != http.StatusOK || okBody["success"] != true {
+		t.Fatalf("expected 200 for valid room settings update, got %d: %v", res.StatusCode, okBody)
+	}
+	rs := env.st.RoomSettings()
+	if rs.RequireReceiveReview || rs.AllowUploads || rs.MaxParticipants != 5 {
+		t.Fatalf("unexpected roomSettings after 200 update: %+v", rs)
+	}
+
+	// 5. Persisted config.json with requireReceiveReview: true normalizes to false on load.
+	rawCfg := `{"roomSettings":{"roomName":"Legacy Room","maxParticipants":4,"allowUploads":true,"allowChat":true,"allowClipboard":true,"collisionPolicy":"auto_suffix","requireReceiveReview":true}}`
+	if err := os.WriteFile(persist.ConfigPath(env.dataDir), []byte(rawCfg), 0o600); err != nil {
+		t.Fatalf("failed to write legacy config.json: %v", err)
+	}
+	snap, loaded, err := persist.Load(env.dataDir)
+	if err != nil || !loaded || snap.RoomSettings == nil {
+		t.Fatalf("expected persist.Load to succeed, loaded=%v err=%v", loaded, err)
+	}
+	if snap.RoomSettings.RequireReceiveReview {
+		t.Fatalf("expected persisted requireReceiveReview: true to normalize to false on load, got %+v", snap.RoomSettings)
+	}
+	if snap.RoomSettings.RoomName != "Legacy Room" || snap.RoomSettings.MaxParticipants != 4 {
+		t.Fatalf("expected other persisted roomSettings fields to be preserved, got %+v", snap.RoomSettings)
+	}
+	restored := env.st.SetRoomSettings(state.RoomSettings{
+		RoomName:             "Restored",
+		RequireReceiveReview: true,
+	})
+	if restored.RequireReceiveReview {
+		t.Fatalf("expected SetRoomSettings to normalize RequireReceiveReview to false, got %+v", restored)
 	}
 }

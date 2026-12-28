@@ -392,6 +392,7 @@
   "officeSecurity.saveFolderUpdateFailed": "تعذر تحديث مجلد الحفظ",
   "officeSecurity.receiveReviewTitle": "مراجعة الاستلام لكل عملية نقل",
   "officeSecurity.receiveReviewDesc": "اطلب التأكيد دائماً قبل حفظ الملفات الواردة لاختيار المجلد أو إعادة التسمية أو حل التكرارات.",
+  "officeSecurity.receiveReviewUnavailableDesc": "مراجعة الاستلام غير مدعومة على هذا الخادم بعد. يتم حفظ الملفات الواردة تلقائياً.",
   "officeSecurity.receiveReviewAriaLabel": "تبديل مراجعة الاستلام لكل عملية نقل",
   "officeSecurity.receiveReviewSaveFailed": "فشل تحديث إعداد مراجعة الاستلام",
   "officeSecurity.tlsFingerprintLabel": "بصمة SHA-256 لاتصال HTTPS المحلي",

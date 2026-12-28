@@ -392,6 +392,7 @@
   "officeSecurity.saveFolderUpdateFailed": "Impossible de mettre à jour le dossier d'enregistrement",
   "officeSecurity.receiveReviewTitle": "Validation par transfert",
   "officeSecurity.receiveReviewDesc": "Toujours demander avant d'enregistrer les transferts entrants afin de choisir un dossier, renommer des fichiers ou résoudre les doublons.",
+  "officeSecurity.receiveReviewUnavailableDesc": "La validation de réception n'est pas encore prise en charge sur ce serveur. Les transferts entrants sont enregistrés automatiquement.",
   "officeSecurity.receiveReviewAriaLabel": "Basculer la validation par transfert",
   "officeSecurity.receiveReviewSaveFailed": "Échec de la mise à jour de la validation de réception",
   "officeSecurity.tlsFingerprintLabel": "Empreinte SHA-256 HTTPS locale",

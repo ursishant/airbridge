@@ -392,6 +392,7 @@
   "officeSecurity.saveFolderUpdateFailed": "Speicherordner konnte nicht aktualisiert werden",
   "officeSecurity.receiveReviewTitle": "Empfangsprüfung pro Übertragung",
   "officeSecurity.receiveReviewDesc": "Vor dem Speichern eingehender Übertragungen immer fragen, um einen Ordner zu wählen, Dateien umzubenennen oder Duplikate zu lösen.",
+  "officeSecurity.receiveReviewUnavailableDesc": "Die Empfangsprüfung wird auf diesem Server noch nicht unterstützt. Eingehende Übertragungen werden automatisch gespeichert.",
   "officeSecurity.receiveReviewAriaLabel": "Empfangsprüfung pro Übertragung umschalten",
   "officeSecurity.receiveReviewSaveFailed": "Einstellung für die Empfangsprüfung konnte nicht aktualisiert werden",
   "officeSecurity.tlsFingerprintLabel": "Lokaler HTTPS-SHA-256-Fingerabdruck",

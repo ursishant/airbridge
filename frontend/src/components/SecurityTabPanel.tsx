@@ -49,6 +49,7 @@ export interface SecurityTabPanelProps {
   installedVersionTag: string;
   hasUpdateVaultDestination: boolean;
   hasUpdateRoomSettings: boolean;
+  canRequireReceiveReview?: boolean;
   hasApproveDevice: boolean;
   onToggleProtection: () => void;
   onDefaultFolderInputChange: (value: string) => void;
@@ -93,6 +94,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   installedVersionTag,
   hasUpdateVaultDestination,
   hasUpdateRoomSettings,
+  canRequireReceiveReview = true,
   hasApproveDevice,
   onToggleProtection,
   onDefaultFolderInputChange,
@@ -202,10 +204,15 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
           {hasUpdateRoomSettings && (
             <ToggleCard
               title={t('officeSecurity.receiveReviewTitle')}
-              description={t('officeSecurity.receiveReviewDesc')}
+              description={
+                canRequireReceiveReview
+                  ? t('officeSecurity.receiveReviewDesc')
+                  : t('officeSecurity.receiveReviewUnavailableDesc')
+              }
               icon={<Inbox className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8]" />}
-              checked={localRequireReceiveReview}
+              checked={canRequireReceiveReview ? localRequireReceiveReview : false}
               onChange={onToggleReceiveReview}
+              disabled={!canRequireReceiveReview}
               activeColor="bg-[#0071E3]"
               ariaLabel={t('officeSecurity.receiveReviewAriaLabel')}
             />

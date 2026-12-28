@@ -283,6 +283,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		"qrJoinTickets":      true,
 		"pairingEvents":      true,
 		"roomSettings":       true,
+		"receiveReview":      false,
 		"vaultDestination":   true,
 		"updateApplyRestart": false,
 		"networkSettings":    true,

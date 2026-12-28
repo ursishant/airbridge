@@ -128,7 +128,14 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 	if v, ok := raw["requireReceiveReview"]; ok {
 		var b bool
 		if err := json.Unmarshal(v, &b); err == nil {
-			cur.RequireReceiveReview = b
+			if b {
+				writeJSON(w, http.StatusNotImplemented, map[string]string{
+					"code":  "FEATURE_UNAVAILABLE",
+					"error": "This action is not available on this server.",
+				})
+				return
+			}
+			cur.RequireReceiveReview = false
 		}
 	}
 

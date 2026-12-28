@@ -392,6 +392,7 @@
   "officeSecurity.saveFolderUpdateFailed": "No se pudo actualizar la carpeta de guardado",
   "officeSecurity.receiveReviewTitle": "Revisión por transferencia",
   "officeSecurity.receiveReviewDesc": "Preguntar siempre antes de guardar transferencias entrantes para elegir carpeta, renombrar archivos o resolver duplicados.",
+  "officeSecurity.receiveReviewUnavailableDesc": "La revisión de recepción aún no está disponible en este servidor. Las transferencias entrantes se guardan automáticamente.",
   "officeSecurity.receiveReviewAriaLabel": "Alternar revisión por transferencia",
   "officeSecurity.receiveReviewSaveFailed": "No se pudo actualizar la revisión de recepción",
   "officeSecurity.tlsFingerprintLabel": "Huella SHA-256 de HTTPS local",
