@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -980,6 +981,25 @@ func (s *Server) handleShareGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.shareLinkResponse(l))
 }
 
+type optionalNullableInt struct {
+	Set   bool
+	Value *int
+}
+
+func (o *optionalNullableInt) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		o.Value = nil
+		return nil
+	}
+	var v int
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	o.Value = &v
+	return nil
+}
+
 func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 	if !s.isHostAuthorized(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
@@ -989,25 +1009,26 @@ func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Revoked       *bool   `json:"revoked"`
-		ExpiresIn     *string `json:"expiresIn"`
-		RequirePIN    *bool   `json:"requirePin"`
-		PIN           *string `json:"pin"`
-		RegeneratePIN bool    `json:"regeneratePin"`
-		MaxDownloads  *int    `json:"maxDownloads"`
-		SingleUse     *bool   `json:"singleUse"`
-		AutoAccept    *bool   `json:"autoAccept"`
+		Revoked       *bool               `json:"revoked"`
+		ExpiresIn     *string             `json:"expiresIn"`
+		RequirePIN    *bool               `json:"requirePin"`
+		PIN           *string             `json:"pin"`
+		RegeneratePIN bool                `json:"regeneratePin"`
+		MaxDownloads  optionalNullableInt `json:"maxDownloads"`
+		SingleUse     *bool               `json:"singleUse"`
+		AutoAccept    *bool               `json:"autoAccept"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 	res, ok := s.shares.UpdateWithMeta(r.PathValue("id"), share.UpdateParams{
-		Revoked:       body.Revoked,
-		ExpiresIn:     body.ExpiresIn,
-		RequirePIN:    body.RequirePIN,
-		PIN:           body.PIN,
-		RegeneratePIN: body.RegeneratePIN,
-		MaxDownloads:  body.MaxDownloads,
-		SingleUse:     body.SingleUse,
-		AutoAccept:    body.AutoAccept,
+		Revoked:         body.Revoked,
+		ExpiresIn:       body.ExpiresIn,
+		RequirePIN:      body.RequirePIN,
+		PIN:             body.PIN,
+		RegeneratePIN:   body.RegeneratePIN,
+		MaxDownloads:    body.MaxDownloads.Value,
+		MaxDownloadsSet: body.MaxDownloads.Set,
+		SingleUse:       body.SingleUse,
+		AutoAccept:      body.AutoAccept,
 	})
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
@@ -1103,13 +1124,50 @@ func (s *Server) handleShareRequestDecision(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleShareMeta(w http.ResponseWriter, r *http.Request) {
 	tok := r.PathValue("token")
-	meta, err := s.shares.Meta(tok)
+	link, err := s.shares.ValidateActive(tok)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
+		if errors.Is(err, share.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{
+				"error":  "Share link not found",
+				"status": "not_found",
+			})
+			return
+		}
+		if errors.Is(err, share.ErrRevoked) || errors.Is(err, share.ErrExpired) || errors.Is(err, share.ErrExhausted) {
+			statusName := "revoked"
+			switch {
+			case errors.Is(err, share.ErrExpired):
+				statusName = "expired"
+			case errors.Is(err, share.ErrExhausted):
+				statusName = "exhausted"
+			}
+			payload := map[string]any{
+				"error":  err.Error(),
+				"status": statusName,
+			}
+			if inactiveLink, ok := s.shares.GetLinkByToken(tok); ok && inactiveLink.Mode != "" {
+				payload["mode"] = inactiveLink.Mode
+			}
+			writeJSON(w, http.StatusGone, payload)
+			return
+		}
+		writeShareErr(w, err)
 		return
 	}
-	if link, ok := s.shares.GetLinkByToken(tok); ok && meta.RequiresPIN {
+	meta, err := s.shares.Meta(tok)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{
+			"error":  "Share link not found",
+			"status": "not_found",
+		})
+		return
+	}
+	if meta.RequiresPIN {
 		meta.Verified = s.checkShareAccess(r, link)
+	}
+	if rt := s.activeRuntimePorts(); rt.HTTPSEnabled && rt.HTTPSPort != nil && *rt.HTTPSPort >= 1 && *rt.HTTPSPort <= 65535 {
+		p := *rt.HTTPSPort
+		meta.HTTPSPort = &p
 	}
 	writeJSON(w, http.StatusOK, meta)
 }

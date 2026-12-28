@@ -159,3 +159,81 @@ func TestApprovalFlowAndSSECleanup(t *testing.T) {
 		t.Fatalf("expected 0 active SSE subscribers after unsub, got %d", st.ActiveSSECount())
 	}
 }
+
+func TestUpdateWithMetaMaxDownloadsTriState(t *testing.T) {
+	st := New()
+	link, err := st.CreateFromOptions(CreateOptions{
+		Mode:         "send",
+		Items:        []LinkItem{{RelPath: "doc.pdf", Name: "doc.pdf", Size: 128}},
+		MaxDownloads: 5,
+		AutoAccept:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link.MaxDownloads != 5 || link.SingleUse {
+		t.Fatalf("expected initial maxDownloads=5 singleUse=false, got %d %v", link.MaxDownloads, link.SingleUse)
+	}
+
+	// 1. Omitting maxDownloads while updating another field preserves existing limit of 5.
+	autoAcceptFalse := false
+	res, ok := st.UpdateWithMeta(link.ID, UpdateParams{
+		AutoAccept: &autoAcceptFalse,
+	})
+	if !ok || res.Link.MaxDownloads != 5 || res.MaxDownloadsChanged {
+		t.Fatalf("expected maxDownloads=5 unchanged when omitted, got ok=%v max=%d changed=%v", ok, res.Link.MaxDownloads, res.MaxDownloadsChanged)
+	}
+
+	// 2. Omitting maxDownloads with singleUse=false on a limit > 1 also preserves 5.
+	singleUseFalse := false
+	res, ok = st.UpdateWithMeta(link.ID, UpdateParams{
+		SingleUse: &singleUseFalse,
+	})
+	if !ok || res.Link.MaxDownloads != 5 || res.MaxDownloadsChanged {
+		t.Fatalf("expected maxDownloads=5 unchanged when singleUse=false and maxDownloads omitted, got ok=%v max=%d changed=%v", ok, res.Link.MaxDownloads, res.MaxDownloadsChanged)
+	}
+
+	// 3. Explicit null (MaxDownloadsSet=true, MaxDownloads=nil) with singleUse=false clears limit to 0.
+	res, ok = st.UpdateWithMeta(link.ID, UpdateParams{
+		MaxDownloads:    nil,
+		MaxDownloadsSet: true,
+		SingleUse:       &singleUseFalse,
+	})
+	if !ok || res.Link.MaxDownloads != 0 || res.Link.SingleUse || !res.MaxDownloadsChanged {
+		t.Fatalf("expected maxDownloads=0 singleUse=false changed=true on explicit null, got ok=%v max=%d singleUse=%v changed=%v", ok, res.Link.MaxDownloads, res.Link.SingleUse, res.MaxDownloadsChanged)
+	}
+
+	// 4. Setting maxDownloads=5 then clearing with explicit 0 resets to 0.
+	five := 5
+	res, ok = st.UpdateWithMeta(link.ID, UpdateParams{
+		MaxDownloads:    &five,
+		MaxDownloadsSet: true,
+	})
+	if !ok || res.Link.MaxDownloads != 5 || res.Link.SingleUse || !res.MaxDownloadsChanged {
+		t.Fatalf("expected maxDownloads=5, got %+v", res)
+	}
+	zero := 0
+	res, ok = st.UpdateWithMeta(link.ID, UpdateParams{
+		MaxDownloads:    &zero,
+		MaxDownloadsSet: true,
+	})
+	if !ok || res.Link.MaxDownloads != 0 || res.Link.SingleUse || !res.MaxDownloadsChanged {
+		t.Fatalf("expected maxDownloads=0 on explicit 0, got %+v", res)
+	}
+
+	// 5. Setting singleUse=true sets maxDownloads=1, and explicit null clears both maxDownloads and singleUse.
+	singleUseTrue := true
+	res, ok = st.UpdateWithMeta(link.ID, UpdateParams{
+		SingleUse: &singleUseTrue,
+	})
+	if !ok || res.Link.MaxDownloads != 1 || !res.Link.SingleUse {
+		t.Fatalf("expected singleUse=true maxDownloads=1, got %+v", res)
+	}
+	res, ok = st.UpdateWithMeta(link.ID, UpdateParams{
+		MaxDownloads:    nil,
+		MaxDownloadsSet: true,
+	})
+	if !ok || res.Link.MaxDownloads != 0 || res.Link.SingleUse || !res.MaxDownloadsChanged || !res.SingleUseChanged {
+		t.Fatalf("expected explicit null to clear singleUse and maxDownloads, got %+v", res)
+	}
+}
