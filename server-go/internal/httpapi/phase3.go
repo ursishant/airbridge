@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -229,15 +231,10 @@ func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 	errs := make([]map[string]string, 0)
 
 	// Delete deepest paths first so child entries clear cleanly before parent folders.
-	sorted := make([]string, len(targets))
-	copy(sorted, targets)
-	for i := 0; i < len(sorted); i++ {
-		for j := i + 1; j < len(sorted); j++ {
-			if strings.Count(sorted[j], "/") > strings.Count(sorted[i], "/") {
-				sorted[i], sorted[j] = sorted[j], sorted[i]
-			}
-		}
-	}
+	sorted := slices.Clone(targets)
+	slices.SortFunc(sorted, func(a, b string) int {
+		return cmp.Compare(strings.Count(b, "/"), strings.Count(a, "/"))
+	})
 
 	for _, raw := range sorted {
 		name := strings.TrimSpace(raw)
@@ -477,20 +474,29 @@ func (s *Server) handleUploadParallel(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Approved save folder is unavailable"})
 			return
 		}
-		policy := fields["collisionPolicy"]
-		if policy == "" {
-			policy = strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
+		requestedPolicy := fields["collisionPolicy"]
+		if requestedPolicy == "" {
+			requestedPolicy = strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
 		}
-		if policy == "" {
-			policy = s.state.RoomSettings().CollisionPolicy
-		}
+		effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
 		if approved != nil {
-			resolved := preflight.ResolveApprovedUploadFile(approved, filename, policy)
+			resolved := preflight.ResolveApprovedUploadFile(approved, filename, effectivePolicy)
 			filename = resolved.RelativePath
-			policy = resolved.Policy
+			effectivePolicy = resolved.Policy
+		}
+		requestedOverwrite := strings.EqualFold(strings.TrimSpace(requestedPolicy), "overwrite")
+		if effectivePolicy == "overwrite" || requestedOverwrite {
+			if status, msg := s.checkUploadOverwriteAllowed(r, store, filename); status != 0 {
+				release()
+				_ = part.Close()
+				writeJSON(w, status, map[string]string{"error": msg})
+				return
+			}
 		}
 		reader := s.rateLimiter.WrapReader(r.Context(), part)
-		st, completed, saveErr := s.uploads.WriteChunkWithPolicy(fileID, ownerID, filename, policy, chunkIdx, totalChunks, reader, store)
+		st, completed, saveErr := s.uploads.WriteChunkWithPolicy(fileID, ownerID, filename, effectivePolicy, chunkIdx, totalChunks, reader, store, func(normRel string) bool {
+			return s.isFilePermitted(r, normRel)
+		})
 		release()
 		_ = part.Close()
 		if saveErr != nil {
@@ -633,8 +639,10 @@ func writeUploadErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.Is(err, uploads.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
-	case errors.Is(err, uploads.ErrForbidden):
+	case errors.Is(err, uploads.ErrForbidden), errors.Is(err, uploads.ErrOverwriteForbidden):
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+	case errors.Is(err, vault.ErrForbidden):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 	case errors.Is(err, uploads.ErrAborted):
 		writeJSON(w, http.StatusGone, map[string]string{"error": err.Error()})
 	default:

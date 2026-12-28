@@ -314,14 +314,21 @@ func (s *Server) handleUploadSnap(w http.ResponseWriter, r *http.Request) {
 		}
 		defer release()
 		relName := part.FileName()
-		policy := s.state.RoomSettings().CollisionPolicy
+		effectivePolicy := s.resolveUploadCollisionPolicy(r, "")
 		if approved != nil {
-			resolved := preflight.ResolveApprovedUploadFile(approved, relName, policy)
+			resolved := preflight.ResolveApprovedUploadFile(approved, relName, effectivePolicy)
 			relName = resolved.RelativePath
-			policy = resolved.Policy
+			effectivePolicy = resolved.Policy
+		}
+		if effectivePolicy == "overwrite" {
+			if status, msg := s.checkUploadOverwriteAllowed(r, store, relName); status != 0 {
+				_ = part.Close()
+				writeJSON(w, status, map[string]string{"error": msg})
+				return
+			}
 		}
 		reader := s.rateLimiter.WrapReader(r.Context(), part)
-		savedName, written, _, saveErr := store.SaveStreamRel(relName, policy, reader)
+		savedName, written, _, saveErr := store.SaveStreamRel(relName, effectivePolicy, reader)
 		_ = part.Close()
 		if saveErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save snap"})
