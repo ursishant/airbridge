@@ -1342,6 +1342,8 @@
   "directDrop.autoAcceptingToast": "جارٍ قبول {filename} تلقائيًا من {peerName}",
   "directDrop.downloadingToDevice": "جارٍ تنزيل {filename} مباشرة إلى الجهاز",
   "directDrop.receiverDeclined": "رفض المستلم النقل",
+  "directDrop.offerExpired": "انتهت صلاحية عرض النقل أو تم إلغاؤه",
+  "directDrop.tapToDownload": "لم يبدأ التنزيل؟ انقر للتنزيل",
   "directDrop.peerDeclined": "رفض {peerName}",
   "directDrop.alwaysAcceptingToast": "سيتم قبول الإرسال المباشر دائمًا من {peerName}",
   "directDrop.autoAcceptOffToast": "تم إيقاف القبول التلقائي لـ {peerName}",

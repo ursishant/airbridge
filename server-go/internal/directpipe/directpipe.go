@@ -219,6 +219,38 @@ func (m *Manager) Decline(pipeID, callerID string) (Offer, error) {
 	return m.Cancel(pipeID, callerID, "declined")
 }
 
+// CheckDownload verifies whether the authorized target can start downloading the pipe
+// without mutating pipe state or signaling receiver readiness.
+func (m *Manager) CheckDownload(pipeID, callerID string) (Offer, error) {
+	p, ok := m.Get(pipeID)
+	if !ok {
+		return Offer{}, ErrNotFound
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.declined {
+		err := p.cancelErr
+		if err == nil {
+			err = ErrDeclined
+		}
+		return Offer{}, err
+	}
+	if p.done {
+		return Offer{}, ErrNotFound
+	}
+	active := p.uploadStarted && p.dlStarted && !p.done
+	if !active && time.Since(p.createdAt) > PipeTTL {
+		return Offer{}, ErrTimeout
+	}
+	if p.TargetID == "" || callerID == "" || callerID != p.TargetID {
+		return Offer{}, ErrForbidden
+	}
+	if p.dlStarted {
+		return Offer{}, ErrBusy
+	}
+	return p.Offer, nil
+}
+
 // BeginDownload registers the authorized target as the stream reader and unblocks the sender.
 func (m *Manager) BeginDownload(pipeID, callerID string) (Offer, io.ReadCloser, error) {
 	p, ok := m.Get(pipeID)

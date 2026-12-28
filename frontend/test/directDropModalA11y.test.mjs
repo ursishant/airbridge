@@ -34,6 +34,7 @@ import { DirectDropManager } from '/src/components/DirectDropManager.tsx';
 import { setAutoAcceptPeer } from '/src/utils/directPrefs.ts';
 
 window.__setAutoAcceptPeer = setAutoAcceptPeer;
+window.__toasts = [];
 window.__dispatchDirectEvent = (detail) => {
   window.dispatchEvent(new CustomEvent('airbridge_direct_event', { detail }));
 };
@@ -58,7 +59,9 @@ function DirectDropA11yHarness() {
           sendDirectSignal: () => true,
           pendingSend: null,
           onClearPendingSend: () => {},
-          showToast: () => {},
+          showToast: (msg, type) => {
+            window.__toasts.push({ msg, type });
+          },
         })
       )
     )
@@ -355,6 +358,115 @@ async function runThemeSuite(browser, baseUrl, theme) {
       await dialog.locator('[data-testid="direct-drop-error"]').evaluate((el) => el.classList.contains('sr-only') && (el.textContent || '').trim() === ''),
       true,
       'Error live region must collapse back to empty sr-only after reset'
+    );
+
+    // 6. Preflight 404 guard: clicking Accept on a deleted pipe closes modal, shows expired toast, and does NOT request /download
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'detached' });
+    await page.evaluate(() => {
+      localStorage.clear();
+      window.__toasts = [];
+    });
+
+    const downloadRequests = [];
+    await page.route('**/api/direct-pipe/pipe-gone-404/**', async (route) => {
+      const url = route.request().url();
+      if (url.includes('/download')) {
+        downloadRequests.push(url);
+      }
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'direct pipe not found' }),
+      });
+    });
+
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        offer: {
+          pipeId: 'pipe-gone-404',
+          senderId: 'peer-carol',
+          senderName: 'Carol Laptop',
+          targetId: 'peer-local',
+          filename: 'stale-archive.zip',
+          size: 4096,
+          contentType: 'application/zip',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible' });
+    await dialog.getByRole('button', { name: 'Accept' }).click();
+    await dialog.waitFor({ state: 'detached', timeout: 5000 });
+    assert.equal(downloadRequests.length, 0, 'Must not trigger /download when preflight returns 404');
+    const preflightToasts = await page.evaluate(() => window.__toasts);
+    assert.ok(
+      preflightToasts.some((t) => /expired|canceled/i.test(t.msg)),
+      `Expected expired/canceled toast after 404 preflight, got ${JSON.stringify(preflightToasts)}`
+    );
+
+    // 7. Local receiver expiry timer auto-dismisses incoming modal even without WS cancellation event
+    await page.evaluate(() => {
+      window.__toasts = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        offer: {
+          pipeId: 'pipe-local-expire',
+          senderId: 'peer-carol',
+          senderName: 'Carol Laptop',
+          targetId: 'peer-local',
+          filename: 'ephemeral.pdf',
+          size: 2048,
+          contentType: 'application/pdf',
+          expiresAt: Date.now() + 250,
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible' });
+    await dialog.waitFor({ state: 'detached', timeout: 3000 });
+    const expiryToasts = await page.evaluate(() => window.__toasts);
+    assert.ok(
+      expiryToasts.some((t) => /expired|canceled/i.test(t.msg)),
+      `Expected expired toast after local timer dismissal, got ${JSON.stringify(expiryToasts)}`
+    );
+
+    // 8. direct_pipe_declined with reason: 'timeout' shows timeout/expired copy, never 'Receiver declined the transfer'
+    await page.evaluate(() => {
+      window.__toasts = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        offer: {
+          pipeId: 'pipe-timeout-ws',
+          senderId: 'peer-carol',
+          senderName: 'Carol Laptop',
+          targetId: 'peer-local',
+          filename: 'timeout-file.bin',
+          size: 1024,
+          contentType: 'application/octet-stream',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_declined',
+        pipeId: 'pipe-timeout-ws',
+        reason: 'timeout',
+        canceledBy: 'peer-carol',
+      });
+    });
+    await dialog.waitFor({ state: 'detached', timeout: 3000 });
+    const timeoutToasts = await page.evaluate(() => window.__toasts);
+    assert.ok(
+      timeoutToasts.some((t) => /expired|in time/i.test(t.msg)),
+      `Expected timeout/expired toast, got ${JSON.stringify(timeoutToasts)}`
+    );
+    assert.equal(
+      timeoutToasts.some((t) => /Receiver declined/i.test(t.msg)),
+      false,
+      `Must not mislabel timeout as Receiver declined: ${JSON.stringify(timeoutToasts)}`
     );
   } finally {
     await context.close();

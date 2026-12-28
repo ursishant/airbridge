@@ -1342,6 +1342,8 @@
   "directDrop.autoAcceptingToast": "{peerName} からの {filename} を自動承認しています",
   "directDrop.downloadingToDevice": "{filename} をデバイスに直接ダウンロード中",
   "directDrop.receiverDeclined": "受信側が転送を辞退しました",
+  "directDrop.offerExpired": "転送オファーの有効期限が切れたか、キャンセルされました",
+  "directDrop.tapToDownload": "ダウンロードが始まりませんか？タップしてダウンロード",
   "directDrop.peerDeclined": "{peerName} が辞退しました",
   "directDrop.alwaysAcceptingToast": "{peerName} からのダイレクト送信を常に自動承認します",
   "directDrop.autoAcceptOffToast": "{peerName} の自動承認をオフにしました",

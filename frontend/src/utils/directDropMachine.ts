@@ -57,6 +57,50 @@ export type DirectDropState =
   | ({ phase: 'failed'; error: string } & DirectDropTransferMeta)
   | ({ phase: 'canceled'; reason?: string } & DirectDropTransferMeta);
 
+export const PIPE_OFFER_CONNECT_WAIT_MS = 60_000;
+export const PIPE_OFFER_EXPIRY_GRACE_MS = 1_500;
+
+export function computePipeOfferExpiryMs(
+  expiresAt: number | undefined,
+  now: number = Date.now(),
+  connectWaitMs: number = PIPE_OFFER_CONNECT_WAIT_MS,
+  graceMs: number = PIPE_OFFER_EXPIRY_GRACE_MS
+): number {
+  const safeWait =
+    Number.isFinite(connectWaitMs) && connectWaitMs > 0
+      ? connectWaitMs
+      : PIPE_OFFER_CONNECT_WAIT_MS;
+  const safeGrace = Number.isFinite(graceMs) && graceMs >= 0 ? graceMs : PIPE_OFFER_EXPIRY_GRACE_MS;
+  const maxWait = safeWait + safeGrace;
+  if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt <= 0) {
+    return maxWait;
+  }
+  const remaining = expiresAt - now;
+  if (remaining <= 0) {
+    return 0;
+  }
+  return Math.min(remaining, maxWait);
+}
+
+export type PipeDeclinedReasonKey =
+  | 'directDrop.inviteTimeout'
+  | 'directDrop.offerExpired'
+  | 'directDrop.transferInterrupted'
+  | 'directDrop.receiverDeclined';
+
+export function resolvePipeDeclinedReasonKey(
+  reason: unknown,
+  role: DirectDropRole
+): PipeDeclinedReasonKey {
+  if (reason === 'timeout') {
+    return role === 'sending' ? 'directDrop.inviteTimeout' : 'directDrop.offerExpired';
+  }
+  if (reason === 'canceled' || reason === 'sender_canceled') {
+    return 'directDrop.transferInterrupted';
+  }
+  return 'directDrop.receiverDeclined';
+}
+
 export const INITIAL_DIRECT_DROP_STATE: DirectDropState = { phase: 'idle' };
 
 export type DirectDropAction =

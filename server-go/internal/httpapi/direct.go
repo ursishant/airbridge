@@ -20,6 +20,7 @@ const directPipeOfferRateLimit = 30
 func (s *Server) registerDirectRoutes() {
 	s.mux.HandleFunc("POST /api/direct-pipe/offer", s.handleDirectPipeOffer)
 	s.mux.HandleFunc("POST /api/direct-pipe/{pipeId}/upload", s.handleDirectPipeUpload)
+	s.mux.HandleFunc("GET /api/direct-pipe/{pipeId}/status", s.handleDirectPipeStatus)
 	s.mux.HandleFunc("GET /api/direct-pipe/{pipeId}/download", s.handleDirectPipeDownload)
 	s.mux.HandleFunc("POST /api/direct-pipe/{pipeId}/decline", s.handleDirectPipeDecline)
 }
@@ -140,6 +141,31 @@ func (s *Server) handleDirectPipeUpload(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"bytes":   n,
+	})
+}
+
+func (s *Server) handleDirectPipeStatus(w http.ResponseWriter, r *http.Request) {
+	if s.direct == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Direct pipe not configured"})
+		return
+	}
+	pipeID := strings.TrimSpace(r.PathValue("pipeId"))
+	callerID := s.resolveClientDeviceID(r)
+	if tok := strings.TrimSpace(r.URL.Query().Get("tok")); tok != "" {
+		if subj, _, ok := s.sec.VerifyToken(tok, "dpipe:"+pipeID); ok && subj != "" {
+			callerID = subj
+		}
+	}
+	offer, err := s.direct.CheckDownload(pipeID, callerID)
+	if err != nil {
+		writeDirectPipeErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available": true,
+		"pipeId":    offer.PipeID,
+		"expiresAt": offer.ExpiresAt,
 	})
 }
 

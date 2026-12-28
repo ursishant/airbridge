@@ -625,3 +625,66 @@ func TestDirectPipeBatchTransferWithinLimits(t *testing.T) {
 		completeDirectPipeTransfer(t, sec, srv.URL, offer.PipeID, "alice", bobID, payload)
 	}
 }
+
+func TestDirectPipeStatusReadOnlyPreflight(t *testing.T) {
+	srv, _, sec := newDirectTestServerWithSec(t)
+	bob := dialTestWS(t, srv.URL, "?id=bob&name=Bob")
+	initB := bob.waitForType(t, "init")
+	bobID, _ := initB["clientId"].(string)
+
+	payload := []byte("preflight-does-not-consume-stream")
+	status, offer := postDirectOffer(t, sec, srv.URL, "alice", bobID, "check.txt", len(payload), false, "")
+	if status != http.StatusCreated || offer.PipeID == "" {
+		t.Fatalf("expected 201 offer, got %d", status)
+	}
+	dlTok := sec.SignToken("dpipe:"+offer.PipeID, bobID, 1)
+
+	// Unauthorized caller gets 403.
+	eveReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/direct-pipe/"+offer.PipeID+"/status", nil)
+	eveReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken("eve")})
+	eveRes, err := http.DefaultClient.Do(eveReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eveRes.Body.Close()
+	if eveRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unauthorized status check, got %d", eveRes.StatusCode)
+	}
+
+	// Authorized target gets 200 repeatedly (via cookie and via ?tok=) without mutating pipe state.
+	for i := 0; i < 2; i++ {
+		url := srv.URL + "/api/direct-pipe/" + offer.PipeID + "/status"
+		if i == 1 {
+			url += "?tok=" + dlTok
+		}
+		req, _ := http.NewRequest(http.MethodGet, url, nil)
+		if i == 0 {
+			req.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(bobID)})
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&body)
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK || body["available"] != true {
+			t.Fatalf("status check #%d expected 200 available=true, got %d %+v", i+1, res.StatusCode, body)
+		}
+	}
+
+	// Subsequent transfer still succeeds completely.
+	completeDirectPipeTransfer(t, sec, srv.URL, offer.PipeID, "alice", bobID, payload)
+
+	// After completion, status check returns 404.
+	afterReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/direct-pipe/"+offer.PipeID+"/status", nil)
+	afterReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(bobID)})
+	afterRes, err := http.DefaultClient.Do(afterReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterRes.Body.Close()
+	if afterRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 after transfer completed, got %d", afterRes.StatusCode)
+	}
+}

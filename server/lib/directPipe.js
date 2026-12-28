@@ -56,6 +56,8 @@ function createDirectPipeManager(options = {}) {
       ? options.highWaterMark
       : STREAM_HIGH_WATER_MARK;
   const nowFn = typeof options.now === 'function' ? options.now : Date.now;
+  const onExpire =
+    typeof options.onExpire === 'function' ? options.onExpire : null;
 
   const pipes = new Map();
 
@@ -146,6 +148,30 @@ function createDirectPipeManager(options = {}) {
 
   function get(pipeId) {
     return pipes.get(pipeId) || null;
+  }
+
+  function checkDownload(pipeId, callerId) {
+    const pipe = pipes.get(pipeId);
+    if (!pipe) {
+      throw createPipeError(DIRECT_PIPE_ERROR_CODES.NOT_FOUND);
+    }
+    if (pipe.declined) {
+      throw createPipeError(DIRECT_PIPE_ERROR_CODES.DECLINED);
+    }
+    if (pipe.done) {
+      throw createPipeError(DIRECT_PIPE_ERROR_CODES.NOT_FOUND);
+    }
+    const active = pipe.uploadStarted && pipe.dlStarted && !pipe.done;
+    if (!active && nowFn() - pipe.createdAt > pipeTtlMs) {
+      throw createPipeError(DIRECT_PIPE_ERROR_CODES.TIMEOUT);
+    }
+    if (pipe.offer.targetId && callerId !== pipe.offer.targetId) {
+      throw createPipeError(DIRECT_PIPE_ERROR_CODES.FORBIDDEN);
+    }
+    if (pipe.dlStarted) {
+      throw createPipeError(DIRECT_PIPE_ERROR_CODES.BUSY);
+    }
+    return { ...pipe.offer };
   }
 
   function decline(pipeId, callerId) {
@@ -351,7 +377,7 @@ function createDirectPipeManager(options = {}) {
     }
   }
 
-  function pruneExpired() {
+  function pruneExpired(onExpireOverride) {
     const now = nowFn();
     const stale = [];
     for (const [id, pipe] of pipes.entries()) {
@@ -363,10 +389,17 @@ function createDirectPipeManager(options = {}) {
     }
     if (stale.length > 0) {
       const err = createPipeError(DIRECT_PIPE_ERROR_CODES.TIMEOUT);
+      const notify =
+        typeof onExpireOverride === 'function' ? onExpireOverride : onExpire;
       for (const pipe of stale) {
+        const hadWaiters = pipe.readyWaiters.length > 0;
+        const wasDeclined = pipe.declined;
         pipe.done = true;
         settleWaiter(pipe, err);
         destroyPipeStream(pipe, err);
+        if (notify && !wasDeclined && !hadWaiters) {
+          notify({ ...pipe.offer });
+        }
       }
     }
     return stale.length;
@@ -389,6 +422,7 @@ function createDirectPipeManager(options = {}) {
   return {
     create,
     get,
+    checkDownload,
     decline,
     beginDownload,
     streamUpload,

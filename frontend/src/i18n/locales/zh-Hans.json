@@ -1342,6 +1342,8 @@
   "directDrop.autoAcceptingToast": "正在自动接受来自 {peerName} 的 {filename}",
   "directDrop.downloadingToDevice": "正在将 {filename} 直接下载到设备",
   "directDrop.receiverDeclined": "接收方拒绝了此次传输",
+  "directDrop.offerExpired": "传输请求已过期或被取消",
+  "directDrop.tapToDownload": "下载未开始？点击开始下载",
   "directDrop.peerDeclined": "{peerName} 已拒绝",
   "directDrop.alwaysAcceptingToast": "已设置始终接受来自 {peerName} 的直传",
   "directDrop.autoAcceptOffToast": "已关闭对 {peerName} 的自动接受",

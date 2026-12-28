@@ -15,11 +15,13 @@ process.env.AIRBRIDGE_UPLOADS_DIR = UPLOADS_DIR;
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 process.env.NODE_ENV = 'test';
 
+const express = require('express');
 const auth = require('../middleware/auth');
 const {
   createDirectPipeManager,
   DIRECT_PIPE_ERROR_CODES,
 } = require('../lib/directPipe');
+const { createDirectPipeRouter } = require('../routes/directPipe');
 const { server, stateStore, BOOT_HOST_SECRET } = require('../index');
 
 after(async () => {
@@ -132,12 +134,14 @@ function httpRequest({
 }
 
 describe('DirectPipeManager unit lifecycle', () => {
-  it('prunes expired inactive pipes and leaves active pipes intact', async () => {
+  it('prunes expired inactive pipes, notifies onExpire, and leaves active pipes intact', async () => {
     let fakeNow = 1_000_000;
+    const expiredOffers = [];
     const mgr = createDirectPipeManager({
       pipeTtlMs: 5000,
       connectWaitMs: 5000,
       now: () => fakeNow,
+      onExpire: (offer) => expiredOffers.push(offer),
     });
 
     const staleOffer = mgr.create({
@@ -155,14 +159,39 @@ describe('DirectPipeManager unit lifecycle', () => {
       size: 10,
     });
 
+    // checkDownload is read-only and idempotent
+    const checked1 = mgr.checkDownload(staleOffer.pipeId, 'bob');
+    const checked2 = mgr.checkDownload(staleOffer.pipeId, 'bob');
+    assert.equal(checked1.pipeId, staleOffer.pipeId);
+    assert.equal(checked2.pipeId, staleOffer.pipeId);
+    assert.equal(mgr.get(staleOffer.pipeId).dlStarted, false);
+    assert.equal(mgr.get(staleOffer.pipeId).receiverReady, false);
+    assert.throws(
+      () => mgr.checkDownload(staleOffer.pipeId, 'eve'),
+      (err) => err && err.code === DIRECT_PIPE_ERROR_CODES.FORBIDDEN,
+    );
+
     // Start both upload and download on activeOffer so it is actively streaming
     const dl = mgr.beginDownload(activeOffer.pipeId, 'bob');
+    assert.throws(
+      () => mgr.checkDownload(activeOffer.pipeId, 'bob'),
+      (err) => err && err.code === DIRECT_PIPE_ERROR_CODES.BUSY,
+    );
     const src = new PassThrough();
     const uploadPromise = mgr.streamUpload(activeOffer.pipeId, 'alice', src);
 
     fakeNow += 6000;
+    // checkDownload reports TIMEOUT before prune runs, without mutating the map
+    assert.throws(
+      () => mgr.checkDownload(staleOffer.pipeId, 'bob'),
+      (err) => err && err.code === DIRECT_PIPE_ERROR_CODES.TIMEOUT,
+    );
+    assert.ok(mgr.get(staleOffer.pipeId));
+
     const pruned = mgr.pruneExpired();
     assert.equal(pruned, 1);
+    assert.equal(expiredOffers.length, 1);
+    assert.equal(expiredOffers[0].pipeId, staleOffer.pipeId);
     assert.equal(mgr.get(staleOffer.pipeId), null);
     assert.ok(mgr.get(activeOffer.pipeId));
 
@@ -175,24 +204,75 @@ describe('DirectPipeManager unit lifecycle', () => {
     assert.equal(mgr.size(), 0);
   });
 
-  it('rejects upload with TIMEOUT when receiver does not connect in time', async () => {
+  it('rejects upload with TIMEOUT and notifies both participants via router', async () => {
+    const sent = [];
     const mgr = createDirectPipeManager({
       pipeTtlMs: 5000,
       connectWaitMs: 60,
     });
-    const offer = mgr.create({
-      senderId: 'alice',
-      senderName: 'Alice',
-      targetId: 'bob',
-      filename: 'timeout.bin',
-      size: 5,
-    });
-    const src = new PassThrough();
-    await assert.rejects(
-      () => mgr.streamUpload(offer.pipeId, 'alice', src),
-      (err) => err && err.code === DIRECT_PIPE_ERROR_CODES.TIMEOUT,
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/direct-pipe',
+      createDirectPipeRouter({
+        directPipeManager: mgr,
+        stateStore: {
+          getState: () => ({ officeSecurity: { enabled: false } }),
+        },
+        hasActiveDevice: () => true,
+        sendToDevice: (deviceId, msg) => sent.push({ deviceId, msg }),
+      }),
     );
-    assert.equal(mgr.size(), 0);
+
+    const miniServer = http.createServer(app);
+    await new Promise((resolve) => miniServer.listen(0, '127.0.0.1', resolve));
+    const miniPort = miniServer.address().port;
+    const aliceToken = auth.issueDeviceToken('alice_timeout');
+
+    try {
+      const offer = mgr.create({
+        senderId: 'alice_timeout',
+        senderName: 'Alice',
+        targetId: 'bob_timeout',
+        filename: 'timeout.bin',
+        size: 5,
+      });
+
+      const upRes = await httpRequest({
+        port: miniPort,
+        method: 'POST',
+        reqPath: `/api/direct-pipe/${offer.pipeId}/upload`,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': aliceToken,
+        },
+        body: Buffer.from('12345'),
+      });
+      assert.equal(upRes.statusCode, 410);
+      assert.equal(mgr.size(), 0);
+
+      const aliceNotice = sent.find(
+        (e) =>
+          e.deviceId === 'alice_timeout' &&
+          e.msg.type === 'direct_pipe_declined' &&
+          e.msg.pipeId === offer.pipeId,
+      );
+      const bobNotice = sent.find(
+        (e) =>
+          e.deviceId === 'bob_timeout' &&
+          e.msg.type === 'direct_pipe_declined' &&
+          e.msg.pipeId === offer.pipeId,
+      );
+      assert.ok(aliceNotice, 'expected sender to receive timeout notice');
+      assert.ok(bobNotice, 'expected target to receive timeout notice');
+      assert.equal(aliceNotice.msg.reason, 'timeout');
+      assert.equal(bobNotice.msg.reason, 'timeout');
+      assert.equal(bobNotice.msg.canceledBy, 'alice_timeout');
+    } finally {
+      miniServer.closeAllConnections?.();
+      await new Promise((resolve) => miniServer.close(resolve));
+    }
   });
 });
 
@@ -370,6 +450,40 @@ describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
       });
       assert.equal(badTokRes.statusCode, 403);
 
+      // Read-only status preflight returns 200 repeatedly without mutating stream state, and 403 for unauthorized callers
+      const eveStatusRes = await httpRequest({
+        port,
+        method: 'GET',
+        reqPath: `/api/direct-pipe/${pipeId}/status`,
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': eveToken,
+        },
+      });
+      assert.equal(eveStatusRes.statusCode, 403);
+
+      const statusRes1 = await httpRequest({
+        port,
+        method: 'GET',
+        reqPath: `/api/direct-pipe/${pipeId}/status?tok=${encodeURIComponent(downloadToken)}`,
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      assert.equal(statusRes1.statusCode, 200);
+      assert.equal(statusRes1.json?.available, true);
+      assert.equal(statusRes1.json?.pipeId, pipeId);
+
+      const statusRes2 = await httpRequest({
+        port,
+        method: 'GET',
+        reqPath: `/api/direct-pipe/${pipeId}/status`,
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': bobDeviceToken,
+        },
+      });
+      assert.equal(statusRes2.statusCode, 200);
+      assert.equal(statusRes2.json?.available, true);
+
       // Concurrent streaming upload (with application/json Content-Type!) and download via signed tok
       const uploadPromise = new Promise((resolve, reject) => {
         const req = http.request(
@@ -494,8 +608,27 @@ describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
         (m) => m.type === 'direct_pipe_declined' && m.pipeId === declinedPipeId,
       );
       assert.equal(declinedMsg.pipeId, declinedPipeId);
+      assert.equal(declinedMsg.reason, 'declined');
+      assert.equal(declinedMsg.canceledBy, bobId);
 
-      // Subsequent download after decline returns 404
+      const bobDeclinedMsg = await bobConn.waitForMessage(
+        (m) => m.type === 'direct_pipe_declined' && m.pipeId === declinedPipeId,
+      );
+      assert.equal(bobDeclinedMsg.reason, 'declined');
+      assert.equal(bobDeclinedMsg.canceledBy, bobId);
+
+      // Subsequent status check and download after decline return 404
+      const postDeclineStatus = await httpRequest({
+        port,
+        method: 'GET',
+        reqPath: `/api/direct-pipe/${declinedPipeId}/status`,
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': bobDeviceToken,
+        },
+      });
+      assert.equal(postDeclineStatus.statusCode, 404);
+
       const postDeclineDl = await httpRequest({
         port,
         method: 'GET',
@@ -506,6 +639,98 @@ describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
         },
       });
       assert.equal(postDeclineDl.statusCode, 404);
+
+      // 5b. Sender cancel via ?reason=canceled notifies both sender and receiver with reason and canceledBy
+      const cancelOfferRes = await httpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/direct-pipe/offer',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': aliceDeviceToken,
+        },
+        body: JSON.stringify({
+          targetId: bobId,
+          filename: 'sender-canceled.bin',
+          size: 512,
+        }),
+      });
+      assert.equal(cancelOfferRes.statusCode, 201);
+      const canceledPipeId = cancelOfferRes.json.offer.pipeId;
+
+      const senderCancelRes = await httpRequest({
+        port,
+        method: 'POST',
+        reqPath: `/api/direct-pipe/${canceledPipeId}/decline?reason=canceled`,
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': aliceDeviceToken,
+        },
+      });
+      assert.equal(senderCancelRes.statusCode, 200);
+
+      const bobCanceledMsg = await bobConn.waitForMessage(
+        (m) => m.type === 'direct_pipe_declined' && m.pipeId === canceledPipeId,
+      );
+      assert.equal(bobCanceledMsg.reason, 'canceled');
+      assert.equal(bobCanceledMsg.canceledBy, aliceId);
+
+      // 5c. Pre-download upload abort notifies both sender and receiver with reason: 'canceled'
+      const preAbortOfferRes = await httpRequest({
+        port,
+        method: 'POST',
+        reqPath: '/api/direct-pipe/offer',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': aliceDeviceToken,
+        },
+        body: JSON.stringify({
+          targetId: bobId,
+          filename: 'pre-abort.bin',
+          size: 4096,
+        }),
+      });
+      assert.equal(preAbortOfferRes.statusCode, 201);
+      const preAbortPipeId = preAbortOfferRes.json.offer.pipeId;
+
+      const preAbortReq = http.request({
+        hostname: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: `/api/direct-pipe/${preAbortPipeId}/upload`,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': '4096',
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': aliceDeviceToken,
+        },
+      });
+      preAbortReq.on('error', () => {});
+      preAbortReq.write(Buffer.alloc(1024, 0x43));
+      setTimeout(() => {
+        preAbortReq.destroy();
+      }, 50);
+
+      const bobPreAbortMsg = await bobConn.waitForMessage(
+        (m) => m.type === 'direct_pipe_declined' && m.pipeId === preAbortPipeId,
+        4000,
+        'bob direct_pipe_declined on pre-download upload abort',
+      );
+      assert.equal(bobPreAbortMsg.reason, 'canceled');
+      assert.equal(bobPreAbortMsg.canceledBy, aliceId);
+
+      const postPreAbortStatus = await httpRequest({
+        port,
+        method: 'GET',
+        reqPath: `/api/direct-pipe/${preAbortPipeId}/status`,
+        headers: {
+          'x-airbridge-simulated-peer': '1',
+          'x-airbridge-device-token': bobDeviceToken,
+        },
+      });
+      assert.equal(postPreAbortStatus.statusCode, 404);
 
       // 6. Mid-stream upload abort tears down pipe and emits direct_pipe_error
       const abortOfferRes = await httpRequest({

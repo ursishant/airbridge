@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  computePipeOfferExpiryMs,
   directDropReducer,
   INITIAL_DIRECT_DROP_STATE,
   isActiveTransferPhase,
+  PIPE_OFFER_CONNECT_WAIT_MS,
+  PIPE_OFFER_EXPIRY_GRACE_MS,
+  resolvePipeDeclinedReasonKey,
 } from '../src/utils/directDropMachine.ts';
 import type { DirectDropState, DirectPipeOffer } from '../src/utils/directDropMachine.ts';
 
@@ -258,3 +262,33 @@ describe('directDropReducer', () => {
     assert.equal(afterClient, afterServer);
   });
 });
+
+describe('Live Relay expiry and decline reason helpers', () => {
+  it('aligns local receiver expiry timer with CONNECT_WAIT_MS and offer.expiresAt', () => {
+    const now = 1_000_000;
+    // Standard 5-minute server TTL is capped to CONNECT_WAIT_MS + grace so receiver dismisses shortly after sender timeout
+    assert.equal(
+      computePipeOfferExpiryMs(now + 5 * 60 * 1000, now),
+      PIPE_OFFER_CONNECT_WAIT_MS + PIPE_OFFER_EXPIRY_GRACE_MS
+    );
+    // Shorter remaining offer.expiresAt is respected
+    assert.equal(computePipeOfferExpiryMs(now + 12_000, now), 12_000);
+    // Already-expired offer dismisses immediately
+    assert.equal(computePipeOfferExpiryMs(now - 500, now), 0);
+    // Missing expiresAt falls back to CONNECT_WAIT_MS + grace
+    assert.equal(
+      computePipeOfferExpiryMs(undefined, now),
+      PIPE_OFFER_CONNECT_WAIT_MS + PIPE_OFFER_EXPIRY_GRACE_MS
+    );
+  });
+
+  it('maps timeout, canceled, and declined reasons to distinct localized keys', () => {
+    assert.equal(resolvePipeDeclinedReasonKey('timeout', 'sending'), 'directDrop.inviteTimeout');
+    assert.equal(resolvePipeDeclinedReasonKey('timeout', 'receiving'), 'directDrop.offerExpired');
+    assert.equal(resolvePipeDeclinedReasonKey('canceled', 'receiving'), 'directDrop.transferInterrupted');
+    assert.equal(resolvePipeDeclinedReasonKey('sender_canceled', 'sending'), 'directDrop.transferInterrupted');
+    assert.equal(resolvePipeDeclinedReasonKey('declined', 'sending'), 'directDrop.receiverDeclined');
+    assert.equal(resolvePipeDeclinedReasonKey(undefined, 'sending'), 'directDrop.receiverDeclined');
+  });
+});
+

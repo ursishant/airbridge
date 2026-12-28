@@ -2693,7 +2693,22 @@ function sendToDevice(targetId, payload) {
   return delivered;
 }
 
-const directPipeManager = createDirectPipeManager();
+const directPipeManager = createDirectPipeManager({
+  onExpire: (offer) => {
+    const msg = {
+      type: 'direct_pipe_declined',
+      pipeId: offer.pipeId,
+      reason: 'timeout',
+      canceledBy: '',
+    };
+    if (offer.senderId) {
+      sendToDevice(offer.senderId, msg);
+    }
+    if (offer.targetId && offer.targetId !== offer.senderId) {
+      sendToDevice(offer.targetId, msg);
+    }
+  },
+});
 const directPipePruneInterval = setInterval(() => {
   directPipeManager.pruneExpired();
 }, 60000);

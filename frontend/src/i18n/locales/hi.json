@@ -1342,6 +1342,8 @@
   "directDrop.autoAcceptingToast": "{peerName} से {filename} स्वतः स्वीकार की जा रही है",
   "directDrop.downloadingToDevice": "{filename} सीधे डिवाइस पर डाउनलोड हो रही है",
   "directDrop.receiverDeclined": "प्राप्तकर्ता ने ट्रांसफ़र अस्वीकार कर दिया",
+  "directDrop.offerExpired": "ट्रांसफ़र ऑफ़र की समयसीमा समाप्त हो गई या रद्द कर दिया गया",
+  "directDrop.tapToDownload": "डाउनलोड शुरू नहीं हुआ? डाउनलोड करने के लिए टैप करें",
   "directDrop.peerDeclined": "{peerName} ने अस्वीकार कर दिया",
   "directDrop.alwaysAcceptingToast": "{peerName} से डायरेक्ट ड्रॉप हमेशा स्वीकार किए जाएंगे",
   "directDrop.autoAcceptOffToast": "{peerName} के लिए स्वतः स्वीकार बंद किया गया",

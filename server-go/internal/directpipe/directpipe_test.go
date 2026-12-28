@@ -264,3 +264,67 @@ func TestCreateConcurrentCapSafety(t *testing.T) {
 		t.Fatalf("expected exactly %d concurrent offers to succeed, got %d", MaxPipesPerSender, got)
 	}
 }
+
+func TestCheckDownloadReadOnlyAndErrors(t *testing.T) {
+	m := New()
+	offer, err := m.Create("alice", "Alice", "bob", "check.bin", "application/octet-stream", 64)
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	// Read-only and idempotent for authorized target.
+	for i := 0; i < 2; i++ {
+		got, err := m.CheckDownload(offer.PipeID, "bob")
+		if err != nil {
+			t.Fatalf("CheckDownload #%d failed: %v", i+1, err)
+		}
+		if got.PipeID != offer.PipeID {
+			t.Fatalf("unexpected pipeId: %s", got.PipeID)
+		}
+	}
+	p, ok := m.Get(offer.PipeID)
+	if !ok {
+		t.Fatal("expected pipe to remain in manager after CheckDownload")
+	}
+	if p.DownloadStarted() {
+		t.Fatal("CheckDownload must not mark download as started")
+	}
+
+	// Unauthorized callers get ErrForbidden.
+	if _, err := m.CheckDownload(offer.PipeID, "eve"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected ErrForbidden for eve, got %v", err)
+	}
+	if _, err := m.CheckDownload(offer.PipeID, ""); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected ErrForbidden for empty caller, got %v", err)
+	}
+
+	// Expired pipe returns ErrTimeout without mutating map.
+	m.mu.Lock()
+	p.mu.Lock()
+	p.createdAt = time.Now().Add(-(PipeTTL + time.Second))
+	p.mu.Unlock()
+	m.mu.Unlock()
+	if _, err := m.CheckDownload(offer.PipeID, "bob"); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("expected ErrTimeout for expired pipe, got %v", err)
+	}
+
+	// Restore fresh createdAt, start download -> CheckDownload returns ErrBusy.
+	m.mu.Lock()
+	p.mu.Lock()
+	p.createdAt = time.Now()
+	p.mu.Unlock()
+	m.mu.Unlock()
+	_, rc, err := m.BeginDownload(offer.PipeID, "bob")
+	if err != nil {
+		t.Fatalf("BeginDownload after CheckDownload failed: %v", err)
+	}
+	if _, err := m.CheckDownload(offer.PipeID, "bob"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("expected ErrBusy while download active, got %v", err)
+	}
+	_ = rc.Close()
+
+	// Closed/removed pipe returns ErrNotFound.
+	if _, err := m.CheckDownload(offer.PipeID, "bob"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after close, got %v", err)
+	}
+}

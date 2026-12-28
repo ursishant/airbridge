@@ -8,9 +8,12 @@ import type { ShowToastOptions } from '../hooks/useWebSocket';
 import { isAbortError } from '../utils/abortError';
 import { getAuthHeaders } from '../utils/device';
 import {
+  computePipeOfferExpiryMs,
   directDropReducer,
   INITIAL_DIRECT_DROP_STATE,
   isActiveTransferPhase,
+  PIPE_OFFER_CONNECT_WAIT_MS,
+  resolvePipeDeclinedReasonKey,
 } from '../utils/directDropMachine';
 import type { DirectPipeOffer } from '../utils/directDropMachine';
 import {
@@ -82,10 +85,50 @@ function triggerDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-function startNativePipeDownload(offer: DirectPipeOffer, downloadToken?: string): void {
+const PIPE_DOWNLOAD_FALLBACK_DELAY_MS = 1500;
+
+function buildNativePipeDownloadUrl(pipeId: string, downloadToken?: string): string {
   const qs = downloadToken ? `?tok=${encodeURIComponent(downloadToken)}` : '';
+  return serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/download${qs}`);
+}
+
+function buildNativePipeStatusUrl(pipeId: string, downloadToken?: string): string {
+  const qs = downloadToken ? `?tok=${encodeURIComponent(downloadToken)}` : '';
+  return serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/status${qs}`);
+}
+
+interface PipePreflightResult {
+  ok: boolean;
+  expired: boolean;
+}
+
+async function checkDirectPipeAvailability(
+  pipeId: string,
+  downloadToken?: string,
+  signal?: AbortSignal
+): Promise<PipePreflightResult> {
+  try {
+    const res = await fetch(buildNativePipeStatusUrl(pipeId, downloadToken), {
+      method: 'GET',
+      headers: getAuthHeaders(),
+      cache: 'no-store',
+      signal,
+    });
+    if (res.ok) {
+      return { ok: true, expired: false };
+    }
+    return { ok: false, expired: res.status === 404 || res.status === 410 };
+  } catch (err) {
+    if (isAbortError(err)) {
+      throw err;
+    }
+    return { ok: false, expired: false };
+  }
+}
+
+function startNativePipeDownload(offer: DirectPipeOffer, downloadToken?: string): void {
   const a = document.createElement('a');
-  a.href = serverUrl(`/api/direct-pipe/${encodeURIComponent(offer.pipeId)}/download${qs}`);
+  a.href = buildNativePipeDownloadUrl(offer.pipeId, downloadToken);
   a.download = offer.filename;
   document.body.appendChild(a);
   a.click();
@@ -95,6 +138,7 @@ function startNativePipeDownload(offer: DirectPipeOffer, downloadToken?: string)
 export interface DirectDropManagerProps {
   myDeviceName: string;
   inviteTimeoutMs?: number;
+  pipeOfferTimeoutMs?: number;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -108,6 +152,7 @@ export interface DirectDropManagerProps {
 export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
   inviteTimeoutMs = INVITE_ACCEPT_TIMEOUT_MS,
+  pipeOfferTimeoutMs = PIPE_OFFER_CONNECT_WAIT_MS,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -117,8 +162,11 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const titleId = useId();
   const [state, dispatch] = useReducer(directDropReducer, INITIAL_DIRECT_DROP_STATE);
   const [alwaysAcceptChecked, setAlwaysAcceptChecked] = useState(false);
+  const [checkingPipeId, setCheckingPipeId] = useState<string | null>(null);
+  const [fallbackTransferId, setFallbackTransferId] = useState<string | null>(null);
 
   const stateRef = useRef(state);
+  const checkingPipeIdRef = useRef<string | null>(null);
   const sendFileRef = useRef<File | null>(null);
   const queueRef = useRef<SendQueueState | null>(null);
   const acceptedBatchIdRef = useRef<string>('');
@@ -156,6 +204,73 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       registry.teardown(activeTransferId);
     };
   }, [activeTransferId, getTransportRegistry]);
+
+  const incomingPipeTransferId =
+    state.phase === 'incoming' && state.incomingTransport === 'pipe' && state.pipeOffer
+      ? state.transferId
+      : null;
+  const incomingPipeId =
+    state.phase === 'incoming' && state.incomingTransport === 'pipe' && state.pipeOffer
+      ? state.pipeOffer.pipeId
+      : null;
+  const incomingPipeExpiresAt =
+    state.phase === 'incoming' && state.incomingTransport === 'pipe' && state.pipeOffer
+      ? state.pipeOffer.expiresAt
+      : undefined;
+
+  useEffect(() => {
+    if (!incomingPipeTransferId || !incomingPipeId) return;
+    const waitMs = computePipeOfferExpiryMs(
+      incomingPipeExpiresAt,
+      Date.now(),
+      pipeOfferTimeoutMs
+    );
+    const timer = window.setTimeout(() => {
+      const cur = stateRef.current;
+      if (
+        cur.phase !== 'incoming' ||
+        cur.transferId !== incomingPipeTransferId ||
+        cur.pipeOffer?.pipeId !== incomingPipeId
+      ) {
+        return;
+      }
+      const reason = t('directDrop.offerExpired');
+      getTransportRegistry().teardown(incomingPipeTransferId);
+      setAlwaysAcceptChecked(false);
+      dispatch({
+        type: 'PEER_CANCEL',
+        transferId: incomingPipeTransferId,
+        pipeId: incomingPipeId,
+        reason,
+      });
+      showToast(reason, 'info');
+    }, waitMs);
+    return () => window.clearTimeout(timer);
+  }, [
+    getTransportRegistry,
+    incomingPipeExpiresAt,
+    incomingPipeId,
+    incomingPipeTransferId,
+    pipeOfferTimeoutMs,
+    showToast,
+    t,
+  ]);
+
+  const receivingPipeTransferId =
+    state.phase === 'transferring_pipe' &&
+    state.role === 'receiving' &&
+    Boolean(state.pipeOffer) &&
+    !state.serverProgressSeen
+      ? state.transferId
+      : null;
+
+  useEffect(() => {
+    if (!receivingPipeTransferId) return;
+    const timer = window.setTimeout(() => {
+      setFallbackTransferId(receivingPipeTransferId);
+    }, PIPE_DOWNLOAD_FALLBACK_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [receivingPipeTransferId]);
 
   useEffect(() => {
     return () => {
@@ -634,17 +749,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         }
 
         const transferId = alreadyReceivingFromPeer ? cur.transferId : makeOpaqueId('tx');
-        if (autoAccept) {
-          startNativePipeDownload(localizedOffer, downloadToken);
-          if (trusted && !alreadyReceivingFromPeer) {
-            showToast(
-              t('directDrop.autoAcceptingToast', { filename: offer.filename, peerName: senderName }),
-              'info'
-            );
-          } else {
-            showToast(t('directDrop.downloadingToDevice', { filename: offer.filename }), 'info');
-          }
-        } else {
+        if (!autoAccept) {
           setAlwaysAcceptChecked(false);
         }
         dispatch({
@@ -655,6 +760,41 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           autoAccept,
           trusted,
         });
+        if (autoAccept) {
+          const handle = getTransportRegistry().getOrCreate(transferId);
+          void checkDirectPipeAvailability(localizedOffer.pipeId, downloadToken, handle.signal)
+            .then((preflight) => {
+              if (handle.signal.aborted) return;
+              const latest = stateRef.current;
+              if (latest.phase !== 'transferring_pipe' || latest.transferId !== transferId) {
+                return;
+              }
+              if (!preflight.ok) {
+                const reason = preflight.expired
+                  ? t('directDrop.offerExpired')
+                  : t('directDrop.transferInterrupted');
+                getTransportRegistry().teardown(transferId);
+                dispatch({
+                  type: 'PEER_CANCEL',
+                  transferId,
+                  pipeId: localizedOffer.pipeId,
+                  reason,
+                });
+                showToast(reason, 'warning');
+                return;
+              }
+              startNativePipeDownload(localizedOffer, downloadToken);
+              if (trusted && !alreadyReceivingFromPeer) {
+                showToast(
+                  t('directDrop.autoAcceptingToast', { filename: offer.filename, peerName: senderName }),
+                  'info'
+                );
+              } else {
+                showToast(t('directDrop.downloadingToDevice', { filename: offer.filename }), 'info');
+              }
+            })
+            .catch(() => {});
+        }
         return;
       }
 
@@ -666,10 +806,11 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         queueRef.current = null;
         sendFileRef.current = null;
         getTransportRegistry().teardown(cur.transferId);
+        const reasonKey = resolvePipeDeclinedReasonKey(data.reason, cur.role);
         const reason =
-          data.reason === 'canceled' || data.reason === 'sender_canceled'
-            ? t('directDrop.transferInterrupted')
-            : t('directDrop.receiverDeclined');
+          reasonKey === 'directDrop.inviteTimeout'
+            ? t('directDrop.inviteTimeout', { peerName: cur.peerName })
+            : t(reasonKey);
         dispatch({
           type: 'PEER_CANCEL',
           transferId: cur.transferId,
@@ -893,35 +1034,101 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     return () => window.removeEventListener('airbridge_direct_event', onDirectEvent);
   }, [beginSenderWebRTC, clearQueueTimer, getTransportRegistry, locale, sendDirectSignal, showToast, t]);
 
-  const handleAcceptIncoming = useCallback(() => {
+  const handleAcceptIncoming = useCallback(async () => {
     if (state.phase !== 'incoming') return;
-    if (alwaysAcceptChecked && state.peerId) {
-      setAutoAcceptPeer(state.peerId, state.peerName, true);
-      showToast(t('directDrop.alwaysAcceptingToast', { peerName: state.peerName }), 'success');
-    }
-    if (state.batchId) {
-      acceptedBatchIdRef.current = state.batchId;
-    }
-    if (state.pipeOffer) {
-      startNativePipeDownload(state.pipeOffer, state.downloadToken);
-      dispatch({
-        type: 'ACCEPT_INCOMING',
-        transferId: state.transferId,
-        autoAccepted: alwaysAcceptChecked,
-      });
+    const transferId = state.transferId;
+    const pipeOffer = state.pipeOffer;
+    const downloadToken = state.downloadToken;
+    const peerId = state.peerId;
+    const peerName = state.peerName;
+    const batchId = state.batchId;
+    const sessionId = state.sessionId;
+    const alwaysAccept = alwaysAcceptChecked;
+
+    if (pipeOffer) {
+      if (checkingPipeIdRef.current === pipeOffer.pipeId) return;
+      checkingPipeIdRef.current = pipeOffer.pipeId;
+      setCheckingPipeId(pipeOffer.pipeId);
+      const handle = getTransportRegistry().getOrCreate(transferId);
+      try {
+        const preflight = await checkDirectPipeAvailability(
+          pipeOffer.pipeId,
+          downloadToken,
+          handle.signal
+        );
+        if (handle.signal.aborted) return;
+        const latest = stateRef.current;
+        if (latest.phase !== 'incoming' || latest.transferId !== transferId) {
+          return;
+        }
+        if (!preflight.ok) {
+          const reason = preflight.expired
+            ? t('directDrop.offerExpired')
+            : t('directDrop.transferInterrupted');
+          getTransportRegistry().teardown(transferId);
+          setAlwaysAcceptChecked(false);
+          dispatch({
+            type: 'PEER_CANCEL',
+            transferId,
+            pipeId: pipeOffer.pipeId,
+            reason,
+          });
+          showToast(reason, 'warning');
+          return;
+        }
+        if (alwaysAccept && peerId) {
+          setAutoAcceptPeer(peerId, peerName, true);
+          showToast(t('directDrop.alwaysAcceptingToast', { peerName }), 'success');
+        }
+        if (batchId) {
+          acceptedBatchIdRef.current = batchId;
+        }
+        startNativePipeDownload(pipeOffer, downloadToken);
+        dispatch({
+          type: 'ACCEPT_INCOMING',
+          transferId,
+          autoAccepted: alwaysAccept,
+        });
+      } catch (err) {
+        if (!isAbortError(err)) {
+          const reason = t('directDrop.transferInterrupted');
+          getTransportRegistry().teardown(transferId);
+          setAlwaysAcceptChecked(false);
+          dispatch({
+            type: 'PEER_CANCEL',
+            transferId,
+            pipeId: pipeOffer.pipeId,
+            reason,
+          });
+          showToast(reason, 'warning');
+        }
+      } finally {
+        if (checkingPipeIdRef.current === pipeOffer.pipeId) {
+          checkingPipeIdRef.current = null;
+        }
+        setCheckingPipeId((prev) => (prev === pipeOffer.pipeId ? null : prev));
+      }
       return;
+    }
+
+    if (alwaysAccept && peerId) {
+      setAutoAcceptPeer(peerId, peerName, true);
+      showToast(t('directDrop.alwaysAcceptingToast', { peerName }), 'success');
+    }
+    if (batchId) {
+      acceptedBatchIdRef.current = batchId;
     }
     dispatch({
       type: 'ACCEPT_INCOMING',
-      transferId: state.transferId,
-      autoAccepted: alwaysAcceptChecked,
+      transferId,
+      autoAccepted: alwaysAccept,
     });
-    sendDirectSignal(state.peerId, {
+    sendDirectSignal(peerId, {
       kind: 'accept',
-      sessionId: state.sessionId,
+      sessionId,
       mobile: isMobileDevice(),
     });
-  }, [alwaysAcceptChecked, sendDirectSignal, showToast, state, t]);
+  }, [alwaysAcceptChecked, getTransportRegistry, sendDirectSignal, showToast, state, t]);
 
   const handleDeclineIncoming = useCallback(() => {
     if (state.phase !== 'incoming') return;
@@ -990,6 +1197,18 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
   const isDone = state.phase === 'completed';
   const isError = state.phase === 'failed';
   const isIncoming = state.phase === 'incoming';
+  const isCheckingPipe =
+    isIncoming && Boolean(state.pipeOffer) && checkingPipeId === state.pipeOffer?.pipeId;
+  const showDownloadFallback =
+    state.phase === 'transferring_pipe' &&
+    state.role === 'receiving' &&
+    Boolean(state.pipeOffer) &&
+    !state.serverProgressSeen &&
+    fallbackTransferId === state.transferId;
+  const fallbackDownloadUrl =
+    showDownloadFallback && state.pipeOffer
+      ? buildNativePipeDownloadUrl(state.pipeOffer.pipeId, state.downloadToken)
+      : '';
   const isTransferring = state.phase === 'transferring_p2p' || state.phase === 'transferring_pipe';
   const etaText = isDone || isError ? '' : formatEta(state.etaSecs, t);
   const errorMessage = state.phase === 'failed' ? state.error : '';
@@ -1123,6 +1342,19 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         </label>
       )}
 
+      {showDownloadFallback && state.pipeOffer && (
+        <a
+          href={fallbackDownloadUrl}
+          download={state.pipeOffer.filename}
+          className="ab-target-min mb-2 w-full inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold underline underline-offset-2"
+          style={{ color: 'var(--accent)' }}
+          data-testid="direct-drop-fallback-download"
+        >
+          <ArrowDownToLine className="w-3.5 h-3.5" aria-hidden="true" />
+          {t('directDrop.tapToDownload')}
+        </a>
+      )}
+
       {!isIncoming && state.autoAccepted && state.peerId && (
         <button
           type="button"
@@ -1150,8 +1382,9 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           </button>
           <button
             type="button"
-            onClick={handleAcceptIncoming}
-            className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+            disabled={isCheckingPipe}
+            onClick={() => void handleAcceptIncoming()}
+            className="apple-press flex-1 h-9 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
             style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
           >
             <Check className="w-3.5 h-3.5" aria-hidden="true" />
