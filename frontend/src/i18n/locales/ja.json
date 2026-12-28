@@ -1380,5 +1380,10 @@
   "directDrop.announceDownloadFailed": "{filename} のダウンロードに失敗しました: {error}",
   "directDrop.announceDownloadingFrom": "{peerName} から {filename} をダウンロード中",
   "directDrop.announceIncoming": "{peerName} からの受信 Direct Drop: {filename}",
-  "directDrop.announceAccepting": "{peerName} からの {filename} を承認中"
+  "directDrop.announceAccepting": "{peerName} からの {filename} を承認中",
+  "undoPill.keepOpen": "開いたまま",
+  "undoPill.paused": "一時停止中",
+  "undoPill.expiringSoon": "まもなく終了",
+  "undoPill.expiringSoonAnnouncement": "元に戻すの期限が近づいています。タイマーを無効にするには開いたままを押してください。",
+  "undoPill.removalCompleted": "削除が完了しました。"
 }

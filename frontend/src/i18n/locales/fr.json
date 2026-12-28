@@ -1380,5 +1380,10 @@
   "directDrop.announceDownloadFailed": "Échec du téléchargement de {filename} : {error}",
   "directDrop.announceDownloadingFrom": "Téléchargement de {filename} depuis {peerName}",
   "directDrop.announceIncoming": "Direct Drop entrant : {filename} de {peerName}",
-  "directDrop.announceAccepting": "Acceptation de {filename} depuis {peerName}"
+  "directDrop.announceAccepting": "Acceptation de {filename} depuis {peerName}",
+  "undoPill.keepOpen": "Garder ouvert",
+  "undoPill.paused": "En pause",
+  "undoPill.expiringSoon": "Expire bientôt",
+  "undoPill.expiringSoonAnnouncement": "Annulation bientôt expirée. Appuyez sur Garder ouvert pour désactiver le minuteur.",
+  "undoPill.removalCompleted": "Suppression terminée."
 }

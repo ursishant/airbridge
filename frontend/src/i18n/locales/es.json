@@ -1380,5 +1380,10 @@
   "directDrop.announceDownloadFailed": "Error al descargar {filename}: {error}",
   "directDrop.announceDownloadingFrom": "Descargando {filename} de {peerName}",
   "directDrop.announceIncoming": "Direct Drop entrante: {filename} de {peerName}",
-  "directDrop.announceAccepting": "Aceptando {filename} de {peerName}"
+  "directDrop.announceAccepting": "Aceptando {filename} de {peerName}",
+  "undoPill.keepOpen": "Mantener abierto",
+  "undoPill.paused": "En pausa",
+  "undoPill.expiringSoon": "Por vencer",
+  "undoPill.expiringSoonAnnouncement": "La opción para deshacer vencerá pronto. Pulsa Mantener abierto para desactivar el temporizador.",
+  "undoPill.removalCompleted": "Eliminación completada."
 }

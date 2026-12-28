@@ -1380,5 +1380,10 @@
   "directDrop.announceDownloadFailed": "{filename} डाउनलोड विफल रहा: {error}",
   "directDrop.announceDownloadingFrom": "{peerName} से {filename} डाउनलोड हो रहा है",
   "directDrop.announceIncoming": "{peerName} से इनकमिंग Direct Drop: {filename}",
-  "directDrop.announceAccepting": "{peerName} से {filename} स्वीकार किया जा रहा है"
+  "directDrop.announceAccepting": "{peerName} से {filename} स्वीकार किया जा रहा है",
+  "undoPill.keepOpen": "खुला रखें",
+  "undoPill.paused": "रुका हुआ",
+  "undoPill.expiringSoon": "जल्द समाप्त होगा",
+  "undoPill.expiringSoonAnnouncement": "पूर्ववत करने का समय जल्द समाप्त होगा। टाइमर बंद करने के लिए खुला रखें दबाएँ।",
+  "undoPill.removalCompleted": "हटाना पूरा हुआ।"
 }

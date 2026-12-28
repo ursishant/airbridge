@@ -1380,5 +1380,10 @@
   "directDrop.announceDownloadFailed": "Download failed for {filename}: {error}",
   "directDrop.announceDownloadingFrom": "Downloading {filename} from {peerName}",
   "directDrop.announceIncoming": "Incoming Direct Drop: {filename} from {peerName}",
-  "directDrop.announceAccepting": "Accepting {filename} from {peerName}"
+  "directDrop.announceAccepting": "Accepting {filename} from {peerName}",
+  "undoPill.keepOpen": "Keep open",
+  "undoPill.paused": "Paused",
+  "undoPill.expiringSoon": "Expiring soon",
+  "undoPill.expiringSoonAnnouncement": "Undo expiring soon. Press Keep open to turn off the timer.",
+  "undoPill.removalCompleted": "Removal completed."
 }

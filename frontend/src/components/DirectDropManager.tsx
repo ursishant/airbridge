@@ -25,6 +25,8 @@ import {
   isAutoAcceptPeer,
   setAutoAcceptPeer,
 } from '../utils/directPrefs';
+import { isMobileDevice } from '../utils/downloadCapabilities';
+import { formatByteCount } from '../utils/formatDuration';
 import {
   buildPipeDownloadPath,
   calcEtaSecs,
@@ -79,19 +81,6 @@ const INVITE_ACCEPT_TIMEOUT_MS = 30000;
 const RTC_CONNECT_TIMEOUT_MS = 5000;
 const PIPE_DIRECT_MIN_BYTES = 32 * 1024 * 1024;
 const QUEUE_ADVANCE_DELAY_MS = 250;
-
-function isMobileBrowser(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
-}
-
-function formatBytes(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '0 B';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 function formatSpeed(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return '';
@@ -1397,7 +1386,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           sendDirectSignal(fromId, {
             kind: 'accept',
             sessionId,
-            mobile: isMobileBrowser(),
+            mobile: isMobileDevice(),
           });
           if (trusted) {
             showToast(t('directDrop.autoAcceptingToast', { filename, peerName: fromName }), 'info');
@@ -1652,7 +1641,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           sendDirectSignal(group.peerId, {
             kind: 'accept',
             sessionId: file.sessionId,
-            mobile: isMobileBrowser(),
+            mobile: isMobileDevice(),
           });
         }
       }
@@ -1927,7 +1916,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
                   {t('directDrop.blobMemoryWarning', {
-                    size: formatBytes(trayStats.retainedBlobBytes),
+                    size: formatByteCount(trayStats.retainedBlobBytes),
                   })}
                 </span>
               </div>
@@ -1992,7 +1981,7 @@ const OutboundBatchCardView: React.FC<OutboundBatchCardViewProps> = ({
     ? [
         speedText,
         etaText,
-        remainingBytes > 0 ? t('directDrop.bytesLeft', { size: formatBytes(remainingBytes) }) : '',
+        remainingBytes > 0 ? t('directDrop.bytesLeft', { size: formatByteCount(remainingBytes) }) : '',
       ]
         .filter(Boolean)
         .join(' · ') || t('directDrop.startingStream')
@@ -2076,8 +2065,8 @@ const OutboundBatchCardView: React.FC<OutboundBatchCardViewProps> = ({
         <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
           <span style={{ color: 'var(--text-secondary)' }}>
             {summary.isComplete
-              ? `${formatBytes(summary.totalBytes)} · 100%`
-              : `${formatBytes(summary.transferredBytes)} / ${formatBytes(summary.totalBytes)} · ${summary.percent}%`}
+              ? `${formatByteCount(summary.totalBytes)} · 100%`
+              : `${formatByteCount(summary.transferredBytes)} / ${formatByteCount(summary.totalBytes)} · ${summary.percent}%`}
           </span>
           {metaText && (
             <span style={{ color: 'var(--text-tertiary)' }}>
@@ -2141,7 +2130,7 @@ const OutboundBatchCardView: React.FC<OutboundBatchCardViewProps> = ({
                   className="font-mono text-[10px] tabular-nums"
                   style={{ color: 'var(--text-tertiary)' }}
                 >
-                  {formatBytes(file.size)}
+                  {formatByteCount(file.size)}
                   {file.error ? ` · ${file.error}` : ''}
                 </p>
               </div>
@@ -2227,7 +2216,7 @@ const IncomingGroupCardView: React.FC<IncomingGroupCardViewProps> = ({
     ? [
         speedText,
         etaText,
-        remainingBytes > 0 ? t('directDrop.bytesLeft', { size: formatBytes(remainingBytes) }) : '',
+        remainingBytes > 0 ? t('directDrop.bytesLeft', { size: formatByteCount(remainingBytes) }) : '',
       ]
         .filter(Boolean)
         .join(' · ') || t('directDrop.startingStream')
@@ -2332,8 +2321,8 @@ const IncomingGroupCardView: React.FC<IncomingGroupCardViewProps> = ({
           <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
             <span style={{ color: 'var(--text-secondary)' }}>
               {summary.allTerminal && summary.failedFiles === 0
-                ? `${formatBytes(summary.totalBytes)} · 100%`
-                : `${formatBytes(summary.transferredBytes)} / ${formatBytes(summary.totalBytes)} · ${summary.percent}%`}
+                ? `${formatByteCount(summary.totalBytes)} · 100%`
+                : `${formatByteCount(summary.transferredBytes)} / ${formatByteCount(summary.totalBytes)} · ${summary.percent}%`}
             </span>
             {metaText && (
               <span style={{ color: 'var(--text-tertiary)' }}>
@@ -2392,7 +2381,7 @@ const IncomingGroupCardView: React.FC<IncomingGroupCardViewProps> = ({
                     {file.filename}
                   </p>
                   <p className="text-[10px] font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-                    {formatBytes(file.size)}
+                    {formatByteCount(file.size)}
                     {file.status === 'pipe' || file.status === 'p2p'
                       ? ` · ${filePct}%`
                       : file.status === 'done'
