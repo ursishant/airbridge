@@ -26,6 +26,7 @@ import {
   M3ToolsIcon,
 } from './components/M3Icons';
 import { getHostLabel } from './utils/deviceOs';
+import { isCapabilitySupported } from './utils/serverCapabilities';
 import {
   copyToClipboard,
   copyImageToClipboard,
@@ -2296,6 +2297,7 @@ const RoomDashboardContent: React.FC = () => {
                 isWindows={isWindows}
                 hostLabel={getHostLabel(serverInfo)}
                 isHost={Boolean(serverInfo?.isHost)}
+                supportsOpenUrl={isCapabilitySupported(serverInfo?.capabilities, 'openUrl')}
                 showToast={showToast}
                 initialDraft={sharedClipboardDraft}
                 onConsumeDraft={() => setSharedClipboardDraft('')}

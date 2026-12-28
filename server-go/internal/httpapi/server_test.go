@@ -290,6 +290,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		"hostDiagnostics":    true,
 		"openFirewall":       true,
 		"openInFinder":       true,
+		"openUrl":            false,
 	}
 	if len(info.Capabilities) != len(expectedFlags) {
 		t.Fatalf("expected %d capability flags, got %d: %#v", len(expectedFlags), len(info.Capabilities), info.Capabilities)
@@ -310,6 +311,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		path   string
 	}{
 		{http.MethodGet, "/api"},
+		{http.MethodPost, "/api/open-url"},
 		{http.MethodPost, "/api/update/apply-restart"},
 	}
 	for _, tc := range unmatchedCases {

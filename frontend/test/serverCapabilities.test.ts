@@ -23,6 +23,7 @@ const ALL_CAPABILITY_KEYS: ServerCapabilityKey[] = [
   'hostDiagnostics',
   'openFirewall',
   'openInFinder',
+  'openUrl',
 ];
 
 describe('serverCapabilities defaults and lookup', () => {
@@ -38,10 +39,12 @@ describe('serverCapabilities defaults and lookup', () => {
     const partial = {
       qrJoinTickets: false,
       openInFinder: false,
+      openUrl: false,
       hostDiagnostics: true,
     };
     assert.equal(isCapabilitySupported(partial, 'qrJoinTickets'), false);
     assert.equal(isCapabilitySupported(partial, 'openInFinder'), false);
+    assert.equal(isCapabilitySupported(partial, 'openUrl'), false);
     assert.equal(isCapabilitySupported(partial, 'hostDiagnostics'), true);
     assert.equal(isCapabilitySupported(partial, 'roomSettings'), true);
     assert.equal(isCapabilitySupported(partial, 'networkSettings'), true);

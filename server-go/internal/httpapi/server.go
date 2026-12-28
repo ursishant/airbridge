@@ -588,6 +588,7 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"hostDiagnostics":    true,
 		"openFirewall":       true,
 		"openInFinder":       true,
+		"openUrl":            false,
 	}
 }
 

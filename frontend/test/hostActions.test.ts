@@ -128,6 +128,18 @@ describe('hostActions shared helper and host-only Finder gating', () => {
       path.resolve(testDir, '../src/components/UniversalClipboard.tsx'),
       'utf8'
     );
+    const remoteToolsSrc = fs.readFileSync(
+      path.resolve(testDir, '../src/components/DeviceRemoteTools.tsx'),
+      'utf8'
+    );
+    const peerChatSrc = fs.readFileSync(
+      path.resolve(testDir, '../src/components/PeerChat.tsx'),
+      'utf8'
+    );
+    const dashboardSrc = fs.readFileSync(
+      path.resolve(testDir, '../src/RoomDashboardApp.tsx'),
+      'utf8'
+    );
 
     assert.ok(
       fileTransferSrc.includes('serverInfo?.isHost && (isMac || isWindows || serverInfo?.isWindows)'),
@@ -140,6 +152,25 @@ describe('hostActions shared helper and host-only Finder gating', () => {
     assert.ok(
       clipboardSrc.includes("requestHostAction(\n      '/api/open-url'"),
       'UniversalClipboard must route /api/open-url through requestHostAction'
+    );
+    assert.ok(
+      clipboardSrc.includes('supportsOpenUrl = true') &&
+        clipboardSrc.includes('const canOpenHostUrl = Boolean(isHost && supportsOpenUrl);'),
+      'UniversalClipboard must gate host Open URL controls on supportsOpenUrl with legacy true default'
+    );
+    assert.ok(
+      dashboardSrc.includes("supportsOpenUrl={isCapabilitySupported(serverInfo?.capabilities, 'openUrl')}"),
+      'RoomDashboardApp must pass openUrl capability state to UniversalClipboard'
+    );
+    assert.ok(
+      remoteToolsSrc.includes("isCapabilitySupported(serverInfo?.capabilities, 'openUrl')") &&
+        remoteToolsSrc.includes("requestHostAction(\n      '/api/open-url'"),
+      'DeviceRemoteTools must gate Open URL on openUrl capability and route /api/open-url through requestHostAction'
+    );
+    assert.ok(
+      peerChatSrc.includes("isCapabilitySupported(serverInfo?.capabilities, 'openUrl')") &&
+        peerChatSrc.includes("requestHostAction(\n      '/api/open-url'"),
+      'PeerChat must gate host Open URL on openUrl capability and route /api/open-url through requestHostAction'
     );
     // Guardrail: PR #171 Grid View thumbnail logic must remain intact
     assert.ok(fileTransferSrc.includes('appendAuthQueryParams(serverUrl(file.path))'));
