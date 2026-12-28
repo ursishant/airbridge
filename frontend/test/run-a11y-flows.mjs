@@ -14,6 +14,7 @@ export const A11Y_FLOW_SUITES = [
   'test/colocatedLiveRegions.test.mjs',
   'test/activeLinksDrawer.test.mjs',
   'test/incomingTransferModalEscape.test.mjs',
+  'test/vaultInlineRenameFocus.test.mjs',
   'test/dynamicIslandKeyboard.test.mjs',
   'test/clipboardLightboxA11y.test.mjs',
   'test/peerChatAndBadgesA11y.test.mjs',
@@ -64,22 +65,13 @@ function formatFailureDetail(result) {
   return `exit ${result.code}`;
 }
 
-function createIsolatedViteCacheDir(cwd) {
-  const nodeModulesDir = path.join(cwd, 'node_modules');
-  const baseDir = fs.existsSync(nodeModulesDir) ? nodeModulesDir : os.tmpdir();
-  return fs.mkdtempSync(path.join(baseDir, '.vite-a11y-'));
-}
-
 export function runSuite(suite, options = {}) {
   const cwd = options.cwd ?? FRONTEND_ROOT;
   const baseEnv = options.env ?? process.env;
-  let tempCacheDir = null;
-  const env = baseEnv.VITE_CACHE_DIR
-    ? baseEnv
-    : {
-        ...baseEnv,
-        VITE_CACHE_DIR: (tempCacheDir = createIsolatedViteCacheDir(cwd)),
-      };
+  const tempCacheDir = baseEnv.VITE_CACHE_DIR
+    ? null
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-vite-a11y-'));
+  const env = tempCacheDir ? { ...baseEnv, VITE_CACHE_DIR: tempCacheDir } : baseEnv;
   const startedAt = Date.now();
 
   return new Promise((resolve) => {
@@ -93,7 +85,11 @@ export function runSuite(suite, options = {}) {
       }
       settled = true;
       if (tempCacheDir) {
-        fs.rmSync(tempCacheDir, { recursive: true, force: true });
+        try {
+          fs.rmSync(tempCacheDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup of per-suite temporary Vite cache directory.
+        }
       }
       const durationMs = Date.now() - startedAt;
       const passed = !outcome.error && outcome.signal === null && outcome.code === 0;
