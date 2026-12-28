@@ -27,6 +27,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
+	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
@@ -57,6 +58,7 @@ type Server struct {
 	shares          *share.Store
 	direct          *directpipe.Manager
 	osclip          *osclip.Watcher
+	persistWriter   *persist.Writer
 	onStateChange   func()
 	upd             *updater.Updater
 	embedFS         fs.FS
@@ -91,6 +93,7 @@ type Options struct {
 	Shares          *share.Store
 	DirectPipe      *directpipe.Manager
 	OSClip          *osclip.Watcher
+	PersistWriter   *persist.Writer
 	OnStateChange   func()
 	Updater         *updater.Updater
 	EmbedFS         fs.FS
@@ -126,6 +129,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var sh *share.Store
 	var dp *directpipe.Manager
 	var oc *osclip.Watcher
+	var persistWriter *persist.Writer
 	var onStateChange func()
 	var upd *updater.Updater
 	var embedFS fs.FS
@@ -150,6 +154,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		sh = opts[0].Shares
 		dp = opts[0].DirectPipe
 		oc = opts[0].OSClip
+		persistWriter = opts[0].PersistWriter
 		onStateChange = opts[0].OnStateChange
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
@@ -197,6 +202,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		shares:          sh,
 		direct:          dp,
 		osclip:          oc,
+		persistWriter:   persistWriter,
 		onStateChange:   onStateChange,
 		upd:             upd,
 		embedFS:         embedFS,
@@ -605,7 +611,19 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) persistState() {
 	if s.onStateChange != nil {
 		s.onStateChange()
+		return
 	}
+	if s.persistWriter != nil {
+		s.persistWriter.Schedule()
+	}
+}
+
+// FlushPersistence synchronously flushes any pending coalesced state writes.
+func (s *Server) FlushPersistence() error {
+	if s.persistWriter != nil {
+		return s.persistWriter.Flush()
+	}
+	return nil
 }
 
 func (s *Server) isFilePermitted(r *http.Request, relPath string) bool {
@@ -1029,9 +1047,7 @@ func (s *Server) handleClipboardAdd(w http.ResponseWriter, r *http.Request) {
 			go func() { _ = s.osclip.WriteText(txt) }()
 		}
 	}
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistState()
 	s.hub.Broadcast(map[string]any{
 		"type":    "clipboard_sync",
 		"payload": item,
@@ -1104,9 +1120,7 @@ func (s *Server) handleClipboardImageAdd(w http.ResponseWriter, r *http.Request)
 			go func() { _ = s.osclip.WriteImageFile(fp, mt, sha) }()
 		}
 	}
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistState()
 	s.hub.Broadcast(map[string]any{
 		"type":    "clipboard_sync",
 		"payload": clipItem,
@@ -1209,9 +1223,7 @@ func (s *Server) handleClipboardPin(w http.ResponseWriter, r *http.Request) {
 		msg["pinnedAt"] = updated.PinnedAt
 	}
 	s.hub.Broadcast(msg)
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistState()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"item":    updated,
@@ -1239,9 +1251,7 @@ func (s *Server) handleClipboardDelete(w http.ResponseWriter, r *http.Request) {
 		"type": "clipboard_delete",
 		"id":   removed.ID,
 	})
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistState()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"id":      removed.ID,
@@ -1269,9 +1279,7 @@ func (s *Server) handleClipboardClear(w http.ResponseWriter, r *http.Request) {
 		"type":            "clipboard_cleared",
 		"preservedPinned": preserved,
 	})
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistState()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":         true,
 		"preservedPinned": preserved,

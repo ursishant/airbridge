@@ -1,6 +1,7 @@
 package persist
 
 import (
+	"bufio"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -62,13 +63,9 @@ func Load(dataDir string) (Snapshot, bool, error) {
 	return snap, true, nil
 }
 
-// Save writes state.json atomically via temp file + chmod 0600 + rename.
+// Save writes state.json atomically in compact JSON via temp file + chmod 0600 + rename.
 func Save(dataDir string, snap Snapshot) error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dataDir, "state-*.tmp")
@@ -76,7 +73,15 @@ func Save(dataDir string, snap Snapshot) error {
 		return err
 	}
 	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
+	bw := bufio.NewWriterSize(tmp, 64*1024)
+	enc := json.NewEncoder(bw)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(snap); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := bw.Flush(); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 		return err

@@ -506,3 +506,104 @@ func TestNetworkSettingsAutostartAndDiagnostics(t *testing.T) {
 		t.Fatalf("unexpected open-firewall response: %d %v", res.StatusCode, fwRes)
 	}
 }
+
+func TestDesktopSettingsHandlersPersistOncePerRequest(t *testing.T) {
+	t.Run("OnStateChangeCalledOncePerHandler", func(t *testing.T) {
+		var persistCalls atomic.Int64
+		env := newDesktopTestEnv(t, func(o *Options) {
+			o.OnStateChange = func() {
+				persistCalls.Add(1)
+			}
+		})
+
+		res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{
+			"roomName": "Single Write Room",
+		}, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for room-settings, got %d", res.StatusCode)
+		}
+		if got := persistCalls.Load(); got != 1 {
+			t.Fatalf("expected handleOfficeRoomSettings to trigger 1 persistence call, got %d", got)
+		}
+
+		newDest := filepath.Join(t.TempDir(), "vault-once")
+		res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/vault/destination", env.hostToken, map[string]any{
+			"destination": newDest,
+		}, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for vault/destination, got %d", res.StatusCode)
+		}
+		if got := persistCalls.Load(); got != 2 {
+			t.Fatalf("expected handleVaultDestination to trigger 1 persistence call (total 2), got %d", got)
+		}
+
+		res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings", env.hostToken, map[string]any{
+			"httpPort": 5075,
+		}, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for network-settings, got %d", res.StatusCode)
+		}
+		if got := persistCalls.Load(); got != 3 {
+			t.Fatalf("expected handlePostNetworkSettings to trigger 1 persistence call (total 3), got %d", got)
+		}
+	})
+
+	t.Run("SharedPersistWriterFlushesSettings", func(t *testing.T) {
+		writerDir := t.TempDir()
+		var writer *persist.Writer
+		env := newDesktopTestEnv(t, func(o *Options) {
+			st := o.State
+			sec := o.Security
+			writer = persist.NewWriter(writerDir, func() persist.Snapshot {
+				rs := st.RoomSettings()
+				ns := st.NetworkSettings()
+				return persist.Snapshot{
+					OfficeSecurity:   sec.OfficeStatus(),
+					ApprovedDevices:  sec.ApprovedList(),
+					TargetedFiles:    sec.TargetedSnapshot(),
+					Clipboard:        st.ClipboardHistory(),
+					Chat:             st.AllChatHistory(),
+					RoomSettings:     &rs,
+					NetworkSettings:  &ns,
+					VaultDestination: st.VaultDestination(),
+				}
+			}, persist.WriterOptions{Debounce: 5 * time.Second, MaxWait: 10 * time.Second})
+			o.PersistWriter = writer
+			o.OnStateChange = writer.Schedule
+		})
+		t.Cleanup(func() { _ = writer.Close() })
+
+		newDest := filepath.Join(t.TempDir(), "vault-writer")
+		for _, tc := range []struct {
+			path string
+			body map[string]any
+		}{
+			{"/api/office/room-settings", map[string]any{"roomName": "Coalesced Room"}},
+			{"/api/vault/destination", map[string]any{"destination": newDest}},
+			{"/api/network-settings", map[string]any{"httpPort": 5088}},
+		} {
+			res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+tc.path, env.hostToken, tc.body, nil)
+			if res.StatusCode != http.StatusOK {
+				t.Fatalf("expected 200 for %s, got %d", tc.path, res.StatusCode)
+			}
+		}
+
+		if err := env.api.FlushPersistence(); err != nil {
+			t.Fatalf("FlushPersistence failed: %v", err)
+		}
+
+		snap, ok, err := persist.Load(writerDir)
+		if err != nil || !ok {
+			t.Fatalf("expected state.json persisted via shared writer, ok=%v err=%v", ok, err)
+		}
+		if snap.RoomSettings == nil || snap.RoomSettings.RoomName != "Coalesced Room" {
+			t.Fatalf("unexpected persisted roomSettings: %+v", snap.RoomSettings)
+		}
+		if snap.NetworkSettings == nil || snap.NetworkSettings.HTTPPort != 5088 {
+			t.Fatalf("unexpected persisted networkSettings: %+v", snap.NetworkSettings)
+		}
+		if snap.VaultDestination == "" {
+			t.Fatalf("expected vaultDestination persisted via shared writer")
+		}
+	})
+}

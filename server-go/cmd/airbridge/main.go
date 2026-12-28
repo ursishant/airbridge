@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -118,14 +117,9 @@ func main() {
 		}
 	}
 
-	var persistMu sync.Mutex
-	saveSnapshot := func() {
-		go func() {
-			persistMu.Lock()
-			defer persistMu.Unlock()
-			_ = persist.Save(cfg.DataDir, buildSnapshot())
-		}()
-	}
+	persistWriter := persist.NewWriter(cfg.DataDir, buildSnapshot)
+	defer func() { _ = persistWriter.Close() }()
+	saveSnapshot := persistWriter.Schedule
 
 	clipWatcher := osclip.New(osclip.Config{
 		SeedOnStart: true,
@@ -225,6 +219,7 @@ func main() {
 		Shares:        sh,
 		DirectPipe:    dp,
 		OSClip:        clipWatcher,
+		PersistWriter: persistWriter,
 		OnStateChange: saveSnapshot,
 		Updater:       upd,
 		EmbedFS:       embedded,
@@ -254,9 +249,7 @@ func main() {
 				return
 			case now := <-ticker.C:
 				if sec.PruneExpiredTargeted(now.UnixMilli()) > 0 {
-					persistMu.Lock()
-					_ = persist.Save(cfg.DataDir, buildSnapshot())
-					persistMu.Unlock()
+					persistWriter.Schedule()
 				}
 				sec.PruneExpired()
 				dp.PruneExpired()
@@ -335,9 +328,7 @@ func main() {
 		OnStop: func() {
 			stopCleanup()
 			sh.CloseAllSSE()
-			persistMu.Lock()
-			_ = persist.Save(cfg.DataDir, buildSnapshot())
-			persistMu.Unlock()
+			_ = persistWriter.Close()
 		},
 	})
 	lc.AttachInitial(srv, tunedHTTPLn, listenPort, httpsSrv, httpsListener, httpsPort, tlsBundle)

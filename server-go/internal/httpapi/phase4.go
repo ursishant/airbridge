@@ -72,6 +72,14 @@ func (s *Server) requiresAuthPath(p string) bool {
 }
 
 func (s *Server) savePersistentState() {
+	if s.persistWriter != nil {
+		s.persistWriter.Schedule()
+		return
+	}
+	if s.onStateChange != nil {
+		s.onStateChange()
+		return
+	}
 	if s.cfg.DataDir == "" {
 		return
 	}
