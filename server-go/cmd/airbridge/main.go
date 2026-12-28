@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ursishant/airbridge/server-go/internal/cli"
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
 	"github.com/ursishant/airbridge/server-go/internal/directpipe"
@@ -34,6 +36,20 @@ import (
 )
 
 func main() {
+	startOpts, exitCode, shouldStart := cli.Run(context.Background(), os.Args[1:], cli.Deps{
+		Version:            config.Version,
+		Stdout:             os.Stdout,
+		Stderr:             os.Stderr,
+		OpenBrowser:        openBrowser,
+		ResolveDefaultPort: resolveDefaultPort,
+	})
+	if !shouldStart {
+		if exitCode != 0 {
+			os.Exit(exitCode)
+		}
+		return
+	}
+
 	updater.CleanupOldBinary()
 
 	cfg := config.Load()
@@ -77,6 +93,7 @@ func main() {
 	if strings.TrimSpace(os.Getenv("DISABLE_HTTPS")) == "" {
 		cfg.DisableTLS = !startupNet.HTTPSEnabled
 	}
+	applyStartOptions(&cfg, startOpts)
 
 	store, err := vault.Open(uploadsDir)
 	if err != nil {
@@ -310,7 +327,8 @@ func main() {
 
 	httpLn, httpLnErr := net.Listen("tcp", addr)
 	if httpLnErr != nil {
-		log.Fatalf("failed to listen on %s: %v", addr, httpLnErr)
+		fmt.Fprintln(os.Stderr, formatListenError(httpLnErr, cfg.Port, addr))
+		os.Exit(1)
 	}
 	listenPort := cfg.Port
 	if tcpAddr, ok := httpLn.Addr().(*net.TCPAddr); ok {
@@ -350,23 +368,11 @@ func main() {
 	api.SetLifecycle(lc)
 	api.UpdateRuntime(listenPort, httpsPort, tlsBundle, tlsStatus, tlsErrMsg)
 
-	fmt.Println("============================================================")
-	fmt.Printf("   AirBridge (Go engine v%s) - Phase 5 Side-by-Side\n", cfg.Version)
-	fmt.Println("============================================================")
-	fmt.Printf("  Default (LAN IP):  http://%s:%d\n", info.PrimaryIP, listenPort)
-	fmt.Printf("  Localhost:         http://localhost:%d\n", listenPort)
-	if httpsPort > 0 && tlsBundle != nil {
-		fmt.Printf("  HTTPS (LAN IP):    https://%s:%d\n", info.PrimaryIP, httpsPort)
-		fmt.Printf("  TLS Fingerprint:   %s\n", tlsBundle.Fingerprint)
+	tlsFingerprint := ""
+	if tlsBundle != nil {
+		tlsFingerprint = tlsBundle.Fingerprint
 	}
-	fmt.Printf("  Save Directory:    %s\n", store.Dir())
-	fmt.Printf("  Data Directory:    %s\n", cfg.DataDir)
-	if cfg.PublicDir != "" {
-		fmt.Printf("  Public Dir:        %s\n", cfg.PublicDir)
-	} else if embedded != nil {
-		fmt.Printf("  UI Bundle:         embedded\n")
-	}
-	fmt.Println("============================================================")
+	fmt.Print(formatStartupBanner(cfg, info.PrimaryIP, listenPort, httpsPort, tlsFingerprint, store.Dir(), embedded != nil))
 
 	errCh := make(chan error, 2)
 	go func() {
@@ -455,4 +461,74 @@ func (f tlsNoiseFilter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return f.out.Write(p)
+}
+
+func resolveDefaultPort() int {
+	cfg := config.Load()
+	if strings.TrimSpace(os.Getenv("PORT")) != "" {
+		return cfg.Port
+	}
+	if snap, ok, err := persist.Load(cfg.DataDir); err == nil && ok && snap.NetworkSettings != nil {
+		return netinfo.ResolveStartupNetworkConfig(os.Getenv, *snap.NetworkSettings).HTTPPort
+	}
+	return cfg.Port
+}
+
+func applyStartOptions(cfg *config.Config, opts cli.StartOptions) {
+	if opts.PortSet {
+		cfg.Port = opts.Port
+	}
+	if opts.HTTPSPortSet {
+		cfg.HTTPSPort = opts.HTTPSPort
+	}
+	if opts.HostSet {
+		cfg.Host = opts.Host
+	}
+	if opts.DisableHTTPSSet {
+		cfg.DisableTLS = opts.DisableHTTPS
+	}
+	if opts.Hidden || opts.NoOpen {
+		cfg.AutoOpen = false
+	}
+}
+
+func formatListenError(err error, port int, addr string) string {
+	if isAddrInUseErr(err) {
+		return cli.FormatPortInUseError(port)
+	}
+	return fmt.Sprintf("Error: failed to listen on %s: %v", addr, err)
+}
+
+func isAddrInUseErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "address already in use") ||
+		strings.Contains(low, "only one usage of each socket address")
+}
+
+func formatStartupBanner(cfg config.Config, primaryIP string, listenPort, httpsPort int, tlsFingerprint, storeDir string, hasEmbeddedUI bool) string {
+	var b strings.Builder
+	b.WriteString("============================================================\n")
+	fmt.Fprintf(&b, "   AirBridge v%s\n", cfg.Version)
+	b.WriteString("============================================================\n")
+	fmt.Fprintf(&b, "  Default (LAN IP):  http://%s:%d\n", primaryIP, listenPort)
+	fmt.Fprintf(&b, "  Localhost:         http://localhost:%d\n", listenPort)
+	if httpsPort > 0 && tlsFingerprint != "" {
+		fmt.Fprintf(&b, "  HTTPS (LAN IP):    https://%s:%d\n", primaryIP, httpsPort)
+		fmt.Fprintf(&b, "  TLS Fingerprint:   %s\n", tlsFingerprint)
+	}
+	fmt.Fprintf(&b, "  Save Directory:    %s\n", storeDir)
+	fmt.Fprintf(&b, "  Data Directory:    %s\n", cfg.DataDir)
+	if cfg.PublicDir != "" {
+		fmt.Fprintf(&b, "  Public Dir:        %s\n", cfg.PublicDir)
+	} else if hasEmbeddedUI {
+		b.WriteString("  UI Bundle:         embedded\n")
+	}
+	b.WriteString("============================================================\n")
+	return b.String()
 }

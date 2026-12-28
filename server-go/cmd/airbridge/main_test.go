@@ -3,7 +3,12 @@ package main
 import (
 	"crypto/tls"
 	"net"
+	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/ursishant/airbridge/server-go/internal/cli"
+	"github.com/ursishant/airbridge/server-go/internal/config"
 )
 
 func TestNewHTTPSConfigEnablesTLS13AndSessionResumption(t *testing.T) {
@@ -49,5 +54,58 @@ func TestTunedListenerAcceptsTCPConnection(t *testing.T) {
 
 	if acceptErr := <-done; acceptErr != nil {
 		t.Fatalf("tunedListener.Accept failed: %v", acceptErr)
+	}
+}
+
+func TestFormatStartupBannerHasCleanCopy(t *testing.T) {
+	cfg := config.Config{
+		Version: "1.2.0",
+		DataDir: "/tmp/airbridge-data",
+	}
+	banner := formatStartupBanner(cfg, "192.168.1.10", 5050, 5443, "AA:BB:CC", "/tmp/uploads", true)
+	if !strings.Contains(banner, "AirBridge v1.2.0") {
+		t.Fatalf("expected clean version header in banner:\n%s", banner)
+	}
+	for _, forbidden := range []string{"Phase 5", "Side-by-Side", "-tags embed_ui"} {
+		if strings.Contains(banner, forbidden) {
+			t.Fatalf("startup banner must not contain %q:\n%s", forbidden, banner)
+		}
+	}
+}
+
+func TestApplyStartOptionsPrecedence(t *testing.T) {
+	cfg := config.Config{
+		Host:       "0.0.0.0",
+		Port:       5050,
+		HTTPSPort:  5443,
+		AutoOpen:   true,
+		DisableTLS: false,
+	}
+	applyStartOptions(&cfg, cli.StartOptions{
+		Port:            6060,
+		PortSet:         true,
+		HTTPSPort:       6443,
+		HTTPSPortSet:    true,
+		Host:            "127.0.0.1",
+		HostSet:         true,
+		DisableHTTPS:    true,
+		DisableHTTPSSet: true,
+		Hidden:          true,
+	})
+	if cfg.Port != 6060 || cfg.HTTPSPort != 6443 || cfg.Host != "127.0.0.1" || !cfg.DisableTLS || cfg.AutoOpen {
+		t.Fatalf("unexpected config after applyStartOptions: %+v", cfg)
+	}
+
+	cfg2 := config.Config{AutoOpen: true}
+	applyStartOptions(&cfg2, cli.StartOptions{NoOpen: true})
+	if cfg2.AutoOpen {
+		t.Fatalf("expected --no-open to suppress AutoOpen")
+	}
+}
+
+func TestFormatListenErrorBusyPort(t *testing.T) {
+	msg := formatListenError(syscall.EADDRINUSE, 5050, "0.0.0.0:5050")
+	if !strings.Contains(msg, "already in use by another application") || !strings.Contains(msg, "--port") {
+		t.Fatalf("expected actionable busy-port error, got: %s", msg)
 	}
 }

@@ -338,3 +338,46 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingUIFallbackHTMLHasCleanCopy(t *testing.T) {
+	dir := t.TempDir()
+	store, err := vault.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Host:       "127.0.0.1",
+		Port:       5050,
+		UploadsDir: dir,
+		DataDir:    dir,
+		Version:    "1.2.0",
+	}
+	info := netinfo.Info{PrimaryIP: "127.0.0.1", Hostname: "test-host"}
+	api := New(cfg, store, info, Options{})
+
+	srv := httptest.NewServer(api.Handler())
+	defer srv.Close()
+
+	res, err := http.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK for missing-UI fallback page, got %d", res.StatusCode)
+	}
+	bodyBytes, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(bodyBytes)
+	if !strings.Contains(body, "AirBridge") {
+		t.Fatalf("expected fallback HTML to mention AirBridge, got: %s", body)
+	}
+	for _, forbidden := range []string{"Phase 5", "Side-by-Side", "-tags embed_ui", "AIRBRIDGE_PUBLIC_DIR"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("fallback HTML must not contain internal jargon %q, got: %s", forbidden, body)
+		}
+	}
+}
