@@ -39,7 +39,11 @@ npm test # requires Node.js 22 for native TypeScript (.test.ts) execution
 npm run test:contrast
 npm run test:scrollable
 npm run test:target-size
-npm run test:a11y-flows
+npm run test:a11y-live-regions
+npm run test:a11y-modals-drawers
+npm run test:a11y-navigation-motion
+npm run test:a11y-rooms-media
+npm run test:a11y-flows # local umbrella command running all 4 shards (14 suites)
 npm run test:incoming-modal
 npm run test:command-palette
 npm run test:pairing-stage
@@ -54,7 +58,11 @@ npm run test:drag-drop
 - `npm run test:contrast`: Runs the Playwright light and dark accessibility contrast audit (`contrast` job in CI).
 - `npm run test:scrollable`: Runs the Playwright scrollable-region keyboard accessibility audit (`contrast` job in CI).
 - `npm run test:target-size`: Runs the Playwright touch/pointer target-size accessibility audit (`contrast` job in CI).
-- `npm run test:a11y-flows`: Runs the Playwright colocated live-region accessibility flow suite (`contrast` job in CI).
+- `npm run test:a11y-live-regions`: Runs the Playwright colocated live-region accessibility flow suite (`contrast` job in CI).
+- `npm run test:a11y-modals-drawers`: Runs the Playwright accessibility flow suites for drawers, modals, and room-limit wizards (`contrast` job in CI).
+- `npm run test:a11y-navigation-motion`: Runs the Playwright accessibility flow suites for focus handoff, Dynamic Island keyboard navigation, reduced motion, and clipboard lightbox (`contrast` job in CI).
+- `npm run test:a11y-rooms-media`: Runs the Playwright accessibility flow suites for joining rooms, peer chat/badges, outbox transitions, and video preview player (`contrast` job in CI).
+- `npm run test:a11y-flows`: Local umbrella command that runs all four accessibility flow shards (all 14 suites) in sequence.
 - `npm run test:incoming-modal`: Runs the Playwright suite for `IncomingTransferModal` (`contrast` job in CI).
 - `npm run test:command-palette`: Runs the Playwright suite for `CommandPaletteModal` sub-menus, ring picker, and non-host `OfficeSecuritySettingsModal` guards (`contrast` job in CI).
 - `npm run test:pairing-stage`: Runs the Playwright suite for `FirstRunPairingStage` and `DevicePairingQR` 6-digit pairing codes, TLS fingerprint, and guided recovery drawer (`contrast` job in CI).
