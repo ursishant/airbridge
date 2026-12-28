@@ -293,7 +293,14 @@ sys.exit(1)
 }
 
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+STAGED_BIN=""
+cleanup() {
+  rm -rf "$TMP_DIR"
+  if [[ -n "$STAGED_BIN" ]]; then
+    rm -f "$STAGED_BIN"
+  fi
+}
+trap cleanup EXIT
 
 SOURCE_BIN=""
 if [[ -n "$FROM_BIN" ]]; then
@@ -372,8 +379,11 @@ else
 fi
 
 mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$UPLOADS_DIR"
-cp "$SOURCE_BIN" "$BIN_PATH"
-chmod 755 "$BIN_PATH"
+STAGED_BIN="$(mktemp "$INSTALL_DIR/.airbridge.tmp.XXXXXX")"
+cp "$SOURCE_BIN" "$STAGED_BIN"
+chmod 755 "$STAGED_BIN"
+mv -f "$STAGED_BIN" "$BIN_PATH"
+STAGED_BIN=""
 
 if [[ "$OS_LABEL" == "macos" ]]; then
   xattr -d com.apple.quarantine "$BIN_PATH" 2>/dev/null || true
@@ -411,8 +421,7 @@ if [[ "$OS_LABEL" == "macos" ]]; then
 
   APP_BUNDLE="$APP_BASE_DIR/$APP_NAME"
   mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
-  cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/airbridge-engine"
-  chmod 755 "$APP_BUNDLE/Contents/MacOS/airbridge-engine"
+  rm -f "$APP_BUNDLE/Contents/MacOS/airbridge-engine"
   ICON_PLIST_ENTRY=""
   if [[ -n "$ICON_SRC" && -s "$ICON_SRC" ]]; then
     cp "$ICON_SRC" "$APP_BUNDLE/Contents/Resources/AirBridge.icns"
@@ -449,8 +458,7 @@ PLIST
   cat <<LAUNCHER > "$APP_BUNDLE/Contents/MacOS/AirBridge"
 #!/usr/bin/env bash
 set -euo pipefail
-SELF_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
-ENGINE="\$SELF_DIR/airbridge-engine"
+ENGINE="$BIN_PATH"
 PORT="\${PORT:-$PORT}"
 HTTPS_PORT="\${HTTPS_PORT:-$HTTPS_PORT}"
 LOG_DIR="\$HOME/Library/Logs/AirBridge"
@@ -519,7 +527,10 @@ LAUNCHER
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <true/>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
     <key>StandardOutPath</key>
     <string>$LOG_DIR/airbridge-go.log</string>
     <key>StandardErrorPath</key>
@@ -558,10 +569,20 @@ WantedBy=default.target
 UNIT
     if command -v systemctl >/dev/null 2>&1; then
       systemctl --user daemon-reload 2>/dev/null || true
-      if systemctl --user enable --now airbridge.service 2>/dev/null; then
+      if systemctl --user is-active --quiet airbridge.service 2>/dev/null; then
+        if systemctl --user enable airbridge.service 2>/dev/null && systemctl --user restart airbridge.service 2>/dev/null; then
+          LINUX_SERVICE_STARTED=1
+          echo "Restarted systemd user service: airbridge.service"
+        fi
+      elif systemctl --user enable --now airbridge.service 2>/dev/null; then
         LINUX_SERVICE_STARTED=1
         echo "Enabled systemd user service: airbridge.service"
       fi
+    fi
+  elif command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet airbridge.service 2>/dev/null; then
+    if systemctl --user restart airbridge.service 2>/dev/null; then
+      LINUX_SERVICE_STARTED=1
+      echo "Restarted systemd user service: airbridge.service"
     fi
   fi
 fi
@@ -581,7 +602,22 @@ echo "  Binary:    $BIN_PATH"
 if [[ "$OS_LABEL" == "macos" ]]; then
   echo "  App:       $APP_BASE_DIR/$APP_NAME"
 fi
-echo "  Host URL:  http://localhost:$PORT"
+if [[ "$OS_LABEL" != "macos" && "$LINUX_SERVICE_STARTED" -eq 0 ]]; then
+  echo "  Status:    Not running (autostart skipped or systemd user service unavailable)"
+  if [[ "$PORT" != "5050" || "$HTTPS_PORT" != "5443" ]]; then
+    echo "  Start:     PORT=$PORT HTTPS_PORT=$HTTPS_PORT $BIN_PATH"
+  else
+    echo "  Start:     $BIN_PATH"
+  fi
+  case ":${PATH:-}:" in
+    *":$INSTALL_DIR:"*) ;;
+    *)
+      echo "  PATH Hint: export PATH=\"$INSTALL_DIR:\$PATH\""
+      ;;
+  esac
+else
+  echo "  Host URL:  http://localhost:$PORT"
+fi
 echo "  Save Dir:  $UPLOADS_DIR"
 echo "  Uninstall: $UNINSTALL_CMD"
 echo "============================================================"

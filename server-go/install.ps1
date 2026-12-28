@@ -17,7 +17,9 @@ $DataDir = Join-Path $env:LOCALAPPDATA "AirBridge\data"
 $UploadsDir = Join-Path $HOME "Downloads\AirBridge"
 $StartMenuShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\AirBridge.lnk"
 $DesktopShortcut = Join-Path $HOME "Desktop\AirBridge.lnk"
-$StartupShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup\AirBridge.lnk"
+$StartupDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup"
+$StartupScript = Join-Path $StartupDir "AirBridge.vbs"
+$LegacyStartupShortcut = Join-Path $StartupDir "AirBridge.lnk"
 
 function Stop-AirBridgeProcess {
   $Procs = @(Get-Process -Name "AirBridge" -ErrorAction SilentlyContinue)
@@ -43,7 +45,7 @@ function Stop-AirBridgeProcess {
 
 if ($Uninstall) {
   Stop-AirBridgeProcess
-  foreach ($p in @($StartMenuShortcut, $DesktopShortcut, $StartupShortcut, $BinPath)) {
+  foreach ($p in @($StartMenuShortcut, $DesktopShortcut, $StartupScript, $LegacyStartupShortcut, $BinPath)) {
     if (Test-Path $p) { Remove-Item -Force $p }
   }
   Write-Host "Removed AirBridge executable and shortcuts. Saved files in $UploadsDir were kept."
@@ -167,14 +169,25 @@ foreach ($ShortcutPath in @($StartMenuShortcut, $DesktopShortcut)) {
 }
 
 if (-not $NoAutoStart) {
-  $AutoShortcut = $Shell.CreateShortcut($StartupShortcut)
-  $AutoShortcut.TargetPath = $env:ComSpec
-  $AutoShortcut.Arguments = "/c set `"AUTO_OPEN=false`" && start `"`" /min `"$BinPath`""
-  $AutoShortcut.WorkingDirectory = $InstallDir
-  $AutoShortcut.IconLocation = "$BinPath,0"
-  $AutoShortcut.WindowStyle = 7
-  $AutoShortcut.Description = "AirBridge Local File Transfer (Background)"
-  $AutoShortcut.Save()
+  New-Item -ItemType Directory -Force -Path $StartupDir | Out-Null
+  $EscapedWorkDir = $InstallDir.Replace('"', '""')
+  $EscapedBinPath = $BinPath.Replace('"', '""')
+  $VbsLines = @(
+    'Option Explicit',
+    'Dim WshShell, procEnv, cmd',
+    'Set WshShell = CreateObject("WScript.Shell")',
+    "WshShell.CurrentDirectory = `"$EscapedWorkDir`"",
+    'Set procEnv = WshShell.Environment("Process")',
+    'procEnv("AUTO_OPEN") = "false"',
+    "cmd = `"`"`"$EscapedBinPath`"`" --hidden`"",
+    'WshShell.Run cmd, 0, False',
+    ''
+  )
+  $VbsContent = $VbsLines -join "`r`n"
+  [System.IO.File]::WriteAllText($StartupScript, $VbsContent, [System.Text.UTF8Encoding]::new($false))
+  if (Test-Path $LegacyStartupShortcut) {
+    Remove-Item -Force $LegacyStartupShortcut
+  }
 }
 
 Write-Host ""

@@ -121,6 +121,7 @@ function createUnixFixture(options = {}) {
     'rm',
     'mkdir',
     'cp',
+    'mv',
     'chmod',
     'find',
     'head',
@@ -438,6 +439,203 @@ test('install.sh supports piped curl | bash execution with unset BASH_SOURCE', (
   } finally {
     fs.rmSync(fixture.root, { recursive: true, force: true });
   }
+});
+
+test('install.sh --no-autostart on Linux reports stopped status, launch command, and PATH hint', () => {
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    const result = runUnixInstall(fixture, ['--from', fixture.dummyBinPath]);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /Status:\s+Not running/i);
+    assert.match(
+      result.stdout,
+      new RegExp(
+        `Start:\\s+.*${fixture.installedBinPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+      ),
+    );
+    assert.match(
+      result.stdout,
+      new RegExp(
+        `PATH Hint:\\s+export PATH="${fixture.binDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\$PATH"`,
+      ),
+    );
+    assert.doesNotMatch(result.stdout, /Host URL:/);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh atomically replaces binary and restarts active Linux systemd service', () => {
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    // Seed an existing binary at the destination path.
+    writeExecutable(
+      fixture.installedBinPath,
+      '#!/bin/sh\necho "old-version"\n',
+    );
+    const systemctlLog = path.join(fixture.root, 'systemctl.log');
+    writeExecutable(
+      path.join(fixture.stubBinDir, 'systemctl'),
+      `#!/bin/sh
+echo "$*" >> "${systemctlLog}"
+if [ "$1" = "--user" ] && [ "$2" = "is-active" ]; then
+  exit 0
+fi
+exit 0
+`,
+    );
+
+    const bashPath = findExecutable('bash');
+    const result = spawnSync(
+      bashPath,
+      [INSTALL_SH, '--from', fixture.dummyBinPath, '--no-open'],
+      {
+        encoding: 'utf8',
+        env: {
+          HOME: fixture.homeDir,
+          PATH: fixture.stubBinDir,
+          AIRBRIDGE_BIN_DIR: fixture.binDir,
+          AIRBRIDGE_DATA_DIR: fixture.dataDir,
+          AIRBRIDGE_UPLOADS_DIR: fixture.uploadsDir,
+        },
+      },
+    );
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(
+      result.stdout,
+      /Restarted systemd user service: airbridge\.service/,
+    );
+    assert.match(result.stdout, /Host URL:\s+http:\/\/localhost:5050/);
+    assert.equal(
+      fs.readFileSync(fixture.installedBinPath, 'utf8'),
+      fs.readFileSync(fixture.dummyBinPath, 'utf8'),
+    );
+    const calls = fs.readFileSync(systemctlLog, 'utf8');
+    assert.match(calls, /--user is-active --quiet airbridge\.service/);
+    assert.match(calls, /--user restart airbridge\.service/);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.sh on macOS uses single BIN_PATH binary and SuccessfulExit false in LaunchAgent', () => {
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    const appDir = path.join(fixture.root, 'Applications');
+    fs.mkdirSync(appDir, { recursive: true });
+    // Pre-create a stale duplicate airbridge-engine to ensure upgrade cleans it up.
+    const staleEngine = path.join(
+      appDir,
+      'AirBridge.app',
+      'Contents',
+      'MacOS',
+      'airbridge-engine',
+    );
+    fs.mkdirSync(path.dirname(staleEngine), { recursive: true });
+    fs.writeFileSync(staleEngine, 'stale-binary');
+
+    // Override uname to simulate macOS arm64 and stub launchctl.
+    writeExecutable(
+      path.join(fixture.stubBinDir, 'uname'),
+      `#!/bin/sh
+if [ "$1" = "-s" ]; then
+  echo "Darwin"
+elif [ "$1" = "-m" ]; then
+  echo "arm64"
+else
+  echo "Darwin"
+fi
+`,
+    );
+    const launchctlLog = path.join(fixture.root, 'launchctl.log');
+    writeExecutable(
+      path.join(fixture.stubBinDir, 'launchctl'),
+      `#!/bin/sh
+echo "$*" >> "${launchctlLog}"
+exit 0
+`,
+    );
+
+    const bashPath = findExecutable('bash');
+    const result = spawnSync(
+      bashPath,
+      [
+        INSTALL_SH,
+        '--from',
+        fixture.dummyBinPath,
+        '--app-dir',
+        appDir,
+        '--no-open',
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          HOME: fixture.homeDir,
+          PATH: fixture.stubBinDir,
+          AIRBRIDGE_BIN_DIR: fixture.binDir,
+          AIRBRIDGE_DATA_DIR: fixture.dataDir,
+          AIRBRIDGE_UPLOADS_DIR: fixture.uploadsDir,
+        },
+      },
+    );
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(
+      fs.existsSync(staleEngine),
+      false,
+      'Expected duplicate AirBridge.app/Contents/MacOS/airbridge-engine to be removed',
+    );
+
+    const launcherScript = fs.readFileSync(
+      path.join(appDir, 'AirBridge.app', 'Contents', 'MacOS', 'AirBridge'),
+      'utf8',
+    );
+    assert.match(
+      launcherScript,
+      new RegExp(
+        `ENGINE="${fixture.installedBinPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`,
+      ),
+    );
+    assert.doesNotMatch(launcherScript, /airbridge-engine/);
+
+    const plistPath = path.join(
+      fixture.homeDir,
+      'Library',
+      'LaunchAgents',
+      'com.airbridge.server.plist',
+    );
+    const plist = fs.readFileSync(plistPath, 'utf8');
+    assert.match(
+      plist,
+      /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>\s*<\/dict>/,
+    );
+    assert.doesNotMatch(plist, /<key>KeepAlive<\/key>\s*<true\/>/);
+    assert.match(
+      plist,
+      new RegExp(
+        `<string>${fixture.installedBinPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</string>`,
+      ),
+    );
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('install.ps1 standardizes autostart on AirBridge.vbs and cleans up legacy AirBridge.lnk', () => {
+  const content = fs.readFileSync(INSTALL_PS1, 'utf8');
+  assert.match(content, /AirBridge\.vbs/);
+  assert.match(content, /AirBridge\.lnk/);
+  assert.match(content, /procEnv\("AUTO_OPEN"\) = "false"/);
+  assert.match(content, /--hidden/);
+  assert.match(content, /\$StartupScript,\s*\$LegacyStartupShortcut/);
 });
 
 function createPsFixture(options = {}) {

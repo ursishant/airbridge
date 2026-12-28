@@ -42,6 +42,7 @@ func main() {
 	sec := security.New()
 	sh := share.New()
 	dp := directpipe.New()
+	hasPersistedNetworkSettings := false
 	if snap, ok, err := persist.Load(cfg.DataDir); err == nil && ok {
 		st.Restore(snap.Clipboard, snap.Chat)
 		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
@@ -52,6 +53,7 @@ func main() {
 		}
 		if snap.NetworkSettings != nil {
 			st.SetNetworkSettings(*snap.NetworkSettings)
+			hasPersistedNetworkSettings = true
 		}
 		if strings.TrimSpace(snap.VaultDestination) != "" {
 			st.SetVaultDestination(snap.VaultDestination)
@@ -66,17 +68,8 @@ func main() {
 		}
 	}
 
-	// Resolve startup HTTP/HTTPS ports from persisted networkSettings unless env vars override.
-	startupNet := netinfo.ResolveStartupNetworkConfig(os.Getenv, st.NetworkSettings())
-	if strings.TrimSpace(os.Getenv("PORT")) == "" {
-		cfg.Port = startupNet.HTTPPort
-	}
-	if strings.TrimSpace(os.Getenv("HTTPS_PORT")) == "" {
-		cfg.HTTPSPort = startupNet.HTTPSPort
-	}
-	if strings.TrimSpace(os.Getenv("DISABLE_HTTPS")) == "" {
-		cfg.DisableTLS = !startupNet.HTTPSEnabled
-	}
+	// Resolve startup HTTP/HTTPS ports: env vars > persisted state.json > config.json > defaults.
+	applyStartupNetworkConfig(&cfg, st, hasPersistedNetworkSettings, os.Getenv)
 
 	store, err := vault.Open(uploadsDir)
 	if err != nil {
@@ -411,6 +404,30 @@ const (
 	tcpKeepAlivePeriod = 60 * time.Second
 	tcpSocketBufBytes  = 2 << 20
 )
+
+func applyStartupNetworkConfig(cfg *config.Config, st *state.Store, hasPersistedNetworkSettings bool, getenv func(string) string) {
+	if !hasPersistedNetworkSettings {
+		seeded := st.NetworkSettings()
+		if strings.TrimSpace(getenv("PORT")) == "" {
+			seeded.HTTPPort = cfg.Port
+		}
+		if strings.TrimSpace(getenv("HTTPS_PORT")) == "" {
+			seeded.HTTPSPort = cfg.HTTPSPort
+		}
+		st.SetNetworkSettings(seeded)
+	}
+
+	startupNet := netinfo.ResolveStartupNetworkConfig(getenv, st.NetworkSettings())
+	if strings.TrimSpace(getenv("PORT")) == "" {
+		cfg.Port = startupNet.HTTPPort
+	}
+	if strings.TrimSpace(getenv("HTTPS_PORT")) == "" {
+		cfg.HTTPSPort = startupNet.HTTPSPort
+	}
+	if strings.TrimSpace(getenv("DISABLE_HTTPS")) == "" {
+		cfg.DisableTLS = !startupNet.HTTPSEnabled
+	}
+}
 
 func newHTTPSConfig(cert tls.Certificate) *tls.Config {
 	return &tls.Config{

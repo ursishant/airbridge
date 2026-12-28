@@ -96,6 +96,70 @@ func TestWindowsAutostartLifecycle(t *testing.T) {
 	}
 }
 
+func TestWindowsLegacyLnkMigrationAndCleanup(t *testing.T) {
+	home := t.TempDir()
+	appData := filepath.Join(home, "AppData", "Roaming")
+	startupDir := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
+	if err := os.MkdirAll(startupDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vbsPath := filepath.Join(startupDir, WindowsStartupScriptName)
+	lnkPath := filepath.Join(startupDir, WindowsLegacyStartupEntryName)
+
+	opts := Options{
+		Platform:   "win32",
+		HomeDir:    home,
+		AppDataDir: appData,
+		ExecPath:   `C:\Users\Alice\AppData\Local\AirBridge\AirBridge.exe`,
+		WorkDir:    `C:\Users\Alice\AppData\Local\AirBridge`,
+	}
+
+	// Case 1: Only legacy AirBridge.lnk exists -> GetStatus detects enabled and migrates to AirBridge.vbs.
+	if err := os.WriteFile(lnkPath, []byte("legacy-lnk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := GetStatus(opts)
+	if err != nil || !st.Enabled {
+		t.Fatalf("expected enabled status when legacy AirBridge.lnk exists, got %+v, err=%v", st, err)
+	}
+	if _, err := os.Stat(vbsPath); err != nil {
+		t.Fatalf("expected GetStatus to migrate legacy .lnk to %s: %v", vbsPath, err)
+	}
+	if _, err := os.Stat(lnkPath); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy %s to be removed after migration", lnkPath)
+	}
+
+	// Case 2: Both AirBridge.vbs and legacy AirBridge.lnk exist -> Disable removes both.
+	if err := os.WriteFile(lnkPath, []byte("legacy-lnk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dis, err := Disable(opts)
+	if err != nil || dis.Enabled || dis.Removed == nil || !*dis.Removed {
+		t.Fatalf("unexpected windows disable result: %+v, err=%v", dis, err)
+	}
+	if _, err := os.Stat(vbsPath); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be removed on Disable", vbsPath)
+	}
+	if _, err := os.Stat(lnkPath); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy %s to be removed on Disable", lnkPath)
+	}
+
+	// Case 3: Legacy AirBridge.lnk exists when Enable is called -> replaced by AirBridge.vbs.
+	if err := os.WriteFile(lnkPath, []byte("legacy-lnk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	en, err := Enable(opts)
+	if err != nil || !en.Enabled {
+		t.Fatalf("unexpected windows enable result: %+v, err=%v", en, err)
+	}
+	if _, err := os.Stat(vbsPath); err != nil {
+		t.Fatalf("expected %s to exist after Enable: %v", vbsPath, err)
+	}
+	if _, err := os.Stat(lnkPath); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy %s to be removed after Enable", lnkPath)
+	}
+}
+
 func TestLinuxSystemdAndXDGFallback(t *testing.T) {
 	home := t.TempDir()
 

@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	MacLaunchAgentLabel      = "com.airbridge.server"
-	LinuxSystemdUnitName     = "airbridge.service"
-	LinuxDesktopEntryName    = "airbridge.desktop"
-	WindowsStartupScriptName = "AirBridge.vbs"
+	MacLaunchAgentLabel           = "com.airbridge.server"
+	LinuxSystemdUnitName          = "airbridge.service"
+	LinuxDesktopEntryName         = "airbridge.desktop"
+	WindowsStartupScriptName      = "AirBridge.vbs"
+	WindowsLegacyStartupEntryName = "AirBridge.lnk"
 )
 
 var reLegacyMacKeepAlive = regexp.MustCompile(`([ \t]*)<key>KeepAlive</key>\s*<true\s*/>`)
@@ -58,6 +59,7 @@ type target struct {
 	method           string
 	targetDir        string
 	targetPath       string
+	legacyTargetPath string
 	logDir           string
 	logPath          string
 	systemdUserDir   string
@@ -168,13 +170,15 @@ func resolveTarget(opts Options) (target, error) {
 		}
 		startupDir := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
 		vbsPath := filepath.Join(startupDir, WindowsStartupScriptName)
+		legacyLnkPath := filepath.Join(startupDir, WindowsLegacyStartupEntryName)
 		return target{
-			platform:   platform,
-			method:     "windows-startup",
-			targetDir:  startupDir,
-			targetPath: vbsPath,
-			execPath:   execPath,
-			workDir:    workDir,
+			platform:         platform,
+			method:           "windows-startup",
+			targetDir:        startupDir,
+			targetPath:       vbsPath,
+			legacyTargetPath: legacyLnkPath,
+			execPath:         execPath,
+			workDir:          workDir,
 		}, nil
 
 	default:
@@ -434,6 +438,18 @@ func GetStatus(opts Options) (Status, error) {
 		if t.platform == "darwin" && enabled {
 			migrateLegacyMacPlist(t, opts)
 		}
+		if t.platform == "win32" && t.legacyTargetPath != "" && pathExists(t.legacyTargetPath) {
+			if !enabled {
+				enabled = true
+				if err := os.MkdirAll(t.targetDir, 0o755); err == nil {
+					if err := os.WriteFile(t.targetPath, []byte(buildWindowsVBS(t)), 0o644); err == nil {
+						_, _ = removeIfExists(t.legacyTargetPath)
+					}
+				}
+			} else {
+				_, _ = removeIfExists(t.legacyTargetPath)
+			}
+		}
 		return Status{
 			Enabled:   enabled,
 			Supported: true,
@@ -504,6 +520,9 @@ func Enable(opts Options) (Status, error) {
 		}
 		if err := os.WriteFile(t.targetPath, []byte(buildWindowsVBS(t)), 0o644); err != nil {
 			return Status{}, err
+		}
+		if t.legacyTargetPath != "" {
+			_, _ = removeIfExists(t.legacyTargetPath)
 		}
 		return Status{
 			Enabled:   true,
@@ -611,13 +630,20 @@ func Disable(opts Options) (Status, error) {
 		}, nil
 
 	case "win32":
-		removed, err := removeIfExists(t.targetPath)
+		removedVBS, err := removeIfExists(t.targetPath)
 		if err != nil {
 			return Status{}, err
 		}
+		removedLegacy := false
+		if t.legacyTargetPath != "" {
+			removedLegacy, err = removeIfExists(t.legacyTargetPath)
+			if err != nil {
+				return Status{}, err
+			}
+		}
 		return Status{
 			Enabled:   false,
-			Removed:   boolPtr(removed),
+			Removed:   boolPtr(removedVBS || removedLegacy),
 			Supported: true,
 			Platform:  t.platform,
 			Method:    strPtr(t.method),
