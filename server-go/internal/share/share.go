@@ -842,38 +842,53 @@ func (s *Store) validateActiveLocked(token string) (*Link, error) {
 	return l, nil
 }
 
-// Snapshot returns all links in a serializable format including PINs for state.json persistence.
+func linkToPersisted(l *Link) PersistedLink {
+	return PersistedLink{
+		ID:            l.ID,
+		Token:         l.Token,
+		SharePath:     l.SharePath,
+		Mode:          l.Mode,
+		Path:          l.Path,
+		Items:         l.Items(),
+		IsBundle:      l.IsBundle,
+		DropFolder:    l.DropFolder,
+		Name:          l.Name,
+		IsDirectory:   l.IsDirectory,
+		Size:          l.Size,
+		FileCount:     copyIntPtr(l.FileCount),
+		RequiresPIN:   l.RequiresPIN,
+		PIN:           l.pin,
+		PINVersion:    l.PINVersion,
+		MaxDownloads:  l.MaxDownloads,
+		DownloadCount: l.DownloadCount,
+		UploadCount:   l.UploadCount,
+		SingleUse:     l.SingleUse,
+		AutoAccept:    l.AutoAccept,
+		ExpiresIn:     l.ExpiresIn,
+		ExpiresAt:     l.ExpiresAt,
+		Revoked:       l.Revoked,
+		CreatedAt:     l.CreatedAt,
+	}
+}
+
+// PersistedByID returns a single link in persisted format (including PIN) for incremental storage.
+func (s *Store) PersistedByID(id string) (PersistedLink, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.byID[id]
+	if !ok {
+		return PersistedLink{}, false
+	}
+	return linkToPersisted(l), true
+}
+
+// Snapshot returns all links in a serializable format including PINs for persistence.
 func (s *Store) Snapshot() []PersistedLink {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]PersistedLink, 0, len(s.byID))
 	for _, l := range s.byID {
-		out = append(out, PersistedLink{
-			ID:            l.ID,
-			Token:         l.Token,
-			SharePath:     l.SharePath,
-			Mode:          l.Mode,
-			Path:          l.Path,
-			Items:         l.Items(),
-			IsBundle:      l.IsBundle,
-			DropFolder:    l.DropFolder,
-			Name:          l.Name,
-			IsDirectory:   l.IsDirectory,
-			Size:          l.Size,
-			FileCount:     copyIntPtr(l.FileCount),
-			RequiresPIN:   l.RequiresPIN,
-			PIN:           l.pin,
-			PINVersion:    l.PINVersion,
-			MaxDownloads:  l.MaxDownloads,
-			DownloadCount: l.DownloadCount,
-			UploadCount:   l.UploadCount,
-			SingleUse:     l.SingleUse,
-			AutoAccept:    l.AutoAccept,
-			ExpiresIn:     l.ExpiresIn,
-			ExpiresAt:     l.ExpiresAt,
-			Revoked:       l.Revoked,
-			CreatedAt:     l.CreatedAt,
-		})
+		out = append(out, linkToPersisted(l))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].CreatedAt > out[j].CreatedAt

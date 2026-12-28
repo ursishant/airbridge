@@ -39,14 +39,31 @@ func main() {
 
 	cfg := config.Load()
 
+	persistStore, err := persist.Open(cfg.DataDir)
+	if err != nil {
+		log.Fatalf("failed to open state database under %q: %v", cfg.DataDir, err)
+	}
+	var closePersistOnce sync.Once
+	closePersist := func() {
+		closePersistOnce.Do(func() {
+			if closeErr := persistStore.Close(); closeErr != nil {
+				log.Printf("warning: failed to close state database cleanly: %v", closeErr)
+			}
+		})
+	}
+	defer closePersist()
+
 	st := state.New()
 	sec := security.New()
 	sh := share.New()
 	dp := directpipe.New()
-	if snap, ok, err := persist.Load(cfg.DataDir); err == nil && ok {
+	if snap, ok, err := persistStore.LoadSnapshot(); err == nil && ok {
 		st.Restore(snap.Clipboard, snap.Chat)
 		sec.RestoreOffice(snap.OfficeSecurity, snap.ApprovedDevices, snap.TargetedFiles)
-		sec.PruneExpiredTargeted(time.Now().UnixMilli())
+		nowMs := time.Now().UnixMilli()
+		if sec.PruneExpiredTargeted(nowMs) > 0 {
+			_ = persistStore.PruneExpiredTargeted(nowMs)
+		}
 		sh.Restore(snap.ShareLinks)
 		if snap.RoomSettings != nil {
 			st.SetRoomSettings(*snap.RoomSettings)
@@ -97,35 +114,11 @@ func main() {
 	defer uploadMgr.Close()
 
 	hb := hub.New(st, clipStore)
+	hb.SetPersistStore(persistStore)
 	info := netinfo.DetectWithSettings(st.NetworkSettings())
 	embedded := embedui.FS()
 	upd := updater.New(cfg.Version, embedded != nil)
 	rl := ratelimit.New(st.NetworkSettings().TransferRateLimitBytesPerSec)
-
-	buildSnapshot := func() persist.Snapshot {
-		rs := st.RoomSettings()
-		ns := st.NetworkSettings()
-		return persist.Snapshot{
-			OfficeSecurity:   sec.OfficeStatus(),
-			ApprovedDevices:  sec.ApprovedList(),
-			TargetedFiles:    sec.TargetedSnapshot(),
-			Clipboard:        st.ClipboardHistory(),
-			Chat:             st.AllChatHistory(),
-			ShareLinks:       sh.Snapshot(),
-			RoomSettings:     &rs,
-			NetworkSettings:  &ns,
-			VaultDestination: st.VaultDestination(),
-		}
-	}
-
-	var persistMu sync.Mutex
-	saveSnapshot := func() {
-		go func() {
-			persistMu.Lock()
-			defer persistMu.Unlock()
-			_ = persist.Save(cfg.DataDir, buildSnapshot())
-		}()
-	}
 
 	clipWatcher := osclip.New(osclip.Config{
 		SeedOnStart: true,
@@ -138,7 +131,7 @@ func main() {
 			}
 			item := st.NewTextClip(text, info.Hostname, "", 0)
 			st.AddClipboard(item)
-			saveSnapshot()
+			_ = persistStore.UpsertClipboardItem(item)
 			hb.Broadcast(map[string]any{
 				"type":    "clipboard_sync",
 				"payload": item,
@@ -167,7 +160,7 @@ func main() {
 			}
 			st.AddClipboard(item)
 			clipStore.PruneTo(state.ClipboardImageIDs(st.ClipboardHistory()))
-			saveSnapshot()
+			_ = persistStore.UpsertClipboardItem(item)
 			hb.Broadcast(map[string]any{
 				"type":    "clipboard_sync",
 				"payload": item,
@@ -181,7 +174,7 @@ func main() {
 			go func() { _ = clipWatcher.WriteText(text) }()
 		},
 		clipWatcher.SetLastText,
-		saveSnapshot,
+		nil,
 	)
 
 	var tlsBundle *tlscert.Bundle
@@ -217,22 +210,22 @@ func main() {
 	}
 
 	opts := httpapi.Options{
-		State:         st,
-		Clips:         clipStore,
-		Hub:           hb,
-		Uploads:       uploadMgr,
-		Security:      sec,
-		Shares:        sh,
-		DirectPipe:    dp,
-		OSClip:        clipWatcher,
-		OnStateChange: saveSnapshot,
-		Updater:       upd,
-		EmbedFS:       embedded,
-		HTTPSPort:     httpsPort,
-		TLSStatus:     tlsStatus,
-		TLSError:      tlsErrMsg,
-		RateLimiter:   rl,
-		DetectNet:     netinfo.DetectWithSettings,
+		State:       st,
+		Clips:       clipStore,
+		Hub:         hb,
+		Uploads:     uploadMgr,
+		Security:    sec,
+		Shares:      sh,
+		DirectPipe:  dp,
+		OSClip:      clipWatcher,
+		Persist:     persistStore,
+		Updater:     upd,
+		EmbedFS:     embedded,
+		HTTPSPort:   httpsPort,
+		TLSStatus:   tlsStatus,
+		TLSError:    tlsErrMsg,
+		RateLimiter: rl,
+		DetectNet:   netinfo.DetectWithSettings,
 	}
 	if tlsBundle != nil {
 		opts.TLSCertPEM = tlsBundle.CertPEM
@@ -254,9 +247,7 @@ func main() {
 				return
 			case now := <-ticker.C:
 				if sec.PruneExpiredTargeted(now.UnixMilli()) > 0 {
-					persistMu.Lock()
-					_ = persist.Save(cfg.DataDir, buildSnapshot())
-					persistMu.Unlock()
+					_ = persistStore.PruneExpiredTargeted(now.UnixMilli())
 				}
 				sec.PruneExpired()
 				dp.PruneExpired()
@@ -335,9 +326,7 @@ func main() {
 		OnStop: func() {
 			stopCleanup()
 			sh.CloseAllSSE()
-			persistMu.Lock()
-			_ = persist.Save(cfg.DataDir, buildSnapshot())
-			persistMu.Unlock()
+			closePersist()
 		},
 	})
 	lc.AttachInitial(srv, tunedHTTPLn, listenPort, httpsSrv, httpsListener, httpsPort, tlsBundle)

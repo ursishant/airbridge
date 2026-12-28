@@ -1,6 +1,7 @@
 package persist
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -23,12 +24,43 @@ type Snapshot struct {
 	VaultDestination string                           `json:"vaultDestination,omitempty"`
 }
 
+// StatePath returns the legacy JSON snapshot file path.
 func StatePath(dataDir string) string {
 	return filepath.Join(dataDir, "state.json")
 }
 
+// MigratedStatePath returns the renamed path for a legacy state.json after import.
+func MigratedStatePath(dataDir string) string {
+	return filepath.Join(dataDir, "state.json.migrated")
+}
+
+// DBPath returns the embedded SQLite database path.
+func DBPath(dataDir string) string {
+	return filepath.Join(dataDir, "state.db")
+}
+
+// Load reads persisted state from state.db if present, otherwise falls back to legacy state.json.
 func Load(dataDir string) (Snapshot, bool, error) {
-	p := StatePath(dataDir)
+	dbPath := DBPath(dataDir)
+	if info, err := os.Stat(dbPath); err == nil && !info.IsDir() {
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			return Snapshot{}, false, err
+		}
+		defer db.Close()
+		db.SetMaxOpenConns(1)
+		if _, err := db.Exec("PRAGMA busy_timeout = 5000;"); err != nil {
+			return Snapshot{}, false, err
+		}
+		if _, err := db.Exec("PRAGMA query_only = ON;"); err != nil {
+			return Snapshot{}, false, err
+		}
+		return loadSnapshotFromDB(db)
+	}
+	return loadLegacyJSON(StatePath(dataDir))
+}
+
+func loadLegacyJSON(p string) (Snapshot, bool, error) {
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -60,35 +92,4 @@ func Load(dataDir string) (Snapshot, bool, error) {
 		}
 	}
 	return snap, true, nil
-}
-
-// Save writes state.json atomically via temp file + chmod 0600 + rename.
-func Save(dataDir string, snap Snapshot) error {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dataDir, "state-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	_ = os.Chmod(tmpPath, 0o600)
-	if err := os.Rename(tmpPath, StatePath(dataDir)); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
 }

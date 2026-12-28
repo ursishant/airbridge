@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
+	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/ws"
 )
@@ -59,10 +60,18 @@ type Hub struct {
 	lastDevices        string
 	state              *state.Store
 	clips              *clipimg.Store
+	persist            *persist.Store
 	onClientsChanged   func()
 	onPeerClipboard    func(text string)
 	onHostClipboard    func(text string)
 	onClipboardMutated func()
+}
+
+// SetPersistStore attaches an embedded SQLite store for incremental clipboard and chat persistence.
+func (h *Hub) SetPersistStore(store *persist.Store) {
+	h.mu.Lock()
+	h.persist = store
+	h.mu.Unlock()
 }
 
 // SetClipboardHooks attaches optional OS clipboard sync and persistence hooks.
@@ -722,11 +731,15 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		onPeer := h.onPeerClipboard
 		onHost := h.onHostClipboard
 		onMutated := h.onClipboardMutated
+		ps := h.persist
 		h.mu.RUnlock()
 		if !c.isHost && onPeer != nil && strings.TrimSpace(p.Text) != "" {
 			onPeer(p.Text)
 		} else if c.isHost && onHost != nil {
 			onHost(p.Text)
+		}
+		if ps != nil {
+			_ = ps.UpsertClipboardItem(item)
 		}
 		if onMutated != nil {
 			onMutated()
@@ -813,6 +826,12 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 				Attachments: attachments,
 			}
 			h.state.AddChatMessage(chatMsg)
+			h.mu.RLock()
+			ps := h.persist
+			h.mu.RUnlock()
+			if ps != nil {
+				_ = ps.InsertChatMessage(chatMsg)
+			}
 			rawOut, _ := json.Marshal(map[string]any{"type": "chat_message", "payload": chatMsg})
 			for _, rc := range recipients {
 				_ = rc.writeText(rawOut)
@@ -829,6 +848,12 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			Attachments: attachments,
 		}
 		h.state.AddChatMessage(chatMsg)
+		h.mu.RLock()
+		ps := h.persist
+		h.mu.RUnlock()
+		if ps != nil {
+			_ = ps.InsertChatMessage(chatMsg)
+		}
 		h.Broadcast(map[string]any{
 			"type":    "chat_message",
 			"payload": chatMsg,
@@ -843,6 +868,12 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			return
 		}
 		h.state.ClearBroadcastChat()
+		h.mu.RLock()
+		ps := h.persist
+		h.mu.RUnlock()
+		if ps != nil {
+			_ = ps.ClearBroadcastChat()
+		}
 		h.Broadcast(map[string]any{
 			"type":  "chat_cleared",
 			"scope": "broadcast",
@@ -874,7 +905,11 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		})
 		h.mu.RLock()
 		onMutated := h.onClipboardMutated
+		ps := h.persist
 		h.mu.RUnlock()
+		if ps != nil {
+			_ = ps.DeleteClipboardItem(removed.ID)
+		}
 		if onMutated != nil {
 			onMutated()
 		}
@@ -901,7 +936,11 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		})
 		h.mu.RLock()
 		onMutated := h.onClipboardMutated
+		ps := h.persist
 		h.mu.RUnlock()
+		if ps != nil {
+			_ = ps.ClearClipboard(p.IncludePinned)
+		}
 		if onMutated != nil {
 			onMutated()
 		}

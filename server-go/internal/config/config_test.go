@@ -96,6 +96,45 @@ func TestLoadWindowsLegacyFallback(t *testing.T) {
 	}
 }
 
+func TestWindowsDataDirDetectsSQLiteStateDB(t *testing.T) {
+	home := t.TempDir()
+	localAppData := filepath.Join(t.TempDir(), "LocalAppData")
+
+	legacyDir := filepath.Join(home, ".airbridge")
+	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "state.db"), []byte("sqlite"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := load("windows", envLookup(map[string]string{
+		"LOCALAPPDATA": localAppData,
+	}), func() (string, error) {
+		return home, nil
+	})
+	if cfg.DataDir != legacyDir {
+		t.Fatalf("expected Windows legacy fallback DataDir %q when state.db exists there, got %q", legacyDir, cfg.DataDir)
+	}
+
+	winDir := filepath.Join(localAppData, "AirBridge", "data")
+	if err := os.MkdirAll(winDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(winDir, "state.db"), []byte("sqlite"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg2 := load("windows", envLookup(map[string]string{
+		"LOCALAPPDATA": localAppData,
+	}), func() (string, error) {
+		return home, nil
+	})
+	if cfg2.DataDir != winDir {
+		t.Fatalf("expected Windows DataDir %q when state.db exists there, got %q", winDir, cfg2.DataDir)
+	}
+}
+
 func TestLoadConfigJSON(t *testing.T) {
 	home := t.TempDir()
 	localAppData := filepath.Join(t.TempDir(), "LocalAppData")

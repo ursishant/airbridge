@@ -467,23 +467,29 @@ func TestShareLinksPersistAcrossRestartWith0600StateFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		ps, err := persist.Open(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
 		st := state.New()
 		sec := security.New()
 		sh := share.New()
 		if restore {
-			snap, ok, loadErr := persist.Load(dataDir)
+			snap, ok, loadErr := ps.LoadSnapshot()
 			if loadErr != nil || !ok {
-				t.Fatalf("failed to load state.json: ok=%v err=%v", ok, loadErr)
+				t.Fatalf("failed to load state.db: ok=%v err=%v", ok, loadErr)
 			}
 			sh.Restore(snap.ShareLinks)
 		}
 		hb := hub.New(st, cs)
+		hb.SetPersistStore(ps)
 		cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
 		info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host"}
-		srv := httptest.NewServer(New(cfg, store, info, Options{State: st, Clips: cs, Hub: hb, Uploads: mgr, Security: sec, Shares: sh}).Handler())
+		srv := httptest.NewServer(New(cfg, store, info, Options{State: st, Clips: cs, Hub: hb, Uploads: mgr, Security: sec, Shares: sh, Persist: ps}).Handler())
 		cleanup := func() {
 			sh.CloseAllSSE()
 			srv.Close()
+			_ = ps.Close()
 			_ = mgr.Close()
 			_ = cs.Close()
 			_ = store.Close()
@@ -520,13 +526,13 @@ func TestShareLinksPersistAcrossRestartWith0600StateFile(t *testing.T) {
 	upRes.Body.Close()
 	cleanup1()
 
-	// Check state.json permissions are 0600.
-	fi, err := os.Stat(persist.StatePath(dataDir))
+	// Check state.db permissions are 0600.
+	fi, err := os.Stat(persist.DBPath(dataDir))
 	if err != nil {
-		t.Fatalf("expected state.json to exist: %v", err)
+		t.Fatalf("expected state.db to exist: %v", err)
 	}
 	if perm := fi.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("expected state.json permissions 0600, got %04o", perm)
+		t.Fatalf("expected state.db permissions 0600, got %04o", perm)
 	}
 
 	// Second boot: restore from state.json and verify PINs and counters survived.

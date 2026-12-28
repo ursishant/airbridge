@@ -27,6 +27,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
+	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
@@ -57,6 +58,7 @@ type Server struct {
 	shares          *share.Store
 	direct          *directpipe.Manager
 	osclip          *osclip.Watcher
+	persist         *persist.Store
 	onStateChange   func()
 	upd             *updater.Updater
 	embedFS         fs.FS
@@ -91,6 +93,7 @@ type Options struct {
 	Shares          *share.Store
 	DirectPipe      *directpipe.Manager
 	OSClip          *osclip.Watcher
+	Persist         *persist.Store
 	OnStateChange   func()
 	Updater         *updater.Updater
 	EmbedFS         fs.FS
@@ -126,6 +129,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var sh *share.Store
 	var dp *directpipe.Manager
 	var oc *osclip.Watcher
+	var ps *persist.Store
 	var onStateChange func()
 	var upd *updater.Updater
 	var embedFS fs.FS
@@ -150,6 +154,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		sh = opts[0].Shares
 		dp = opts[0].DirectPipe
 		oc = opts[0].OSClip
+		ps = opts[0].Persist
 		onStateChange = opts[0].OnStateChange
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
@@ -197,6 +202,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		shares:          sh,
 		direct:          dp,
 		osclip:          oc,
+		persist:         ps,
 		onStateChange:   onStateChange,
 		upd:             upd,
 		embedFS:         embedFS,
@@ -602,10 +608,124 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) persistState() {
+func (s *Server) notifyStateChanged() {
 	if s.onStateChange != nil {
 		s.onStateChange()
 	}
+}
+
+func (s *Server) persistUpsertClipboard(item state.ClipboardItem) {
+	if s.persist != nil {
+		_ = s.persist.UpsertClipboardItem(item)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistPinClipboard(item state.ClipboardItem) {
+	if s.persist != nil {
+		_ = s.persist.UpdateClipboardPin(item)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistDeleteClipboard(id string) {
+	if s.persist != nil {
+		_ = s.persist.DeleteClipboardItem(id)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistClearClipboard(includePinned bool) {
+	if s.persist != nil {
+		_ = s.persist.ClearClipboard(includePinned)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistClearBroadcastChat() {
+	if s.persist != nil {
+		_ = s.persist.ClearBroadcastChat()
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistUpsertTargetedFile(relPath string, meta security.TargetedMeta) {
+	if s.persist != nil {
+		_ = s.persist.UpsertTargetedFile(relPath, meta)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistRenameTargetedFiles(oldRel, newRel string, isDir bool) {
+	if s.persist != nil {
+		_ = s.persist.RenameTargetedFiles(oldRel, newRel, isDir)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistDeleteTargetedFile(relPath string) {
+	if s.persist != nil {
+		_ = s.persist.DeleteTargetedFile(relPath)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistOfficeSecurity(cfg security.OfficeConfig) {
+	if s.persist != nil {
+		_ = s.persist.SaveOfficeSecurity(cfg)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistApproveDevice(devID string) {
+	if s.persist != nil {
+		_ = s.persist.ApproveDevice(devID)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistRevokeDevice(devID string) {
+	if s.persist != nil {
+		_ = s.persist.RevokeDevice(devID)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistUpsertShareLink(id string) {
+	if s.persist != nil {
+		if link, ok := s.shares.PersistedByID(id); ok {
+			_ = s.persist.UpsertShareLink(link)
+		}
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistDeleteShareLink(id string) {
+	if s.persist != nil {
+		_ = s.persist.DeleteShareLink(id)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistRoomSettings(rs state.RoomSettings) {
+	if s.persist != nil {
+		_ = s.persist.SaveRoomSettings(rs)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistNetworkSettings(ns netinfo.NetworkSettings) {
+	if s.persist != nil {
+		_ = s.persist.SaveNetworkSettings(ns)
+	}
+	s.notifyStateChanged()
+}
+
+func (s *Server) persistVaultDestination(dir string) {
+	if s.persist != nil {
+		_ = s.persist.SaveVaultDestination(dir)
+	}
+	s.notifyStateChanged()
 }
 
 func (s *Server) isFilePermitted(r *http.Request, relPath string) bool {
@@ -774,7 +894,11 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 				return
 			}
 			if consumed {
-				s.persistState()
+				if meta, ok := s.sec.GetTargetedFile(normRel); ok {
+					s.persistUpsertTargetedFile(normRel, meta)
+				} else {
+					s.notifyStateChanged()
+				}
 			}
 		}
 
@@ -963,7 +1087,7 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.sec.DeleteTargeted(normRel) {
-		s.persistState()
+		s.persistDeleteTargetedFile(normRel)
 	}
 	s.hub.Broadcast(map[string]any{
 		"type": "file_deleted",
@@ -985,6 +1109,7 @@ func (s *Server) handleChatClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.state.ClearBroadcastChat()
+	s.persistClearBroadcastChat()
 	s.hub.Broadcast(map[string]any{
 		"type":  "chat_cleared",
 		"scope": "broadcast",
@@ -1029,9 +1154,7 @@ func (s *Server) handleClipboardAdd(w http.ResponseWriter, r *http.Request) {
 			go func() { _ = s.osclip.WriteText(txt) }()
 		}
 	}
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistUpsertClipboard(item)
 	s.hub.Broadcast(map[string]any{
 		"type":    "clipboard_sync",
 		"payload": item,
@@ -1104,9 +1227,7 @@ func (s *Server) handleClipboardImageAdd(w http.ResponseWriter, r *http.Request)
 			go func() { _ = s.osclip.WriteImageFile(fp, mt, sha) }()
 		}
 	}
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistUpsertClipboard(clipItem)
 	s.hub.Broadcast(map[string]any{
 		"type":    "clipboard_sync",
 		"payload": clipItem,
@@ -1209,9 +1330,7 @@ func (s *Server) handleClipboardPin(w http.ResponseWriter, r *http.Request) {
 		msg["pinnedAt"] = updated.PinnedAt
 	}
 	s.hub.Broadcast(msg)
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistPinClipboard(updated)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"item":    updated,
@@ -1239,9 +1358,7 @@ func (s *Server) handleClipboardDelete(w http.ResponseWriter, r *http.Request) {
 		"type": "clipboard_delete",
 		"id":   removed.ID,
 	})
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistDeleteClipboard(removed.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"id":      removed.ID,
@@ -1269,9 +1386,7 @@ func (s *Server) handleClipboardClear(w http.ResponseWriter, r *http.Request) {
 		"type":            "clipboard_cleared",
 		"preservedPinned": preserved,
 	})
-	if s.onStateChange != nil {
-		s.onStateChange()
-	}
+	s.persistClearClipboard(body.IncludePinned)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":         true,
 		"preservedPinned": preserved,

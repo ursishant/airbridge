@@ -55,9 +55,14 @@ func newDesktopTestEnv(t *testing.T, extraOpts ...func(*Options)) *desktopTestEn
 		DataDir:    dataDir,
 		Version:    "2.0.0-test",
 	}
+	ps, err := persist.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	st := state.New()
 	sec := security.New()
 	hb := hub.New(st, nil)
+	hb.SetPersistStore(ps)
 	rl := ratelimit.New(0)
 	info := netinfo.Info{
 		PrimaryIP: "192.168.1.10",
@@ -75,6 +80,7 @@ func newDesktopTestEnv(t *testing.T, extraOpts ...func(*Options)) *desktopTestEn
 		State:          st,
 		Hub:            hb,
 		Security:       sec,
+		Persist:        ps,
 		RateLimiter:    rl,
 		HTTPSPort:      5443,
 		TLSFingerprint: "AA:BB:CC",
@@ -88,6 +94,7 @@ func newDesktopTestEnv(t *testing.T, extraOpts ...func(*Options)) *desktopTestEn
 	ts := httptest.NewServer(api.Handler())
 	t.Cleanup(func() {
 		ts.Close()
+		_ = ps.Close()
 		cur, rel := api.acquireStore()
 		rel()
 		if cur != nil {

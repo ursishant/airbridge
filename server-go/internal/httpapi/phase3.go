@@ -141,7 +141,7 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.sec.RenameTargeted(normOld, newRel, isDir) {
-		s.persistState()
+		s.persistRenameTargetedFiles(normOld, newRel, isDir)
 	}
 	s.hub.Broadcast(map[string]any{
 		"type":    "files_renamed",
@@ -197,7 +197,7 @@ func (s *Server) handlePostDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.sec.DeleteTargeted(normTarget) {
-		s.persistState()
+		s.persistDeleteTargetedFile(normTarget)
 	}
 	s.hub.Broadcast(map[string]any{"type": "files_deleted", "filenames": []string{target}})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": target})
@@ -252,7 +252,7 @@ func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 	store, release := s.acquireStore()
 	defer release()
 
-	targetedChanged := false
+	var deletedTargeted []string
 	for _, raw := range sorted {
 		name := strings.TrimSpace(raw)
 		if name == "" {
@@ -268,12 +268,12 @@ func (s *Server) handleBulkDelete(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if s.sec.DeleteTargeted(name) {
-			targetedChanged = true
+			deletedTargeted = append(deletedTargeted, name)
 		}
 		deleted = append(deleted, name)
 	}
-	if targetedChanged {
-		s.persistState()
+	for _, name := range deletedTargeted {
+		s.persistDeleteTargetedFile(name)
 	}
 	if len(deleted) > 0 {
 		s.hub.Broadcast(map[string]any{"type": "files_deleted", "filenames": deleted})

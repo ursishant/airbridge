@@ -128,13 +128,17 @@ func resolveDataDir(goos, home, localAppData, envDataDir string) string {
 
 	if goos == "windows" && localAppData != "" {
 		winData := filepath.Join(localAppData, "AirBridge", "data")
-		if !fileExists(filepath.Join(winData, "state.json")) && fileExists(filepath.Join(legacyData, "state.json")) {
+		if !hasStateFile(winData) && hasStateFile(legacyData) {
 			return legacyData
 		}
 		return winData
 	}
 
 	return legacyData
+}
+
+func hasStateFile(dir string) bool {
+	return fileExists(filepath.Join(dir, "state.db")) || fileExists(filepath.Join(dir, "state.json"))
 }
 
 func loadFileConfig(dataDir string) (fileConfig, bool) {

@@ -199,12 +199,19 @@ func TestBugFixPrivateChatPersistDotfileOverflowAndShareQuota(t *testing.T) {
 	srv, upDir, dataDir, sec := newPhase4TestServer(t)
 	hostTok := sec.HostSecret()
 
-	// 1. Private 1:1 chat preserved via AllChatHistory() in savePersistentState().
+	// 1. Private 1:1 chat preserved via SQLite incremental persistence.
 	st := state.New()
-	st.AddChatMessage(state.ChatMessage{ID: "m1", Text: "secret dm", From: "Alice", FromID: "a", TargetID: "b", TargetName: "Bob"})
-	if err := persist.Save(dataDir, persist.Snapshot{Chat: st.AllChatHistory()}); err != nil {
+	dm := state.ChatMessage{ID: "m1", Text: "secret dm", From: "Alice", FromID: "a", TargetID: "b", TargetName: "Bob"}
+	st.AddChatMessage(dm)
+	ps, err := persist.Open(dataDir)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err := ps.InsertChatMessage(dm); err != nil {
+		_ = ps.Close()
+		t.Fatal(err)
+	}
+	_ = ps.Close()
 	snap, ok, err := persist.Load(dataDir)
 	if err != nil || !ok || len(snap.Chat) != 1 || snap.Chat[0].TargetID != "b" {
 		t.Fatalf("private chat dropped during persist: ok=%v err=%v chat=%+v", ok, err, snap.Chat)
