@@ -45,6 +45,7 @@ import { UniversalClipboard } from '/src/components/UniversalClipboard.tsx';
 import { PeerChat } from '/src/components/PeerChat.tsx';
 import { RoomDirectoryCard } from '/src/components/RoomDirectoryCard.tsx';
 import { Header } from '/src/components/Header.tsx';
+import { UndoRecoveryBanner } from '/src/components/UndoRecoveryBanner.tsx';
 import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
 
 const INITIAL_CLIPS = [
@@ -146,25 +147,37 @@ function HarnessApp() {
   const [pendingRemovals, setPendingRemovals] = useState([]);
   const [peerPreferences, setPeerPreferences] = useState(INITIAL_PREFS);
   const [activeToast, setActiveToast] = useState(null);
+  const [undoToasts, setUndoToasts] = useState([]);
 
   // Async ConfirmModal test controls
   const [asyncModalOpen, setAsyncModalOpen] = useState(false);
   const [asyncMode, setAsyncMode] = useState('reject');
 
   const showToast = (message, type = 'info', options) => {
+    const id = Date.now() + Math.random();
+    if (options?.onAction) {
+      const entry = {
+        id,
+        message,
+        type,
+        ...(options.actionLabel ? { actionLabel: options.actionLabel } : {}),
+        ...(options.restoreFocusDeviceId ? { restoreFocusDeviceId: options.restoreFocusDeviceId } : {}),
+        onAction: () => {
+          setUndoToasts((prev) => prev.filter((item) => item.id !== id));
+          options.onAction();
+        },
+        onDismiss: () => {
+          setUndoToasts((prev) => prev.filter((item) => item.id !== id));
+          options.onDismiss?.();
+        },
+      };
+      setUndoToasts((prev) => [...prev, entry]);
+      return;
+    }
     setActiveToast({
-      id: Date.now(),
+      id,
       message,
       type,
-      ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
-      ...(options?.onAction
-        ? {
-            onAction: () => {
-              setActiveToast(null);
-              options.onAction();
-            },
-          }
-        : {}),
     });
   };
 
@@ -208,7 +221,15 @@ function HarnessApp() {
       }),
       React.createElement(
         'main',
-        { className: 'max-w-4xl mx-auto px-6 pb-16 space-y-6', style: { paddingTop: '112px' } },
+        { id: 'main-content', tabIndex: -1, className: 'max-w-4xl mx-auto px-6 pb-16 space-y-6', style: { paddingTop: '112px' } },
+        React.createElement(UndoRecoveryBanner, {
+          undoToasts,
+          onUndoAll: () => {
+            const current = [...undoToasts];
+            setUndoToasts([]);
+            current.forEach((t) => t.onAction?.());
+          },
+        }),
         view === 'clipboard' &&
           React.createElement(UniversalClipboard, {
             items: clips,
@@ -473,7 +494,7 @@ async function run() {
     await page.getByText('iPad Pro', { exact: true }).waitFor({ state: 'visible' });
     await page.getByRole('button', { name: 'Remove iPad Pro from favorites' }).click();
     assert.equal(await page.getByText('iPad Pro', { exact: true }).count(), 0);
-    await page.getByText('Removed iPad Pro from saved favorites').waitFor({ state: 'visible' });
+    await page.getByTestId('undo-recovery-banner').getByText('Removed iPad Pro from saved favorites').waitFor({ state: 'visible' });
 
     if (captureScreenshots) {
       await page.waitForTimeout(300);

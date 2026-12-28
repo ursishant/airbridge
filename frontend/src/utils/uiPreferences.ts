@@ -11,6 +11,19 @@ export type FileViewMode = 'table' | 'grid';
 export type ChatBubbleStyle = 'soft' | 'outlined';
 export type FontScalePreset = 'small' | 'default' | 'large';
 export type ChatDensity = 'comfortable' | 'compact';
+export type UndoTimerPreset = 'off' | '30s' | '60s';
+
+export const UNDO_TIMER_DURATION_MS: Record<UndoTimerPreset, number | null> = {
+  off: null,
+  '30s': 30_000,
+  '60s': 60_000,
+};
+
+export function resolveUndoTimerMs(preset?: UndoTimerPreset): number | null {
+  if (preset === '30s') return UNDO_TIMER_DURATION_MS['30s'];
+  if (preset === '60s') return UNDO_TIMER_DURATION_MS['60s'];
+  return null;
+}
 
 export interface UiPreferences {
   accentColor: AccentPreset;
@@ -20,6 +33,7 @@ export interface UiPreferences {
   language: LanguagePreference;
   desktopNotificationsEnabled: boolean;
   autoClearCompletedTransfers: boolean;
+  undoTimer?: UndoTimerPreset;
   themeMode?: ThemeMode;
   surfaceStyle?: SurfaceStyle;
   cornerRadius?: CornerRadius;
@@ -49,6 +63,7 @@ export const DEFAULT_APPEARANCE_PREFS: Omit<UiPreferences, 'language' | 'desktop
   soundEnabled: true,
   compactStage: false,
   autoClearCompletedTransfers: false,
+  undoTimer: 'off',
   themeMode: 'dark',
   surfaceStyle: 'default',
   cornerRadius: 'default',

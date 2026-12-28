@@ -106,6 +106,12 @@ export const LazyDragDropPortal = createLazyComponent(() =>
   }))
 );
 
+export const LazyUndoRecoveryBanner = createLazyComponent(() =>
+  import('../components/UndoRecoveryBanner.tsx').then((m) => ({
+    default: m.UndoRecoveryBanner,
+  }))
+);
+
 // ── File transfer, dropzone & header chunks ──
 export const LazyStagingQueueCard = createLazyComponent(() =>
   import('../components/StagingQueueCard.tsx').then((m) => ({ default: m.StagingQueueCard }))

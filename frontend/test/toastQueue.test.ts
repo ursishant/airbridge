@@ -2,12 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createEmptyToastQueue,
+  dismissAllUndoToasts,
   dismissToastEntry,
   getActiveStandardToastEntry,
   getActiveUndoToastEntry,
   getNextToastTimeoutMs,
   pruneExpiredToasts,
   pushToastEntry,
+  updateUndoToastExpiry,
   type QueuedToastEntry,
   type ToastQueueState,
 } from '../src/utils/toastQueue.ts';
@@ -15,7 +17,7 @@ import {
 function makeEntry(
   id: number,
   message: string,
-  expiresAt: number,
+  expiresAt: number | null,
   isUndoable: boolean
 ): QueuedToastEntry {
   return {
@@ -118,5 +120,40 @@ describe('toastQueue two-lane behavior', () => {
     assert.equal(getActiveStandardToastEntry(queue), null);
     assert.equal(getActiveUndoToastEntry(queue), null);
     assert.equal(getNextToastTimeoutMs(queue, t0 + 6000), null);
+  });
+
+  it('supports manual-dismiss (expiresAt: null) undo entries, updateUndoToastExpiry, and dismissAllUndoToasts', () => {
+    const t0 = 50_000;
+    let queue: ToastQueueState = createEmptyToastQueue();
+
+    queue = pushToastEntry(queue, makeEntry(1, 'Removed iPad Air', null, true), t0);
+    queue = pushToastEntry(queue, makeEntry(2, 'Removed Studio Pixel', null, true), t0 + 500);
+    queue = pushToastEntry(queue, makeEntry(3, 'Peer connected', t0 + 4500, false), t0 + 1000);
+
+    // Next timeout reflects only the finite standard toast, not manual-dismiss undo entries
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 1000), 3500);
+
+    // Far in the future, standard toast expires but manual-dismiss undo entries remain intact
+    queue = pruneExpiredToasts(queue, t0 + 1_000_000);
+    assert.equal(getActiveStandardToastEntry(queue), null);
+    assert.deepEqual(
+      queue.undo.map((e) => e.id),
+      [1, 2]
+    );
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 1_000_000), null);
+
+    // Switching to an optional 30s timer assigns finite expiry to active undo entries
+    queue = updateUndoToastExpiry(queue, 30_000, t0 + 1_000_000);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 1_000_000), 30_000);
+
+    // Switching back to Off (null) removes expiry timers again
+    queue = updateUndoToastExpiry(queue, null, t0 + 1_005_000);
+    assert.equal(getNextToastTimeoutMs(queue, t0 + 1_005_000), null);
+
+    // dismissAllUndoToasts clears the undo lane while keeping standard toasts intact
+    queue = pushToastEntry(queue, makeEntry(4, 'Copied text', t0 + 1_010_000, false), t0 + 1_005_000);
+    queue = dismissAllUndoToasts(queue, t0 + 1_006_000);
+    assert.equal(queue.undo.length, 0);
+    assert.equal(getActiveStandardToastEntry(queue)?.id, 4);
   });
 });

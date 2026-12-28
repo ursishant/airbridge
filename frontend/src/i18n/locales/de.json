@@ -1358,5 +1358,13 @@
   "roomDirectory.autoAcceptDisabledToast": "Auto-Annahme für {peerName} deaktiviert",
   "directDrop.progressLabel": "Übertragungsfortschritt für {filename}",
   "directDrop.defaultFile": "Datei",
-  "directDrop.progressComplete": "Abgeschlossen, 100 %"
+  "directDrop.progressComplete": "Abgeschlossen, 100 %",
+  "common.undoAll": "Alle rückgängig",
+  "undoBanner.ariaLabel": "Hinweis zum Rückgängigmachen",
+  "undoBanner.moreCount": "+{count} weitere",
+  "undoBanner.manualHint": "Ausstehende Entfernung — bleibt offen, bis Sie rückgängig machen oder schließen",
+  "undoBanner.timedHint": "Ausstehende Entfernung — wird nach {seconds} s automatisch geschlossen",
+  "header.undoTimer": "Rückgängig-Timer",
+  "header.undoTimer30s": "30 s",
+  "header.undoTimer60s": "60 s"
 }

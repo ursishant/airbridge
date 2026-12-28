@@ -1358,5 +1358,13 @@
   "roomDirectory.autoAcceptDisabledToast": "Aceptación automática desactivada para {peerName}",
   "directDrop.progressLabel": "Progreso de transferencia para {filename}",
   "directDrop.defaultFile": "archivo",
-  "directDrop.progressComplete": "Completado, 100 %"
+  "directDrop.progressComplete": "Completado, 100 %",
+  "common.undoAll": "Deshacer todo",
+  "undoBanner.ariaLabel": "Aviso de recuperación para deshacer",
+  "undoBanner.moreCount": "+{count} más",
+  "undoBanner.manualHint": "Eliminación pendiente — permanece abierta hasta que deshagas o descartes",
+  "undoBanner.timedHint": "Eliminación pendiente — se descarta automáticamente tras {seconds} s",
+  "header.undoTimer": "Temporizador de deshacer",
+  "header.undoTimer30s": "30 s",
+  "header.undoTimer60s": "60 s"
 }

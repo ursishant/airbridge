@@ -59,16 +59,23 @@ export function restoreRemovedRoomDirectoryEntry(
 }
 
 export interface DeferredRemovalQueueOptions {
-  delayMs?: number;
+  /**
+   * Optional auto-commit delay in milliseconds.
+   * When omitted or `null` (default), pending removals stay open in manual-dismiss
+   * mode until the user activates Undo, Dismiss (`commit`), or leaves the page (`flushAll`).
+   */
+  delayMs?: number | null;
   onCommit: (deviceId: string, entry: RoomDirectoryEntry) => void | Promise<void>;
   onFlush?: (deviceId: string, entry: RoomDirectoryEntry) => void;
   onChange?: (pendingEntries: RoomDirectoryEntry[]) => void;
 }
 
 export interface DeferredRemovalQueue {
-  schedule: (entry: RoomDirectoryEntry) => boolean;
+  schedule: (entry: RoomDirectoryEntry, overrideDelayMs?: number | null) => boolean;
+  commit: (deviceId: string) => boolean;
   cancel: (deviceId: string) => RoomDirectoryEntry | null;
   cancelAll: () => RoomDirectoryEntry[];
+  setDelayMs: (delayMs: number | null) => void;
   reconcile: (entries: RoomDirectoryEntry[]) => RoomDirectoryEntry[];
   has: (deviceId: string) => boolean;
   getPendingIds: () => Set<string>;
@@ -76,13 +83,20 @@ export interface DeferredRemovalQueue {
   flushAll: () => number;
 }
 
+function normalizeDelayMs(delayMs: number | null | undefined): number | null {
+  if (typeof delayMs !== 'number' || !Number.isFinite(delayMs) || delayMs <= 0) {
+    return null;
+  }
+  return delayMs;
+}
+
 export function createDeferredRemovalQueue(
   options: DeferredRemovalQueueOptions
 ): DeferredRemovalQueue {
-  const delayMs = options.delayMs ?? ROOM_DIRECTORY_UNDO_WINDOW_MS;
+  let currentDelayMs = normalizeDelayMs(options.delayMs);
   const pending = new Map<
     string,
-    { entry: RoomDirectoryEntry; timer: ReturnType<typeof setTimeout> }
+    { entry: RoomDirectoryEntry; timer: ReturnType<typeof setTimeout> | null }
   >();
 
   const snapshotPendingEntries = (): RoomDirectoryEntry[] =>
@@ -92,27 +106,51 @@ export function createDeferredRemovalQueue(
     options.onChange?.(snapshotPendingEntries());
   };
 
+  const createTimer = (
+    deviceId: string,
+    delayMs: number | null
+  ): ReturnType<typeof setTimeout> | null => {
+    if (delayMs === null) return null;
+    return setTimeout(() => {
+      const record = pending.get(deviceId);
+      if (!record) return;
+      pending.delete(deviceId);
+      notifyChange();
+      void options.onCommit(deviceId, record.entry);
+    }, delayMs);
+  };
+
   return {
-    schedule(entry: RoomDirectoryEntry): boolean {
+    schedule(entry: RoomDirectoryEntry, overrideDelayMs?: number | null): boolean {
       if (pending.has(entry.deviceId)) {
         return false;
       }
-      const timer = setTimeout(() => {
-        const record = pending.get(entry.deviceId);
-        if (!record) return;
-        pending.delete(entry.deviceId);
-        notifyChange();
-        void options.onCommit(entry.deviceId, record.entry);
-      }, delayMs);
+      const effectiveDelayMs =
+        overrideDelayMs !== undefined ? normalizeDelayMs(overrideDelayMs) : currentDelayMs;
+      const timer = createTimer(entry.deviceId, effectiveDelayMs);
       pending.set(entry.deviceId, { entry, timer });
       notifyChange();
+      return true;
+    },
+
+    commit(deviceId: string): boolean {
+      const record = pending.get(deviceId);
+      if (!record) return false;
+      if (record.timer !== null) {
+        clearTimeout(record.timer);
+      }
+      pending.delete(deviceId);
+      notifyChange();
+      void options.onCommit(deviceId, record.entry);
       return true;
     },
 
     cancel(deviceId: string): RoomDirectoryEntry | null {
       const record = pending.get(deviceId);
       if (!record) return null;
-      clearTimeout(record.timer);
+      if (record.timer !== null) {
+        clearTimeout(record.timer);
+      }
       pending.delete(deviceId);
       notifyChange();
       return record.entry;
@@ -122,12 +160,25 @@ export function createDeferredRemovalQueue(
       if (pending.size === 0) return [];
       const cancelled: RoomDirectoryEntry[] = [];
       for (const record of pending.values()) {
-        clearTimeout(record.timer);
+        if (record.timer !== null) {
+          clearTimeout(record.timer);
+        }
         cancelled.push(record.entry);
       }
       pending.clear();
       notifyChange();
       return cancelled;
+    },
+
+    setDelayMs(delayMs: number | null): void {
+      currentDelayMs = normalizeDelayMs(delayMs);
+      for (const [deviceId, record] of pending.entries()) {
+        if (record.timer !== null) {
+          clearTimeout(record.timer);
+          record.timer = null;
+        }
+        record.timer = createTimer(deviceId, currentDelayMs);
+      }
     },
 
     reconcile(entries: RoomDirectoryEntry[]): RoomDirectoryEntry[] {
@@ -173,7 +224,9 @@ export function createDeferredRemovalQueue(
       notifyChange();
       const flushHandler = options.onFlush ?? options.onCommit;
       for (const [deviceId, record] of items) {
-        clearTimeout(record.timer);
+        if (record.timer !== null) {
+          clearTimeout(record.timer);
+        }
         void flushHandler(deviceId, record.entry);
       }
       return items.length;

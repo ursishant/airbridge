@@ -3,7 +3,8 @@ import type { ToastInfo } from '../hooks/useWebSocket';
 export interface QueuedToastEntry {
   id: number;
   toast: ToastInfo;
-  expiresAt: number;
+  /** Epoch ms when the entry expires, or `null` for manual-dismiss mode (no auto-expiry). */
+  expiresAt: number | null;
   isUndoable: boolean;
 }
 
@@ -16,20 +17,25 @@ export function createEmptyToastQueue(): ToastQueueState {
   return { standard: null, undo: [] };
 }
 
+function isEntryActive(entry: QueuedToastEntry, now: number): boolean {
+  return entry.expiresAt === null || entry.expiresAt > now;
+}
+
 /**
  * Removes expired toast entries from both lanes as of `now`.
+ * Entries with `expiresAt === null` (manual-dismiss mode) never auto-expire.
  */
 export function pruneExpiredToasts(
   state: ToastQueueState,
   now: number
 ): ToastQueueState {
   const nextStandard =
-    state.standard && state.standard.expiresAt > now ? state.standard : null;
+    state.standard && isEntryActive(state.standard, now) ? state.standard : null;
 
   let undoChanged = false;
   const nextUndo: QueuedToastEntry[] = [];
   for (const entry of state.undo) {
-    if (entry.expiresAt > now) {
+    if (isEntryActive(entry, now)) {
       nextUndo.push(entry);
     } else {
       undoChanged = true;
@@ -70,7 +76,7 @@ export function pushToastEntry(
 
 /**
  * Removes a specific toast by ID from whichever lane holds it (e.g. when its
- * Undo action is clicked) and prunes expired items from both lanes.
+ * Undo or Dismiss action is clicked) and prunes expired items from both lanes.
  */
 export function dismissToastEntry(
   state: ToastQueueState,
@@ -81,6 +87,44 @@ export function dismissToastEntry(
   return {
     standard: active.standard?.id === toastId ? null : active.standard,
     undo: active.undo.filter((entry) => entry.id !== toastId),
+  };
+}
+
+/**
+ * Clears all entries from the priority undo lane (e.g. after Undo all) while
+ * preserving any active standard toast.
+ */
+export function dismissAllUndoToasts(
+  state: ToastQueueState,
+  now: number
+): ToastQueueState {
+  const active = pruneExpiredToasts(state, now);
+  return {
+    standard: active.standard,
+    undo: [],
+  };
+}
+
+/**
+ * Updates expiration timestamps for all active undo entries when the user
+ * changes the undo timer preference (`null` = manual-dismiss / Off).
+ */
+export function updateUndoToastExpiry(
+  state: ToastQueueState,
+  durationMs: number | null,
+  now: number
+): ToastQueueState {
+  const active = pruneExpiredToasts(state, now);
+  const nextExpiresAt =
+    typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0
+      ? now + durationMs
+      : null;
+  return {
+    standard: active.standard,
+    undo: active.undo.map((entry) => ({
+      ...entry,
+      expiresAt: nextExpiresAt,
+    })),
   };
 }
 
@@ -104,19 +148,19 @@ export function getActiveUndoToastEntry(
 }
 
 /**
- * Returns the delay in milliseconds until the earliest toast expiration across
- * both lanes should fire, or null if both lanes are empty.
+ * Returns the delay in milliseconds until the earliest timed toast expiration
+ * across both lanes should fire, or null if no active entry has a finite timer.
  */
 export function getNextToastTimeoutMs(
   state: ToastQueueState,
   now: number
 ): number | null {
   let earliest = Infinity;
-  if (state.standard && state.standard.expiresAt < earliest) {
+  if (state.standard && state.standard.expiresAt !== null && state.standard.expiresAt < earliest) {
     earliest = state.standard.expiresAt;
   }
   for (const entry of state.undo) {
-    if (entry.expiresAt < earliest) {
+    if (entry.expiresAt !== null && entry.expiresAt < earliest) {
       earliest = entry.expiresAt;
     }
   }

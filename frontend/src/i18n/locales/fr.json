@@ -1358,5 +1358,13 @@
   "roomDirectory.autoAcceptDisabledToast": "Acceptation auto désactivée pour {peerName}",
   "directDrop.progressLabel": "Progression du transfert pour {filename}",
   "directDrop.defaultFile": "fichier",
-  "directDrop.progressComplete": "Terminé, 100 %"
+  "directDrop.progressComplete": "Terminé, 100 %",
+  "common.undoAll": "Tout annuler",
+  "undoBanner.ariaLabel": "Avis de récupération d’annulation",
+  "undoBanner.moreCount": "+{count} de plus",
+  "undoBanner.manualHint": "Suppression en attente — reste affichée jusqu’à annulation ou fermeture",
+  "undoBanner.timedHint": "Suppression en attente — fermeture automatique après {seconds} s",
+  "header.undoTimer": "Délai d’annulation",
+  "header.undoTimer30s": "30 s",
+  "header.undoTimer60s": "60 s"
 }

@@ -35,6 +35,7 @@ import '/src/index.css';
 import { I18nProvider } from '/src/i18n/index.ts';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { Header } from '/src/components/Header.tsx';
+import { UndoRecoveryBanner } from '/src/components/UndoRecoveryBanner.tsx';
 import { PeerChat } from '/src/components/PeerChat.tsx';
 import { TransferTray } from '/src/components/TransferTray.tsx';
 import { ShareLinkModal } from '/src/components/ShareLinkModal.tsx';
@@ -297,21 +298,40 @@ function TargetSizeHarness() {
         theme: savedTheme === 'dark' ? 'dark' : 'light',
         activeTab: 'files',
         onTabChange: () => {},
-        activeToast:
-          view === 'header-toast'
-            ? {
-                message: 'File deleted from vault',
-                type: 'info',
-                actionLabel: 'Undo',
-                onAction: () => {},
-              }
-            : null,
+        activeToast: null,
         onToggleTheme: () => {},
         onOpenQR: () => {},
         onUpdateName: () => {},
         onRingPhone: () => {},
         onPingMac: () => {},
-      })
+      }),
+      view === 'header-toast'
+        ? React.createElement(
+            'div',
+            { className: 'max-w-5xl mx-auto px-4', style: { paddingTop: '96px' } },
+            React.createElement(UndoRecoveryBanner, {
+              undoToasts: [
+                {
+                  id: 1,
+                  message: 'Removed iPad Air from room directory',
+                  type: 'info',
+                  actionLabel: 'Undo',
+                  onAction: () => {},
+                  onDismiss: () => {},
+                },
+                {
+                  id: 2,
+                  message: 'Removed Studio Pixel from room directory',
+                  type: 'info',
+                  actionLabel: 'Undo',
+                  onAction: () => {},
+                  onDismiss: () => {},
+                },
+              ],
+              onUndoAll: () => {},
+            })
+          )
+        : null
     );
   } else if (view === 'peer-chat-host' || view === 'peer-chat-peer') {
     const isHost = view === 'peer-chat-host';
@@ -1005,27 +1025,42 @@ const VIEW_SPECS = [
   },
   {
     view: 'header-toast',
-    name: 'Header (Dynamic Island toast action button)',
+    name: 'UndoRecoveryBanner (in-flow Undo, Undo all, and Dismiss action buttons)',
     async prepare(page) {
-      await page.getByRole('button', { name: 'Undo' }).waitFor({ state: 'visible', timeout: 10000 });
+      await page.getByTestId('undo-recovery-banner').waitFor({ state: 'visible', timeout: 10000 });
     },
     requiredSelectors: [
-      'button:has-text("Undo")',
+      '[data-testid="undo-recovery-undo-btn"]',
+      '[data-testid="undo-recovery-undo-all-btn"]',
+      '[data-testid="undo-recovery-dismiss-btn"]',
     ],
     async extraChecks(page, label, failures) {
       const clippingIssues = await page.evaluate(() => {
-        const undoBtn = Array.from(document.querySelectorAll('button')).find(
-          (btn) => btn.textContent?.trim() === 'Undo'
-        );
-        const strip = undoBtn?.parentElement;
-        if (!undoBtn || !strip) return ['Undo toast action button or strip container not found'];
-        const bRect = undoBtn.getBoundingClientRect();
-        const cRect = strip.getBoundingClientRect();
+        const banner = document.querySelector('[data-testid="undo-recovery-banner"]');
+        if (!banner) return ['UndoRecoveryBanner container not found'];
+        const cRect = banner.getBoundingClientRect();
         const issues = [];
-        if (bRect.left < cRect.left - 1 || bRect.right > cRect.right + 1 || bRect.top < cRect.top - 1 || bRect.bottom > cRect.bottom + 1) {
-          issues.push(
-            `Toast Undo button (${bRect.width.toFixed(1)}x${bRect.height.toFixed(1)}px) overflows strip (${cRect.width.toFixed(1)}x${cRect.height.toFixed(1)}px)`
-          );
+        for (const testId of [
+          'undo-recovery-undo-btn',
+          'undo-recovery-undo-all-btn',
+          'undo-recovery-dismiss-btn',
+        ]) {
+          const btn = document.querySelector(`[data-testid="${testId}"]`);
+          if (!btn) {
+            issues.push(`Missing button ${testId}`);
+            continue;
+          }
+          const bRect = btn.getBoundingClientRect();
+          if (
+            bRect.left < cRect.left - 1 ||
+            bRect.right > cRect.right + 1 ||
+            bRect.top < cRect.top - 1 ||
+            bRect.bottom > cRect.bottom + 1
+          ) {
+            issues.push(
+              `Button ${testId} (${bRect.width.toFixed(1)}x${bRect.height.toFixed(1)}px) overflows banner (${cRect.width.toFixed(1)}x${cRect.height.toFixed(1)}px)`
+            );
+          }
         }
         return issues;
       });

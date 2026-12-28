@@ -15,6 +15,7 @@ import {
   type LayoutWidth,
   type SurfaceStyle,
   type UiPreferences,
+  type UndoTimerPreset,
 } from './utils/uiPreferences';
 import { SkipLink } from './components/SkipLink';
 import { AirDropRadar } from './components/AirDropRadar';
@@ -56,6 +57,7 @@ import {
   LazyRingingModal,
   LazyStageTextModal,
   LazyTransferTray,
+  LazyUndoRecoveryBanner,
   LazyUniversalClipboard,
   createPrefetchHandlers,
   preloadTab,
@@ -80,6 +82,7 @@ const CommandPaletteModal = unwrapLazy(LazyCommandPaletteModal);
 const StageTextModal = unwrapLazy(LazyStageTextModal);
 const TransferTray = unwrapLazy(LazyTransferTray);
 const DragDropPortal = unwrapLazy(LazyDragDropPortal);
+const UndoRecoveryBanner = unwrapLazy(LazyUndoRecoveryBanner);
 import { useWebSocket, deduplicateDevices, type ChatAttachment, type ToastInfo } from './hooks/useWebSocket';
 import type { ChatAttachmentUploadOptions } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
@@ -254,6 +257,8 @@ const RoomDashboardContent: React.FC = () => {
         const defaultFileView: FileViewMode = parsed.defaultFileView === 'grid' ? 'grid' : 'table';
         const chatBubbleStyle: ChatBubbleStyle =
           parsed.chatBubbleStyle === 'outlined' ? 'outlined' : 'soft';
+        const undoTimer: UndoTimerPreset =
+          parsed.undoTimer === '30s' || parsed.undoTimer === '60s' ? parsed.undoTimer : 'off';
         return {
           accentColor: parsed.accentColor && ACCENT_PRESETS[parsed.accentColor as keyof typeof ACCENT_PRESETS] ? parsed.accentColor : 'blue',
           confettiEnabled: parsed.confettiEnabled !== false,
@@ -262,6 +267,7 @@ const RoomDashboardContent: React.FC = () => {
           language: normalizeLanguagePreference(parsed.language),
           desktopNotificationsEnabled: Boolean(parsed.desktopNotificationsEnabled),
           autoClearCompletedTransfers: Boolean(parsed.autoClearCompletedTransfers),
+          undoTimer,
           surfaceStyle,
           cornerRadius,
           fontFamily,
@@ -287,6 +293,7 @@ const RoomDashboardContent: React.FC = () => {
       language: 'auto',
       desktopNotificationsEnabled: false,
       autoClearCompletedTransfers: false,
+      undoTimer: 'off',
       surfaceStyle: 'default',
       cornerRadius: 'default',
       fontFamily: 'sans',
@@ -371,6 +378,7 @@ const RoomDashboardContent: React.FC = () => {
     kickDevice,
     updateRoomDirectoryEntry,
     removeRoomDirectoryEntry,
+    undoAllPendingActions,
     retryConnection,
     isAndroid,
     isMac,
@@ -431,6 +439,7 @@ const RoomDashboardContent: React.FC = () => {
       void clearFavoritePeerRef.current?.(deviceId);
     },
     desktopNotificationsEnabled: uiPrefs.desktopNotificationsEnabled,
+    undoTimerPreset: uiPrefs.undoTimer,
   });
 
   // H58_DEFERRED_EN: tags deferred English operational toasts with lang="en" in non-English locales
@@ -1662,7 +1671,6 @@ const RoomDashboardContent: React.FC = () => {
         transferSpeedMBs={activeTransferJob?.speedMBs}
         transferElapsedSecs={activeTransferJob?.elapsedSecs}
         activeToast={activeToast}
-        undoToasts={undoToasts}
         onToggleTheme={toggleTheme}
         onOpenQR={() => setIsQrOpen(true)}
         onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
@@ -1681,6 +1689,15 @@ const RoomDashboardContent: React.FC = () => {
         tabIndex={-1}
         className={`ab-main-container relative z-10 flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-16 sm:pt-24 ${transferJobs.length > 0 ? 'pb-48 md:pb-44' : 'pb-28 md:pb-12'} space-y-6 focus:outline-none`}
       >
+        {/* In-flow Undo Recovery Banner */}
+        <Suspense fallback={<InlineLoadingShell title={t('undoBanner.ariaLabel')} />}>
+          <UndoRecoveryBanner
+            undoToasts={undoToasts}
+            undoTimer={uiPrefs.undoTimer}
+            onUndoAll={undoAllPendingActions}
+          />
+        </Suspense>
+
         {/* Persistent Removed by Host (4004) Banner */}
         {!isConnected && connectionState === 'kicked' && (
           <ConnectionStatusBanner

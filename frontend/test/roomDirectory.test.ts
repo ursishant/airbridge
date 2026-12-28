@@ -245,6 +245,76 @@ describe('roomDirectory frontend utilities', () => {
     ]);
   });
 
+  it('defaults to manual-dismiss mode (no auto-commit), supports explicit commit, setDelayMs, and unload flushAll', async () => {
+    const now = 1_700_000_000_000;
+    const entryA: RoomDirectoryEntry = {
+      deviceId: 'dev_manual_a',
+      roomAlias: 'iPad Air',
+      isPinned: false,
+      lastKnownName: 'iPad Air',
+      os: 'iOS',
+      lastSeenAt: now,
+      isOnline: false,
+    };
+    const entryB: RoomDirectoryEntry = {
+      deviceId: 'dev_manual_b',
+      roomAlias: 'Studio Pixel',
+      isPinned: false,
+      lastKnownName: 'Studio Pixel',
+      os: 'Android',
+      lastSeenAt: now,
+      isOnline: false,
+    };
+
+    const committed: string[] = [];
+    const flushed: string[] = [];
+    const queue = createDeferredRemovalQueue({
+      onCommit: (deviceId) => {
+        committed.push(deviceId);
+      },
+      onFlush: (deviceId) => {
+        flushed.push(deviceId);
+      },
+    });
+
+    // Default mode (delayMs omitted) must NOT auto-commit
+    assert.equal(queue.schedule(entryA), true);
+    assert.equal(queue.schedule(entryB), true);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.deepEqual(committed, []);
+    assert.deepEqual(
+      queue.getPendingEntries().map((e) => e.deviceId),
+      ['dev_manual_a', 'dev_manual_b']
+    );
+
+    // Explicit Dismiss commits immediately for that single device only
+    assert.equal(queue.commit('dev_manual_a'), true);
+    assert.equal(queue.commit('dev_manual_a'), false);
+    assert.deepEqual(committed, ['dev_manual_a']);
+    assert.deepEqual(
+      queue.getPendingEntries().map((e) => e.deviceId),
+      ['dev_manual_b']
+    );
+
+    // Unload flushAll flushes remaining manual-dismiss entries with keepalive handler
+    assert.equal(queue.flushAll(), 1);
+    assert.deepEqual(flushed, ['dev_manual_b']);
+    assert.deepEqual(queue.getPendingEntries(), []);
+
+    // Enabling an optional timer via setDelayMs auto-commits after the configured delay
+    queue.setDelayMs(30);
+    assert.equal(queue.schedule(entryA), true);
+    await new Promise((resolve) => setTimeout(resolve, 55));
+    assert.deepEqual(committed, ['dev_manual_a', 'dev_manual_a']);
+
+    // Turning timer back off cancels active timers for pending entries
+    assert.equal(queue.schedule(entryB), true);
+    queue.setDelayMs(null);
+    await new Promise((resolve) => setTimeout(resolve, 55));
+    assert.equal(queue.has('dev_manual_b'), true);
+    assert.equal(queue.cancel('dev_manual_b')?.deviceId, 'dev_manual_b');
+  });
+
   it('partitions pinned and other devices with online peers first and offline sorted by lastSeenAt', () => {
     const now = 1_700_000_000_000;
     const entries: RoomDirectoryEntry[] = [

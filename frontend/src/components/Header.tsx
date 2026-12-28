@@ -49,7 +49,6 @@ import {
   M3BatteryPill,
 } from './M3Icons';
 import { AirBridgeEmblem } from './AirBridgeLogo';
-import { CompactButton } from './CompactButton';
 import { SlidingIndicator } from './SlidingIndicator';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { getHostLabel } from '../utils/deviceOs';
@@ -120,7 +119,6 @@ interface HeaderProps {
   transferSpeedMBs?: number;
   transferElapsedSecs?: number;
   activeToast?: ToastInfo | string | null;
-  undoToasts?: ToastInfo[];
   onToggleTheme: () => void;
   onOpenQR: () => void;
   onOpenDiagnostics?: () => void;
@@ -165,7 +163,6 @@ export const Header: React.FC<HeaderProps> = ({
   transferSpeedMBs,
   transferElapsedSecs,
   activeToast = null,
-  undoToasts = [],
   onToggleTheme,
   onOpenQR,
   onOpenDiagnostics,
@@ -195,7 +192,6 @@ export const Header: React.FC<HeaderProps> = ({
   const rightToggleRef = useRef<HTMLButtonElement | null>(null);
   const lastToggleTriggerRef = useRef<HTMLButtonElement | null>(null);
   const editNameButtonRef = useRef<HTMLButtonElement | null>(null);
-  const undoPillRef = useRef<HTMLDivElement | null>(null);
   const { scheduleFocus } = useFocusTransition();
   const islandPanelId = `${idPrefix}-island-panel`;
   const islandQrPanelId = `${idPrefix}-island-qr-panel`;
@@ -404,15 +400,6 @@ export const Header: React.FC<HeaderProps> = ({
 
   const toast: ToastInfo | null =
     normalizedActiveToast && !normalizedActiveToast.onAction ? normalizedActiveToast : null;
-  const effectiveUndoToasts: ToastInfo[] =
-    undoToasts.length > 0
-      ? undoToasts
-      : normalizedActiveToast?.onAction
-      ? [normalizedActiveToast]
-      : [];
-  const activeUndoToast: ToastInfo | null =
-    effectiveUndoToasts.length > 0 ? effectiveUndoToasts[effectiveUndoToasts.length - 1] : null;
-  const pendingUndoCount = effectiveUndoToasts.length;
 
   const hasLiveActivity = isTransferring || (!!toast && !isExpanded);
   const brandTitle =
@@ -486,7 +473,6 @@ export const Header: React.FC<HeaderProps> = ({
             const relatedTarget = e.relatedTarget as Node | null;
             if (!relatedTarget) return;
             if (e.currentTarget.contains(relatedTarget)) return;
-            if (undoPillRef.current?.contains(relatedTarget)) return;
             if (hasOpenModal()) return;
             setIsExpanded(false);
             setIsEditingName(false);
@@ -760,11 +746,7 @@ export const Header: React.FC<HeaderProps> = ({
                 }}
                 className={`overflow-hidden border-t ${islandBorder}`}
               >
-                <div
-                  className={`p-4 space-y-4 overflow-y-auto ${
-                    activeUndoToast ? 'max-h-[calc(100dvh-9.5rem)]' : 'max-h-[calc(100dvh-6.5rem)]'
-                  }`}
-                >
+                <div className="p-4 space-y-4 overflow-y-auto max-h-[calc(100dvh-6.5rem)]">
                   {/* Dynamic Island Sub-Tabs */}
                   <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
                     <div
@@ -1573,47 +1555,6 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           )}
         </m.div>
-
-        {/* Dedicated Priority Undo Lane — Docked Undo Pill directly below Dynamic Island */}
-        <div
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-          data-testid="docked-undo-pill-live-region"
-          className="pointer-events-none flex justify-center w-full"
-        >
-          {activeUndoToast && (
-            <div
-              ref={undoPillRef}
-              data-testid="docked-undo-pill"
-              className={`ab-undo-pill ${islandText}`}
-              style={{ ...islandSurfaceStyle, boxShadow: islandCompactShadow }}
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="ab-undo-pill-icon" aria-hidden="true">
-                  <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
-                </span>
-                <span className="text-xs font-medium truncate" lang={activeUndoToast.lang}>
-                  {activeUndoToast.message}
-                </span>
-                {pendingUndoCount > 1 && (
-                  <span data-testid="docked-undo-pill-count" className={`ab-undo-pill-count ${islandSoftBg}`}>
-                    +{pendingUndoCount - 1}
-                  </span>
-                )}
-              </div>
-              {activeUndoToast.onAction && (
-                <CompactButton
-                  variant="pill"
-                  onClick={activeUndoToast.onAction}
-                  className={`apple-press ab-undo-pill-btn ${islandPillActive}`}
-                >
-                  {activeUndoToast.actionLabel || t('common.undo')}
-                </CompactButton>
-              )}
-            </div>
-          )}
-        </div>
       </header>
     </>
   );

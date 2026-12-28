@@ -45,13 +45,19 @@ import {
 import type { PendingOutboxMessage } from '../utils/chatChannels';
 import {
   createEmptyToastQueue,
+  dismissAllUndoToasts,
   dismissToastEntry,
   getActiveStandardToastEntry,
   getNextToastTimeoutMs,
   pruneExpiredToasts,
   pushToastEntry,
+  updateUndoToastExpiry,
   type ToastQueueState,
 } from '../utils/toastQueue';
+import {
+  resolveUndoTimerMs,
+  type UndoTimerPreset,
+} from '../utils/uiPreferences';
 import {
   getBrowserLanguages,
   getSavedLanguagePreference,
@@ -60,7 +66,6 @@ import {
   translatePreflightError,
 } from '../i18n/locale';
 import {
-  ROOM_DIRECTORY_UNDO_WINDOW_MS,
   createDeferredRemovalQueue,
   getResolvedDeviceName,
   markRoomDirectoryOffline,
@@ -112,13 +117,19 @@ export interface ToastInfo {
   lang?: string;
   actionLabel?: string;
   onAction?: () => void;
+  onDismiss?: () => void;
+  restoreFocusDeviceId?: string;
+  undoSource?: 'room-directory' | 'favorite';
 }
 
 export interface ShowToastOptions {
   lang?: string;
   actionLabel?: string;
   onAction?: () => void;
-  durationMs?: number;
+  onDismiss?: () => void;
+  restoreFocusDeviceId?: string;
+  undoSource?: 'room-directory' | 'favorite';
+  durationMs?: number | null;
 }
 
 export interface DisconnectInfo {
@@ -477,6 +488,7 @@ export interface UseWebSocketOptions {
   onChatMessage?: (message: ChatMessage) => void;
   onRoomDirectoryEntryRemoved?: (deviceId: string) => void;
   desktopNotificationsEnabled?: boolean;
+  undoTimerPreset?: UndoTimerPreset;
 }
 
 export function useWebSocket(options?: UseWebSocketOptions) {
@@ -496,6 +508,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   useEffect(() => {
     desktopNotificationsEnabledRef.current = Boolean(options?.desktopNotificationsEnabled);
   }, [options?.desktopNotificationsEnabled]);
+  const undoTimeoutMs = resolveUndoTimerMs(options?.undoTimerPreset);
+  const undoTimeoutMsRef = useRef<number | null>(undoTimeoutMs);
   const [isConnected, setIsConnected] = useState(false);
   const [connectionState, setConnectionState] = useState<ConnectionState>(() =>
     typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'reconnecting'
@@ -878,6 +892,27 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     applyQueue(nextQueue);
   }, []);
 
+  useEffect(() => {
+    undoTimeoutMsRef.current = undoTimeoutMs;
+    deferredRemovalQueueRef.current?.setDelayMs(undoTimeoutMs);
+
+    if (toastQueueRef.current.undo.length === 0) return;
+    const now = Date.now();
+    const updated = updateUndoToastExpiry(toastQueueRef.current, undoTimeoutMs, now);
+    toastQueueRef.current = updated;
+    if (toastTimeoutRef.current) {
+      clearTimeout(toastTimeoutRef.current);
+      toastTimeoutRef.current = null;
+    }
+    const nextDelay = getNextToastTimeoutMs(updated, now);
+    if (nextDelay !== null) {
+      toastTimeoutRef.current = setTimeout(() => {
+        toastTimeoutRef.current = null;
+        syncToastQueue(toastQueueRef.current);
+      }, nextDelay);
+    }
+  }, [undoTimeoutMs, syncToastQueue]);
+
   const showToast = useCallback(
     (
       msg: string,
@@ -896,14 +931,21 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       toastIdRef.current += 1;
       const toastId = toastIdRef.current;
       const isUndoable = Boolean(options?.onAction);
-      const durationMs =
-        options?.durationMs ?? (isUndoable ? ROOM_DIRECTORY_UNDO_WINDOW_MS : 4500);
+      const durationMs: number | null = isUndoable
+        ? options?.durationMs !== undefined
+          ? options.durationMs
+          : undoTimeoutMsRef.current
+        : options?.durationMs ?? 4500;
       const toastObj: ToastInfo = {
         message: msg,
         type: detectedType,
         id: toastId,
         ...(options?.lang ? { lang: options.lang } : {}),
         ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
+        ...(options?.restoreFocusDeviceId
+          ? { restoreFocusDeviceId: options.restoreFocusDeviceId }
+          : {}),
+        ...(options?.undoSource ? { undoSource: options.undoSource } : {}),
         ...(options?.onAction
           ? {
               onAction: () => {
@@ -911,16 +953,25 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 syncToastQueue(remaining);
                 options.onAction?.();
               },
+              onDismiss: () => {
+                const remaining = dismissToastEntry(toastQueueRef.current, toastId, Date.now());
+                syncToastQueue(remaining);
+                options.onDismiss?.();
+              },
             }
           : {}),
       };
       const now = Date.now();
+      const expiresAt =
+        typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0
+          ? now + durationMs
+          : null;
       const nextQueue = pushToastEntry(
         toastQueueRef.current,
         {
           id: toastId,
           toast: toastObj,
-          expiresAt: now + durationMs,
+          expiresAt,
           isUndoable,
         },
         now
@@ -3275,7 +3326,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   const getDeferredRemovalQueue = useCallback((): DeferredRemovalQueue => {
     if (!deferredRemovalQueueRef.current) {
       deferredRemovalQueueRef.current = createDeferredRemovalQueue({
-        delayMs: ROOM_DIRECTORY_UNDO_WINDOW_MS,
+        delayMs: undoTimeoutMsRef.current,
         onCommit: (deviceId, entry) => {
           void commitRoomDirectoryRemoval(deviceId, entry);
         },
@@ -3297,6 +3348,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
     return deferredRemovalQueueRef.current;
   }, [commitRoomDirectoryRemoval]);
+
+  const commitPendingRoomDirectoryRemoval = useCallback((deviceId: string): boolean => {
+    const queue = deferredRemovalQueueRef.current;
+    if (!queue) return false;
+    return queue.commit(deviceId);
+  }, []);
 
   const undoRoomDirectoryRemoval = useCallback(
     (deviceId: string): boolean => {
@@ -3330,7 +3387,21 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     return restoredEntries.length;
   }, []);
 
-  // Remove device from room directory with 5-second undo window (Host-only)
+  const undoAllPendingActions = useCallback((): number => {
+    const pendingToasts = [...toastQueueRef.current.undo];
+    syncToastQueue(dismissAllUndoToasts(toastQueueRef.current, Date.now()));
+    const restoredDirectoryCount = undoAllRoomDirectoryRemovals();
+    let restoredOtherCount = 0;
+    for (const entry of pendingToasts) {
+      if (entry.toast.undoSource !== 'room-directory' && entry.toast.onAction) {
+        entry.toast.onAction();
+        restoredOtherCount += 1;
+      }
+    }
+    return restoredDirectoryCount + restoredOtherCount;
+  }, [syncToastQueue, undoAllRoomDirectoryRemovals]);
+
+  // Remove device from room directory with user-controlled undo window (Host-only)
   const removeRoomDirectoryEntry = useCallback(
     async (deviceId: string): Promise<boolean> => {
       const activeLocale = resolveLocale(getSavedLanguagePreference(), getBrowserLanguages());
@@ -3340,7 +3411,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       }
 
       const queue = getDeferredRemovalQueue();
-      if (!queue.schedule(existingEntry)) {
+      if (!queue.schedule(existingEntry, undoTimeoutMsRef.current)) {
         return true;
       }
 
@@ -3356,16 +3427,27 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         'info',
         {
           actionLabel: translate(activeLocale, 'common.undo'),
-          durationMs: ROOM_DIRECTORY_UNDO_WINDOW_MS,
+          durationMs: undoTimeoutMsRef.current,
+          restoreFocusDeviceId: deviceId,
+          undoSource: 'room-directory',
           onAction: () => {
             undoRoomDirectoryRemoval(deviceId);
+          },
+          onDismiss: () => {
+            commitPendingRoomDirectoryRemoval(deviceId);
           },
         }
       );
 
       return true;
     },
-    [commitRoomDirectoryRemoval, getDeferredRemovalQueue, showToast, undoRoomDirectoryRemoval]
+    [
+      commitPendingRoomDirectoryRemoval,
+      commitRoomDirectoryRemoval,
+      getDeferredRemovalQueue,
+      showToast,
+      undoRoomDirectoryRemoval,
+    ]
   );
 
   const markServerStopped = useCallback((reason?: string) => {
@@ -3457,8 +3539,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     kickDevice,
     updateRoomDirectoryEntry,
     removeRoomDirectoryEntry,
+    commitPendingRoomDirectoryRemoval,
     undoRoomDirectoryRemoval,
     undoAllRoomDirectoryRemovals,
+    undoAllPendingActions,
     retryConnection,
     isAndroid,
     isMac,

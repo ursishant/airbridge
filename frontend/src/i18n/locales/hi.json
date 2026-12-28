@@ -1358,5 +1358,13 @@
   "roomDirectory.autoAcceptDisabledToast": "{peerName} के लिए स्वतः स्वीकार बंद किया गया",
   "directDrop.progressLabel": "{filename} के लिए ट्रांसफ़र प्रगति",
   "directDrop.defaultFile": "फ़ाइल",
-  "directDrop.progressComplete": "पूर्ण, 100%"
+  "directDrop.progressComplete": "पूर्ण, 100%",
+  "common.undoAll": "सभी पूर्ववत करें",
+  "undoBanner.ariaLabel": "पूर्ववत पुनर्प्राप्ति सूचना",
+  "undoBanner.moreCount": "+{count} और",
+  "undoBanner.manualHint": "हटाना लंबित — पूर्ववत या खारिज करने तक खुला रहेगा",
+  "undoBanner.timedHint": "हटाना लंबित — {seconds} सेकंड बाद स्वतः खारिज होगा",
+  "header.undoTimer": "पूर्ववत टाइमर",
+  "header.undoTimer30s": "30 सेकंड",
+  "header.undoTimer60s": "60 सेकंड"
 }

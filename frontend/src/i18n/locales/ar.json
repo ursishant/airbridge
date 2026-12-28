@@ -1358,5 +1358,13 @@
   "roomDirectory.autoAcceptDisabledToast": "تم تعطيل القبول التلقائي لـ {peerName}",
   "directDrop.progressLabel": "تقدم النقل للملف {filename}",
   "directDrop.defaultFile": "الملف",
-  "directDrop.progressComplete": "مكتمل، 100%"
+  "directDrop.progressComplete": "مكتمل، 100%",
+  "common.undoAll": "تراجع عن الكل",
+  "undoBanner.ariaLabel": "إشعار استعادة التراجع",
+  "undoBanner.moreCount": "+{count} أخرى",
+  "undoBanner.manualHint": "إزالة معلّقة — تبقى مفتوحة حتى تتراجع أو تتجاهلها",
+  "undoBanner.timedHint": "إزالة معلّقة — تُغلق تلقائياً بعد {seconds} ثانية",
+  "header.undoTimer": "مؤقت التراجع",
+  "header.undoTimer30s": "30 ث",
+  "header.undoTimer60s": "60 ث"
 }

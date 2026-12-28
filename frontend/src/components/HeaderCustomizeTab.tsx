@@ -48,6 +48,7 @@ import {
   type SurfaceStyle,
   type ThemeMode,
   type UiPreferences,
+  type UndoTimerPreset,
 } from '../utils/uiPreferences';
 
 export interface HeaderCustomizeTabProps {
@@ -404,6 +405,37 @@ export const HeaderCustomizeTab: React.FC<HeaderCustomizeTabProps> = ({
               { value: 'wide', label: t('header.layoutWide') },
             ]}
             onChange={(val) => onUpdateUiPrefs({ layoutWidth: val })}
+            {...sharedSegProps}
+          />
+        </SettingRow>
+      ),
+    },
+    {
+      id: 'undo-timer',
+      section: 'general',
+      label: t('header.undoTimer'),
+      keywords: 'undo timer timeout auto dismiss recovery banner manual 30s 60s off accessibility',
+      icon: <Clock className="w-3.5 h-3.5" />,
+      row: (
+        <SettingRow
+          key="undo-timer"
+          icon={<Clock className="w-3.5 h-3.5" />}
+          label={t('header.undoTimer')}
+          badge={badgeFor('general')}
+          borderClass={islandBorder}
+          textClass={islandText}
+          mutedClass={islandMuted}
+        >
+          <SegmentedRadio<UndoTimerPreset>
+            name={`${idPrefix}-undo-timer`}
+            legend={t('header.undoTimer')}
+            value={uiPrefs.undoTimer || 'off'}
+            options={[
+              { value: 'off', label: t('common.off') },
+              { value: '30s', label: t('header.undoTimer30s') },
+              { value: '60s', label: t('header.undoTimer60s') },
+            ]}
+            onChange={(val) => onUpdateUiPrefs({ undoTimer: val })}
             {...sharedSegProps}
           />
         </SettingRow>

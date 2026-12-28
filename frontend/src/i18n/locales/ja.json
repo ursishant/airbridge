@@ -1358,5 +1358,13 @@
   "roomDirectory.autoAcceptDisabledToast": "{peerName} の自動承認を無効にしました",
   "directDrop.progressLabel": "{filename} の転送状況",
   "directDrop.defaultFile": "ファイル",
-  "directDrop.progressComplete": "完了、100%"
+  "directDrop.progressComplete": "完了、100%",
+  "common.undoAll": "すべて元に戻す",
+  "undoBanner.ariaLabel": "元に戻す回復通知",
+  "undoBanner.moreCount": "他 {count} 件",
+  "undoBanner.manualHint": "削除保留中 — 元に戻すか閉じるまで表示されます",
+  "undoBanner.timedHint": "削除保留中 — {seconds}秒後に自動で閉じます",
+  "header.undoTimer": "元に戻すタイマー",
+  "header.undoTimer30s": "30秒",
+  "header.undoTimer60s": "60秒"
 }

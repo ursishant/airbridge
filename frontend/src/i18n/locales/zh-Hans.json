@@ -1358,5 +1358,13 @@
   "roomDirectory.autoAcceptDisabledToast": "已为 {peerName} 关闭自动接受",
   "directDrop.progressLabel": "{filename} 的传输进度",
   "directDrop.defaultFile": "文件",
-  "directDrop.progressComplete": "已完成，100%"
+  "directDrop.progressComplete": "已完成，100%",
+  "common.undoAll": "全部撤销",
+  "undoBanner.ariaLabel": "撤销恢复通知",
+  "undoBanner.moreCount": "另有 {count} 项",
+  "undoBanner.manualHint": "待移除 — 保持显示，直到您撤销或关闭",
+  "undoBanner.timedHint": "待移除 — {seconds} 秒后自动关闭",
+  "header.undoTimer": "撤销计时器",
+  "header.undoTimer30s": "30秒",
+  "header.undoTimer60s": "60秒"
 }

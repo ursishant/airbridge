@@ -17,7 +17,6 @@ import type { ShowToastOptions } from '../hooks/useWebSocket';
 import type { RoomDirectoryEntry } from '../utils/roomDirectory';
 import {
   MAX_ROOM_ALIAS_LENGTH,
-  ROOM_DIRECTORY_UNDO_WINDOW_MS,
   formatLastSeen,
   markRoomDirectoryOffline,
   partitionRoomDirectory,
@@ -50,6 +49,7 @@ import {
 const PeerRenamePopover = LazyPeerRenamePopover.Component;
 
 interface DeviceRowMenuProps {
+  deviceId: string;
   menuId: string;
   isOpen: boolean;
   onOpenChange: (nextOpen: boolean) => void;
@@ -59,6 +59,7 @@ interface DeviceRowMenuProps {
 }
 
 const DeviceRowMenu: React.FC<DeviceRowMenuProps> = ({
+  deviceId,
   menuId,
   isOpen,
   onOpenChange,
@@ -80,6 +81,7 @@ const DeviceRowMenu: React.FC<DeviceRowMenuProps> = ({
     <>
       <button
         {...triggerProps}
+        data-directory-trigger-for={deviceId}
         aria-label={ariaLabel}
         title={ariaLabel}
         className={`apple-press w-7 h-7 min-w-[28px] min-h-[28px] rounded-lg inline-flex items-center justify-center border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
@@ -341,7 +343,8 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
         'info',
         {
           actionLabel: t('common.undo'),
-          durationMs: ROOM_DIRECTORY_UNDO_WINDOW_MS,
+          restoreFocusDeviceId: entry.deviceId,
+          undoSource: 'favorite',
           onAction: () => {
             void onRestorePeerPreference(snapshot);
           },
@@ -637,6 +640,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
             delete rowRefs.current[entry.deviceId];
           }
         }}
+        data-directory-device-id={entry.deviceId}
         data-peer-drop-target={entry.isOnline ? entry.deviceId : undefined}
         data-drop-hover={isDropHover ? 'true' : undefined}
         data-global-drop-ready={isGlobalDropTarget ? 'true' : undefined}
@@ -738,6 +742,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
             {hasMenuActions && (
               <DeviceRowMenu
+                deviceId={entry.deviceId}
                 menuId={menuId}
                 isOpen={isMenuOpen}
                 onOpenChange={(nextOpen) => {
@@ -986,6 +991,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   return (
     <section
       ref={directorySectionRef}
+      data-testid="room-directory-card"
       aria-label={t('roomDirectory.title')}
       className={`ab-card p-4 sm:p-5 ${className}`}
     >
