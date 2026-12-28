@@ -179,43 +179,18 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           BIN_NAME: ${{ matrix.bin_name }}
+          BUILD_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          BIN_PATH="${PWD}/dist/standalone/work-${TARGET}/${BIN_NAME}"
-          TEST_DIR="${RUNNER_TEMP}/airbridge-smoke"
-          mkdir -p "${TEST_DIR}/uploads" "${TEST_DIR}/data"
-          PORT=5059 DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1 \
-            AIRBRIDGE_UPLOADS_DIR="${TEST_DIR}/uploads" \
-            AIRBRIDGE_DATA_DIR="${TEST_DIR}/data" \
-            "$BIN_PATH" > "${TEST_DIR}/server.log" 2>&1 &
-          PID=$!
-          cleanup() {
-            kill "$PID" >/dev/null 2>&1 || true
-            wait "$PID" >/dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
-          READY=0
-          for _ in $(seq 1 60); do
-            if ! kill -0 "$PID" >/dev/null 2>&1; then
-              echo "Standalone binary exited early!"
-              break
-            fi
-            if curl -sf "http://127.0.0.1:5059/api/info" >/dev/null 2>&1; then
-              READY=1
-              break
-            fi
-            sleep 0.25
-          done
-          if [ "$READY" -ne 1 ]; then
-            echo "=== SERVER LOG ==="
-            cat "${TEST_DIR}/server.log" || true
-            exit 1
+          SMOKE_ARGS=(
+            --bin "${PWD}/dist/standalone/work-${TARGET}/${BIN_NAME}"
+            --label "$TARGET"
+            --work-dir "${RUNNER_TEMP}/airbridge-smoke"
+          )
+          if [ -n "$BUILD_VERSION" ]; then
+            SMOKE_ARGS+=(--expected-version "${BUILD_VERSION#v}")
           fi
-          curl -sf "http://127.0.0.1:5059/api/info" | grep -q '"port":5059' || { cat "${TEST_DIR}/server.log"; exit 1; }
-          curl -sf "http://127.0.0.1:5059/" | grep -qi 'AirBridge' || { cat "${TEST_DIR}/server.log"; exit 1; }
-          curl -sf "http://127.0.0.1:5059/join" >/dev/null || { cat "${TEST_DIR}/server.log"; exit 1; }
-          curl -sf "http://127.0.0.1:5059/api/update/status" | grep -q '"currentVersion"' || { cat "${TEST_DIR}/server.log"; exit 1; }
-          echo "Smoke test passed for ${TARGET}"
+          bash scripts/smoke-test-binary.sh "${SMOKE_ARGS[@]}"
           ls -lh dist/standalone/AirBridge-v* dist/standalone/SHA256SUMS-*.txt
 
       - name: Upload standalone artifact

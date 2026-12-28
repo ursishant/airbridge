@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -16,6 +17,11 @@ const PARITY_SCRIPT = path.join(
   REPO_ROOT,
   'scripts',
   'check-version-parity.mjs',
+);
+const SMOKE_TEST_SCRIPT = path.join(
+  REPO_ROOT,
+  'scripts',
+  'smoke-test-binary.sh',
 );
 
 function createFixtureRepo(versions) {
@@ -284,4 +290,304 @@ test('tray-helper build supports linux-arm64 alongside existing targets', () => 
   assert.equal(resolveDefaultTarget('darwin', 'arm64'), 'macos-arm64');
   assert.equal(resolveDefaultTarget('darwin', 'x64'), 'macos-x64');
   assert.equal(resolveDefaultTarget('win32', 'x64'), 'windows-x64');
+});
+
+const HAS_BASH_AND_CURL =
+  spawnSync('bash', ['--version'], { encoding: 'utf8' }).status === 0 &&
+  spawnSync('curl', ['--version'], { encoding: 'utf8' }).status === 0;
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      server.close((err) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve(port);
+      });
+    });
+  });
+}
+
+function createMockSmokeBinary(dir, options = {}) {
+  const {
+    version = '2.0.0-beta.2',
+    exitEarly = false,
+    joinStatus = 200,
+    homeHtml = '<!doctype html><title>airbridge</title>',
+  } = options;
+
+  const serverScript = path.join(dir, 'mock-server.mjs');
+  const envCapturePath = path.join(dir, 'captured-env.json');
+  fs.writeFileSync(
+    serverScript,
+    `import fs from 'node:fs';
+import http from 'node:http';
+
+const envSnapshot = {
+  PORT: process.env.PORT,
+  DISABLE_HTTPS: process.env.DISABLE_HTTPS,
+  AUTO_OPEN: process.env.AUTO_OPEN,
+  AIRBRIDGE_DISABLE_AUTO_UPDATE: process.env.AIRBRIDGE_DISABLE_AUTO_UPDATE,
+  AIRBRIDGE_UPLOADS_DIR: process.env.AIRBRIDGE_UPLOADS_DIR,
+  AIRBRIDGE_DATA_DIR: process.env.AIRBRIDGE_DATA_DIR,
+};
+fs.writeFileSync(${JSON.stringify(envCapturePath)}, JSON.stringify(envSnapshot));
+console.log('mock airbridge starting on port ' + process.env.PORT);
+
+if (${JSON.stringify(exitEarly)}) {
+  console.error('fatal: simulated startup crash');
+  process.exit(1);
+}
+
+const port = Number(process.env.PORT || 5059);
+const server = http.createServer((req, res) => {
+  if (req.url === '/api/info') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ port, name: 'AirBridge' }));
+    return;
+  }
+  if (req.url === '/') {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(${JSON.stringify(homeHtml)});
+    return;
+  }
+  if (req.url === '/join') {
+    res.writeHead(${JSON.stringify(joinStatus)}, { 'Content-Type': 'text/html' });
+    res.end('<html>join</html>');
+    return;
+  }
+  if (req.url === '/api/update/status') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ currentVersion: ${JSON.stringify(version)} }));
+    return;
+  }
+  res.writeHead(404);
+  res.end('not found');
+});
+
+server.listen(port, '127.0.0.1', () => {
+  console.log('mock airbridge ready');
+});
+`,
+  );
+
+  const wrapperPath = path.join(dir, 'mock-airbridge');
+  fs.writeFileSync(
+    wrapperPath,
+    `#!/usr/bin/env bash
+exec ${JSON.stringify(process.execPath)} ${JSON.stringify(serverScript)}
+`,
+    { mode: 0o755 },
+  );
+  fs.chmodSync(wrapperPath, 0o755);
+
+  return { wrapperPath, envCapturePath };
+}
+
+test(
+  'smoke-test-binary.sh passes in presence-only mode, cleans stale state, and sets expected env vars',
+  { skip: !HAS_BASH_AND_CURL && 'bash or curl is not available' },
+  async () => {
+    const tmpRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-smoke-test-'),
+    );
+    try {
+      const workDir = path.join(tmpRoot, 'work');
+      fs.mkdirSync(path.join(workDir, 'uploads'), { recursive: true });
+      fs.mkdirSync(path.join(workDir, 'data'), { recursive: true });
+      fs.writeFileSync(path.join(workDir, 'uploads', 'stale.txt'), 'old');
+      fs.writeFileSync(path.join(workDir, 'data', 'stale.json'), '{}');
+
+      const { wrapperPath, envCapturePath } = createMockSmokeBinary(tmpRoot, {
+        version: '1.2.3',
+      });
+      const port = await getFreePort();
+
+      const result = spawnSync(
+        'bash',
+        [
+          SMOKE_TEST_SCRIPT,
+          '--bin',
+          wrapperPath,
+          '--label',
+          'linux-x64',
+          '--port',
+          String(port),
+          '--work-dir',
+          workDir,
+        ],
+        { encoding: 'utf8' },
+      );
+
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.match(result.stdout, /Smoke test passed for linux-x64/);
+      assert.equal(
+        fs.existsSync(path.join(workDir, 'uploads', 'stale.txt')),
+        false,
+      );
+      assert.equal(
+        fs.existsSync(path.join(workDir, 'data', 'stale.json')),
+        false,
+      );
+
+      const capturedEnv = JSON.parse(fs.readFileSync(envCapturePath, 'utf8'));
+      assert.equal(capturedEnv.PORT, String(port));
+      assert.equal(capturedEnv.DISABLE_HTTPS, '1');
+      assert.equal(capturedEnv.AUTO_OPEN, 'false');
+      assert.equal(capturedEnv.AIRBRIDGE_DISABLE_AUTO_UPDATE, '1');
+      assert.equal(
+        capturedEnv.AIRBRIDGE_UPLOADS_DIR,
+        path.join(workDir, 'uploads'),
+      );
+      assert.equal(capturedEnv.AIRBRIDGE_DATA_DIR, path.join(workDir, 'data'));
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'smoke-test-binary.sh verifies exact --expected-version match and dumps server.log to stderr on mismatch',
+  { skip: !HAS_BASH_AND_CURL && 'bash or curl is not available' },
+  async () => {
+    const tmpRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-smoke-version-'),
+    );
+    try {
+      const workDir = path.join(tmpRoot, 'work');
+      const { wrapperPath } = createMockSmokeBinary(tmpRoot, {
+        version: '2.0.0-beta.2',
+      });
+
+      const matchPort = await getFreePort();
+      const passResult = spawnSync(
+        'bash',
+        [
+          SMOKE_TEST_SCRIPT,
+          '--bin',
+          wrapperPath,
+          '--expected-version',
+          '2.0.0-beta.2',
+          '--label',
+          'linux-x64',
+          '--port',
+          String(matchPort),
+          '--work-dir',
+          workDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      assert.equal(
+        passResult.status,
+        0,
+        passResult.stderr || passResult.stdout,
+      );
+      assert.match(
+        passResult.stdout,
+        /Smoke test passed for linux-x64 \(version 2\.0\.0-beta\.2\)/,
+      );
+
+      const mismatchPort = await getFreePort();
+      const failResult = spawnSync(
+        'bash',
+        [
+          SMOKE_TEST_SCRIPT,
+          '--bin',
+          wrapperPath,
+          '--expected-version',
+          '2.0.0-beta.3',
+          '--label',
+          'linux-x64',
+          '--port',
+          String(mismatchPort),
+          '--work-dir',
+          workDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      assert.notEqual(failResult.status, 0);
+      assert.match(
+        failResult.stderr,
+        /did not contain "currentVersion":"2\.0\.0-beta\.3"/,
+      );
+      assert.match(failResult.stderr, /=== SERVER LOG ===/);
+      assert.match(failResult.stderr, /mock airbridge ready/);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'smoke-test-binary.sh writes early-exit errors and server.log to stderr',
+  { skip: !HAS_BASH_AND_CURL && 'bash or curl is not available' },
+  async () => {
+    const tmpRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-smoke-crash-'),
+    );
+    try {
+      const workDir = path.join(tmpRoot, 'work');
+      const { wrapperPath } = createMockSmokeBinary(tmpRoot, {
+        exitEarly: true,
+      });
+      const port = await getFreePort();
+
+      const result = spawnSync(
+        'bash',
+        [
+          SMOKE_TEST_SCRIPT,
+          '--bin',
+          wrapperPath,
+          '--label',
+          'crash-target',
+          '--port',
+          String(port),
+          '--work-dir',
+          workDir,
+        ],
+        { encoding: 'utf8' },
+      );
+
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /crash-target binary exited early!/);
+      assert.match(result.stderr, /=== SERVER LOG ===/);
+      assert.match(result.stderr, /simulated startup crash/);
+      assert.equal(result.stdout, '');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test('release workflows delegate binary smoke testing to scripts/smoke-test-binary.sh', () => {
+  const workflowFiles = [
+    path.join(
+      REPO_ROOT,
+      '.github',
+      'workflows',
+      'reusable-build-standalone.yml',
+    ),
+    path.join(REPO_ROOT, '.github', 'workflows', 'release-go.yml'),
+  ];
+
+  for (const file of workflowFiles) {
+    const content = fs.readFileSync(file, 'utf8');
+    assert.match(
+      content,
+      /bash scripts\/smoke-test-binary\.sh/,
+      `${path.basename(file)} must invoke scripts/smoke-test-binary.sh`,
+    );
+    assert.doesNotMatch(
+      content,
+      /http:\/\/127\.0\.0\.1:5059/,
+      `${path.basename(file)} must not contain inline smoke-test curl assertions`,
+    );
+  }
 });
