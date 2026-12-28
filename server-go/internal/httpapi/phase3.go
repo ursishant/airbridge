@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"path"
-	"strconv"
 	"strings"
 
 	"github.com/ursishant/airbridge/server-go/internal/uploads"
@@ -307,8 +306,7 @@ func (s *Server) handleDownloadFolder(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveFolderZip(w http.ResponseWriter, r *http.Request, relDir, zipName string) {
 	store, release := s.acquireStore()
 	defer release()
-	plan, err := store.PlanFolderZipFiltered(relDir, s.filePermitFunc(r))
-	if err != nil {
+	if err := store.ValidateFolderPath(relDir); err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Folder not found"})
@@ -320,8 +318,7 @@ func (s *Server) serveFolderZip(w http.ResponseWriter, r *http.Request, relDir, 
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, zipName))
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-	_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
+	_ = store.StreamFolderZipFiltered(s.rateLimiter.WrapWriter(r.Context(), w), relDir, s.filePermitFunc(r))
 }
 
 func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) {
@@ -356,7 +353,7 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 	}
 	store, release := s.acquireStore()
 	defer release()
-	validated, err := store.ValidateBatchPathsFiltered(body.Paths, s.filePermitFunc(r))
+	targets, err := store.ValidateBatchTargets(body.Paths)
 	if err != nil {
 		switch {
 		case errors.Is(err, vault.ErrNotFound):
@@ -366,25 +363,15 @@ func (s *Server) handleDownloadBatchZip(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	if len(validated) == 0 && hadUnpermittedDescendant {
+	permit := s.filePermitFunc(r)
+	if hadUnpermittedDescendant && !store.HasPermittedBatchFile(targets, permit) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-		return
-	}
-	plan, err := store.PlanBatchZip(validated)
-	if err != nil {
-		switch {
-		case errors.Is(err, vault.ErrNotFound):
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "One or more requested files were not found"})
-		default:
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid file path"})
-		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="AirBridge_Batch.zip"`)
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-	_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
+	_ = store.StreamBatchZipFiltered(s.rateLimiter.WrapWriter(r.Context(), w), body.Paths, permit)
 }
 
 func (s *Server) handleFolderManifestRoot(w http.ResponseWriter, r *http.Request) {

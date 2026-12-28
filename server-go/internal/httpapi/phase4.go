@@ -1695,20 +1695,28 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		for _, it := range items {
 			rawPaths = append(rawPaths, it.RelPath)
 		}
-		validated, err := store.ValidateBatchPaths(rawPaths)
+		if r.Method == http.MethodHead {
+			plan, err := store.PlanBatchZipPaths(rawPaths)
+			if err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
+				return
+			}
+			if len(plan.Entries) == 0 {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "No files available in shared bundle"})
+				return
+			}
+			w.Header().Set("Content-Type", "application/zip")
+			w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		targets, err := store.ValidateBatchTargets(rawPaths)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 			return
 		}
-		plan, err := store.PlanBatchZip(validated)
-		if err != nil || len(plan.Entries) == 0 {
+		if !store.HasPermittedBatchFile(targets, nil) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "No files available in shared bundle"})
-			return
-		}
-		if r.Method == http.MethodHead {
-			w.Header().Set("Content-Type", "application/zip")
-			w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
-			w.WriteHeader(http.StatusOK)
 			return
 		}
 		consumed, err := s.shares.ConsumeDownload(tok)
@@ -1726,10 +1734,9 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		})
 		s.notifyTransferConsumed(consumed)
 		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
 		w.Header().Set("Content-Disposition", `attachment; filename="AirBridge_Share_`+strings.ReplaceAll(consumed.ID, `"`, "_")+`.zip"`)
 		w.Header().Set("Cache-Control", "no-store")
-		_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
+		_ = store.StreamBatchZipFiltered(s.rateLimiter.WrapWriter(r.Context(), w), rawPaths, nil)
 		return
 	}
 
@@ -1743,15 +1750,19 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if target.IsDirectory {
-		plan, err := store.PlanFolderZip(target.RelPath)
-		if err != nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
-			return
-		}
 		if r.Method == http.MethodHead {
+			plan, err := store.PlanFolderZip(target.RelPath)
+			if err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
+				return
+			}
 			w.Header().Set("Content-Type", "application/zip")
 			w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
 			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if err := store.ValidateFolderPath(target.RelPath); err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 			return
 		}
 		consumed, err := s.shares.ConsumeDownload(tok)
@@ -1769,10 +1780,9 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		})
 		s.notifyTransferConsumed(consumed)
 		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Content-Length", strconv.FormatInt(plan.TotalSize, 10))
 		w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(target.Name, `"`, "_")+`.zip"`)
 		w.Header().Set("Cache-Control", "no-store")
-		_ = store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), w), plan)
+		_ = store.StreamFolderZipFiltered(s.rateLimiter.WrapWriter(r.Context(), w), target.RelPath, nil)
 		return
 	}
 

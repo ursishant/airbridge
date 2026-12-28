@@ -263,3 +263,9 @@ func (lw *limitedWriter) Write(p []byte) (int, error) {
 	}
 	return total, nil
 }
+
+func (lw *limitedWriter) Flush() {
+	if flusher, ok := lw.w.(interface{ Flush() }); ok {
+		flusher.Flush()
+	}
+}

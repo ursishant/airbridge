@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -249,7 +250,7 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 	}
 }
 
-func TestDownloadZipSetsExactContentLength(t *testing.T) {
+func TestDownloadZipStreamsWithoutContentLength(t *testing.T) {
 	srv, upDir := newDirectTestServer(t)
 	if err := os.MkdirAll(filepath.Join(upDir, "album"), 0o755); err != nil {
 		t.Fatal(err)
@@ -270,9 +271,15 @@ func TestDownloadZipSetsExactContentLength(t *testing.T) {
 		if res.StatusCode != http.StatusOK {
 			t.Fatalf("%s returned %d", ep, res.StatusCode)
 		}
-		cl := res.Header.Get("Content-Length")
-		if cl == "" || cl != jsonNum(len(body)) {
-			t.Fatalf("%s Content-Length mismatch: header=%q actual=%d", ep, cl, len(body))
+		if cl := res.Header.Get("Content-Length"); cl != "" {
+			t.Fatalf("%s expected omitted Content-Length for streamed ZIP, got %q", ep, cl)
+		}
+		zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+		if err != nil {
+			t.Fatalf("%s invalid zip: %v", ep, err)
+		}
+		if len(zr.File) != 1 || zr.File[0].Method != zip.Store {
+			t.Fatalf("%s expected 1 zip.Store entry, got %d", ep, len(zr.File))
 		}
 	}
 }
