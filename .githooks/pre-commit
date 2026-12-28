@@ -9,6 +9,9 @@ if [ -z "$STAGED_FILES" ]; then
   exit 0
 fi
 
+echo "[pre-commit] Checking staged files for conflict markers and whitespace issues..."
+git diff --cached --check
+
 printf '%s\n' "$STAGED_FILES" | while IFS= read -r file; do
   [ -z "$file" ] && continue
 

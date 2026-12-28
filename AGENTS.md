@@ -44,6 +44,7 @@ npm run test:incoming-modal
 npm run test:command-palette
 npm run test:pairing-stage
 npm run test:drag-drop
+npm run test:docs-a11y
 ```
 
 - `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json`, `tsconfig.node.json`, and `tsconfig.test.json`).
@@ -59,6 +60,7 @@ npm run test:drag-drop
 - `npm run test:command-palette`: Runs the Playwright suite for `CommandPaletteModal` sub-menus, ring picker, and non-host `OfficeSecuritySettingsModal` guards (`contrast` job in CI).
 - `npm run test:pairing-stage`: Runs the Playwright suite for `FirstRunPairingStage` and `DevicePairingQR` 6-digit pairing codes, TLS fingerprint, and guided recovery drawer (`contrast` job in CI).
 - `npm run test:drag-drop`: Runs the Playwright suite for `DragDropPortal` visibility, peer-chat dropzone handoff, and window blur cleanup (`contrast` job in CI).
+- `npm run test:docs-a11y`: Runs the Playwright accessibility audits for the documentation and landing pages (`contrast` job in CI).
 
 ### Server (`server/`)
 
@@ -102,13 +104,10 @@ go test -race -v ./...
 
 ### Go Releases (`server-go/`)
 
-### Go Beta Workflow (`server-go/`)
-
 ```bash
 cd server-go
 go test -race ./...
 cd ..
-<<<<<<< HEAD
 npm --prefix frontend ci --ignore-scripts
 npm --prefix frontend run build
 PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh
@@ -117,7 +116,13 @@ PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh
 - `go test -race ./...`: Runs the full Go unit and integration test suite with the race detector enabled (matching the `verify` job in `.github/workflows/release-go.yml`).
 - `npm --prefix frontend run build`: Produces the React bundle at `server/public/` required by `-tags embed_ui`.
 - `PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.sh`: Stages `server/public/` into `server-go/internal/embedui/web/` (cleaned up on exit), compiles all five `CGO_ENABLED=0` binaries with `-tags embed_ui -trimpath` and version `-ldflags`, packages each archive, and writes `SHA256SUMS.txt`. To build and smoke-test a single native binary locally (matching the `build` matrix in `.github/workflows/release-go.yml`), stage `server/public/` into `server-go/internal/embedui/web/`, build with `CGO_ENABLED=0 go build -tags embed_ui -trimpath -ldflags="-s -w -X github.com/ursishant/airbridge/server-go/internal/config.Version=<version>" -o /tmp/airbridge-go ./cmd/airbridge`, run with `PORT=5059 DISABLE_HTTPS=1 AUTO_OPEN=false AIRBRIDGE_DISABLE_AUTO_UPDATE=1`, and verify `GET /api/info`, `GET /`, `GET /join`, and `GET /api/update/status`.
-=======
+
+### Go Beta Workflow (`server-go/`)
+
+```bash
+cd server-go
+go test -race ./...
+cd ..
 bash -n server-go/scripts/build.sh
 shellcheck server-go/scripts/build.sh
 npm --prefix frontend run build
@@ -128,7 +133,6 @@ VERSION=2.0.0-beta.2 PUBLIC_SRC="$PWD/server/public" ./server-go/scripts/build.s
 - `go test -race ./...`: Runs all Go server unit tests with the race detector enabled (matching `.github/workflows/build-go-beta.yml`).
 - `server-go/scripts/build.sh`: Embeds the production React bundle from `PUBLIC_SRC`, cross-compiles all five standalone targets (`macos-arm64`, `macos-x64`, `linux-arm64`, `linux-x64`, `windows-x64`), and writes sorted `SHA256SUMS.txt` entries using `sha256sum` (with `shasum -a 256` fallback on macOS).
 - Manual Go beta releases run via `.github/workflows/build-go-beta.yml` (`workflow_dispatch`), which also smoke-tests the `linux-x64` binary, attests SLSA build provenance, and uploads assets to an existing pre-release tag without modifying `.github/workflows/release.yml`.
->>>>>>> origin/stitch/add-go-beta-provenance-workflow-jm1-5f31b2f2-2788-4c36-b166-ba295bedb5b1
 
 ### CLI & Script Checks
 
@@ -156,14 +160,19 @@ node tools/tray-helper/build.mjs --target windows-x64 --out "$(mktemp -d)/airbri
 
 ### Workflow Lint
 
-If modifying `.github/workflows/`:
+If modifying `.github/workflows/` (or to run the conflict-marker scan executed by `workflow-lint`):
 
 ```bash
 actionlint
 zizmor --strict-collection --collect=workflows .
+set +e
+git grep -I -n -E '^(<{7}( |$)|\|{7}( |$)|={7}$|>{7}( |$))'
+status=$?
+set -e
+test "$status" -eq 1
 ```
 
-- Matches the `workflow-lint` CI job (`raven-actions/actionlint` and `zizmorcore/zizmor-action` with `collect: workflows` and `strict-collection: true`); both commands must exit 0 with zero errors or warnings.
+- Matches the `workflow-lint` CI job (`raven-actions/actionlint`, `zizmorcore/zizmor-action` with `collect: workflows` and `strict-collection: true`, and the tracked-tree conflict-marker scan); `actionlint` and `zizmor` must exit 0 with zero errors or warnings, and the `git grep` conflict-marker check must exit 1 (no matches; exit 0 means conflict markers were found, and any other exit code indicates a `git grep` error).
 
 ### Standalone Toolchain
 
@@ -177,7 +186,7 @@ node ./tools/standalone/node_modules/postject/dist/cli.js --help >/dev/null
 ```
 
 - Runs in the `cli` CI job to verify the locked `esbuild` and `postject` toolchain installs cleanly under `--ignore-scripts`, passes `npm audit`, and resolves the platform `esbuild` binary without lifecycle scripts.
-- Keep `scripts/standalone-node-runtime.json` pinned to a single Node 20.x patch version with official SHA-256 digests for `darwin-arm64.tar.xz`, `darwin-x64.tar.xz`, `linux-x64.tar.xz`, and `win-x64.zip` (validated by `node --test scripts/release-scripts.test.mjs` in the `cli` CI job).
+- Keep `scripts/standalone-node-runtime.json` pinned to a single Node 20.x patch version with official SHA-256 digests for `darwin-arm64.tar.xz`, `darwin-x64.tar.xz`, `linux-arm64.tar.xz`, `linux-x64.tar.xz`, and `win-x64.zip` (validated by `node --test scripts/release-scripts.test.mjs` in the `cli` CI job).
 
 ### Shell Scripts
 
@@ -247,7 +256,7 @@ Enable the repository-tracked pre-commit hook once per clone:
 npm run hooks:install
 ```
 
-This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files under `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` (while still running `node --check` on other staged non-frontend JS files), validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), checks staged `server-go/*.go` files with `gofmt -l` and runs `go vet ./...` in `server-go/` (when `gofmt` and `go` are installed locally, printing a notice and skipping otherwise), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
+This runs `git config core.hooksPath .githooks`. On `git commit`, `.githooks/pre-commit` runs `git diff --cached --check` to block unresolved conflict markers and trailing whitespace on staged lines, runs `node --check`, `oxlint --deny-warnings`, and `prettier --check` (when root `node_modules` is installed via `npm ci --ignore-scripts`) on staged non-frontend `.js`/`.cjs`/`.mjs` files under `bin/`, `server/`, `scripts/`, and `tools/tray-helper/` (while still running `node --check` on other staged non-frontend JS files), validates staged shell scripts (`*.sh`, `*.command`, and `.githooks/pre-commit`) with `bash -n`/`sh -n` and `shellcheck` (when installed locally), checks staged `server-go/*.go` files with `gofmt -l` and runs `go vet ./...` in `server-go/` (when `gofmt` and `go` are installed locally, printing a notice and skipping otherwise), and runs `npm --prefix frontend run typecheck` followed by `npm --prefix frontend run lint` when non-dist files under `frontend/` are staged (requiring `frontend/node_modules`; install with `npm --prefix frontend ci --ignore-scripts`). The hook uses portable POSIX `sh` (`#!/usr/bin/env sh`) and works on macOS, Linux, and Windows via Git Bash.
 
 ## Conventions
 

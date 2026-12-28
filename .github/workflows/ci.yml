@@ -232,6 +232,22 @@ jobs:
           done
           shellcheck "${scripts[@]}"
 
+      - name: Check for unresolved merge conflict markers
+        run: |
+          set -euo pipefail
+          set +e
+          matches=$(git grep -I -n -E '^(<{7}( |$)|\|{7}( |$)|={7}$|>{7}( |$))')
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "error: unresolved merge conflict markers found:" >&2
+            printf '%s\n' "$matches" >&2
+            exit 1
+          elif [ "$status" -ne 1 ]; then
+            echo "error: git grep failed with exit status $status" >&2
+            exit "$status"
+          fi
+
   cli:
     name: CLI & Script Syntax Checks
     runs-on: ubuntu-latest
