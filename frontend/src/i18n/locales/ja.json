@@ -1366,5 +1366,10 @@
   "directDrop.receiverFallback": "受信側",
   "directDrop.manualDownloadPrompt": "ダウンロードが自動的に開始されませんでしたか？下の「ファイルをダウンロード」をクリックして保存してください。",
   "directDrop.downloadFile": "ファイルをダウンロード",
-  "directDrop.saveAgain": "もう一度保存"
+  "directDrop.saveAgain": "もう一度保存",
+  "undoPill.keepOpen": "開いたまま",
+  "undoPill.paused": "一時停止中",
+  "undoPill.expiringSoon": "まもなく終了",
+  "undoPill.expiringSoonAnnouncement": "元に戻すの期限が近づいています。タイマーを無効にするには開いたままを押してください。",
+  "undoPill.removalCompleted": "削除が完了しました。"
 }

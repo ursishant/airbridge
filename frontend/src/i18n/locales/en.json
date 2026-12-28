@@ -1366,5 +1366,10 @@
   "directDrop.receiverFallback": "Receiver",
   "directDrop.manualDownloadPrompt": "Download did not start automatically? Click Download file below to save.",
   "directDrop.downloadFile": "Download file",
-  "directDrop.saveAgain": "Save again"
+  "directDrop.saveAgain": "Save again",
+  "undoPill.keepOpen": "Keep open",
+  "undoPill.paused": "Paused",
+  "undoPill.expiringSoon": "Expiring soon",
+  "undoPill.expiringSoonAnnouncement": "Undo expiring soon. Press Keep open to turn off the timer.",
+  "undoPill.removalCompleted": "Removal completed."
 }

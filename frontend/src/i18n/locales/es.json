@@ -1366,5 +1366,10 @@
   "directDrop.receiverFallback": "El destinatario",
   "directDrop.manualDownloadPrompt": "¿La descarga no comenzó automáticamente? Haz clic en Descargar archivo abajo para guardar.",
   "directDrop.downloadFile": "Descargar archivo",
-  "directDrop.saveAgain": "Guardar de nuevo"
+  "directDrop.saveAgain": "Guardar de nuevo",
+  "undoPill.keepOpen": "Mantener abierto",
+  "undoPill.paused": "En pausa",
+  "undoPill.expiringSoon": "Por vencer",
+  "undoPill.expiringSoonAnnouncement": "La opción para deshacer vencerá pronto. Pulsa Mantener abierto para desactivar el temporizador.",
+  "undoPill.removalCompleted": "Eliminación completada."
 }

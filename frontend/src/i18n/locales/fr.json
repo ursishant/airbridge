@@ -1366,5 +1366,10 @@
   "directDrop.receiverFallback": "Le destinataire",
   "directDrop.manualDownloadPrompt": "Le téléchargement n'a pas démarré automatiquement ? Cliquez sur Télécharger le fichier ci-dessous pour enregistrer.",
   "directDrop.downloadFile": "Télécharger le fichier",
-  "directDrop.saveAgain": "Enregistrer à nouveau"
+  "directDrop.saveAgain": "Enregistrer à nouveau",
+  "undoPill.keepOpen": "Garder ouvert",
+  "undoPill.paused": "En pause",
+  "undoPill.expiringSoon": "Expire bientôt",
+  "undoPill.expiringSoonAnnouncement": "Annulation bientôt expirée. Appuyez sur Garder ouvert pour désactiver le minuteur.",
+  "undoPill.removalCompleted": "Suppression terminée."
 }

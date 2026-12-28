@@ -25,6 +25,8 @@ import {
   isAutoAcceptPeer,
   setAutoAcceptPeer,
 } from '../utils/directPrefs';
+import { isMobileDevice } from '../utils/downloadCapabilities';
+import { formatByteCount } from '../utils/formatDuration';
 import { serverUrl } from '../utils/serverUrl';
 import { withTransferGuard } from '../utils/transferGuard';
 
@@ -43,19 +45,6 @@ const RTC_CONNECT_TIMEOUT_MS = 5000;
 const PIPE_DIRECT_MIN_BYTES = 32 * 1024 * 1024;
 const QUEUE_ADVANCE_DELAY_MS = 250;
 const MANUAL_DOWNLOAD_PROMPT_DELAY_MS = 2000;
-
-function isMobileBrowser(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
-}
-
-function formatBytes(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '0 B';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 function formatSpeed(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return '';
@@ -860,7 +849,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
           sendDirectSignal(fromId, {
             kind: 'accept',
             sessionId,
-            mobile: isMobileBrowser(),
+            mobile: isMobileDevice(),
           });
           if (trusted) {
             showToast(t('directDrop.autoAcceptingToast', { filename, peerName: fromName }), 'info');
@@ -1083,7 +1072,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     sendDirectSignal(state.peerId, {
       kind: 'accept',
       sessionId: state.sessionId,
-      mobile: isMobileBrowser(),
+      mobile: isMobileDevice(),
     });
   }, [alwaysAcceptChecked, dispatchSync, sendDirectSignal, showToast, state, t]);
 
@@ -1098,6 +1087,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
       sendDirectSignal(state.peerId, { kind: 'decline', sessionId: state.sessionId });
     }
     revokeSavedDownloadUrl();
+    acceptedBatchIdRef.current = '';
     getTransportRegistry().teardown(state.transferId);
     setAlwaysAcceptChecked(false);
     dispatchSync({ type: 'USER_CANCEL', transferId: state.transferId, reason: 'declined' });
@@ -1112,6 +1102,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
     if (state.phase === 'completed' || state.phase === 'failed') {
       sendFileRef.current = null;
       queueRef.current = null;
+      acceptedBatchIdRef.current = '';
       setAlwaysAcceptChecked(false);
       dispatchSync({ type: 'RESET' });
       return;
@@ -1123,6 +1114,7 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
 
     queueRef.current = null;
     sendFileRef.current = null;
+    acceptedBatchIdRef.current = '';
 
     if (state.phase === 'transferring_pipe' || state.pipeId) {
       const pipeId = state.pipeId || state.pipeOffer?.pipeId;
@@ -1251,19 +1243,19 @@ export const DirectDropManager: React.FC<DirectDropManagerProps> = ({
         </p>
         <p className="text-xs font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
           {isIncoming || state.phase === 'negotiating'
-            ? formatBytes(state.size)
+            ? formatByteCount(state.size)
             : isAdvancing
-              ? `${formatBytes(state.size)} · ${t('directDrop.modePreparingNext')}`
+              ? `${formatByteCount(state.size)} · ${t('directDrop.modePreparingNext')}`
               : isDone
-                ? `${formatBytes(state.size)} · 100%${speedText ? ` · ${speedText}` : ''}`
-                : `${formatBytes(state.transferred)} / ${formatBytes(state.size)} · ${pct}%`}
+                ? `${formatByteCount(state.size)} · 100%${speedText ? ` · ${speedText}` : ''}`
+                : `${formatByteCount(state.transferred)} / ${formatByteCount(state.size)} · ${pct}%`}
         </p>
         {!isIncoming && isTransferring && (
           <p className="text-[11px] font-mono mt-0.5 tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
             {[
               speedText,
               etaText,
-              remainingBytes > 0 ? t('directDrop.bytesLeft', { size: formatBytes(remainingBytes) }) : '',
+              remainingBytes > 0 ? t('directDrop.bytesLeft', { size: formatByteCount(remainingBytes) }) : '',
             ]
               .filter(Boolean)
               .join(' · ') || t('directDrop.startingStream')}
