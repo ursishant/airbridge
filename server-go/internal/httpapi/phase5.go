@@ -446,22 +446,16 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveEmbeddedStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS) bool {
-	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-	if rel != "" && rel != "." {
-		for _, seg := range strings.Split(rel, "/") {
-			if strings.HasPrefix(seg, ".") {
-				http.NotFound(w, r)
-				return true
-			}
-		}
+	rel, blocked := cleanStaticRelPath(r.URL.Path)
+	if blocked {
+		http.NotFound(w, r)
+		return true
+	}
+	if rel != "" {
 		if f, err := fsys.Open(rel); err == nil {
 			defer f.Close()
 			if st, statErr := f.Stat(); statErr == nil && !st.IsDir() {
-				if strings.HasPrefix(rel, "assets/") {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-				} else if isNoCacheFile(rel) {
-					w.Header().Set("Cache-Control", "no-cache")
-				}
+				applyStaticCacheHeaders(w, rel)
 				if rs, ok := f.(io.ReadSeeker); ok {
 					http.ServeContent(w, r, path.Base(rel), st.ModTime(), rs)
 				} else {

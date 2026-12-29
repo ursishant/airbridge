@@ -70,6 +70,55 @@ func (s Snapshot) History() HistorySnapshot {
 	}
 }
 
+// BuildConfigSnapshot assembles the control-plane ConfigSnapshot from live stores.
+func BuildConfigSnapshot(st *state.Store, sec *security.Manager, sh *share.Store) ConfigSnapshot {
+	var cfg ConfigSnapshot
+	if sec != nil {
+		cfg.OfficeSecurity = sec.OfficeStatus()
+		cfg.ApprovedDevices = sec.ApprovedList()
+		cfg.TargetedFiles = sec.TargetedSnapshot()
+	}
+	if sh != nil {
+		cfg.ShareLinks = sh.Snapshot()
+	}
+	if st != nil {
+		rs := st.RoomSettings()
+		ns := st.NetworkSettings()
+		cfg.RoomSettings = &rs
+		cfg.NetworkSettings = &ns
+		cfg.VaultDestination = st.VaultDestination()
+	}
+	return cfg
+}
+
+// BuildHistorySnapshot assembles the clipboard and chat HistorySnapshot from the state store.
+func BuildHistorySnapshot(st *state.Store) HistorySnapshot {
+	if st == nil {
+		return HistorySnapshot{}
+	}
+	return HistorySnapshot{
+		Clipboard: st.ClipboardHistory(),
+		Chat:      st.AllChatHistory(),
+	}
+}
+
+// BuildSnapshot assembles a combined Snapshot of all nine persisted fields from live stores.
+func BuildSnapshot(st *state.Store, sec *security.Manager, sh *share.Store) Snapshot {
+	cfg := BuildConfigSnapshot(st, sec, sh)
+	hist := BuildHistorySnapshot(st)
+	return Snapshot{
+		OfficeSecurity:   cfg.OfficeSecurity,
+		ApprovedDevices:  cfg.ApprovedDevices,
+		TargetedFiles:    cfg.TargetedFiles,
+		Clipboard:        hist.Clipboard,
+		Chat:             hist.Chat,
+		ShareLinks:       cfg.ShareLinks,
+		RoomSettings:     cfg.RoomSettings,
+		NetworkSettings:  cfg.NetworkSettings,
+		VaultDestination: cfg.VaultDestination,
+	}
+}
+
 // StatePath returns the legacy monolithic state.json path.
 func StatePath(dataDir string) string {
 	return filepath.Join(dataDir, "state.json")

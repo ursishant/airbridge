@@ -494,3 +494,116 @@ func BenchmarkClipboardBurstCoalesced(b *testing.B) {
 	}
 	b.ReportMetric(float64(totalWrites)/float64(b.N), "writes/burst")
 }
+
+func TestBuildSnapshotAllNineFields(t *testing.T) {
+	st := state.New()
+	sec := security.New()
+	sh := share.New()
+
+	maxDL := 2
+	office := security.OfficeConfig{
+		Enabled:         true,
+		RequireApproval: true,
+		PIN:             "2468",
+		SessionVersion:  4,
+	}
+	approved := []string{"dev-alpha", "dev-beta"}
+	targeted := map[string]security.TargetedMeta{
+		"docs/brief.pdf": {
+			RecipientIDs:  []string{"dev-alpha"},
+			MaxDownloads:  &maxDL,
+			DownloadCount: 1,
+			ExpiresAt:     1900000000000,
+		},
+	}
+	sec.RestoreOffice(office, approved, targeted)
+
+	clips := []state.ClipboardItem{
+		{ID: "clip-1", Kind: "text", Text: "hello snapshot", From: "Host", Timestamp: 1001},
+	}
+	chats := []state.ChatMessage{
+		{ID: "chat-1", Text: "public msg", From: "Host", FromID: "host", Timestamp: 2001},
+		{ID: "chat-2", Text: "private msg", From: "Host", FromID: "host", TargetID: "dev-alpha", Timestamp: 2002},
+	}
+	st.Restore(clips, chats)
+
+	rs := state.RoomSettings{
+		RoomName:             "Lab",
+		MaxParticipants:      8,
+		AllowClipboard:       false,
+		AllowChat:            true,
+		RequireReceiveReview: true,
+		CollisionPolicy:      "skip",
+	}
+	st.SetRoomSettings(rs)
+
+	ns := netinfo.NetworkSettings{
+		HTTPPort:                     5051,
+		HTTPSPort:                    5444,
+		HTTPSEnabled:                 true,
+		InterfaceFilterMode:          "auto",
+		TransferRateLimitBytesPerSec: 2 * 1024 * 1024,
+	}
+	st.SetNetworkSettings(ns)
+	st.SetVaultDestination("/tmp/custom-vault")
+
+	links := []share.PersistedLink{
+		{
+			ID:           "lnk-9",
+			Token:        "tok-9",
+			Mode:         "send",
+			Path:         "docs/brief.pdf",
+			RequiresPIN:  true,
+			PIN:          "9999",
+			MaxDownloads: 3,
+		},
+	}
+	sh.Restore(links)
+
+	snap := BuildSnapshot(st, sec, sh)
+
+	if snap.OfficeSecurity != office {
+		t.Fatalf("OfficeSecurity = %#v, want %#v", snap.OfficeSecurity, office)
+	}
+	if len(snap.ApprovedDevices) != 2 {
+		t.Fatalf("ApprovedDevices = %#v, want 2 entries", snap.ApprovedDevices)
+	}
+	gotTarget, ok := snap.TargetedFiles["docs/brief.pdf"]
+	if !ok || gotTarget.DownloadCount != 1 || gotTarget.MaxDownloads == nil || *gotTarget.MaxDownloads != 2 {
+		t.Fatalf("TargetedFiles = %#v, want docs/brief.pdf metadata", snap.TargetedFiles)
+	}
+	if len(snap.Clipboard) != 1 || snap.Clipboard[0].ID != "clip-1" {
+		t.Fatalf("Clipboard = %#v, want clip-1", snap.Clipboard)
+	}
+	if len(snap.Chat) != 2 || snap.Chat[1].TargetID != "dev-alpha" {
+		t.Fatalf("Chat = %#v, want both public and private messages", snap.Chat)
+	}
+	if len(snap.ShareLinks) != 1 || snap.ShareLinks[0].ID != "lnk-9" {
+		t.Fatalf("ShareLinks = %#v, want lnk-9", snap.ShareLinks)
+	}
+	if snap.RoomSettings == nil || snap.RoomSettings.RoomName != "Lab" || snap.RoomSettings.AllowClipboard != false || snap.RoomSettings.CollisionPolicy != "skip" {
+		t.Fatalf("RoomSettings = %#v, want Lab settings", snap.RoomSettings)
+	}
+	if snap.NetworkSettings == nil || snap.NetworkSettings.HTTPPort != 5051 || snap.NetworkSettings.TransferRateLimitBytesPerSec != 2*1024*1024 {
+		t.Fatalf("NetworkSettings = %#v, want port 5051 settings", snap.NetworkSettings)
+	}
+	if snap.VaultDestination != "/tmp/custom-vault" {
+		t.Fatalf("VaultDestination = %q, want /tmp/custom-vault", snap.VaultDestination)
+	}
+
+	// Verify BuildConfigSnapshot and BuildHistorySnapshot match Snapshot projections.
+	cfgSnap := BuildConfigSnapshot(st, sec, sh)
+	if cfgSnap.VaultDestination != snap.VaultDestination || cfgSnap.OfficeSecurity != snap.OfficeSecurity || len(cfgSnap.ShareLinks) != len(snap.ShareLinks) {
+		t.Fatalf("BuildConfigSnapshot mismatch: got %#v vs %#v", cfgSnap, snap.Config())
+	}
+	histSnap := BuildHistorySnapshot(st)
+	if len(histSnap.Clipboard) != len(snap.Clipboard) || len(histSnap.Chat) != len(snap.Chat) {
+		t.Fatalf("BuildHistorySnapshot mismatch: got %#v vs %#v", histSnap, snap.History())
+	}
+
+	// Verify nil-store safety.
+	emptySnap := BuildSnapshot(nil, nil, nil)
+	if emptySnap.RoomSettings != nil || emptySnap.NetworkSettings != nil || emptySnap.VaultDestination != "" || len(emptySnap.Clipboard) != 0 || len(emptySnap.Chat) != 0 {
+		t.Fatalf("expected zero Snapshot for nil stores, got %#v", emptySnap)
+	}
+}

@@ -257,7 +257,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	}
 	if s.configWriter == nil && s.cfg.DataDir != "" {
 		s.configWriter = persist.NewWriter(0, func() error {
-			return persist.SaveConfig(s.cfg.DataDir, s.buildConfigSnapshot())
+			return persist.SaveConfig(s.cfg.DataDir, persist.BuildConfigSnapshot(s.state, s.sec, s.shares))
 		})
 	}
 	s.routes()
@@ -656,20 +656,6 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
 		"enabled":        false,
 		"currentVersion": s.cfg.Version,
 	})
-}
-
-func (s *Server) buildConfigSnapshot() persist.ConfigSnapshot {
-	rs := s.state.RoomSettings()
-	ns := s.state.NetworkSettings()
-	return persist.ConfigSnapshot{
-		OfficeSecurity:   s.sec.OfficeStatus(),
-		ApprovedDevices:  s.sec.ApprovedList(),
-		TargetedFiles:    s.sec.TargetedSnapshot(),
-		ShareLinks:       s.shares.Snapshot(),
-		RoomSettings:     &rs,
-		NetworkSettings:  &ns,
-		VaultDestination: s.state.VaultDestination(),
-	}
 }
 
 func (s *Server) saveConfigState() {
@@ -1641,27 +1627,19 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Block dot-prefixed segments inside publicDir while allowing parent dirs like ~/.cache/...
-	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-	if rel != "" && rel != "." {
-		for _, seg := range strings.Split(rel, "/") {
-			if strings.HasPrefix(seg, ".") {
-				http.NotFound(w, r)
+	rel, blocked := cleanStaticRelPath(r.URL.Path)
+	if blocked {
+		http.NotFound(w, r)
+		return
+	}
+	if rel != "" {
+		pubRoot, err := os.OpenRoot(s.pubAbs)
+		if err == nil {
+			defer pubRoot.Close()
+			if st, err := pubRoot.Stat(filepath.FromSlash(rel)); err == nil && !st.IsDir() {
+				applyStaticCacheHeaders(w, rel)
+				http.ServeFileFS(w, r, pubRoot.FS(), rel)
 				return
-			}
-		}
-		if !strings.Contains(rel, "\\") && fs.ValidPath(rel) {
-			pubRoot, err := os.OpenRoot(s.pubAbs)
-			if err == nil {
-				defer pubRoot.Close()
-				if st, err := pubRoot.Stat(filepath.FromSlash(rel)); err == nil && !st.IsDir() {
-					if strings.HasPrefix(rel, "assets/") {
-						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-					} else if isNoCacheFile(rel) {
-						w.Header().Set("Cache-Control", "no-cache")
-					}
-					http.ServeFileFS(w, r, pubRoot.FS(), rel)
-					return
-				}
 			}
 		}
 	}
@@ -1673,6 +1651,30 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	http.ServeFile(w, r, indexPath)
+}
+
+func cleanStaticRelPath(urlPath string) (rel string, blocked bool) {
+	rel = strings.TrimPrefix(path.Clean("/"+urlPath), "/")
+	if rel == "" || rel == "." {
+		return "", false
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return "", true
+		}
+	}
+	if strings.Contains(rel, "\\") || !fs.ValidPath(rel) {
+		return "", false
+	}
+	return rel, false
+}
+
+func applyStaticCacheHeaders(w http.ResponseWriter, rel string) {
+	if strings.HasPrefix(rel, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else if isNoCacheFile(rel) {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 }
 
 func isNoCacheFile(rel string) bool {

@@ -341,3 +341,58 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanStaticRelPath(t *testing.T) {
+	cases := []struct {
+		name        string
+		urlPath     string
+		wantRel     string
+		wantBlocked bool
+	}{
+		{name: "empty path", urlPath: "", wantRel: "", wantBlocked: false},
+		{name: "root slash", urlPath: "/", wantRel: "", wantBlocked: false},
+		{name: "root dot", urlPath: "/.", wantRel: "", wantBlocked: false},
+		{name: "normal file", urlPath: "/index.html", wantRel: "index.html", wantBlocked: false},
+		{name: "nested asset", urlPath: "/assets/app-123.js", wantRel: "assets/app-123.js", wantBlocked: false},
+		{name: "dotfile at root", urlPath: "/.env", wantRel: "", wantBlocked: true},
+		{name: "nested dot directory", urlPath: "/nested/.git/config", wantRel: "", wantBlocked: true},
+		{name: "dotfile inside assets", urlPath: "/assets/.DS_Store", wantRel: "", wantBlocked: true},
+		{name: "dotfile with backslash still blocked", urlPath: "/.secret\\file", wantRel: "", wantBlocked: true},
+		{name: "backslash path rejected without blocking", urlPath: "/assets\\app.js", wantRel: "", wantBlocked: false},
+		{name: "cleaned traversal stays relative", urlPath: "/../../etc/passwd", wantRel: "etc/passwd", wantBlocked: false},
+		{name: "cleaned nested segment", urlPath: "/assets/sub/../app.js", wantRel: "assets/app.js", wantBlocked: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotRel, gotBlocked := cleanStaticRelPath(tc.urlPath)
+			if gotRel != tc.wantRel || gotBlocked != tc.wantBlocked {
+				t.Fatalf("cleanStaticRelPath(%q) = (%q, %v), want (%q, %v)", tc.urlPath, gotRel, gotBlocked, tc.wantRel, tc.wantBlocked)
+			}
+		})
+	}
+}
+
+func TestApplyStaticCacheHeaders(t *testing.T) {
+	cases := []struct {
+		rel       string
+		wantCache string
+	}{
+		{rel: "assets/app-hash.js", wantCache: "public, max-age=31536000, immutable"},
+		{rel: "assets/nested/font.woff2", wantCache: "public, max-age=31536000, immutable"},
+		{rel: "index.html", wantCache: "no-cache"},
+		{rel: "sw.js", wantCache: "no-cache"},
+		{rel: "boot.js", wantCache: "no-cache"},
+		{rel: "manifest.webmanifest", wantCache: "no-cache"},
+		{rel: "favicon.ico", wantCache: ""},
+		{rel: "assets", wantCache: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.rel, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			applyStaticCacheHeaders(rec, tc.rel)
+			if got := rec.Header().Get("Cache-Control"); got != tc.wantCache {
+				t.Fatalf("applyStaticCacheHeaders(%q): Cache-Control = %q, want %q", tc.rel, got, tc.wantCache)
+			}
+		})
+	}
+}
