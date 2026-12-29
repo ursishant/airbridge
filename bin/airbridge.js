@@ -279,6 +279,12 @@ async function runCli(argv, io = {}) {
     return 0;
   }
 
+  if (Array.isArray(parsed.warnings) && parsed.warnings.length > 0) {
+    for (const warning of parsed.warnings) {
+      stderr.write(`${warning}\n`);
+    }
+  }
+
   let tlsClient = null;
   try {
     if (parsed.command === 'completions') {
@@ -1489,6 +1495,8 @@ async function runCli(argv, io = {}) {
       process.on('SIGINT', onSigInt);
       process.on('SIGTERM', onSigTerm);
 
+      let didRemember = false;
+
       try {
         await watchFiles({
           baseUrl: target.baseUrl,
@@ -1515,6 +1523,24 @@ async function runCli(argv, io = {}) {
           initialReconnectDelayMs: io.initialReconnectDelayMs,
           maxReconnectDelayMs: io.maxReconnectDelayMs,
           onConnected: ({ clientId, reconnected }) => {
+            let rememberedHost = null;
+            if (!reconnected && !didRemember) {
+              didRemember = true;
+              try {
+                rememberedHost = maybeRememberTarget(
+                  parsed,
+                  target,
+                  serverState,
+                  profileOptions,
+                );
+              } catch (rememberErr) {
+                const msg =
+                  rememberErr && rememberErr.message
+                    ? rememberErr.message
+                    : String(rememberErr);
+                stderr.write(`Warning: could not save host profile: ${msg}\n`);
+              }
+            }
             if (parsed.json) {
               stdout.write(
                 `${JSON.stringify({
@@ -1524,6 +1550,7 @@ async function runCli(argv, io = {}) {
                   clientId,
                   reconnected,
                   serverStarted: serverState.started,
+                  ...(rememberedHost ? { rememberedHost } : {}),
                 })}\n`,
               );
             } else if (reconnected) {
@@ -1532,6 +1559,11 @@ async function runCli(argv, io = {}) {
               stdout.write(
                 `Watching ${target.baseUrl} -> ${outDir} (Ctrl+C to stop)\n`,
               );
+              if (rememberedHost) {
+                stdout.write(
+                  `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+                );
+              }
             }
           },
           onFileReceived: ({

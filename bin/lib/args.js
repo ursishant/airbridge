@@ -513,6 +513,186 @@ const NO_POSITIONAL_REMEMBER_COMMANDS = new Set(
 );
 NO_POSITIONAL_REMEMBER_COMMANDS.add('discover');
 
+const FLAG_CANONICAL_NAMES = new Map([
+  ['-o', '--out'],
+  ['-p', '--port'],
+  ['-t', '--text'],
+  ['--target', '--to'],
+  ['--device', '--to'],
+  ['--remember-as', '--remember'],
+]);
+
+const CONNECTION_FLAGS = [
+  '--host',
+  '--port',
+  '--url',
+  '--pin',
+  '--ca-cert',
+  '--fingerprint',
+  '--insecure',
+  '--host-alias',
+  '--remember',
+  '--no-autostart',
+];
+
+const SERVER_LIFECYCLE_FLAGS = [
+  '--host',
+  '--port',
+  '--url',
+  '--ca-cert',
+  '--fingerprint',
+  '--insecure',
+  '--host-alias',
+  '--json',
+];
+
+const ALLOWED_FLAGS_BY_COMMAND = Object.freeze({
+  send: new Set([
+    ...CONNECTION_FLAGS,
+    '--resume',
+    '--concurrency',
+    '--throttle',
+    '--encrypt',
+    '--passphrase',
+    '--passphrase-env',
+    '--passphrase-file',
+    '--to',
+    '--name',
+    '--exclude',
+    '--exclude-file',
+    '--qr',
+    '--qr-pin',
+    '--qr-expire',
+    '--qr-max-downloads',
+    '--qr-single-use',
+    '--no-progress',
+    '--sender',
+    '--notify',
+    '--json',
+  ]),
+  get: new Set([
+    ...CONNECTION_FLAGS,
+    '--out',
+    '--stdout',
+    '--zip',
+    '--all',
+    '--overwrite',
+    '--rename',
+    '--resume',
+    '--concurrency',
+    '--throttle',
+    '--no-archive-stream',
+    '--decrypt',
+    '--keep-encrypted',
+    '--passphrase',
+    '--passphrase-env',
+    '--passphrase-file',
+    '--no-progress',
+    '--sender',
+    '--notify',
+    '--json',
+  ]),
+  watch: new Set([
+    ...CONNECTION_FLAGS,
+    '--out',
+    '--overwrite',
+    '--rename',
+    '--concurrency',
+    '--decrypt',
+    '--keep-encrypted',
+    '--passphrase',
+    '--passphrase-env',
+    '--passphrase-file',
+    '--sender',
+    '--notify',
+    '--json',
+  ]),
+  ls: new Set([...CONNECTION_FLAGS, '--json']),
+  peers: new Set([...CONNECTION_FLAGS, '--json']),
+  discover: new Set(['--timeout', '--remember', '--pin', '--json']),
+  'clipboard:write': new Set([
+    ...CONNECTION_FLAGS,
+    '--text',
+    '--sender',
+    '--notify',
+    '--json',
+  ]),
+  'clipboard:read': new Set([...CONNECTION_FLAGS, '--get', '--json']),
+  status: new Set(SERVER_LIFECYCLE_FLAGS),
+  start: new Set(SERVER_LIFECYCLE_FLAGS),
+  stop: new Set(SERVER_LIFECYCLE_FLAGS),
+  restart: new Set(SERVER_LIFECYCLE_FLAGS),
+  'hosts:list': new Set(['--json']),
+  'hosts:add': new Set([
+    '--url',
+    '--host',
+    '--port',
+    '--pin',
+    '--hostname',
+    '--default',
+    '--ca-cert',
+    '--fingerprint',
+    '--insecure',
+    '--json',
+  ]),
+  'hosts:remove': new Set(['--json']),
+  'hosts:default': new Set(['--clear', '--json']),
+  'service:install': new Set([
+    '--port',
+    '--no-context-menu',
+    '--platform',
+    '--json',
+  ]),
+  'service:uninstall': new Set([
+    '--port',
+    '--no-context-menu',
+    '--platform',
+    '--json',
+  ]),
+  'service:port': new Set(['--port', '--platform', '--json']),
+  autostart: new Set(['--platform', '--json']),
+  'context-menu': new Set(['--platform', '--json']),
+  'install-context-menu': new Set(['--platform', '--json']),
+  'uninstall-context-menu': new Set(['--platform', '--json']),
+  completions: new Set(),
+});
+
+function resolveCommandFlagPolicy(parsed) {
+  if (parsed.command === 'clipboard') {
+    return parsed.get
+      ? {
+          label: 'clipboard --get',
+          allowed: ALLOWED_FLAGS_BY_COMMAND['clipboard:read'],
+        }
+      : {
+          label: 'clipboard',
+          allowed: ALLOWED_FLAGS_BY_COMMAND['clipboard:write'],
+        };
+  }
+  if (parsed.command === 'hosts') {
+    const action = parsed.hostsAction || 'list';
+    return {
+      label: `hosts ${action}`,
+      allowed:
+        ALLOWED_FLAGS_BY_COMMAND[`hosts:${action}`] ||
+        ALLOWED_FLAGS_BY_COMMAND['hosts:list'],
+    };
+  }
+  if (parsed.command === 'service') {
+    const action = parsed.serviceAction || 'install';
+    return {
+      label: `service ${action}`,
+      allowed:
+        ALLOWED_FLAGS_BY_COMMAND[`service:${action}`] ||
+        ALLOWED_FLAGS_BY_COMMAND['service:install'],
+    };
+  }
+  return {
+    label: parsed.command,
+    allowed: ALLOWED_FLAGS_BY_COMMAND[parsed.command] || new Set(),
+  };
+}
+
 function parsePort(value, flagName) {
   const num = Number(value);
   if (!Number.isInteger(num) || num < 1 || num > 65535) {
@@ -1100,6 +1280,7 @@ function parseArgs(argv, env = process.env) {
     platform: null,
     help: false,
     version: false,
+    warnings: [],
     cliFlags,
     envConfig,
   };
@@ -1107,6 +1288,7 @@ function parseArgs(argv, env = process.env) {
   let positionalOnly = false;
   let allowSpaceRememberAlias = false;
   let throttleExplicit = false;
+  const explicitFlags = new Set();
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -1132,114 +1314,136 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg === '--notify') {
+      explicitFlags.add('--notify');
       parsed.notify = true;
       continue;
     }
 
     if (arg === '--no-autostart') {
+      explicitFlags.add('--no-autostart');
       parsed.autoStart = false;
       continue;
     }
 
     if (arg === '--no-context-menu') {
+      explicitFlags.add('--no-context-menu');
       parsed.contextMenu = false;
       continue;
     }
 
     if (arg === '--json') {
+      explicitFlags.add('--json');
       parsed.json = true;
       continue;
     }
 
     if (arg === '--get') {
+      explicitFlags.add('--get');
       parsed.get = true;
       continue;
     }
 
     if (arg === '--stdout') {
+      explicitFlags.add('--stdout');
       parsed.stdout = true;
       parsed.out = null;
       continue;
     }
 
     if (arg === '--zip') {
+      explicitFlags.add('--zip');
       parsed.zip = true;
       continue;
     }
 
     if (arg === '--all') {
+      explicitFlags.add('--all');
       parsed.all = true;
       continue;
     }
 
     if (arg === '--overwrite') {
+      explicitFlags.add('--overwrite');
       parsed.overwrite = true;
       continue;
     }
 
     if (arg === '--rename') {
+      explicitFlags.add('--rename');
       parsed.rename = true;
       continue;
     }
 
     if (arg === '--resume') {
+      explicitFlags.add('--resume');
       parsed.resume = true;
       continue;
     }
 
     if (arg === '--no-archive-stream') {
+      explicitFlags.add('--no-archive-stream');
       parsed.archiveStream = false;
       continue;
     }
 
     if (arg === '--encrypt') {
+      explicitFlags.add('--encrypt');
       parsed.encrypt = true;
       continue;
     }
 
     if (arg === '--decrypt') {
+      explicitFlags.add('--decrypt');
       parsed.decrypt = true;
       continue;
     }
 
     if (arg === '--keep-encrypted') {
+      explicitFlags.add('--keep-encrypted');
       parsed.keepEncrypted = true;
       continue;
     }
 
     if (arg === '--no-progress') {
+      explicitFlags.add('--no-progress');
       parsed.progress = false;
       continue;
     }
 
     if (arg === '--qr') {
+      explicitFlags.add('--qr');
       parsed.qr = true;
       continue;
     }
 
     if (arg === '--qr-single-use') {
+      explicitFlags.add('--qr-single-use');
       parsed.qrSingleUse = true;
       parsed.qr = true;
       continue;
     }
 
     if (arg === '--insecure') {
+      explicitFlags.add('--insecure');
       cliFlags.insecure = true;
       parsed.insecure = true;
       continue;
     }
 
     if (arg === '--default') {
+      explicitFlags.add('--default');
       parsed.setDefault = true;
       continue;
     }
 
     if (arg === '--clear') {
+      explicitFlags.add('--clear');
       parsed.clearDefault = true;
       continue;
     }
 
     if (arg === '-t' || arg === '--text') {
+      explicitFlags.add(arg);
       const next = argv[i + 1];
       if (next === undefined) {
         parsed.readStdin = true;
@@ -1257,6 +1461,7 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg.startsWith('--text=')) {
+      explicitFlags.add('--text');
       const val = arg.slice('--text='.length);
       if (val === '-') {
         parsed.readStdin = true;
@@ -1268,6 +1473,7 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg === '--remember') {
+      explicitFlags.add('--remember');
       const next = argv[i + 1];
       if (
         allowSpaceRememberAlias &&
@@ -1285,6 +1491,7 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg.startsWith('--remember=')) {
+      explicitFlags.add('--remember');
       const aliasVal = arg.slice('--remember='.length).trim();
       if (!aliasVal) {
         throw new Error('Missing value for --remember');
@@ -1295,6 +1502,7 @@ function parseArgs(argv, env = process.env) {
 
     const valueOption = tryParseValueOption(argv, i, parsed, cliFlags);
     if (valueOption.matched) {
+      explicitFlags.add(valueOption.flagName);
       if (valueOption.flagName === '--throttle') {
         throttleExplicit = true;
       }
@@ -1442,6 +1650,87 @@ function parseArgs(argv, env = process.env) {
         'Cannot combine clipboard read mode (--get/paste) with clipboard text input.',
       );
     }
+    if (
+      !parsed.get &&
+      !parsed.help &&
+      !parsed.version &&
+      parsed.paths.length > 0
+    ) {
+      throw new Error(
+        `Unexpected positional argument(s) for "clipboard": ${parsed.paths.join(', ')}. Quote multi-word text (e.g. airbridge clipboard "hello world") or pipe stdin (e.g. echo "hello world" | airbridge clipboard -).`,
+      );
+    }
+  }
+
+  if (!parsed.help && !parsed.version && parsed.paths.length > 0) {
+    if (['status', 'start', 'stop', 'restart'].includes(parsed.command)) {
+      throw new Error(
+        `Unexpected positional argument(s) for "${parsed.command}": ${parsed.paths.join(', ')}. Use --host-alias ${parsed.paths[0]} or --url <url> to target a specific host.`,
+      );
+    }
+    if (parsed.command === 'ls') {
+      throw new Error(
+        `Unexpected positional argument(s) for "ls": ${parsed.paths.join(', ')}. "ls" lists all shared files and does not accept positional arguments (use --host-alias <name> or --url <url> to target a remote host).`,
+      );
+    }
+    if (parsed.command === 'peers') {
+      throw new Error(
+        `Unexpected positional argument(s) for "peers": ${parsed.paths.join(', ')}. "peers" does not accept positional arguments (use --host-alias <name> or --url <url> to target a remote host).`,
+      );
+    }
+    if (parsed.command === 'discover') {
+      throw new Error(
+        `Unexpected positional argument(s) for "discover": ${parsed.paths.join(', ')}. "discover" does not accept positional arguments (use --timeout <ms> or --remember-as <alias>).`,
+      );
+    }
+    if (
+      parsed.command === 'install-context-menu' ||
+      parsed.command === 'uninstall-context-menu'
+    ) {
+      throw new Error(
+        `Unexpected positional argument(s) for "${parsed.command}": ${parsed.paths.join(', ')}. "${parsed.command}" does not accept positional arguments.`,
+      );
+    }
+    if (parsed.command === 'autostart') {
+      throw new Error(
+        `Unexpected positional argument(s) for "autostart": ${parsed.paths.join(', ')}. Expected: airbridge autostart [on|off|status].`,
+      );
+    }
+    if (parsed.command === 'context-menu') {
+      throw new Error(
+        `Unexpected positional argument(s) for "context-menu": ${parsed.paths.join(', ')}. Expected: airbridge context-menu [on|off|status].`,
+      );
+    }
+    if (parsed.command === 'hosts') {
+      const action = parsed.hostsAction || 'list';
+      if (action === 'list') {
+        throw new Error(
+          `Unexpected positional argument(s) for "hosts list": ${parsed.paths.join(', ')}. Expected: airbridge hosts list.`,
+        );
+      }
+      if (action === 'add') {
+        if (parsed.paths.length > 2) {
+          throw new Error(
+            `Unexpected positional argument(s) for "hosts add": ${parsed.paths.slice(2).join(', ')}. Expected: airbridge hosts add <alias> [<url>].`,
+          );
+        }
+        if (cliFlags.url && parsed.paths.length > 1) {
+          throw new Error(
+            `Unexpected positional argument(s) for "hosts add": ${parsed.paths.slice(1).join(', ')}. URL was already provided via --url.`,
+          );
+        }
+      }
+      if (action === 'remove' && parsed.paths.length > 1) {
+        throw new Error(
+          `Unexpected positional argument(s) for "hosts remove": ${parsed.paths.slice(1).join(', ')}. Expected: airbridge hosts remove <alias>.`,
+        );
+      }
+      if (action === 'default' && parsed.paths.length > 1) {
+        throw new Error(
+          `Unexpected positional argument(s) for "hosts default": ${parsed.paths.slice(1).join(', ')}. Expected: airbridge hosts default [<alias>|--clear].`,
+        );
+      }
+    }
   }
 
   if (
@@ -1576,6 +1865,18 @@ function parseArgs(argv, env = process.env) {
         ? `[${parsed.host}]`
         : parsed.host;
     parsed.baseUrl = `http://${formattedHost}:${parsed.port}`;
+  }
+
+  if (parsed.command && !parsed.help && !parsed.version) {
+    const { label, allowed } = resolveCommandFlagPolicy(parsed);
+    for (const flag of explicitFlags) {
+      const canonical = FLAG_CANONICAL_NAMES.get(flag) || flag;
+      if (!allowed.has(canonical)) {
+        parsed.warnings.push(
+          `Warning: "${label}" ignores unsupported option ${flag}.`,
+        );
+      }
+    }
   }
 
   return parsed;

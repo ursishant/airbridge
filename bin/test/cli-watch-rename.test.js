@@ -1155,4 +1155,125 @@ describe('End-to-end CLI --rename and watch against live AirBridge server', () =
       await new Promise((resolve) => slowServer.close(resolve));
     }
   });
+
+  it('saves host profiles upon connection when running watch with --remember and --remember-as', async () => {
+    const { loadHostProfiles } = require('../lib/hostProfiles');
+    const watchDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'watch-remember-'),
+    );
+    const hostsConfigPath = path.join(watchDir, 'hosts.json');
+    const mockServer = http.createServer((req, res) => {
+      if (req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            hostname: 'studio-watch.local',
+            primaryIp: '127.0.0.1',
+            allIps: ['127.0.0.1'],
+            platform: 'linux',
+            port: mockServer.address().port,
+            officeSecurity: { enabled: false },
+            roomSettings: { roomName: 'Studio Room' },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const mockWss = new WebSocketServer({ server: mockServer });
+    mockWss.on('connection', (ws) => {
+      ws.send(
+        JSON.stringify({
+          type: 'init',
+          clientId: 'watch-cli-1',
+        }),
+      );
+    });
+
+    try {
+      await new Promise((resolve) =>
+        mockServer.listen(0, '127.0.0.1', resolve),
+      );
+      const baseUrl = `http://127.0.0.1:${mockServer.address().port}`;
+
+      // Text mode with --remember studio
+      const abort1 = new AbortController();
+      const stdout1 = createCaptureStream();
+      const stderr1 = createCaptureStream();
+      const run1 = runCli(
+        ['watch', '--url', baseUrl, '--remember', 'studio', '--out', watchDir],
+        {
+          stdout: stdout1,
+          stderr: stderr1,
+          env: {},
+          hostsConfigPath,
+          WebSocketImpl: WsPackageWebSocket,
+          signal: abort1.signal,
+        },
+      );
+      await waitForCondition(() =>
+        stdout1.getText().includes('Saved host profile "studio"'),
+      );
+      abort1.abort();
+      assert.equal(await run1, 0);
+      assert.match(
+        stdout1.getText(),
+        new RegExp(`Saved host profile "studio" \\(${baseUrl}\\)`),
+      );
+      assert.equal(stderr1.getText(), '');
+
+      const stored1 = loadHostProfiles({ configPath: hostsConfigPath });
+      assert.equal(stored1.hosts.studio.baseUrl, baseUrl);
+      assert.equal(stored1.hosts.studio.hostname, 'studio-watch.local');
+
+      // JSON mode with --remember-as studio-json
+      const abort2 = new AbortController();
+      const stdout2 = createCaptureStream();
+      const stderr2 = createCaptureStream();
+      const run2 = runCli(
+        [
+          'watch',
+          '--url',
+          baseUrl,
+          '--remember-as',
+          'studio-json',
+          '--json',
+          '--out',
+          watchDir,
+        ],
+        {
+          stdout: stdout2,
+          stderr: stderr2,
+          env: {},
+          hostsConfigPath,
+          WebSocketImpl: WsPackageWebSocket,
+          signal: abort2.signal,
+        },
+      );
+      await waitForCondition(() =>
+        stdout2.getText().includes('"type":"connected"'),
+      );
+      abort2.abort();
+      assert.equal(await run2, 0);
+      assert.equal(stderr2.getText(), '');
+
+      const connectedEvent = JSON.parse(
+        stdout2.getText().trim().split('\n')[0],
+      );
+      assert.equal(connectedEvent.type, 'connected');
+      assert.equal(connectedEvent.rememberedHost.alias, 'studio-json');
+      assert.equal(connectedEvent.rememberedHost.baseUrl, baseUrl);
+
+      const stored2 = loadHostProfiles({ configPath: hostsConfigPath });
+      assert.equal(stored2.hosts['studio-json'].baseUrl, baseUrl);
+    } finally {
+      for (const client of mockWss.clients) {
+        client.terminate();
+      }
+      await new Promise((resolve) => mockWss.close(resolve));
+      mockServer.closeAllConnections?.();
+      await new Promise((resolve) => mockServer.close(resolve));
+    }
+  });
 });

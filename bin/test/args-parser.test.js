@@ -323,3 +323,353 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
     });
   });
 });
+
+describe('Positional argument guards and unsupported flag warnings', () => {
+  const fs = require('node:fs');
+  const http = require('node:http');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { runCli } = require('../airbridge');
+
+  function createCaptureIo(extra = {}) {
+    let out = '';
+    let err = '';
+    return {
+      stdout: {
+        write(chunk) {
+          out += String(chunk);
+        },
+      },
+      stderr: {
+        write(chunk) {
+          err += String(chunk);
+        },
+      },
+      getOut: () => out,
+      getErr: () => err,
+      ...extra,
+    };
+  }
+
+  it('rejects unexpected positional arguments on zero-argument commands with recovery hints', () => {
+    for (const cmd of ['start', 'stop', 'restart', 'status']) {
+      assert.throws(
+        () => parseArgs([cmd, 'studio'], {}),
+        new RegExp(
+          `Unexpected positional argument\\(s\\) for "${cmd}": studio.*--host-alias studio`,
+        ),
+      );
+    }
+
+    assert.throws(
+      () => parseArgs(['ls', 'subfolder'], {}),
+      /Unexpected positional argument\(s\) for "ls": subfolder/,
+    );
+    assert.throws(
+      () => parseArgs(['peers', 'extra'], {}),
+      /Unexpected positional argument\(s\) for "peers": extra/,
+    );
+    assert.throws(
+      () => parseArgs(['discover', 'extra'], {}),
+      /Unexpected positional argument\(s\) for "discover": extra/,
+    );
+    assert.throws(
+      () => parseArgs(['paste', 'extra'], {}),
+      /Cannot combine clipboard read mode/,
+    );
+    assert.throws(
+      () => parseArgs(['install-context-menu', 'extra'], {}),
+      /Unexpected positional argument\(s\) for "install-context-menu": extra/,
+    );
+    assert.throws(
+      () => parseArgs(['uninstall-context-menu', 'extra'], {}),
+      /Unexpected positional argument\(s\) for "uninstall-context-menu": extra/,
+    );
+  });
+
+  it('rejects extra positional arguments on bounded-arity commands while allowing valid forms', () => {
+    assert.throws(
+      () => parseArgs(['clipboard', 'hello', 'world'], {}),
+      /Unexpected positional argument\(s\) for "clipboard": world.*quote multi-word text.*stdin/i,
+    );
+    assert.throws(
+      () => parseArgs(['-t', 'hello', 'world'], {}),
+      /Unexpected positional argument\(s\) for "clipboard": world.*quote multi-word text.*stdin/i,
+    );
+    assert.throws(
+      () => parseArgs(['clipboard', '-', 'extra'], {}),
+      /Unexpected positional argument\(s\) for "clipboard": extra/,
+    );
+
+    assert.throws(
+      () => parseArgs(['autostart', 'on', 'extra'], {}),
+      /Unexpected positional argument\(s\) for "autostart": extra/,
+    );
+    assert.throws(
+      () => parseArgs(['context-menu', 'off', 'extra'], {}),
+      /Unexpected positional argument\(s\) for "context-menu": extra/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'list', 'extra'], {}),
+      /Unexpected positional argument\(s\) for "hosts list": extra/,
+    );
+    assert.throws(
+      () =>
+        parseArgs(
+          ['hosts', 'add', 'studio', 'http://192.168.1.20:5050', 'extra'],
+          {},
+        ),
+      /Unexpected positional argument\(s\) for "hosts add": extra/,
+    );
+    assert.throws(
+      () =>
+        parseArgs(
+          [
+            'hosts',
+            'add',
+            'studio',
+            '--url',
+            'http://192.168.1.20:5050',
+            'extra',
+          ],
+          {},
+        ),
+      /Unexpected positional argument\(s\) for "hosts add": extra/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'remove', 'studio', 'extra'], {}),
+      /Unexpected positional argument\(s\) for "hosts remove": extra/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'default', 'studio', 'extra'], {}),
+      /Unexpected positional argument\(s\) for "hosts default": extra/,
+    );
+
+    // Valid multi-argument forms remain accepted
+    const hostsAdd = parseArgs(
+      ['hosts', 'add', 'studio', 'http://192.168.1.20:5050'],
+      {},
+    );
+    assert.equal(hostsAdd.command, 'hosts');
+    assert.equal(hostsAdd.hostsAction, 'add');
+    assert.deepEqual(hostsAdd.paths, ['studio', 'http://192.168.1.20:5050']);
+    assert.deepEqual(hostsAdd.warnings, []);
+
+    const sendMulti = parseArgs(['send', 'file1.txt', 'file2.txt'], {});
+    assert.equal(sendMulti.command, 'send');
+    assert.deepEqual(sendMulti.paths, ['file1.txt', 'file2.txt']);
+    assert.deepEqual(sendMulti.warnings, []);
+
+    const getMulti = parseArgs(['get', 'path1.txt', 'path2.txt'], {});
+    assert.equal(getMulti.command, 'get');
+    assert.deepEqual(getMulti.paths, ['path1.txt', 'path2.txt']);
+    assert.deepEqual(getMulti.warnings, []);
+
+    const quotedClipboard = parseArgs(['clipboard', 'hello world'], {});
+    assert.equal(quotedClipboard.command, 'clipboard');
+    assert.equal(quotedClipboard.text, 'hello world');
+    assert.deepEqual(quotedClipboard.warnings, []);
+
+    // --help and --version bypass positional guards and warnings
+    const helpStop = parseArgs(['stop', 'studio', '--help', '--zip'], {});
+    assert.equal(helpStop.help, true);
+    assert.deepEqual(helpStop.warnings, []);
+
+    const versionClip = parseArgs(
+      ['clipboard', 'hello', 'world', '--version', '--zip'],
+      {},
+    );
+    assert.equal(versionClip.version, true);
+    assert.deepEqual(versionClip.warnings, []);
+  });
+
+  it('populates parsed.warnings for unsupported explicit flags and never warns for env vars or supported flags', () => {
+    const getWithExclude = parseArgs(
+      ['get', '--exclude', '*.tmp', '--all'],
+      {},
+    );
+    assert.equal(getWithExclude.warnings.length, 1);
+    assert.match(getWithExclude.warnings[0], /"get".*--exclude/);
+
+    const sendWithZip = parseArgs(['send', '--zip', 'file.txt'], {});
+    assert.equal(sendWithZip.warnings.length, 1);
+    assert.match(sendWithZip.warnings[0], /"send".*--zip/);
+
+    const lsNoProgress = parseArgs(['ls', '--no-progress'], {});
+    assert.equal(lsNoProgress.warnings.length, 1);
+    assert.match(lsNoProgress.warnings[0], /"ls".*--no-progress/);
+
+    const completionsJson = parseArgs(['completions', 'bash', '--json'], {});
+    assert.equal(completionsJson.warnings.length, 1);
+    assert.match(completionsJson.warnings[0], /"completions".*--json/);
+
+    const hostsTimeout = parseArgs(['hosts', 'list', '--timeout', '1000'], {});
+    assert.equal(hostsTimeout.warnings.length, 1);
+    assert.match(hostsTimeout.warnings[0], /"hosts list".*--timeout/);
+
+    // Supported watch --remember and --remember-as produce no warnings
+    const watchRemember = parseArgs(
+      ['watch', '--url', 'http://192.168.1.20:5050', '--remember', 'studio'],
+      {},
+    );
+    assert.equal(watchRemember.remember, 'studio');
+    assert.deepEqual(watchRemember.warnings, []);
+
+    const watchRememberAs = parseArgs(
+      ['watch', '--url', 'http://192.168.1.20:5050', '--remember-as', 'studio'],
+      {},
+    );
+    assert.equal(watchRememberAs.remember, 'studio');
+    assert.deepEqual(watchRememberAs.warnings, []);
+
+    // Environment variables must never produce unsupported-flag warnings
+    const fullEnv = {
+      AIRBRIDGE_HOST: '192.168.1.20',
+      AIRBRIDGE_PORT: '5055',
+      AIRBRIDGE_URL: 'http://192.168.1.20:5055',
+      AIRBRIDGE_PIN: '1234',
+      AIRBRIDGE_HOST_ALIAS: 'studio',
+      AIRBRIDGE_CA_CERT: '/tmp/ca.pem',
+      AIRBRIDGE_TLS_FINGERPRINT: VALID_SHA256,
+    };
+    for (const argv of [
+      ['completions', 'bash'],
+      ['hosts', 'list'],
+      ['discover'],
+      ['status'],
+      ['ls'],
+      ['get', '--all'],
+      ['send', 'file.txt'],
+    ]) {
+      const parsed = parseArgs(argv, fullEnv);
+      assert.deepEqual(
+        parsed.warnings,
+        [],
+        `Expected no env-var warnings for ${argv.join(' ')}`,
+      );
+    }
+
+    // Existing hard errors remain hard errors
+    assert.throws(
+      () => parseArgs(['get', '--encrypt', 'file.txt'], {}),
+      /--encrypt is only supported with "send"/,
+    );
+    assert.throws(
+      () => parseArgs(['watch', '--stdout'], {}),
+      /Cannot use --stdout with "watch"/,
+    );
+    assert.throws(
+      () => parseArgs(['get', '--resume', '--zip', 'folder'], {}),
+      /Cannot combine --resume with --zip/,
+    );
+  });
+
+  it('runCli fails fast on extra positional args and writes unsupported-flag warnings to stderr only', async () => {
+    for (const [argv, pattern] of [
+      [['clipboard', 'hello', 'world'], /quote multi-word text/i],
+      [['stop', 'studio'], /--host-alias studio/],
+      [['restart', 'studio'], /--host-alias studio/],
+      [['ls', 'subfolder'], /Unexpected positional argument\(s\) for "ls"/],
+    ]) {
+      const io = createCaptureIo({ env: {} });
+      const code = await runCli(argv, io);
+      assert.equal(code, 1, `Expected exit 1 for ${argv.join(' ')}`);
+      assert.equal(io.getOut(), '');
+      assert.match(io.getErr(), pattern);
+    }
+
+    // --help and --version suppress warnings
+    const helpIo = createCaptureIo({ env: {} });
+    assert.equal(await runCli(['ls', '--help', '--zip'], helpIo), 0);
+    assert.equal(helpIo.getErr(), '');
+
+    const verIo = createCaptureIo({ env: {} });
+    assert.equal(await runCli(['ls', '--version', '--zip'], verIo), 0);
+    assert.equal(verIo.getErr(), '');
+
+    // Warnings go to stderr while stdout stays clean JSON
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-args-cli-'),
+    );
+    const srv = http.createServer((req, res) => {
+      if (req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            hostname: 'mock.local',
+            primaryIp: '127.0.0.1',
+            allIps: ['127.0.0.1'],
+            platform: 'linux',
+            port: srv.address().port,
+            officeSecurity: { enabled: false },
+            roomSettings: { roomName: 'Mock Room' },
+          }),
+        );
+        return;
+      }
+      if (req.url === '/api/files' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ files: [] }));
+        return;
+      }
+      if (req.url.startsWith('/api/upload') && req.method === 'POST') {
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              files: [
+                { name: 'sample.txt', relativePath: 'sample.txt', size: 5 },
+              ],
+            }),
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    try {
+      await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+      const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+      const sampleFile = path.join(tmpDir, 'sample.txt');
+      fs.writeFileSync(sampleFile, 'hello', 'utf8');
+
+      const getIo = createCaptureIo({ env: {}, cwd: tmpDir });
+      const getCode = await runCli(
+        ['get', '--exclude', '*.tmp', '--all', '--json', '--url', baseUrl],
+        getIo,
+      );
+      assert.equal(getCode, 0);
+      assert.match(
+        getIo.getErr(),
+        /Warning: "get" ignores unsupported option --exclude\./,
+      );
+      const getJson = JSON.parse(getIo.getOut());
+      assert.deepEqual(getJson.files, []);
+
+      const sendIo = createCaptureIo({
+        env: {},
+        cwd: tmpDir,
+        disableLocalStage: true,
+      });
+      const sendCode = await runCli(
+        ['send', '--zip', '--json', '--url', baseUrl, sampleFile],
+        sendIo,
+      );
+      assert.equal(sendCode, 0);
+      assert.match(
+        sendIo.getErr(),
+        /Warning: "send" ignores unsupported option --zip\./,
+      );
+      const sendJson = JSON.parse(sendIo.getOut());
+      assert.equal(sendJson.files.length, 1);
+    } finally {
+      srv.closeAllConnections?.();
+      await new Promise((resolve) => srv.close(resolve));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
