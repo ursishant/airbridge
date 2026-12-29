@@ -125,6 +125,7 @@ html[data-device-mode="mobile"] .island-cta .island-cta-icon-share { display: bl
 .drawer-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .drawer-text-btn { height: 28px; padding: 0 10px; border-radius: 9999px; border: 1px solid var(--line); background: var(--well); color: var(--ink-2); font-size: 0.72rem; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
 .drawer-text-btn:hover { color: var(--ink); border-color: var(--line-strong); }
+.drawer-text-btn[aria-pressed="true"] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 .drawer-icon-btn { width: 30px; height: 30px; flex-shrink: 0; border-radius: 9999px; border: 1px solid var(--line); background: var(--well); color: var(--ink-2); display: inline-flex; align-items: center; justify-content: center; }
 .drawer-icon-btn svg { width: 14px; height: 14px; }
 html.dark .icon-moon { display: none; } html:not(.dark) .icon-sun { display: none; }
@@ -286,6 +287,7 @@ html[data-device-mode="mobile"] .hero-copy .hero-actions { margin-top: 16px; }
 .demo-vmeta span { font-family: var(--font-mono); font-size: 0.67rem; color: var(--ink-3); }
 .demo-vact { height: 27px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--well); color: var(--ink-2); font-size: 0.71rem; font-weight: 600; flex-shrink: 0; }
 .demo-vact:hover { color: var(--ink); border-color: var(--line-strong); }
+.demo-vact[aria-pressed="true"] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 .vault-empty { padding: 22px; text-align: center; font-size: 0.82rem; color: var(--ink-3); }
 
 /* Clipboard */
@@ -630,3 +632,26 @@ dialog.modal-backdrop::backdrop { background: rgba(0,0,0,0.52); backdrop-filter:
   .seg-slider { transition: none; }
   .vault-row.is-entering, .demo-vrow.is-entering { animation: none !important; }
 }
+html[data-motion="paused"] { scroll-behavior: auto; }
+html[data-motion="paused"] .canvas-glow,
+html[data-motion="paused"] .live-dot.pulse::after,
+html[data-motion="paused"] .qr-scan-line,
+html[data-motion="paused"] .term-cursor,
+html[data-motion="paused"] .enter,
+html[data-motion="paused"] .bubble,
+html[data-motion="paused"] .d-msg,
+html[data-motion="paused"] .demo-panel,
+html[data-motion="paused"] .vault-row.is-entering,
+html[data-motion="paused"] .demo-vrow.is-entering,
+html[data-motion="paused"] .ab-ripple,
+html[data-motion="paused"] .demo-peer.is-pinged::after,
+html[data-motion="paused"] #theme-toggle.is-spinning svg,
+html[data-motion="paused"] .swatch.is-bounce,
+html[data-motion="paused"] .demo-pin-box.is-typed,
+html[data-motion="paused"] .typing-dots i,
+html[data-motion="paused"] .pin-shake { animation: none !important; }
+html[data-motion="paused"] .reveal { opacity: 1; transform: none; transition: none; }
+html[data-motion="paused"] .seg-slider { transition: none; }
+html[data-motion="paused"] .island-header.is-scrolled .island-shell,
+html[data-motion="paused"] .vault-row:hover,
+html[data-motion="paused"] .demo-vault:not(.is-grid) .demo-vrow:hover { transform: none; }
