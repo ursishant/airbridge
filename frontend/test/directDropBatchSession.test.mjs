@@ -24,7 +24,7 @@ const HARNESS_HTML = `<!doctype html>
 </html>`;
 
 const HARNESS_ENTRY = `
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
@@ -41,6 +41,13 @@ window.__dispatchDirectEvent = (detail) => {
 function BatchHarness() {
   const [pendingSend, setPendingSend] = useState(null);
   const [composerRequest, setComposerRequest] = useState(null);
+
+  useEffect(() => {
+    window.__harnessReady = true;
+    return () => {
+      window.__harnessReady = false;
+    };
+  }, []);
 
   window.__startPendingSend = (peerId, peerName, specs) => {
     const files = specs.map((s) => new File([new Uint8Array(s.size)], s.name, { type: s.mime || 'application/octet-stream' }));
@@ -181,7 +188,7 @@ async function testIncomingSelectiveAccept(browser, baseUrl, theme) {
   try {
     const page = await context.newPage();
     await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+    await page.waitForFunction(() => window.__harnessReady === true);
     await page.evaluate((isDark) => {
       document.documentElement.classList.toggle('dark', isDark);
       localStorage.clear();
@@ -301,7 +308,7 @@ async function testPartialFailureAndPerFileRetry(browser, baseUrl) {
     });
 
     await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => typeof window.__openComposer === 'function');
+    await page.waitForFunction(() => window.__harnessReady === true && typeof window.__openComposer === 'function');
 
     await page.evaluate(() => {
       window.__sentSignals = [];
@@ -581,7 +588,7 @@ async function testReceiveNestedFolderAsSingleZip(browser, baseUrl) {
     });
 
     await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+    await page.waitForFunction(() => window.__harnessReady === true);
     await page.evaluate(() => {
       localStorage.clear();
       window.__sentSignals = [];
@@ -687,7 +694,7 @@ async function testAutoAcceptTrustedPeerDownloadsOneZip(browser, baseUrl) {
     });
 
     await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+    await page.waitForFunction(() => window.__harnessReady === true);
     await page.evaluate(() => {
       localStorage.clear();
       localStorage.setItem(
@@ -699,7 +706,6 @@ async function testAutoAcceptTrustedPeerDownloadsOneZip(browser, baseUrl) {
 
     const downloads = [];
     page.on('download', (dl) => downloads.push(dl));
-    const downloadPromise = page.waitForEvent('download', { timeout: 5000 });
 
     await page.evaluate(() => {
       window.__dispatchDirectEvent({
@@ -725,6 +731,8 @@ async function testAutoAcceptTrustedPeerDownloadsOneZip(browser, baseUrl) {
       undefined,
       { timeout: 5000 }
     );
+
+    const downloadPromise = page.waitForEvent('download', { timeout: 10000 });
 
     await page.evaluate(() => {
       for (const f of [
@@ -787,7 +795,7 @@ async function testSingleFlatFileDownloadsDirectlyWithoutZip(browser, baseUrl) {
     });
 
     await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+    await page.waitForFunction(() => window.__harnessReady === true);
     await page.evaluate(() => {
       localStorage.clear();
     });

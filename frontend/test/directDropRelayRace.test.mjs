@@ -23,7 +23,7 @@ const HARNESS_HTML = `<!doctype html>
 </html>`;
 
 const HARNESS_ENTRY = `
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
@@ -138,6 +138,13 @@ window.__resetHarness = () => {
 function RelayRaceHarness() {
   const [pendingSend, setPendingSend] = useState(null);
   setPendingSendGlobal = setPendingSend;
+
+  useEffect(() => {
+    window.__harnessReady = true;
+    return () => {
+      window.__harnessReady = false;
+    };
+  }, []);
 
   return React.createElement(
     React.StrictMode,
@@ -270,7 +277,7 @@ async function runTests(browser, baseUrl) {
     });
 
     await page.goto(`${baseUrl}/direct-drop-relay-race.html`, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => typeof window.__startPendingSend === 'function');
+    await page.waitForFunction(() => window.__harnessReady === true);
 
     const dialog = page.locator('[role="dialog"]');
     const statusRegion = dialog.locator('[data-testid="direct-drop-status"]');
