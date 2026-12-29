@@ -28,13 +28,10 @@ import {
   resolveApprovedDevices,
   type ResolvedApprovedDevice,
 } from '../utils/approvedDevices';
-
-const DEFAULT_SAVE_FOLDER_PRESETS = [
-  '~/Downloads/AirBridge',
-  '~/Downloads',
-  '~/Desktop',
-  '~/Documents',
-] as const;
+import {
+  DEFAULT_SAVE_FOLDER_PRESETS,
+  matchesSaveFolderPreset,
+} from '../utils/saveFolderPresets';
 
 export interface SecurityTabPanelProps {
   tabPanelProps?: TabPanelProps;
@@ -244,8 +241,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                 className="flex flex-wrap items-center gap-1.5"
               >
                 {DEFAULT_SAVE_FOLDER_PRESETS.map((presetPath) => {
-                  const normalizedCurrent = defaultFolderInput.trim().replace(/[/\\]+$/, '');
-                  const active = normalizedCurrent === presetPath;
+                  const active = matchesSaveFolderPreset(defaultFolderInput, presetPath);
                   return (
                     <button
                       key={presetPath}
