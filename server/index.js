@@ -20,6 +20,7 @@ try {
 const qrcodeTerminal = require('qrcode-terminal');
 
 const { StateStore } = require('./lib/stateStore');
+const { HierarchicalPathMap } = require('./lib/hierarchicalPathMap');
 const {
   evaluateNetworkInterfaces,
   resolveStartupNetworkConfig,
@@ -1193,7 +1194,9 @@ function flushUploadBatches(batches, deps = {}) {
   const hasGetTargetedFile = typeof store.getTargetedFile === 'function';
   const isUntargetedFastPath =
     !hasGetTargetedFile ||
-    (store.targetedFiles instanceof Map && store.targetedFiles.size === 0);
+    ((store.targetedFiles instanceof Map ||
+      store.targetedFiles instanceof HierarchicalPathMap) &&
+      store.targetedFiles.size === 0);
   const now = isUntargetedFastPath
     ? 0
     : typeof deps.now === 'number'

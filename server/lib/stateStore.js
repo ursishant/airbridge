@@ -6,6 +6,7 @@ const {
   DEFAULT_NETWORK_SETTINGS,
   normalizeNetworkSettings,
 } = require('./networkSettings');
+const { HierarchicalPathMap } = require('./hierarchicalPathMap');
 
 const MAX_PERSISTED_KNOWN_DEVICE_IPS = 1000;
 const MAX_IPS_PER_DEVICE = 16;
@@ -364,7 +365,7 @@ class StateStore {
       pendingApprovalRequests: [], // Array of pending requests: [{ id, name, ip, os, requestedAt }]
     };
 
-    this.targetedFiles = new Map(); // Immune to prototype pollution / remote property injection
+    this.targetedFiles = this._createTargetedFilesMap(); // Immune to prototype pollution / remote property injection
     this.knownDeviceIps = new Map(); // Persisted deviceId -> Set<normalizedIp> bindings
     this._roomDirectoryCache = null;
     this._roomDirectorySourceRef = null;
@@ -389,6 +390,12 @@ class StateStore {
 
     this.writeQueue = Promise.resolve();
     this.init();
+  }
+
+  _createTargetedFilesMap() {
+    return new HierarchicalPathMap((filename) =>
+      this.normalizeTargetedKey(filename),
+    );
   }
 
   setCaseInsensitive(flag) {
@@ -547,15 +554,13 @@ class StateStore {
   }
 
   removeTargetedFiles(filenames) {
-    if (!filenames || typeof filenames[Symbol.iterator] !== 'function')
+    if (
+      !this.targetedFiles ||
+      this.targetedFiles.size === 0 ||
+      typeof this.targetedFiles.deletePaths !== 'function'
+    ) {
       return false;
-    const keysToRemove = new Set();
-    for (const filename of filenames) {
-      const key = this.normalizeTargetedKey(filename);
-      if (key) keysToRemove.add(key);
     }
-    if (keysToRemove.size === 0 || this.targetedFiles.size === 0) return false;
-
     const removedRecipients = new Set();
     const collectRecipients = (meta) => {
       if (meta && Array.isArray(meta.recipientIds)) {
@@ -565,29 +570,11 @@ class StateStore {
       }
     };
 
-    let removed = false;
-    for (const key of keysToRemove) {
-      const existingRoot = this.targetedFiles.get(key);
-      if (this.targetedFiles.delete(key)) {
-        collectRecipients(existingRoot);
-        removed = true;
-      }
-    }
-
-    if (this.targetedFiles.size > 0) {
-      for (const [existingKey, existingMeta] of this.targetedFiles) {
-        let slashIdx = existingKey.indexOf('/');
-        while (slashIdx !== -1) {
-          if (keysToRemove.has(existingKey.slice(0, slashIdx))) {
-            this.targetedFiles.delete(existingKey);
-            collectRecipients(existingMeta);
-            removed = true;
-            break;
-          }
-          slashIdx = existingKey.indexOf('/', slashIdx + 1);
-        }
-      }
-    }
+    const removed = this.targetedFiles.deletePaths(filenames, {
+      onDelete: (_key, meta) => {
+        collectRecipients(meta);
+      },
+    });
 
     if (removed && removedRecipients.size > 0) {
       this._pruneUnreferencedRecipients(removedRecipients);
@@ -596,45 +583,23 @@ class StateStore {
   }
 
   renameTargetedFile(oldPath, newPath) {
-    const oldKey = this.normalizeTargetedKey(oldPath);
-    const newKey = this.normalizeTargetedKey(newPath);
-    if (!oldKey || !newKey || oldKey === newKey) return false;
-
-    let migrated = false;
-    const directMeta = this.targetedFiles.get(oldKey);
-    if (directMeta) {
-      this.targetedFiles.delete(oldKey);
-      const existingTarget = this.targetedFiles.get(newKey);
-      this.targetedFiles.set(
-        newKey,
-        existingTarget
-          ? mergeTargetedFileMeta(existingTarget, directMeta)
-          : directMeta,
-      );
-      migrated = true;
+    if (
+      !this.targetedFiles ||
+      this.targetedFiles.size === 0 ||
+      typeof this.targetedFiles.renamePrefix !== 'function'
+    ) {
+      return false;
     }
-
-    const oldPrefix = `${oldKey}/`;
-    const newPrefix = `${newKey}/`;
-    for (const [existingKey, existingMeta] of Array.from(
-      this.targetedFiles.entries(),
-    )) {
-      if (existingKey.startsWith(oldPrefix)) {
-        const suffix = existingKey.slice(oldPrefix.length);
-        const migratedKey = `${newPrefix}${suffix}`;
-        this.targetedFiles.delete(existingKey);
-        const existingTarget = this.targetedFiles.get(migratedKey);
+    return this.targetedFiles.renamePrefix(oldPath, newPath, {
+      writeEntry: (targetKey, incomingMeta, existingTarget) => {
         this.targetedFiles.set(
-          migratedKey,
+          targetKey,
           existingTarget
-            ? mergeTargetedFileMeta(existingTarget, existingMeta)
-            : existingMeta,
+            ? mergeTargetedFileMeta(existingTarget, incomingMeta)
+            : incomingMeta,
         );
-        migrated = true;
-      }
-    }
-
-    return migrated;
+      },
+    });
   }
 
   _applyMutation(op, payload) {
@@ -1004,7 +969,7 @@ class StateStore {
       if (Array.isArray(parsed.approvedDevices))
         this.state.approvedDevices = parsed.approvedDevices;
       if (Array.isArray(parsed.targetedFiles)) {
-        this.targetedFiles = new Map();
+        this.targetedFiles = this._createTargetedFilesMap();
         for (const entry of parsed.targetedFiles) {
           if (Array.isArray(entry) && entry.length >= 2) {
             const normalizedKey = this.normalizeTargetedKey(entry[0]);
@@ -1020,7 +985,7 @@ class StateStore {
         parsed.targetedFiles &&
         typeof parsed.targetedFiles === 'object'
       ) {
-        this.targetedFiles = new Map();
+        this.targetedFiles = this._createTargetedFilesMap();
         for (const [rawKey, meta] of Object.entries(parsed.targetedFiles)) {
           const normalizedKey = this.normalizeTargetedKey(rawKey);
           if (!normalizedKey) continue;

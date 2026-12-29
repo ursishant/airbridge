@@ -11,6 +11,7 @@ const { computeFileSha256 } = require('../lib/chunkReaper');
 const { pumpPacedToResponse } = require('../lib/bandwidthLimiter');
 const { normalizeTargetedFileKey } = require('../lib/stateStore');
 const { FileDigestCache } = require('../lib/digestCache');
+const { HierarchicalPathMap } = require('../lib/hierarchicalPathMap');
 const {
   normalizeCollisionPolicy,
   placeParallelFileWithPolicy,
@@ -928,7 +929,9 @@ function createFilesRouter(options) {
     }
     const canonicalDirRel = canonicalDir.relFromUploads || '';
     const targetedMap =
-      stateStore && stateStore.targetedFiles instanceof Map
+      stateStore &&
+      (stateStore.targetedFiles instanceof Map ||
+        stateStore.targetedFiles instanceof HierarchicalPathMap)
         ? stateStore.targetedFiles
         : null;
 
@@ -1087,7 +1090,9 @@ function createFilesRouter(options) {
     dirMtimeMs = null,
   ) {
     const hasTargetedMap =
-      stateStore && stateStore.targetedFiles instanceof Map;
+      stateStore &&
+      (stateStore.targetedFiles instanceof Map ||
+        stateStore.targetedFiles instanceof HierarchicalPathMap);
     const normalizedRel = normalizeGrantTargetKey(canonicalRelFromUploads);
     if (
       hasTargetedMap &&
@@ -3825,7 +3830,9 @@ function createFilesRouter(options) {
   function filterCatalogForPeer(req, records) {
     const filtered = [];
     const targetedMap =
-      stateStore && stateStore.targetedFiles instanceof Map
+      stateStore &&
+      (stateStore.targetedFiles instanceof Map ||
+        stateStore.targetedFiles instanceof HierarchicalPathMap)
         ? stateStore.targetedFiles
         : null;
     const targetedTopLevel =
@@ -4038,7 +4045,9 @@ function createFilesRouter(options) {
   if (stateStore && typeof stateStore.registerFlushHook === 'function') {
     stateStore.registerFlushHook(() => digestCache.flush());
   }
-  const fileSha256Cache = new Map();
+  const fileSha256Cache = new HierarchicalPathMap((relPath) =>
+    digestCache.normalizeKey(relPath),
+  );
   const inflightFileSha256 = new Map();
 
   // Hydrate hot in-memory SHA-256 cache from the persisted digest index on startup
@@ -4129,28 +4138,16 @@ function createFilesRouter(options) {
 
   function removeCachedFileSha256(relPaths) {
     const list = Array.isArray(relPaths) ? relPaths : [relPaths];
-    const keysToRemove = new Set();
+    let hasValidKey = false;
     for (const relPath of list) {
-      const relKey = digestCache.normalizeKey(relPath);
-      if (relKey) keysToRemove.add(relKey);
-    }
-    if (keysToRemove.size === 0) return;
-
-    for (const key of keysToRemove) {
-      fileSha256Cache.delete(key);
-    }
-    if (fileSha256Cache.size > 0) {
-      for (const existingKey of Array.from(fileSha256Cache.keys())) {
-        let slashIdx = existingKey.indexOf('/');
-        while (slashIdx !== -1) {
-          if (keysToRemove.has(existingKey.slice(0, slashIdx))) {
-            fileSha256Cache.delete(existingKey);
-            break;
-          }
-          slashIdx = existingKey.indexOf('/', slashIdx + 1);
-        }
+      if (digestCache.normalizeKey(relPath)) {
+        hasValidKey = true;
+        break;
       }
     }
+    if (!hasValidKey) return;
+
+    fileSha256Cache.deletePaths(list);
     digestCache.deletePaths(list);
   }
 
@@ -4159,20 +4156,11 @@ function createFilesRouter(options) {
     const newKey = digestCache.normalizeKey(newRelPath);
     if (!oldKey || !newKey || oldKey === newKey) return;
 
-    const direct = fileSha256Cache.get(oldKey);
-    if (direct) {
-      fileSha256Cache.delete(oldKey);
-      putInMemoryFileSha256(newKey, direct);
-    }
-    const oldPrefix = `${oldKey}/`;
-    const newPrefix = `${newKey}/`;
-    for (const [existingKey, entry] of Array.from(fileSha256Cache.entries())) {
-      if (existingKey.startsWith(oldPrefix)) {
-        const migratedKey = `${newPrefix}${existingKey.slice(oldPrefix.length)}`;
-        fileSha256Cache.delete(existingKey);
-        putInMemoryFileSha256(migratedKey, entry);
-      }
-    }
+    fileSha256Cache.renamePrefix(oldRelPath, newRelPath, {
+      writeEntry: (targetKey, entry) => {
+        putInMemoryFileSha256(targetKey, entry);
+      },
+    });
     digestCache.rename(oldRelPath, newRelPath);
   }
 
