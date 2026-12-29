@@ -264,7 +264,8 @@ async function verifyFaqTopicsAndFallback(browser, url, screenshotDir) {
     }
 
     const dockerReply = await askFaq('Does AirBridge support Docker?');
-    assert.match(dockerReply, /ghcr\.io\/ursishant\/airbridge/i, `Expected Docker answer, got "${dockerReply}"`);
+    assert.match(dockerReply, /--network host/i, `Expected Docker answer, got "${dockerReply}"`);
+    assert.match(dockerReply, /airbridge:latest/i, `Expected Docker image tag in answer, got "${dockerReply}"`);
     assert.doesNotMatch(dockerReply, /LocalSend/i, 'Docker question must not return LocalSend comparison');
 
     const gatekeeperReply = await askFaq('How do I fix macOS Gatekeeper warning?');
