@@ -660,11 +660,26 @@ async function run() {
     }
 
     // 10e. QR SVGs role="img" and aria-label on initial render, protocol/host change, and ticket rotation
+    const parseQrLabelUrl = (label) => {
+      const match = /^QR code to pair with (\S+)(?: \(ticket \d+\))?$/.exec(label);
+      if (!match) return null;
+      try {
+        return new URL(match[1]);
+      } catch {
+        return null;
+      }
+    };
     const modalQrInitial = await a11yPage.evaluate(() => {
       const svg = document.getElementById('modal-qr-svg');
       return { role: svg?.getAttribute('role'), label: svg?.getAttribute('aria-label') || '' };
     });
-    if (modalQrInitial.role !== 'img' || !modalQrInitial.label.includes('http://192.168.1.10:5050')) {
+    const modalQrInitialUrl = parseQrLabelUrl(modalQrInitial.label);
+    if (
+      modalQrInitial.role !== 'img' ||
+      modalQrInitialUrl?.protocol !== 'http:' ||
+      modalQrInitialUrl?.hostname !== '192.168.1.10' ||
+      modalQrInitialUrl?.port !== '5050'
+    ) {
       failures.push(`[qr-a11y] Unexpected initial #modal-qr-svg attributes: ${JSON.stringify(modalQrInitial)}`);
     }
     await a11yPage.click('[data-pair-proto="https"]');
@@ -673,7 +688,13 @@ async function run() {
       const svg = document.getElementById('modal-qr-svg');
       return { role: svg?.getAttribute('role'), label: svg?.getAttribute('aria-label') || '' };
     });
-    if (modalQrUpdated.role !== 'img' || !modalQrUpdated.label.includes('https://airbridge-host.local:5443')) {
+    const modalQrUpdatedUrl = parseQrLabelUrl(modalQrUpdated.label);
+    if (
+      modalQrUpdated.role !== 'img' ||
+      modalQrUpdatedUrl?.protocol !== 'https:' ||
+      modalQrUpdatedUrl?.hostname !== 'airbridge-host.local' ||
+      modalQrUpdatedUrl?.port !== '5443'
+    ) {
       failures.push(`[qr-a11y] #modal-qr-svg aria-label did not reflect protocol/host update: ${JSON.stringify(modalQrUpdated)}`);
     }
     await a11yPage.click('#close-pair-modal');
@@ -687,10 +708,13 @@ async function run() {
       const svg = document.getElementById('bento-qr-svg');
       return { role: svg?.getAttribute('role'), label: svg?.getAttribute('aria-label') || '' };
     });
+    const bentoQrAfterUrl = parseQrLabelUrl(bentoQrAfter.label);
     if (
       bentoQrBefore.role !== 'img' ||
       bentoQrAfter.role !== 'img' ||
-      !bentoQrAfter.label.includes('https://airbridge-host.local:5443') ||
+      bentoQrAfterUrl?.protocol !== 'https:' ||
+      bentoQrAfterUrl?.hostname !== 'airbridge-host.local' ||
+      bentoQrAfterUrl?.port !== '5443' ||
       bentoQrBefore.label === bentoQrAfter.label
     ) {
       failures.push(`[qr-a11y] #bento-qr-svg did not preserve role="img" or update aria-label on rotation: before=${JSON.stringify(bentoQrBefore)}, after=${JSON.stringify(bentoQrAfter)}`);
