@@ -323,10 +323,15 @@ export function getBatchProgressMilestone(percent: number): BatchProgressMilesto
 
 export interface BatchStatusAnnouncementInput {
   isIncoming: boolean;
-  isSender: boolean;
-  negotiated: boolean;
-  hasBatchError: boolean;
-  isAllFinished: boolean;
+  isWaitingForAccept: boolean;
+  batchPhase:
+    | 'offering'
+    | 'awaiting_accept'
+    | 'transferring'
+    | 'partial_failure'
+    | 'declined'
+    | 'timed_out'
+    | 'completed';
   transferPhase: string;
   peerName: string;
   totalRows: number;
@@ -346,10 +351,16 @@ export function buildBatchStatusAnnouncement(input: BatchStatusAnnouncementInput
   if (input.isIncoming) {
     return `Direct Drop Session · ${input.totalRows} ${input.totalRows === 1 ? 'file' : 'files'}`;
   }
-  if (input.hasBatchError) {
+  if (input.isWaitingForAccept) {
+    return `Waiting for ${input.peerName} to accept · ${input.totalRows} ${input.totalRows === 1 ? 'file' : 'files'}`;
+  }
+  if (input.batchPhase === 'partial_failure') {
     return `Failed · ${input.failedCount} failed · ${input.doneCount} done`;
   }
-  if (input.isAllFinished) {
+  if (input.batchPhase === 'declined' || input.batchPhase === 'timed_out') {
+    return 'Failed';
+  }
+  if (input.batchPhase === 'completed') {
     return `Complete · ${input.doneCount} of ${input.activeTotalCount} transferred · ${input.formattedExpectedBytes}`;
   }
   if (input.transferPhase === 'transferring_p2p') {
@@ -359,9 +370,6 @@ export function buildBatchStatusAnnouncement(input: BatchStatusAnnouncementInput
   if (input.transferPhase === 'transferring_pipe') {
     const milestone = getBatchProgressMilestone(input.overallPct);
     return milestone > 0 ? `Live Relay · ${milestone}%` : 'Live Relay';
-  }
-  if (input.isSender && !input.negotiated) {
-    return `Waiting for ${input.peerName} to accept · ${input.totalRows} files`;
   }
   return 'Connecting...';
 }

@@ -136,10 +136,8 @@ describe('directBatch helpers', () => {
 
     const base = {
       isIncoming: false,
-      isSender: false,
-      negotiated: true,
-      hasBatchError: false,
-      isAllFinished: false,
+      isWaitingForAccept: false,
+      batchPhase: 'transferring' as const,
       transferPhase: 'transferring_pipe',
       peerName: 'MacBook Pro',
       totalRows: 2,
@@ -151,11 +149,16 @@ describe('directBatch helpers', () => {
     };
 
     assert.equal(
-      buildBatchStatusAnnouncement({ ...base, isIncoming: true }),
+      buildBatchStatusAnnouncement({ ...base, isIncoming: true, batchPhase: 'awaiting_accept' }),
       'Direct Drop Session · 2 files'
     );
     assert.equal(
-      buildBatchStatusAnnouncement({ ...base, isSender: true, negotiated: false, transferPhase: 'negotiating' }),
+      buildBatchStatusAnnouncement({
+        ...base,
+        isWaitingForAccept: true,
+        batchPhase: 'awaiting_accept',
+        transferPhase: 'negotiating',
+      }),
       'Waiting for MacBook Pro to accept · 2 files'
     );
     assert.equal(
@@ -179,12 +182,20 @@ describe('directBatch helpers', () => {
       'Direct LAN P2P · 50%'
     );
     assert.equal(
-      buildBatchStatusAnnouncement({ ...base, isAllFinished: true, doneCount: 2 }),
+      buildBatchStatusAnnouncement({ ...base, batchPhase: 'completed', doneCount: 2 }),
       'Complete · 2 of 2 transferred · 10 MB'
     );
     assert.equal(
-      buildBatchStatusAnnouncement({ ...base, hasBatchError: true, failedCount: 1, doneCount: 1 }),
+      buildBatchStatusAnnouncement({ ...base, batchPhase: 'partial_failure', failedCount: 1, doneCount: 1 }),
       'Failed · 1 failed · 1 done'
+    );
+    assert.equal(
+      buildBatchStatusAnnouncement({ ...base, batchPhase: 'declined' }),
+      'Failed'
+    );
+    assert.equal(
+      buildBatchStatusAnnouncement({ ...base, batchPhase: 'timed_out' }),
+      'Failed'
     );
   });
 });
