@@ -1883,7 +1883,7 @@
     ],
   };
   const FAQ_FALLBACK =
-    'I do not have a specific answer for that yet. Try asking about file size limits, security & PINs, clipboard sync, macOS Gatekeeper, Docker, CLI commands, ports, OS support, or LocalSend comparisons — or check the Quickstart and Downloads sections above.';
+    'I do not have a specific answer for that yet. Try asking about file size limits, security & PINs, clipboard sync, macOS Gatekeeper, Docker, CLI commands, ports, or OS support — or check the Quickstart and Downloads sections above.';
   const chatMsgs = document.getElementById('chat-messages');
   const initFaqNodes = chatMsgs ? chatMsgs.cloneNode(true).childNodes : [];
   function pushFaq(cls, txt) {

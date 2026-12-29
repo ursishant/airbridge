@@ -283,7 +283,7 @@ async function verifyFaqTopicsAndFallback(browser, url, screenshotDir) {
     const unknownReply = await askFaq('Can AirBridge brew espresso?');
     assert.match(unknownReply, /Quickstart/i, `Expected honest fallback mentioning Quickstart, got "${unknownReply}"`);
     assert.match(unknownReply, /Downloads/i, `Expected honest fallback mentioning Downloads, got "${unknownReply}"`);
-    assert.doesNotMatch(unknownReply, /No phone app install like LocalSend/i, 'Unknown query must not return FAQS.compare');
+    assert.doesNotMatch(unknownReply, /LocalSend/i, 'Unknown query fallback must not mention LocalSend or return FAQS.compare');
 
     if (screenshotDir) {
       fs.mkdirSync(screenshotDir, { recursive: true });
