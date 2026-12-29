@@ -13,10 +13,12 @@ export const MAX_CONCURRENT_FANOUT_PEERS = 4;
 export type OutgoingPeerSessionStatus =
   | 'queued'
   | 'offering'
+  | 'awaiting_accept'
   | 'transferring'
   | 'completed'
   | 'failed'
   | 'declined'
+  | 'timed_out'
   | 'canceled';
 
 export interface OutgoingPeerBatchSession {
@@ -103,9 +105,44 @@ export function isPeerSessionStreaming(session: OutgoingPeerBatchSession): boole
 export function isPeerSessionInFlight(session: OutgoingPeerBatchSession): boolean {
   return (
     session.status === 'offering' ||
+    session.status === 'awaiting_accept' ||
     session.status === 'queued' ||
     session.status === 'transferring'
   );
+}
+
+export function canReofferPeerSession(session: OutgoingPeerBatchSession): boolean {
+  return session.status === 'declined' || session.status === 'timed_out';
+}
+
+export function markPeerSessionAcked(
+  session: OutgoingPeerBatchSession
+): OutgoingPeerBatchSession {
+  if (session.status !== 'offering') return session;
+  return {
+    ...session,
+    negotiated: true,
+    status: 'awaiting_accept',
+  };
+}
+
+export function markPeerSessionTimedOut(
+  session: OutgoingPeerBatchSession,
+  reason: string
+): OutgoingPeerBatchSession {
+  if (session.status !== 'offering' && session.status !== 'awaiting_accept') return session;
+  return {
+    ...session,
+    status: 'timed_out',
+    activeFileId: '',
+    activeTransferId: null,
+    activeSessionId: '',
+    activePipeId: '',
+    speedBps: 0,
+    etaSecs: 0,
+    error: reason,
+    errorLang: undefined,
+  };
 }
 
 export function countActiveStreamingPeers(sessions: OutgoingPeerSessionMap): number {
@@ -232,9 +269,11 @@ export function preparePeerSessionRetry(
   targetFileId?: string
 ): { session: OutgoingPeerBatchSession; needsOffer: boolean; hasWork: boolean } {
   const needsOffer =
-    !session.negotiated &&
-    !session.legacyFallback &&
-    (session.status === 'declined' || session.status === 'failed' || session.status === 'canceled');
+    session.status === 'declined' ||
+    session.status === 'timed_out' ||
+    (!session.negotiated &&
+      !session.legacyFallback &&
+      (session.status === 'failed' || session.status === 'canceled'));
 
   const nextRows = needsOffer
     ? session.rows.map((row) =>
@@ -308,10 +347,10 @@ export function summarizeFanoutSessions(sessions: OutgoingPeerSessionMap): Fanou
 
   for (const session of list) {
     if (session.status === 'transferring') activePeers += 1;
-    else if (session.status === 'offering') offeringPeers += 1;
+    else if (session.status === 'offering' || session.status === 'awaiting_accept') offeringPeers += 1;
     else if (session.status === 'queued') queuedPeers += 1;
     else if (session.status === 'completed') completedPeers += 1;
-    else if (session.status === 'failed') failedPeers += 1;
+    else if (session.status === 'failed' || session.status === 'timed_out') failedPeers += 1;
     else if (session.status === 'declined') declinedPeers += 1;
     else if (session.status === 'canceled') canceledPeers += 1;
 
