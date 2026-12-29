@@ -256,7 +256,7 @@ async function runCli(argv, io = {}) {
   }
 
   if (parsed.help) {
-    stdout.write(`${getHelpText()}\n`);
+    stdout.write(`${getHelpText(parsed.command)}\n`);
     return 0;
   }
 

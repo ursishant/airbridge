@@ -1,6 +1,7 @@
 'use strict';
 
 const { parseBandwidthRate } = require('../../server/lib/bandwidthLimiter');
+const { getHelpText } = require('./help');
 const { ALIAS_REGEX, normalizeHostAlias } = require('./hostProfiles');
 const { normalizeSha256Fingerprint } = require('./tlsClient');
 
@@ -106,7 +107,7 @@ const CLI_SPEC = Object.freeze({
     Object.freeze({
       name: 'status',
       aliases: Object.freeze([]),
-      description: 'Show local AirBridge server status',
+      description: 'Show local or remote AirBridge server status',
       positionalType: 'none',
     }),
     Object.freeze({
@@ -215,7 +216,7 @@ const CLI_SPEC = Object.freeze({
       valueType: 'number',
       valueHint: '<n>',
       repeatable: false,
-      description: `Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
+      description: `Max parallel chunk uploads ("send") and downloads ("get"/"watch") (default: ${DEFAULT_CONCURRENCY})`,
     }),
     Object.freeze({
       flags: Object.freeze(['--throttle']),
@@ -480,7 +481,7 @@ const CLI_SPEC = Object.freeze({
       values: Object.freeze(['darwin', 'win32', 'linux']),
       repeatable: false,
       description:
-        'Override platform for context-menu commands (darwin|win32|linux)',
+        'Override platform for service, autostart, and context-menu commands (darwin|win32|linux)',
     }),
     Object.freeze({
       flags: Object.freeze(['-h', '--help']),
@@ -896,103 +897,6 @@ function tryParseValueOption(argv, index, parsed, cliFlags) {
     fromEquals: false,
   });
   return { matched: true, nextIndex: index + 1, flagName: arg };
-}
-
-function getHelpText() {
-  return [
-    'Usage:',
-    '  airbridge [send] [options] <file-or-folder...>',
-    '  airbridge send [options] -',
-    '  airbridge ls [options]',
-    '  airbridge get|pull [options] <remote-path|share-url...>',
-    '  airbridge get|pull --all [--zip] [--out <dir>] [options]',
-    '  airbridge watch|receive [--out <dir>] [options]',
-    '  airbridge peers|devices [options]',
-    '  airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
-    '  airbridge hosts <list|add|remove|default> [options]',
-    '  airbridge -t <text|-> [options]',
-    '  airbridge clipboard <text|-> [options]',
-    '  airbridge clipboard [--get] [options]',
-    '  airbridge paste [options]',
-    '  airbridge start [options]',
-    '  airbridge stop [options]',
-    '  airbridge restart [options]',
-    '  airbridge status [options]',
-    '  airbridge service <install|uninstall|port> [--no-context-menu] [--platform <darwin|win32|linux>] [--json]',
-    '  airbridge autostart <on|off|status> [--platform <darwin|win32|linux>]',
-    '  airbridge context-menu <on|off|status> [--platform <darwin|win32|linux>]',
-    '  airbridge install-context-menu [--platform <darwin|win32|linux>]',
-    '  airbridge uninstall-context-menu [--platform <darwin|win32|linux>]',
-    '  airbridge completions <bash|zsh|fish>',
-    '',
-    'Options:',
-    '  -t, --text <text|->         Push text (or "-" for stdin) to the live clipboard',
-    '  --get                       Read latest synced clipboard text (with "clipboard")',
-    '  -o, --out <dir|->           Output directory for "get"/"watch" (use "-" with "get" for stdout)',
-    '  --stdout                    Write downloaded bytes directly to stdout (same as -o -)',
-    '  --zip                       Download folder or --all as a ZIP archive',
-    '  --all                       Download all shared files/folders (with "get")',
-    '  --overwrite                 Overwrite existing local files when downloading',
-    '  --rename                    Save colliding downloads as "name (1).ext" instead of failing',
-    '  --resume                    Resume partially uploaded large files or partially downloaded files when possible',
-    `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
-    '  --throttle <rate>           Cap transfer speed for "send"/"get" (e.g. 500k, 2m, 1g; 0 = unlimited)',
-    '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
-    '  --encrypt                   Encrypt uploaded files or stdin with ABENC2 (AES-256-GCM) before sending',
-    '  --decrypt                   Decrypt downloaded ABENC1/ABENC2 payloads (auto-enabled for .abenc files)',
-    '  --keep-encrypted            Keep downloaded .abenc files encrypted without decrypting them (for "get"/"watch")',
-    '  --passphrase <passphrase>   Passphrase for encrypting/decrypting .abenc files (prefer --passphrase-env/--passphrase-file)',
-    '  --passphrase-env <var>      Environment variable name containing the .abenc encryption/decryption passphrase',
-    '  --passphrase-file <path>    Read .abenc encryption/decryption passphrase from a file',
-    '  --to, --target, --device <ids>',
-    '                              Restrict upload to comma-separated device ID(s) (repeatable)',
-    '  --name <filename>           Filename for piped stdin uploads only (use with "send" or "-")',
-    '  --exclude <pattern>         Exclude files/folders matching glob pattern (repeatable)',
-    '  --exclude-file <path>       Read exclude glob patterns from file (repeatable)',
-    '  --qr                        Create a share link and print a LAN QR code after sending',
-    '  --qr-pin <4-digit-pin>      Protect the --qr share link with a 4-digit PIN',
-    '  --qr-expire <15m|1h|24h|3d|7d>',
-    '                              Expiry preset for --qr share link (default: 1h)',
-    `  --qr-max-downloads <1-${MAX_QR_DOWNLOADS}> Cap total downloads for the --qr share link (1-${MAX_QR_DOWNLOADS})`,
-    '  --qr-single-use             Limit the --qr share link to a single download',
-    '  --no-progress               Disable live progress bars on stderr',
-    `  --timeout <ms>              Discovery window in milliseconds for "discover" (default: ${DEFAULT_DISCOVER_TIMEOUT_MS})`,
-    '  --host-alias <name>         Target a saved host profile from hosts.json',
-    '  --remember                  Save the remote host profile after a successful command (or --remember=<alias>)',
-    '  --remember-as <alias>       Save the remote host profile under an explicit alias after success',
-    '  --hostname <name>           Optional mDNS/LAN hostname when saving a host profile',
-    '  --default                   Mark a saved host as the default target (with "hosts add")',
-    '  --clear                     Clear the default saved host (with "hosts default")',
-    '  --host <host>               AirBridge server host (default: AIRBRIDGE_HOST or 127.0.0.1)',
-    '  -p, --port <port>           AirBridge server port (default: AIRBRIDGE_PORT, PORT, or 5050)',
-    '  --url <url>                 Full AirBridge server base URL (overrides --host/--port)',
-    '  --pin <pin>                 Office Security Room PIN (prefer AIRBRIDGE_PIN env for safety)',
-    '  --ca-cert <path>            Custom CA or server PEM certificate file for HTTPS hosts',
-    '  --fingerprint <sha256>      Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
-    '  --insecure                  Skip TLS certificate verification for HTTPS hosts (unsafe)',
-    '  --sender <name>             Sender display name (default: machine hostname)',
-    '  --notify                    Show a native desktop notification when done',
-    '  --no-autostart              Do not auto-start the local AirBridge server',
-    '  --no-context-menu           Skip installing or removing OS context menu integration (with "service")',
-    '  --json                      Print JSON output',
-    '  --platform <os>             Override platform for context-menu commands (darwin|win32|linux)',
-    '  -h, --help                  Show this help message',
-    '  -v, --version               Show CLI version',
-    '',
-    'Environment:',
-    '  AIRBRIDGE_URL               Full remote AirBridge server base URL',
-    '  AIRBRIDGE_HOST              AirBridge server hostname or IP address',
-    '  AIRBRIDGE_PORT              AirBridge server HTTP port (falls back to PORT)',
-    '  AIRBRIDGE_PIN               Office Security Room PIN (avoids exposing PIN in process lists)',
-    '  AIRBRIDGE_HOST_ALIAS        Saved host profile alias from hosts.json',
-    '  AIRBRIDGE_CA_CERT           Path to custom CA or server PEM certificate file for HTTPS hosts',
-    '  AIRBRIDGE_TLS_FINGERPRINT   Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
-    '',
-    'Notes:',
-    '  Piped stdin uploads require an explicit "send" subcommand or "-" target (e.g. "cmd | airbridge send --qr" or "cmd | airbridge - --qr").',
-    '  "airbridge peers" opens a short-lived WebSocket connection to read connected device IDs.',
-    '  This briefly appears as a room join and requires Node.js 22+ or installed server/node_modules/ws.',
-  ].join('\n');
 }
 
 function parseArgs(argv, env = process.env) {
