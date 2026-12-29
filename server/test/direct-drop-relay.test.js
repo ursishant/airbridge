@@ -356,6 +356,8 @@ describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
         body: JSON.stringify({
           targetId: bobId,
           filename: 'nested\\dir\\report.json',
+          relativePath: 'C:\\..\\project-kit\\sub\r\n\\report.json',
+          fileId: 'file_report_1',
           size: jsonPayload.length,
           contentType: 'application/json',
           senderName: 'Alice',
@@ -370,6 +372,11 @@ describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
       const downloadToken = offerRes.json?.downloadToken;
       assert.ok(pipeId && pipeId.startsWith('dp_'));
       assert.equal(offerRes.json.offer.filename, 'report.json');
+      assert.equal(
+        offerRes.json.offer.relativePath,
+        'project-kit/sub/report.json',
+      );
+      assert.equal(offerRes.json.offer.fileId, 'file_report_1');
       assert.equal(offerRes.json.offer.batchId, 'batch_1');
       assert.equal(offerRes.json.offer.batchIndex, 1);
       assert.equal(offerRes.json.offer.batchTotal, 2);
@@ -379,6 +386,8 @@ describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
         (m) => m.type === 'direct_pipe_offer' && m.offer?.pipeId === pipeId,
       );
       assert.equal(wsOffer.downloadToken, downloadToken);
+      assert.equal(wsOffer.offer.relativePath, 'project-kit/sub/report.json');
+      assert.equal(wsOffer.offer.fileId, 'file_report_1');
 
       // Unauthorized third party gets 403 on download, upload, and decline
       const eveDlRes = await httpRequest({
@@ -490,6 +499,12 @@ describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
         dlRes.headers['content-disposition'],
         'attachment; filename="report.json"',
       );
+      assert.equal(
+        dlRes.headers['x-airbridge-relative-path'],
+        'project-kit/sub/report.json',
+      );
+      assert.equal(dlRes.headers['x-airbridge-batch-id'], 'batch_1');
+      assert.equal(dlRes.headers['x-airbridge-file-id'], 'file_report_1');
       assert.equal(dlRes.headers['content-length'], String(jsonPayload.length));
       assert.equal(Buffer.compare(dlRes.buffer, jsonPayload), 0);
 
@@ -507,6 +522,8 @@ describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
       );
       assert.ok(bobProgress.transferred > 0);
       assert.equal(bobProgress.total, jsonPayload.length);
+      assert.equal(bobProgress.batchId, 'batch_1');
+      assert.equal(bobProgress.fileId, 'file_report_1');
 
       const bobDone = await bobConn.waitForMessage(
         (m) => m.type === 'direct_pipe_done' && m.pipeId === pipeId,
@@ -514,6 +531,8 @@ describe('Direct Drop signaling and Live Relay HTTP/WS integration', () => {
         'bob direct_pipe_done',
       );
       assert.equal(bobDone.transferred, jsonPayload.length);
+      assert.equal(bobDone.batchId, 'batch_1');
+      assert.equal(bobDone.fileId, 'file_report_1');
 
       // Sender (Alice) must NOT receive direct_pipe_done; upload 200 OK is authoritative
       await new Promise((r) => setTimeout(r, 80));

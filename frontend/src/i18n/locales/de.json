@@ -1556,5 +1556,7 @@
   "troubleshooter.hostClipboardHeadless": "Headless-Host (kein Display-Server erkannt)",
   "troubleshooter.hostClipboardUnavailable": "Host-Zwischenablage-Synchronisierung nicht verfügbar ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Anzeige: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}"
+  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}",
+  "directDrop.receivedZipArchive": "{filename} gespeichert ({count} Dateien)",
+  "directDrop.batchZipMemoryFallback": "Der Stapel überschreitet das Browser-ZIP-Speicherlimit ({limit}); Dateien werden einzeln heruntergeladen."
 }

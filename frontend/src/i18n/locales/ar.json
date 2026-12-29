@@ -1556,5 +1556,7 @@
   "troubleshooter.hostClipboardHeadless": "مضيف بدون شاشة (لم يتم اكتشاف خادم عرض)",
   "troubleshooter.hostClipboardUnavailable": "مزامنة حافظة المضيف غير متوفرة ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "العرض: {displayServer}",
-  "troubleshooter.hostClipboardTools": "الأدوات: {tools}"
+  "troubleshooter.hostClipboardTools": "الأدوات: {tools}",
+  "directDrop.receivedZipArchive": "تم حفظ {filename} ({count} ملفات)",
+  "directDrop.batchZipMemoryFallback": "تتجاوز الدفعة حد ذاكرة ZIP للمتصفح ({limit})؛ جارٍ تنزيل الملفات بشكل فردي."
 }

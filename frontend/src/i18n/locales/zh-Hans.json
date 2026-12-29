@@ -1556,5 +1556,7 @@
   "troubleshooter.hostClipboardHeadless": "无头主机（未检测到显示服务器）",
   "troubleshooter.hostClipboardUnavailable": "主机剪贴板同步不可用（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "显示服务器：{displayServer}",
-  "troubleshooter.hostClipboardTools": "工具：{tools}"
+  "troubleshooter.hostClipboardTools": "工具：{tools}",
+  "directDrop.receivedZipArchive": "已保存 {filename}（{count} 个文件）",
+  "directDrop.batchZipMemoryFallback": "批次超过浏览器 ZIP 内存限制（{limit}）；正在逐个下载文件。"
 }

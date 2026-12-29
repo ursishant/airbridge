@@ -1556,5 +1556,7 @@
   "troubleshooter.hostClipboardHeadless": "ヘッドレスホスト（ディスプレイサーバー未検出）",
   "troubleshooter.hostClipboardUnavailable": "ホストクリップボード同期を利用できません（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "ディスプレイ: {displayServer}",
-  "troubleshooter.hostClipboardTools": "ツール: {tools}"
+  "troubleshooter.hostClipboardTools": "ツール: {tools}",
+  "directDrop.receivedZipArchive": "{filename} を保存しました（{count} 件のファイル）",
+  "directDrop.batchZipMemoryFallback": "バッチがブラウザの ZIP メモリ上限（{limit}）を超えているため、ファイルを個別にダウンロードします。"
 }

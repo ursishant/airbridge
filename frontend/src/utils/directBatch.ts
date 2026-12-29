@@ -57,16 +57,32 @@ export interface DirectBatchProgressSummary {
   expectedBytes: number;
 }
 
+function stripControlChars(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) continue;
+    out += input[i];
+  }
+  return out;
+}
+
 export function sanitizeRelativeDisplayPath(raw: string | null | undefined, fallbackName = 'file'): string {
-  const normalized = String(raw || '')
+  let normalized = stripControlChars(String(raw || ''))
     .replace(/\\/g, '/')
     .trim();
+  while (/^[a-zA-Z]:/.test(normalized)) {
+    normalized = normalized.slice(2);
+  }
   const segments = normalized
     .split('/')
-    .map((seg) => seg.trim())
+    .map((seg) => stripControlChars(seg).trim())
     .filter((seg) => seg !== '' && seg !== '.' && seg !== '..');
   if (segments.length === 0) {
-    return fallbackName || 'file';
+    const cleanFallback = stripControlChars(fallbackName || '')
+      .replace(/[\\/]/g, '')
+      .trim();
+    return cleanFallback && cleanFallback !== '.' && cleanFallback !== '..' ? cleanFallback : 'file';
   }
   return segments.join('/');
 }

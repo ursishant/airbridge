@@ -40,8 +40,15 @@ func sanitizeDirectToken(raw string, maxLen int) string {
 	return b.String()
 }
 
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
 func sanitizeRelativeDisplayPath(raw string) string {
 	normalized := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	for len(normalized) >= 2 && isASCIIAlpha(normalized[0]) && normalized[1] == ':' {
+		normalized = normalized[2:]
+	}
 	if normalized == "" {
 		return ""
 	}

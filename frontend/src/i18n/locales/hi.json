@@ -1556,5 +1556,7 @@
   "troubleshooter.hostClipboardHeadless": "हेडलेस होस्ट (कोई डिस्प्ले सर्वर नहीं मिला)",
   "troubleshooter.hostClipboardUnavailable": "होस्ट क्लिपबोर्ड सिंक अनुपलब्ध ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "डिस्प्ले: {displayServer}",
-  "troubleshooter.hostClipboardTools": "टूल: {tools}"
+  "troubleshooter.hostClipboardTools": "टूल: {tools}",
+  "directDrop.receivedZipArchive": "{filename} सहेजा गया ({count} फ़ाइलें)",
+  "directDrop.batchZipMemoryFallback": "बैच ब्राउज़र की ZIP मेमोरी सीमा ({limit}) से अधिक है; फ़ाइलें अलग-अलग डाउनलोड की जा रही हैं।"
 }

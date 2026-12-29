@@ -24,6 +24,8 @@ function makeFile(name: string, size: number, type = 'application/octet-stream')
 describe('directBatch helpers', () => {
   it('sanitizes relative display paths and detects common root folders', () => {
     assert.equal(sanitizeRelativeDisplayPath('../design-kit\\sub\\hero.png'), 'design-kit/sub/hero.png');
+    assert.equal(sanitizeRelativeDisplayPath('C:\\Users\\Alice\\..\\design-kit\\hero.png'), 'Users/Alice/design-kit/hero.png');
+    assert.equal(sanitizeRelativeDisplayPath('design-kit/sub\r\n/hero\x00.png'), 'design-kit/sub/hero.png');
     assert.equal(sanitizeRelativeDisplayPath('/../../', 'fallback.bin'), 'fallback.bin');
 
     assert.equal(

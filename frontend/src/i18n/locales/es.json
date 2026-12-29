@@ -1556,5 +1556,7 @@
   "troubleshooter.hostClipboardHeadless": "Host sin entorno gráfico (no se detectó servidor de pantalla)",
   "troubleshooter.hostClipboardUnavailable": "Sincronización del portapapeles del host no disponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Pantalla: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Herramientas: {tools}"
+  "troubleshooter.hostClipboardTools": "Herramientas: {tools}",
+  "directDrop.receivedZipArchive": "Guardado {filename} ({count} archivos)",
+  "directDrop.batchZipMemoryFallback": "El lote supera el límite de memoria ZIP del navegador ({limit}); descargando archivos individualmente."
 }

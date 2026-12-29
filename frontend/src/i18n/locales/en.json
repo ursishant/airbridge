@@ -1556,5 +1556,7 @@
   "troubleshooter.hostClipboardHeadless": "Headless host (no display server detected)",
   "troubleshooter.hostClipboardUnavailable": "Host clipboard sync unavailable ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Display: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Tools: {tools}"
+  "troubleshooter.hostClipboardTools": "Tools: {tools}",
+  "directDrop.receivedZipArchive": "Saved {filename} ({count} files)",
+  "directDrop.batchZipMemoryFallback": "Batch exceeds browser ZIP memory limit ({limit}); downloading files individually."
 }

@@ -33,6 +33,7 @@ import { DirectDropManager } from '/src/components/DirectDropManager.tsx';
 
 window.__sentSignals = [];
 window.__vaultFallbacks = [];
+window.__toasts = [];
 window.__dispatchDirectEvent = (detail) => {
   window.dispatchEvent(new CustomEvent('airbridge_direct_event', { detail }));
 };
@@ -82,7 +83,9 @@ function BatchHarness() {
               names: items.map((i) => i.relativePath),
             });
           },
-          showToast: () => {},
+          showToast: (msg, type) => {
+            window.__toasts.push({ msg, type });
+          },
         })
       )
     )
@@ -149,6 +152,13 @@ async function startServer() {
               const html = await viteServer.transformIndexHtml(req.url, HARNESS_HTML);
               res.setHeader('Content-Type', 'text/html');
               res.end(html);
+              return;
+            }
+            if (req.url?.startsWith('/api/direct-pipe/pipe_flat_1/download')) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'text/plain');
+              res.setHeader('Content-Disposition', 'attachment; filename="solo-note.txt"');
+              res.end('plain single file content');
               return;
             }
             next();
@@ -508,6 +518,309 @@ async function testPeerCardDropOpensComposer(browser, baseUrl) {
   }
 }
 
+async function parseZipEntries(buf) {
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const eocdOffset = buf.byteLength - 22;
+  assert.equal(view.getUint32(eocdOffset, true), 0x06054b50, 'Expected valid ZIP EOCD signature');
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder('utf-8');
+  const out = new Map();
+  let cursor = cdOffset;
+  for (let i = 0; i < totalEntries; i += 1) {
+    assert.equal(view.getUint32(cursor, true), 0x02014b50);
+    const method = view.getUint16(cursor + 10, true);
+    assert.equal(method, 0, 'ZIP entries must use store mode (method 0)');
+    const size = view.getUint32(cursor + 24, true);
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    const localOffset = view.getUint32(cursor + 42, true);
+    const name = decoder.decode(buf.subarray(cursor + 46, cursor + 46 + nameLen));
+    cursor += 46 + nameLen + extraLen + commentLen;
+    const lfhNameLen = view.getUint16(localOffset + 26, true);
+    const lfhExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + lfhNameLen + lfhExtraLen;
+    out.set(name, decoder.decode(buf.subarray(dataStart, dataStart + size)));
+  }
+  return out;
+}
+
+async function testReceiveNestedFolderAsSingleZip(browser, baseUrl) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+    acceptDownloads: true,
+  });
+  try {
+    const page = await context.newPage();
+    const pipePayloads = {
+      pipe_f1: { body: '<svg>light-theme</svg>', rel: 'design-kit/light/logo.svg' },
+      pipe_f2: { body: '<svg>dark-theme</svg>', rel: 'design-kit/dark/logo.svg' },
+      pipe_f3: { body: '# Notes\nNested folder test', rel: 'design-kit/notes.md' },
+    };
+
+    await page.route('**/api/direct-pipe/*/download**', async (route) => {
+      const url = route.request().url();
+      const match = url.match(/\/api\/direct-pipe\/([^/?]+)\/download/);
+      const pipeId = match ? match[1] : '';
+      const entry = pipePayloads[pipeId];
+      if (!entry) {
+        await route.fulfill({ status: 404, body: 'not found' });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/octet-stream',
+        headers: {
+          'X-AirBridge-Relative-Path': entry.rel,
+        },
+        body: entry.body,
+      });
+    });
+
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+    await page.evaluate(() => {
+      localStorage.clear();
+      window.__sentSignals = [];
+      window.__toasts = [];
+    });
+
+    const downloads = [];
+    page.on('download', (dl) => downloads.push(dl));
+
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-macbook',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_zip_1',
+          sessionId: 'sess_zip_1',
+          folderName: 'design-kit',
+          totalSize: 67,
+          files: [
+            { fileId: 'f1', name: 'logo.svg', relativePath: 'design-kit/light/logo.svg', size: 22, mime: 'image/svg+xml' },
+            { fileId: 'f2', name: 'logo.svg', relativePath: 'design-kit/dark/logo.svg', size: 21, mime: 'image/svg+xml' },
+            { fileId: 'f3', name: 'notes.md', relativePath: 'design-kit/notes.md', size: 26, mime: 'text/markdown' },
+          ],
+        },
+      });
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="batch-accept-btn"]').click();
+
+    const downloadPromise = page.waitForEvent('download', { timeout: 5000 });
+
+    // Deliver all 3 files over HTTP Direct Pipe
+    await page.evaluate(() => {
+      const files = [
+        { pipeId: 'pipe_f1', fileId: 'f1', filename: 'logo.svg', relativePath: 'design-kit/light/logo.svg', size: 22, idx: 1 },
+        { pipeId: 'pipe_f2', fileId: 'f2', filename: 'logo.svg', relativePath: 'design-kit/dark/logo.svg', size: 21, idx: 2 },
+        { pipeId: 'pipe_f3', fileId: 'f3', filename: 'notes.md', relativePath: 'design-kit/notes.md', size: 26, idx: 3 },
+      ];
+      for (const f of files) {
+        window.__dispatchDirectEvent({
+          type: 'direct_pipe_offer',
+          downloadToken: `tok_${f.fileId}`,
+          offer: {
+            pipeId: f.pipeId,
+            senderId: 'peer-macbook',
+            senderName: 'MacBook Pro',
+            targetId: 'peer-local',
+            filename: f.filename,
+            relativePath: f.relativePath,
+            size: f.size,
+            contentType: 'application/octet-stream',
+            expiresAt: Date.now() + 60000,
+            batchId: 'batch_zip_1',
+            fileId: f.fileId,
+            batchIndex: f.idx,
+            batchTotal: 3,
+          },
+        });
+      }
+    });
+
+    const zipDownload = await downloadPromise;
+    assert.equal(zipDownload.suggestedFilename(), 'design-kit.zip');
+    const dlPath = await zipDownload.path();
+    assert.ok(dlPath, 'Expected downloaded ZIP file path');
+    const zipBytes = fs.readFileSync(dlPath);
+    const entries = await parseZipEntries(zipBytes);
+    assert.equal(entries.size, 3);
+    assert.equal(entries.get('design-kit/light/logo.svg'), '<svg>light-theme</svg>');
+    assert.equal(entries.get('design-kit/dark/logo.svg'), '<svg>dark-theme</svg>');
+    assert.equal(entries.get('design-kit/notes.md'), '# Notes\nNested folder test');
+
+    await page.waitForTimeout(100);
+    assert.equal(downloads.length, 1, 'Nested folder batch must trigger exactly 1 ZIP download');
+
+    await maybeScreenshot(page, 'direct-drop-batch-zip-complete-light.png');
+  } finally {
+    await context.close();
+  }
+}
+
+async function testAutoAcceptTrustedPeerDownloadsOneZip(browser, baseUrl) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+    acceptDownloads: true,
+  });
+  try {
+    const page = await context.newPage();
+    await page.route('**/api/direct-pipe/*/download**', async (route) => {
+      const url = route.request().url();
+      const body = url.includes('pipe_t1') ? 'alpha-content' : 'beta-content';
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/plain',
+        body,
+      });
+    });
+
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+    await page.evaluate(() => {
+      localStorage.clear();
+      localStorage.setItem(
+        'airbridge_direct_auto_accept_v1',
+        JSON.stringify([{ id: 'peer-trusted', label: 'Trusted Mac', addedAt: Date.now() }])
+      );
+      window.__sentSignals = [];
+    });
+
+    const downloads = [];
+    page.on('download', (dl) => downloads.push(dl));
+    const downloadPromise = page.waitForEvent('download', { timeout: 5000 });
+
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-trusted',
+        fromName: 'Trusted Mac',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_trusted_1',
+          sessionId: 'sess_trusted_1',
+          folderName: 'trusted-kit',
+          totalSize: 25,
+          files: [
+            { fileId: 't1', name: 'a.txt', relativePath: 'trusted-kit/sub/a.txt', size: 13, mime: 'text/plain' },
+            { fileId: 't2', name: 'b.txt', relativePath: 'trusted-kit/b.txt', size: 12, mime: 'text/plain' },
+          ],
+        },
+      });
+    });
+
+    await page.waitForFunction(
+      () => window.__sentSignals.some((s) => s.signal.kind === 'batch_accept'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    await page.evaluate(() => {
+      for (const f of [
+        { pipeId: 'pipe_t1', fileId: 't1', filename: 'a.txt', relativePath: 'trusted-kit/sub/a.txt', size: 13, idx: 1 },
+        { pipeId: 'pipe_t2', fileId: 't2', filename: 'b.txt', relativePath: 'trusted-kit/b.txt', size: 12, idx: 2 },
+      ]) {
+        window.__dispatchDirectEvent({
+          type: 'direct_pipe_offer',
+          downloadToken: `tok_${f.fileId}`,
+          offer: {
+            pipeId: f.pipeId,
+            senderId: 'peer-trusted',
+            senderName: 'Trusted Mac',
+            targetId: 'peer-local',
+            filename: f.filename,
+            relativePath: f.relativePath,
+            size: f.size,
+            contentType: 'text/plain',
+            expiresAt: Date.now() + 60000,
+            batchId: 'batch_trusted_1',
+            fileId: f.fileId,
+            batchIndex: f.idx,
+            batchTotal: 2,
+          },
+        });
+      }
+    });
+
+    const zipDownload = await downloadPromise;
+    assert.equal(zipDownload.suggestedFilename(), 'trusted-kit.zip');
+    const zipBytes = fs.readFileSync(await zipDownload.path());
+    const entries = await parseZipEntries(zipBytes);
+    assert.equal(entries.get('trusted-kit/sub/a.txt'), 'alpha-content');
+    assert.equal(entries.get('trusted-kit/b.txt'), 'beta-content');
+    await page.waitForTimeout(100);
+    assert.equal(downloads.length, 1);
+  } finally {
+    await context.close();
+  }
+}
+
+async function testSingleFlatFileDownloadsDirectlyWithoutZip(browser, baseUrl) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+    acceptDownloads: true,
+  });
+  try {
+    const page = await context.newPage();
+    await page.route('**/api/direct-pipe/pipe_flat_1/download**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/plain',
+        headers: {
+          'Content-Disposition': 'attachment; filename="solo-note.txt"',
+        },
+        body: 'plain single file content',
+      });
+    });
+
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+    await page.evaluate(() => {
+      localStorage.clear();
+    });
+
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        downloadToken: 'tok_flat_1',
+        offer: {
+          pipeId: 'pipe_flat_1',
+          senderId: 'peer-macbook',
+          senderName: 'MacBook Pro',
+          targetId: 'peer-local',
+          filename: 'solo-note.txt',
+          size: 25,
+          contentType: 'text/plain',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    const downloadPromise = page.waitForEvent('download', { timeout: 5000 });
+    await dialog.getByRole('button', { name: 'Accept' }).click();
+    const dl = await downloadPromise;
+    assert.equal(dl.suggestedFilename(), 'solo-note.txt');
+    assert.equal(fs.readFileSync(await dl.path(), 'utf8'), 'plain single file content');
+  } finally {
+    await context.close();
+  }
+}
+
 async function run() {
   const { server, baseUrl } = await startServer();
   const browser = await chromium.launch({
@@ -520,6 +833,9 @@ async function run() {
     await testIncomingSelectiveAccept(browser, baseUrl, 'dark');
     await testPartialFailureAndPerFileRetry(browser, baseUrl);
     await testPeerCardDropOpensComposer(browser, baseUrl);
+    await testReceiveNestedFolderAsSingleZip(browser, baseUrl);
+    await testAutoAcceptTrustedPeerDownloadsOneZip(browser, baseUrl);
+    await testSingleFlatFileDownloadsDirectlyWithoutZip(browser, baseUrl);
     console.log('directDropBatchSession.test.mjs: all assertions passed!');
   } finally {
     await browser.close();

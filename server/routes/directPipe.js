@@ -38,6 +38,40 @@ function sanitizeHeaderValue(value, fallback) {
   return cleaned || fallback;
 }
 
+function sanitizeDirectToken(raw, maxLen) {
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim();
+  if (!s) return '';
+  if (s.length > maxLen) {
+    s = s.slice(0, maxLen);
+  }
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) continue;
+    out += s[i];
+  }
+  return out;
+}
+
+function sanitizeRelativeDisplayPath(raw) {
+  if (typeof raw !== 'string') return '';
+  let normalized = raw.trim().replace(/\\/g, '/');
+  if (!normalized) return '';
+  while (/^[a-zA-Z]:/.test(normalized)) {
+    normalized = normalized.slice(2);
+  }
+  const parts = normalized.split('/');
+  const clean = [];
+  for (const rawSeg of parts) {
+    const seg = sanitizeDirectToken(rawSeg, 128);
+    if (!seg || seg === '.' || seg === '..') continue;
+    clean.push(seg);
+  }
+  const joined = clean.join('/');
+  return joined.length > 512 ? joined.slice(0, 512) : joined;
+}
+
 function sanitizeFilename(raw) {
   const normalized =
     typeof raw === 'string' ? raw.trim().replace(/\\/g, '/') : '';
@@ -90,11 +124,18 @@ function createDirectPipeRouter(options) {
   );
 
   function emitParticipants(offer, msg) {
+    const enriched = { ...msg };
+    if (offer.batchId) {
+      enriched.batchId = offer.batchId;
+    }
+    if (offer.fileId) {
+      enriched.fileId = offer.fileId;
+    }
     if (offer.senderId) {
-      sendToDevice(offer.senderId, msg);
+      sendToDevice(offer.senderId, enriched);
     }
     if (offer.targetId && offer.targetId !== offer.senderId) {
-      sendToDevice(offer.targetId, msg);
+      sendToDevice(offer.targetId, enriched);
     }
   }
 
@@ -137,23 +178,26 @@ function createDirectPipeRouter(options) {
       Number.isFinite(rawSize) && rawSize >= 0 ? Math.floor(rawSize) : 0;
 
     let batch = null;
-    const rawBatchId =
-      typeof body.batchId === 'string' ? body.batchId.trim() : '';
+    const rawBatchId = sanitizeDirectToken(body.batchId, 80);
     const batchTotal = Number.isInteger(body.batchTotal) ? body.batchTotal : 0;
     const batchIndex = Number.isInteger(body.batchIndex) ? body.batchIndex : 0;
-    if (rawBatchId && rawBatchId.length <= 80 && batchTotal > 1) {
+    if (rawBatchId && batchTotal > 1) {
       batch = {
         id: rawBatchId,
         index: batchIndex,
         total: batchTotal,
       };
     }
+    const relativePath = sanitizeRelativeDisplayPath(body.relativePath);
+    const fileId = sanitizeDirectToken(body.fileId, 80);
 
     const offer = directPipeManager.create({
       senderId,
       senderName,
       targetId,
       filename,
+      relativePath,
+      fileId,
       contentType,
       size,
       batch,
@@ -241,6 +285,18 @@ function createDirectPipeRouter(options) {
         `attachment; filename="${safeName}"`,
       );
       res.setHeader('Cache-Control', 'no-store');
+      if (offer.relativePath) {
+        const headerRelPath = /[^\x20-\x7e]/.test(offer.relativePath)
+          ? encodeURI(offer.relativePath)
+          : offer.relativePath;
+        res.setHeader('X-AirBridge-Relative-Path', headerRelPath);
+      }
+      if (offer.batchId) {
+        res.setHeader('X-AirBridge-Batch-Id', offer.batchId);
+      }
+      if (offer.fileId) {
+        res.setHeader('X-AirBridge-File-Id', offer.fileId);
+      }
       if (offer.size > 0) {
         res.setHeader('Content-Length', String(offer.size));
       }
@@ -318,13 +374,20 @@ function createDirectPipeRouter(options) {
           speedBps,
         });
         if (offer.targetId) {
-          sendToDevice(offer.targetId, {
+          const doneMsg = {
             type: 'direct_pipe_done',
             pipeId: offer.pipeId,
             transferred,
             total: offer.size,
             speedBps,
-          });
+          };
+          if (offer.batchId) {
+            doneMsg.batchId = offer.batchId;
+          }
+          if (offer.fileId) {
+            doneMsg.fileId = offer.fileId;
+          }
+          sendToDevice(offer.targetId, doneMsg);
         }
       });
     };
@@ -350,10 +413,17 @@ function createDirectPipeRouter(options) {
     try {
       const offer = directPipeManager.decline(pipeId, callerId);
       if (offer.senderId) {
-        sendToDevice(offer.senderId, {
+        const declineMsg = {
           type: 'direct_pipe_declined',
           pipeId: offer.pipeId,
-        });
+        };
+        if (offer.batchId) {
+          declineMsg.batchId = offer.batchId;
+        }
+        if (offer.fileId) {
+          declineMsg.fileId = offer.fileId;
+        }
+        sendToDevice(offer.senderId, declineMsg);
       }
       return res.status(200).json({
         success: true,
