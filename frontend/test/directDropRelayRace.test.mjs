@@ -23,7 +23,7 @@ const HARNESS_HTML = `<!doctype html>
 </html>`;
 
 const HARNESS_ENTRY = `
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
@@ -118,7 +118,7 @@ window.__dispatchDirectEvent = (detail) => {
 
 let nonceCounter = 0;
 let setPendingSendGlobal = null;
-window.__startPendingSend = (peerId, peerName, fileSpecs) => {
+const startPendingSendImpl = (peerId, peerName, fileSpecs) => {
   nonceCounter += 1;
   const files = fileSpecs.map((spec) => {
     const buf = new Uint8Array(spec.size);
@@ -137,7 +137,19 @@ window.__resetHarness = () => {
 
 function RelayRaceHarness() {
   const [pendingSend, setPendingSend] = useState(null);
-  setPendingSendGlobal = setPendingSend;
+
+  useEffect(() => {
+    setPendingSendGlobal = setPendingSend;
+    window.__startPendingSend = startPendingSendImpl;
+    return () => {
+      if (setPendingSendGlobal === setPendingSend) {
+        setPendingSendGlobal = null;
+      }
+      if (window.__startPendingSend === startPendingSendImpl) {
+        delete window.__startPendingSend;
+      }
+    };
+  }, []);
 
   return React.createElement(
     React.StrictMode,
@@ -192,7 +204,7 @@ async function startHarnessServer() {
   const server = await createServer({
     root: frontendRoot,
     logLevel: 'error',
-    server: { port: 0, host: '127.0.0.1' },
+    server: { port: 0, host: '127.0.0.1', hmr: false },
     plugins: [
       {
         name: 'direct-drop-relay-race-harness',
