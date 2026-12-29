@@ -137,6 +137,7 @@ function HarnessInner() {
         type,
         ...(options?.lang ? { lang: options.lang } : {}),
         ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
+        ...(options?.dismissFocusTarget ? { dismissFocusTarget: options.dismissFocusTarget } : {}),
         onDismiss: () => {
           const remaining = dismissToastEntry(queueRef.current, toastId, Date.now());
           syncQueue(remaining);
@@ -456,11 +457,19 @@ async function run() {
     );
     assert.match((await toastPill.textContent()) || '', /Failed to copy image/);
 
+    // Focus an interactive control first so DockedToastPill captures it as the pre-entry focus target
+    await expandBtn.focus();
     // Focus dismiss button and move mouse away -> still paused due to focus
     await dismissBtn.focus();
     await page.mouse.move(10, 750);
     await page.waitForTimeout(900);
     assert.equal(await toastPill.isVisible(), true, 'Standard toast must remain visible while focused');
+
+    // Record DOM node identity before queued promotion to verify the container and dismiss button stay mounted
+    await page.evaluate(() => {
+      window.__prevToastPillEl = document.querySelector('[data-testid="docked-toast-pill"]');
+      window.__prevToastDismissEl = document.querySelector('[data-testid="docked-toast-pill-dismiss"]');
+    });
 
     // Dismissing error immediately promotes queued success toast and announces it politely
     await page.keyboard.press('Enter');
@@ -468,12 +477,107 @@ async function run() {
       const el = document.querySelector('[data-testid="docked-toast-pill"]');
       return Boolean(el && /Pairing link copied/.test(el.textContent || ''));
     });
+
+    // Verify stable container and focus retention on docked-toast-pill-dismiss after queued promotion
+    const promotionFocusState = await page.evaluate(() => {
+      const pill = document.querySelector('[data-testid="docked-toast-pill"]');
+      const dismiss = document.querySelector('[data-testid="docked-toast-pill-dismiss"]');
+      return {
+        samePillNode: pill === window.__prevToastPillEl,
+        sameDismissNode: dismiss === window.__prevToastDismissEl,
+        activeTestId: document.activeElement?.getAttribute('data-testid') ?? null,
+        isBody: document.activeElement === document.body,
+      };
+    });
+    assert.equal(
+      promotionFocusState.samePillNode,
+      true,
+      'DockedToastPill container must remain mounted when a queued toast replaces the active toast'
+    );
+    assert.equal(
+      promotionFocusState.sameDismissNode,
+      true,
+      'docked-toast-pill-dismiss must remain mounted when a queued toast replaces the active toast'
+    );
+    assert.equal(
+      promotionFocusState.activeTestId,
+      'docked-toast-pill-dismiss',
+      `Expected focus to remain on docked-toast-pill-dismiss after queued promotion, got ${JSON.stringify(promotionFocusState)}`
+    );
+    assert.equal(promotionFocusState.isBody, false);
+
     await page.waitForTimeout(80);
     const politeText = await page.getByTestId('live-announcer-polite').textContent();
     assert.match(politeText || '', /Pairing link copied/);
-    await dismissBtn.click();
+
+    // Dismissing the final focused toast via keyboard must restore focus to the prior interactive control (never body)
+    await page.keyboard.press('Enter');
     await toastPill.waitFor({ state: 'hidden' });
-    console.log('  [PASS] Hover/focus pause, error queuing, and promotion announcement parity verified');
+    await page.waitForFunction(() => document.activeElement !== document.body);
+    const restoredPriorFocus = await page.evaluate(() => {
+      const expandButtons = document.querySelectorAll('header button[aria-expanded]');
+      const expectedBtn = expandButtons[expandButtons.length - 1] ?? null;
+      return {
+        restoredToExpandBtn: document.activeElement === expectedBtn,
+        activeTag: document.activeElement?.tagName ?? null,
+        isBody: document.activeElement === document.body,
+      };
+    });
+    assert.equal(
+      restoredPriorFocus.restoredToExpandBtn,
+      true,
+      `Expected focus to return to prior interactive control after final dismissal, got ${JSON.stringify(restoredPriorFocus)}`
+    );
+    assert.equal(restoredPriorFocus.isBody, false);
+
+    // Dismissing a final focused toast with no prior interactive control must fall back to #main-content
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      window.__showToast('Fallback focus toast', 'info', { durationMs: 4000 });
+    });
+    await toastPill.waitFor({ state: 'visible' });
+    await dismissBtn.focus();
+    await page.keyboard.press('Enter');
+    await toastPill.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.activeElement !== document.body);
+    const fallbackFocusId = await page.evaluate(() => document.activeElement?.id ?? null);
+    assert.equal(
+      fallbackFocusId,
+      'main-content',
+      `Expected focus fallback to #main-content when no prior control exists, got ${fallbackFocusId}`
+    );
+
+    // Dismissing a final focused toast with explicit dismissFocusTarget must focus that target
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      const expandButtons = document.querySelectorAll('header button[aria-expanded]');
+      const targetBtn = expandButtons[expandButtons.length - 1] ?? null;
+      window.__showToast('Explicit target toast', 'info', {
+        durationMs: 4000,
+        dismissFocusTarget: () => targetBtn,
+      });
+    });
+    await toastPill.waitFor({ state: 'visible' });
+    await dismissBtn.focus();
+    await page.keyboard.press('Enter');
+    await toastPill.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.activeElement !== document.body);
+    const explicitTargetRestored = await page.evaluate(() => {
+      const expandButtons = document.querySelectorAll('header button[aria-expanded]');
+      const targetBtn = expandButtons[expandButtons.length - 1] ?? null;
+      return document.activeElement === targetBtn;
+    });
+    assert.equal(
+      explicitTargetRestored,
+      true,
+      'Expected focus to move to toast.dismissFocusTarget on final dismissal'
+    );
+
+    console.log('  [PASS] Hover/focus pause, error queuing, focus retention/restoration, and promotion announcement parity verified');
 
     await desktopCtx.close();
 

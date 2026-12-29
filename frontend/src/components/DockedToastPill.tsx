@@ -3,6 +3,8 @@ import { m, AnimatePresence } from 'framer-motion';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import type { ToastInfo } from '../hooks/useWebSocket';
 import { CompactButton } from './CompactButton';
+import { useFocusTransition } from '../hooks/useFocusTransition';
+import { isElementInteractable } from '../utils/focusManagement';
 import { useTranslation } from '../i18n';
 
 export interface DockedToastPillProps {
@@ -54,15 +56,52 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
   onDismissToast,
 }) => {
   const { t } = useTranslation();
+  const { scheduleFocus } = useFocusTransition();
   const isHoveredRef = useRef(false);
   const isFocusedRef = useRef(false);
+  const hadFocusInsidePillRef = useRef(false);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const lastToastRef = useRef<ToastInfo | null>(null);
 
   useEffect(() => {
-    if (!toast) {
-      isHoveredRef.current = false;
-      isFocusedRef.current = false;
+    const prevToast = lastToastRef.current;
+    if (toast) {
+      lastToastRef.current = toast;
+      return;
     }
-  }, [toast]);
+
+    isHoveredRef.current = false;
+    isFocusedRef.current = false;
+    if (!prevToast) return;
+
+    lastToastRef.current = null;
+    const wasFocused = hadFocusInsidePillRef.current;
+    const previousFocus = previousFocusRef.current;
+    hadFocusInsidePillRef.current = false;
+    previousFocusRef.current = null;
+
+    if (wasFocused) {
+      scheduleFocus(
+        () => {
+          const explicitTarget = prevToast.dismissFocusTarget?.();
+          if (isElementInteractable(explicitTarget)) {
+            return explicitTarget;
+          }
+          if (isElementInteractable(previousFocus)) {
+            return previousFocus;
+          }
+          return null;
+        },
+        {
+          fallback: () =>
+            document.getElementById('main-content') ??
+            document.querySelector<HTMLElement>('main'),
+          preventScroll: true,
+          allowProgrammaticTabIndex: true,
+        }
+      );
+    }
+  }, [toast, scheduleFocus]);
 
   const handlePointerEnter = useCallback(() => {
     isHoveredRef.current = true;
@@ -76,10 +115,28 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
     }
   }, [onResumeStandardToast]);
 
-  const handleFocusCapture = useCallback(() => {
-    isFocusedRef.current = true;
-    onPauseStandardToast?.();
-  }, [onPauseStandardToast]);
+  const handleFocusCapture = useCallback(
+    (e: React.FocusEvent<HTMLDivElement>) => {
+      const relatedTarget = e.relatedTarget as Node | null;
+      const enteredFromOutside = !relatedTarget || !e.currentTarget.contains(relatedTarget);
+      if (enteredFromOutside) {
+        if (
+          relatedTarget instanceof HTMLElement &&
+          relatedTarget !== document.body &&
+          relatedTarget !== document.documentElement &&
+          isElementInteractable(relatedTarget)
+        ) {
+          previousFocusRef.current = relatedTarget;
+        } else {
+          previousFocusRef.current = null;
+        }
+      }
+      isFocusedRef.current = true;
+      hadFocusInsidePillRef.current = true;
+      onPauseStandardToast?.();
+    },
+    [onPauseStandardToast]
+  );
 
   const handleBlurCapture = useCallback(
     (e: React.FocusEvent<HTMLDivElement>) => {
@@ -88,6 +145,10 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
         return;
       }
       isFocusedRef.current = false;
+      if (relatedTarget) {
+        hadFocusInsidePillRef.current = false;
+        previousFocusRef.current = null;
+      }
       if (!isHoveredRef.current) {
         onResumeStandardToast?.();
       }
@@ -109,7 +170,6 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
     <AnimatePresence initial={false}>
       {toast && (
         <m.div
-          key={toast.id ?? `${toast.type}:${toast.message}`}
           ref={toastPillRef}
           initial={{ opacity: 0, y: -6, scale: 0.98 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
