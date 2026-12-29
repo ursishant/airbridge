@@ -186,11 +186,15 @@ lookup_sha256_entry() {
 
 parse_release_assets() {
   local suffix="$1"
+  local filter_go="${2:-1}"
   if command -v jq >/dev/null 2>&1; then
     local out
-    out="$(jq -r --arg suffix "$suffix" '
+    out="$(jq -r --arg suffix "$suffix" --arg filter_go "$filter_go" '
       (if type == "array" then . else [.] end)
-      | map(select((.draft // false) | not))
+      | map(select(
+          ((.draft // false) | not)
+          and ($filter_go != "1" or ((.tag_name // "") | test("^(go-beta-|v([2-9]|[1-9][0-9]+)\\.)")))
+        ))
       | map(
           . as $rel
           | (($rel.assets // []) | map(select((.name // "") | endswith($suffix))) | .[0]) as $match
@@ -207,12 +211,16 @@ parse_release_assets() {
     return 1
   elif command -v python3 >/dev/null 2>&1; then
     python3 -c '
-import json, sys
+import json, re, sys
 suffix = sys.argv[1]
+filter_go = sys.argv[2] == "1"
+go_tag_re = re.compile(r"^(?:go-beta-|v(?:[2-9]|[1-9][0-9]+)\.)")
 data = json.load(sys.stdin)
 releases = [data] if isinstance(data, dict) else data
 for rel in releases:
     if rel.get("draft"):
+        continue
+    if filter_go and not go_tag_re.match(str(rel.get("tag_name") or "")):
         continue
     assets = rel.get("assets") or []
     match = next((a for a in assets if str(a.get("name", "")).endswith(suffix)), None)
@@ -221,9 +229,9 @@ for rel in releases:
         print(match["browser_download_url"], sums["browser_download_url"] if sums else "-", match["name"])
         sys.exit(0)
 sys.exit(1)
-' "$suffix"
+' "$suffix" "$filter_go"
   elif command -v awk >/dev/null 2>&1; then
-    awk -v suffix="$suffix" '
+    awk -v suffix="$suffix" -v filter_go="$filter_go" '
       function ends_with(str, sfx) {
         return length(str) >= length(sfx) && substr(str, length(str) - length(sfx) + 1) == sfx
       }
@@ -231,21 +239,26 @@ sys.exit(1)
         n = split(url, parts, "/")
         return parts[n]
       }
+      function is_go_tag(tag) {
+        return tag ~ /^(go-beta-|v([2-9]|[1-9][0-9]+)\.)/
+      }
       function flush_release() {
-        if (!is_draft && match_url != "") {
+        if (!is_draft && (filter_go != "1" || is_go_tag(tag_name)) && match_url != "") {
           print match_url, (sums_url != "" ? sums_url : "-"), match_name
           found = 1
           exit 0
         }
         is_draft = 0
+        tag_name = ""
         match_url = ""
         match_name = ""
         sums_url = ""
-        seen_release_marker = 0
+        seen_draft = 0
+        seen_tag = 0
       }
       {
         s = $0
-        while (match(s, /"draft"[[:space:]]*:[[:space:]]*(true|false)|"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+        while (match(s, /"draft"[[:space:]]*:[[:space:]]*(true|false)|"tag_name"[[:space:]]*:[[:space:]]*("[^"]*"|null)|"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
           if (RSTART > 1 && substr(s, RSTART - 1, 1) == "\\") {
             s = substr(s, RSTART + 1)
             continue
@@ -253,11 +266,23 @@ sys.exit(1)
           tok = substr(s, RSTART, RLENGTH)
           s = substr(s, RSTART + RLENGTH)
           if (substr(tok, 1, 7) == "\"draft\"") {
-            if (seen_release_marker) {
+            if (seen_draft) {
               flush_release()
             }
-            seen_release_marker = 1
+            seen_draft = 1
             is_draft = (tok ~ /true$/) ? 1 : 0
+          } else if (substr(tok, 1, 10) == "\"tag_name\"") {
+            if (seen_tag) {
+              flush_release()
+            }
+            seen_tag = 1
+            if (tok ~ /null$/) {
+              tag_name = ""
+            } else {
+              sub(/^"tag_name"[[:space:]]*:[[:space:]]*"/, "", tok)
+              sub(/"$/, "", tok)
+              tag_name = tok
+            }
           } else {
             sub(/^"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", tok)
             sub(/"$/, "", tok)
@@ -321,17 +346,23 @@ else
   fi
 
   API_URL="https://api.github.com/repos/$REPO/releases"
+  FILTER_GO_RELEASES=1
   if [[ -n "$RELEASE_TAG" ]]; then
     API_URL="https://api.github.com/repos/$REPO/releases/tags/$RELEASE_TAG"
+    FILTER_GO_RELEASES=0
   fi
 
   echo "Fetching release metadata from GitHub ($REPO)..."
   REL_JSON="$(curl -fsSL "$API_URL")"
-  PARSED_ASSETS="$(parse_release_assets "$ASSET_SUFFIX" <<< "$REL_JSON" || true)"
+  PARSED_ASSETS="$(parse_release_assets "$ASSET_SUFFIX" "$FILTER_GO_RELEASES" <<< "$REL_JSON" || true)"
   read -r ASSET_URL SUMS_URL ASSET_NAME <<< "$PARSED_ASSETS"
 
   if [[ -z "${ASSET_URL:-}" ]]; then
-    echo "error: could not find release asset ending in $ASSET_SUFFIX" >&2
+    if [[ "$FILTER_GO_RELEASES" -eq 1 ]]; then
+      echo "error: could not find a Go release (go-beta-* or v2+) asset ending in $ASSET_SUFFIX" >&2
+    else
+      echo "error: could not find release asset ending in $ASSET_SUFFIX for tag $RELEASE_TAG" >&2
+    fi
     exit 1
   fi
   if [[ -z "${SUMS_URL:-}" || "${SUMS_URL:-}" == "-" ]]; then

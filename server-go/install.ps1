@@ -85,10 +85,17 @@ if ($From -ne "") {
   $Releases = Invoke-RestMethod -Uri $ApiUrl -Headers @{ "User-Agent" = "AirBridge-Installer" }
   if ($Releases -isnot [System.Array]) { $Releases = @($Releases) }
 
+  $FilterGoReleases = ($Tag -eq "")
+  $GoTagPattern = '^(go-beta-|v([2-9]|[1-9][0-9]+)\.)'
+
   $Asset = $null
   $Sums = $null
   foreach ($Rel in $Releases) {
     if ($Rel.draft) { continue }
+    if ($FilterGoReleases) {
+      $RelTag = if ($null -ne $Rel.tag_name) { [string]$Rel.tag_name } else { "" }
+      if ($RelTag -cnotmatch $GoTagPattern) { continue }
+    }
     $Found = $Rel.assets | Where-Object { $_.name -like "*windows-x64.zip" } | Select-Object -First 1
     if ($Found) {
       $Asset = $Found
@@ -97,7 +104,10 @@ if ($From -ne "") {
     }
   }
   if (-not $Asset) {
-    throw "Could not find a windows-x64.zip asset in GitHub Releases."
+    if ($FilterGoReleases) {
+      throw "Could not find a Go release (go-beta-* or v2+) windows-x64.zip asset in GitHub Releases."
+    }
+    throw "Could not find a windows-x64.zip asset for tag $Tag in GitHub Releases."
   }
   if (-not $Sums) {
     throw "Release is missing SHA256SUMS.txt; refusing to install unverified archive."

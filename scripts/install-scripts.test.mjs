@@ -47,6 +47,83 @@ function writeExecutable(filePath, content) {
   fs.chmodSync(filePath, 0o755);
 }
 
+function findJsonParserExecutable(parser) {
+  if (parser === 'python3') {
+    const resolved = spawnSync(
+      'python3',
+      ['-c', 'import sys; print(sys.executable)'],
+      { encoding: 'utf8' },
+    );
+    if (resolved.status === 0) {
+      const exePath = resolved.stdout.trim();
+      if (exePath && fs.existsSync(exePath)) {
+        return exePath;
+      }
+    }
+  }
+  return findExecutable(parser);
+}
+
+function buildUnixReleaseEntry(
+  root,
+  {
+    tag,
+    version,
+    draft = false,
+    binMarker = `airbridge-${tag}`,
+    includeSumsAsset = true,
+    keyOrder = 'tag-first',
+  },
+) {
+  const safeTag = (tag || 'untagged').replaceAll(/[^a-zA-Z0-9._-]/g, '_');
+  const stageDir = path.join(root, 'stage', safeTag);
+  const fixtureDir = path.join(root, 'fixtures');
+  fs.mkdirSync(stageDir, { recursive: true });
+  fs.mkdirSync(fixtureDir, { recursive: true });
+
+  const binName = `AirBridge-${version}-linux-x64`;
+  const assetName = `${binName}.tar.xz`;
+  const binPath = path.join(stageDir, binName);
+  writeExecutable(binPath, `#!/bin/sh\necho "${binMarker} $*"\n`);
+
+  const archivePath = path.join(fixtureDir, `${safeTag}-${assetName}`);
+  const tarResult = spawnSync(
+    'tar',
+    ['-cJf', archivePath, '-C', stageDir, binName],
+    { encoding: 'utf8' },
+  );
+  assert.equal(
+    tarResult.status,
+    0,
+    `Failed to build test archive for ${tag}: ${tarResult.stderr || tarResult.stdout}`,
+  );
+
+  const digest = sha256File(archivePath);
+  const sumsPath = path.join(fixtureDir, `${safeTag}-SHA256SUMS.txt`);
+  fs.writeFileSync(sumsPath, `${digest}  ${assetName}\n`);
+
+  const assetUrl = `https://example.invalid/downloads/${safeTag}/${assetName}`;
+  const sumsUrl = `https://example.invalid/downloads/${safeTag}/SHA256SUMS.txt`;
+  const assets = [{ name: assetName, browser_download_url: assetUrl }];
+  if (includeSumsAsset) {
+    assets.push({ name: 'SHA256SUMS.txt', browser_download_url: sumsUrl });
+  }
+
+  const release =
+    keyOrder === 'draft-first'
+      ? { draft, tag_name: tag, assets }
+      : { tag_name: tag, draft, assets };
+
+  return {
+    release,
+    assetName,
+    urlMap: {
+      [assetUrl]: archivePath,
+      [sumsUrl]: sumsPath,
+    },
+  };
+}
+
 function createUnixFixture(options = {}) {
   const {
     includeSumsAsset = true,
@@ -55,6 +132,11 @@ function createUnixFixture(options = {}) {
     hashTool = 'sha256sum',
     failHash = false,
     includeDownloadTools = true,
+    jsonParser = 'awk',
+    releaseTag = 'go-beta-1',
+    releasesBuilder = null,
+    tagReleasesBuilder = null,
+    compactJson = false,
   } = options;
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-install-sh-'));
@@ -108,11 +190,38 @@ function createUnixFixture(options = {}) {
   if (includeSumsAsset) {
     assets.push({ name: 'SHA256SUMS.txt', browser_download_url: sumsUrl });
   }
+
+  const urlMap = {
+    [assetUrl]: archivePath,
+    [sumsUrl]: sumsPath,
+  };
+  let releasesPayload = [{ tag_name: releaseTag, draft: false, assets }];
+  if (releasesBuilder) {
+    const built = releasesBuilder(root);
+    releasesPayload = built.releases;
+    Object.assign(urlMap, built.urlMap || {});
+  }
+
   const releaseJsonPath = path.join(fixtureDir, 'releases.json');
   fs.writeFileSync(
     releaseJsonPath,
-    JSON.stringify([{ draft: false, assets }], null, 2),
+    JSON.stringify(releasesPayload, null, compactJson ? 0 : 2),
   );
+
+  const tagJsonMap = {};
+  if (tagReleasesBuilder) {
+    const builtTags = tagReleasesBuilder(root);
+    for (const [tag, payload] of Object.entries(builtTags.tagReleases || {})) {
+      const safeTag = tag.replaceAll(/[^a-zA-Z0-9._-]/g, '_');
+      const tagPath = path.join(fixtureDir, `tag-${safeTag}.json`);
+      fs.writeFileSync(
+        tagPath,
+        JSON.stringify(payload, null, compactJson ? 0 : 2),
+      );
+      tagJsonMap[tag] = tagPath;
+    }
+    Object.assign(urlMap, builtTags.urlMap || {});
+  }
 
   // Symlink only the specific commands needed for an isolated PATH.
   const baseTools = [
@@ -129,12 +238,19 @@ function createUnixFixture(options = {}) {
     'cat',
     'dirname',
   ];
-  const downloadTools = includeDownloadTools ? ['tar', 'xz', 'awk'] : [];
+  const downloadTools = includeDownloadTools ? ['tar', 'xz'] : [];
   for (const tool of [...baseTools, ...downloadTools]) {
     const resolved = findExecutable(tool);
     if (resolved) {
       fs.symlinkSync(resolved, path.join(stubBinDir, tool));
     }
+  }
+  if (includeDownloadTools && jsonParser) {
+    const parserExe = findJsonParserExecutable(jsonParser);
+    assert.ok(parserExe, `Expected ${jsonParser} to exist on test host`);
+    const linkName =
+      jsonParser === 'mawk' || jsonParser === 'gawk' ? 'awk' : jsonParser;
+    fs.symlinkSync(parserExe, path.join(stubBinDir, linkName));
   }
 
   if (failHash) {
@@ -163,6 +279,23 @@ fi
   );
 
   if (includeDownloadTools) {
+    const tagCases = Object.entries(tagJsonMap)
+      .map(
+        ([
+          tag,
+          tagPath,
+        ]) => `  https://api.github.com/repos/*/releases/tags/${tag})
+    src="${tagPath}"
+    ;;`,
+      )
+      .join('\n');
+    const urlCases = Object.entries(urlMap)
+      .map(
+        ([url, filePath]) => `  "${url}")
+    src="${filePath}"
+    ;;`,
+      )
+      .join('\n');
     writeExecutable(
       path.join(stubBinDir, 'curl'),
       `#!/bin/sh
@@ -185,15 +318,11 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$url" in
-  https://api.github.com/repos/*/releases*)
+${tagCases}
+  https://api.github.com/repos/*/releases)
     src="${releaseJsonPath}"
     ;;
-  "${assetUrl}")
-    src="${archivePath}"
-    ;;
-  "${sumsUrl}")
-    src="${sumsPath}"
-    ;;
+${urlCases}
   *)
     echo "unexpected curl url: $url" >&2
     exit 1
@@ -510,11 +639,269 @@ test('install.sh replaces an existing binary atomically without ETXTBSY', () => 
   }
 });
 
+for (const parser of ['jq', 'python3', 'awk']) {
+  const parserSkip =
+    !findJsonParserExecutable(parser) && `${parser} is not available`;
+
+  test(
+    `install.sh (${parser}) skips v1.x Node SEA and draft releases to select go-beta-1`,
+    { skip: parserSkip },
+    () => {
+      const fixture = createUnixFixture({
+        jsonParser: parser,
+        releasesBuilder: (root) => {
+          const draftGo = buildUnixReleaseEntry(root, {
+            tag: 'go-beta-2',
+            version: '2.0.0-beta.2',
+            draft: true,
+            binMarker: 'airbridge-draft-go-beta-2',
+          });
+          const nodeSea = buildUnixReleaseEntry(root, {
+            tag: 'v1.3.0',
+            version: '1.3.0',
+            draft: false,
+            binMarker: 'wrong-node-sea-v1.3.0',
+          });
+          const goBeta = buildUnixReleaseEntry(root, {
+            tag: 'go-beta-1',
+            version: '2.0.0-beta.1',
+            draft: false,
+            binMarker: 'airbridge-go-beta-1',
+          });
+          return {
+            releases: [draftGo.release, nodeSea.release, goBeta.release],
+            urlMap: {
+              ...draftGo.urlMap,
+              ...nodeSea.urlMap,
+              ...goBeta.urlMap,
+            },
+          };
+        },
+      });
+      try {
+        const result = runUnixInstall(fixture);
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.match(result.stdout, /SHA-256 verified\./);
+        assert.match(result.stdout, /airbridge-go-beta-1 install /);
+        assert.doesNotMatch(result.stdout, /wrong-node-sea-v1\.3\.0/);
+        assert.equal(fs.existsSync(fixture.installedBinPath), true);
+      } finally {
+        fs.rmSync(fixture.root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test(
+    `install.sh (${parser}) supports future v2.0.0 Go releases ahead of v1.x`,
+    { skip: parserSkip },
+    () => {
+      const fixture = createUnixFixture({
+        jsonParser: parser,
+        releasesBuilder: (root) => {
+          const nodeSea = buildUnixReleaseEntry(root, {
+            tag: 'v1.9.0',
+            version: '1.9.0',
+            binMarker: 'wrong-node-sea-v1.9.0',
+          });
+          const goV2 = buildUnixReleaseEntry(root, {
+            tag: 'v2.0.0',
+            version: '2.0.0',
+            binMarker: 'airbridge-go-v2.0.0',
+          });
+          return {
+            releases: [nodeSea.release, goV2.release],
+            urlMap: { ...nodeSea.urlMap, ...goV2.urlMap },
+          };
+        },
+      });
+      try {
+        const result = runUnixInstall(fixture);
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.match(result.stdout, /airbridge-go-v2\.0\.0 install /);
+        assert.doesNotMatch(result.stdout, /wrong-node-sea-v1\.9\.0/);
+      } finally {
+        fs.rmSync(fixture.root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test(
+    `install.sh (${parser}) honors explicit --tag override without Go tag filtering`,
+    { skip: parserSkip },
+    () => {
+      const fixture = createUnixFixture({
+        jsonParser: parser,
+        tagReleasesBuilder: (root) => {
+          const explicit = buildUnixReleaseEntry(root, {
+            tag: 'v1.3.0',
+            version: '1.3.0',
+            binMarker: 'airbridge-explicit-v1.3.0',
+          });
+          return {
+            tagReleases: { 'v1.3.0': explicit.release },
+            urlMap: explicit.urlMap,
+          };
+        },
+      });
+      try {
+        const result = runUnixInstall(fixture, ['--tag', 'v1.3.0']);
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.match(result.stdout, /SHA-256 verified\./);
+        assert.match(result.stdout, /airbridge-explicit-v1\.3\.0 install /);
+        assert.equal(fs.existsSync(fixture.installedBinPath), true);
+      } finally {
+        fs.rmSync(fixture.root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test(
+    `install.sh (${parser}) fails cleanly when only v1.x releases exist`,
+    { skip: parserSkip },
+    () => {
+      const fixture = createUnixFixture({
+        jsonParser: parser,
+        releasesBuilder: (root) => {
+          const v13 = buildUnixReleaseEntry(root, {
+            tag: 'v1.3.0',
+            version: '1.3.0',
+            binMarker: 'wrong-node-sea-v1.3.0',
+          });
+          const v12 = buildUnixReleaseEntry(root, {
+            tag: 'v1.2.0',
+            version: '1.2.0',
+            binMarker: 'wrong-node-sea-v1.2.0',
+          });
+          return {
+            releases: [v13.release, v12.release],
+            urlMap: { ...v13.urlMap, ...v12.urlMap },
+          };
+        },
+      });
+      try {
+        const result = runUnixInstall(fixture);
+        assert.notEqual(
+          result.status,
+          0,
+          `Expected non-zero exit for ${parser} when only v1.x releases exist`,
+        );
+        assert.match(result.stderr, /could not find a Go release/i);
+        assert.equal(fs.existsSync(fixture.installedBinPath), false);
+      } finally {
+        fs.rmSync(fixture.root, { recursive: true, force: true });
+      }
+    },
+  );
+}
+
+test('install.sh (awk) handles draft-first and compact JSON key ordering with v10.0.0', () => {
+  const fixture = createUnixFixture({
+    jsonParser: 'awk',
+    compactJson: true,
+    releasesBuilder: (root) => {
+      const untagged = buildUnixReleaseEntry(root, {
+        tag: null,
+        version: '0.9.0',
+        keyOrder: 'draft-first',
+        binMarker: 'wrong-untagged',
+      });
+      const nodeSea = buildUnixReleaseEntry(root, {
+        tag: 'v1.3.0',
+        version: '1.3.0',
+        keyOrder: 'draft-first',
+        binMarker: 'wrong-node-sea',
+      });
+      const goV10 = buildUnixReleaseEntry(root, {
+        tag: 'v10.0.0',
+        version: '10.0.0',
+        keyOrder: 'draft-first',
+        binMarker: 'airbridge-go-v10.0.0',
+      });
+      return {
+        releases: [untagged.release, nodeSea.release, goV10.release],
+        urlMap: {
+          ...untagged.urlMap,
+          ...nodeSea.urlMap,
+          ...goV10.urlMap,
+        },
+      };
+    },
+  });
+  try {
+    const result = runUnixInstall(fixture);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /airbridge-go-v10\.0\.0 install /);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+function buildPsReleaseEntry(
+  root,
+  {
+    tag,
+    version,
+    draft = false,
+    exeContent = `dummy-windows-exe-${tag}\n`,
+    includeSumsAsset = true,
+  },
+) {
+  const safeTag = (tag || 'untagged').replaceAll(/[^a-zA-Z0-9._-]/g, '_');
+  const stageDir = path.join(root, 'stage', safeTag);
+  const fixtureDir = path.join(root, 'fixtures');
+  fs.mkdirSync(stageDir, { recursive: true });
+  fs.mkdirSync(fixtureDir, { recursive: true });
+
+  const exeName = `AirBridge-${version}-windows-x64.exe`;
+  const assetName = `AirBridge-${version}-windows-x64.zip`;
+  const exePath = path.join(stageDir, exeName);
+  fs.writeFileSync(exePath, exeContent);
+
+  const zipPath = path.join(fixtureDir, `${safeTag}-${assetName}`);
+  const zipResult = spawnSync(
+    'pwsh',
+    [
+      '-NoProfile',
+      '-Command',
+      `Compress-Archive -Path '${exePath.replaceAll("'", "''")}' -DestinationPath '${zipPath.replaceAll("'", "''")}' -Force`,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(
+    zipResult.status,
+    0,
+    `Failed to build test zip for ${tag}: ${zipResult.stderr || zipResult.stdout}`,
+  );
+
+  const digest = sha256File(zipPath);
+  const sumsPath = path.join(fixtureDir, `${safeTag}-SHA256SUMS.txt`);
+  fs.writeFileSync(sumsPath, `${digest}  ${assetName}\n`);
+
+  const assetUrl = `https://example.invalid/downloads/${safeTag}/${assetName}`;
+  const sumsUrl = `https://example.invalid/downloads/${safeTag}/SHA256SUMS.txt`;
+  const assets = [{ name: assetName, browser_download_url: assetUrl }];
+  if (includeSumsAsset) {
+    assets.push({ name: 'SHA256SUMS.txt', browser_download_url: sumsUrl });
+  }
+
+  return {
+    release: { tag_name: tag, draft, assets },
+    exeContent,
+    urlMap: {
+      [assetUrl]: zipPath,
+      [sumsUrl]: sumsPath,
+    },
+  };
+}
+
 function createPsFixture(options = {}) {
   const {
     includeSumsAsset = true,
     sumsBuilder = null,
     failHash = false,
+    releaseTag = 'go-beta-1',
+    releasesBuilder = null,
+    tagReleasesBuilder = null,
   } = options;
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-install-ps1-'));
@@ -568,11 +955,32 @@ function createPsFixture(options = {}) {
   if (includeSumsAsset) {
     assets.push({ name: 'SHA256SUMS.txt', browser_download_url: sumsUrl });
   }
+
+  const urlMap = {
+    [assetUrl]: zipPath,
+    [sumsUrl]: sumsPath,
+  };
+  let releasesPayload = [{ tag_name: releaseTag, draft: false, assets }];
+  if (releasesBuilder) {
+    const built = releasesBuilder(root);
+    releasesPayload = built.releases;
+    Object.assign(urlMap, built.urlMap || {});
+  }
+
   const releaseJsonPath = path.join(fixtureDir, 'releases.json');
-  fs.writeFileSync(
-    releaseJsonPath,
-    JSON.stringify([{ draft: false, assets }], null, 2),
-  );
+  fs.writeFileSync(releaseJsonPath, JSON.stringify(releasesPayload, null, 2));
+
+  const tagJsonMap = {};
+  if (tagReleasesBuilder) {
+    const builtTags = tagReleasesBuilder(root);
+    for (const [tag, payload] of Object.entries(builtTags.tagReleases || {})) {
+      const safeTag = tag.replaceAll(/[^a-zA-Z0-9._-]/g, '_');
+      const tagPath = path.join(fixtureDir, `tag-${safeTag}.json`);
+      fs.writeFileSync(tagPath, JSON.stringify(payload, null, 2));
+      tagJsonMap[tag] = tagPath;
+    }
+    Object.assign(urlMap, builtTags.urlMap || {});
+  }
 
   const hashOverride = failHash
     ? `
@@ -584,11 +992,28 @@ function Get-FileHash {
     : '';
 
   const psEscape = (value) => value.replaceAll("'", "''");
+  const tagRouteBranches = Object.entries(tagJsonMap)
+    .map(
+      ([tag, tagPath]) =>
+        `  if ($Uri -like '*/releases/tags/${psEscape(tag)}') { return (Get-Content -Raw -Path '${psEscape(tagPath)}' | ConvertFrom-Json) }`,
+    )
+    .join('\n');
+  const downloadMapEntries = Object.entries(urlMap)
+    .map(([url, filePath]) => `  '${psEscape(url)}' = '${psEscape(filePath)}'`)
+    .join('\n');
+
   const harnessPath = path.join(root, 'run-install.ps1');
   fs.writeFileSync(
     harnessPath,
-    `param([string]$FromPath = '')
+    `param(
+  [string]$FromPath = '',
+  [string]$Tag = ''
+)
 $ErrorActionPreference = 'Stop'
+
+$DownloadMap = @{
+${downloadMapEntries}
+}
 
 function Get-Process {
   param([string]$Name, [string]$ErrorAction)
@@ -597,15 +1022,17 @@ function Get-Process {
 
 function Invoke-RestMethod {
   param([string]$Uri, [hashtable]$Headers)
-  return (Get-Content -Raw -Path '${psEscape(releaseJsonPath)}' | ConvertFrom-Json)
+${tagRouteBranches}
+  if ($Uri -like '*/releases') {
+    return (Get-Content -Raw -Path '${psEscape(releaseJsonPath)}' | ConvertFrom-Json)
+  }
+  throw "Unexpected API URL: $Uri"
 }
 
 function Invoke-WebRequest {
   param([string]$Uri, [string]$OutFile)
-  if ($Uri -eq '${assetUrl}') {
-    Copy-Item -Force '${psEscape(zipPath)}' $OutFile
-  } elseif ($Uri -eq '${sumsUrl}') {
-    Copy-Item -Force '${psEscape(sumsPath)}' $OutFile
+  if ($DownloadMap.ContainsKey($Uri)) {
+    Copy-Item -Force $DownloadMap[$Uri] $OutFile
   } else {
     throw "Unexpected URL: $Uri"
   }
@@ -650,6 +1077,8 @@ function Invoke-AirBridgeCli {
 ${hashOverride}
 if ($FromPath -ne '') {
   & '${psEscape(INSTALL_PS1)}' -From $FromPath -NoAutoStart -NoOpen
+} elseif ($Tag -ne '') {
+  & '${psEscape(INSTALL_PS1)}' -Tag $Tag -NoAutoStart -NoOpen
 } else {
   & '${psEscape(INSTALL_PS1)}' -NoAutoStart -NoOpen
 }
@@ -668,10 +1097,13 @@ if ($FromPath -ne '') {
   };
 }
 
-function runPsInstall(fixture, { fromPath = '' } = {}) {
+function runPsInstall(fixture, { fromPath = '', tag = '' } = {}) {
   const args = ['-NoProfile', '-File', fixture.harnessPath];
   if (fromPath) {
     args.push('-FromPath', fromPath);
+  }
+  if (tag) {
+    args.push('-Tag', tag);
   }
   return spawnSync('pwsh', args, {
     encoding: 'utf8',
@@ -848,6 +1280,154 @@ test(
       const result = runPsInstall(fixture, { fromPath: fixture.dummyExePath });
       assert.equal(result.status, 0, result.stderr || result.stdout);
       assert.equal(fs.existsSync(fixture.installedBinPath), true);
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'install.ps1 skips v1.x Node SEA and draft releases to select go-beta-1',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({
+      releasesBuilder: (root) => {
+        const draftGo = buildPsReleaseEntry(root, {
+          tag: 'go-beta-2',
+          version: '2.0.0-beta.2',
+          draft: true,
+          exeContent: 'wrong-draft-go-beta-2\n',
+        });
+        const nodeSea = buildPsReleaseEntry(root, {
+          tag: 'v1.3.0',
+          version: '1.3.0',
+          draft: false,
+          exeContent: 'wrong-node-sea-v1.3.0\n',
+        });
+        const goBeta = buildPsReleaseEntry(root, {
+          tag: 'go-beta-1',
+          version: '2.0.0-beta.1',
+          draft: false,
+          exeContent: 'expected-go-beta-1\n',
+        });
+        return {
+          releases: [draftGo.release, nodeSea.release, goBeta.release],
+          urlMap: {
+            ...draftGo.urlMap,
+            ...nodeSea.urlMap,
+            ...goBeta.urlMap,
+          },
+        };
+      },
+    });
+    try {
+      const result = runPsInstall(fixture);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.match(result.stdout, /SHA-256 verified\./);
+      assert.equal(
+        fs.readFileSync(fixture.installedBinPath, 'utf8'),
+        'expected-go-beta-1\n',
+      );
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'install.ps1 supports future v2.0.0 Go releases ahead of v1.x',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({
+      releasesBuilder: (root) => {
+        const nodeSea = buildPsReleaseEntry(root, {
+          tag: 'v1.9.0',
+          version: '1.9.0',
+          exeContent: 'wrong-node-sea-v1.9.0\n',
+        });
+        const goV2 = buildPsReleaseEntry(root, {
+          tag: 'v2.0.0',
+          version: '2.0.0',
+          exeContent: 'expected-go-v2.0.0\n',
+        });
+        return {
+          releases: [nodeSea.release, goV2.release],
+          urlMap: { ...nodeSea.urlMap, ...goV2.urlMap },
+        };
+      },
+    });
+    try {
+      const result = runPsInstall(fixture);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(
+        fs.readFileSync(fixture.installedBinPath, 'utf8'),
+        'expected-go-v2.0.0\n',
+      );
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'install.ps1 honors explicit -Tag override without Go tag filtering',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({
+      tagReleasesBuilder: (root) => {
+        const explicit = buildPsReleaseEntry(root, {
+          tag: 'v1.3.0',
+          version: '1.3.0',
+          exeContent: 'expected-explicit-v1.3.0\n',
+        });
+        return {
+          tagReleases: { 'v1.3.0': explicit.release },
+          urlMap: explicit.urlMap,
+        };
+      },
+    });
+    try {
+      const result = runPsInstall(fixture, { tag: 'v1.3.0' });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(
+        fs.readFileSync(fixture.installedBinPath, 'utf8'),
+        'expected-explicit-v1.3.0\n',
+      );
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'install.ps1 fails cleanly when only v1.x releases exist',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({
+      releasesBuilder: (root) => {
+        const v13 = buildPsReleaseEntry(root, {
+          tag: 'v1.3.0',
+          version: '1.3.0',
+        });
+        const v12 = buildPsReleaseEntry(root, {
+          tag: 'v1.2.0',
+          version: '1.2.0',
+        });
+        return {
+          releases: [v13.release, v12.release],
+          urlMap: { ...v13.urlMap, ...v12.urlMap },
+        };
+      },
+    });
+    try {
+      const result = runPsInstall(fixture);
+      assert.notEqual(
+        result.status,
+        0,
+        'Expected non-zero exit when only v1.x releases exist',
+      );
+      assert.match(result.stderr, /Could not find a Go release/i);
+      assert.equal(fs.existsSync(fixture.installedBinPath), false);
     } finally {
       fs.rmSync(fixture.root, { recursive: true, force: true });
     }
