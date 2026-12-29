@@ -723,7 +723,8 @@ async function testCancelEmitsBatchCancelAndClosesReceiver(browser, baseUrl) {
 
     // 2. Sender cancels during inter-file gap -> emits batch_cancel
     const gapPage = await context.newPage();
-    await gapPage.clock.install();
+    const gapClockAnchor = Date.now();
+    await gapPage.clock.install({ time: gapClockAnchor - 120_000 });
     await gapPage.route('**/api/direct-pipe/offer', async (route) => {
       const body = route.request().postDataJSON();
       await route.fulfill({
@@ -756,6 +757,9 @@ async function testCancelEmitsBatchCancelAndClosesReceiver(browser, baseUrl) {
 
     await gapPage.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
     await gapPage.waitForFunction(() => typeof window.__openComposer === 'function');
+    // Pause at the anchor timestamp before creating the batch offer so page-load time
+    // can never overtake the pause target and no batch timers exist during fast-forward.
+    await gapPage.clock.pauseAt(gapClockAnchor);
     await gapPage.evaluate(() => {
       window.__sentSignals = [];
       window.__openComposer('peer-pixel', 'Pixel 9 Pro', [
@@ -772,7 +776,6 @@ async function testCancelEmitsBatchCancelAndClosesReceiver(browser, baseUrl) {
     );
     assert.ok(gapOffer);
 
-    await gapPage.clock.pauseAt(Date.now());
     await gapPage.evaluate((batchId) => {
       window.__dispatchDirectEvent({
         type: 'direct_signal',
