@@ -1527,5 +1527,8 @@
   "directDrop.batchItemsCount": "{count} 项",
   "directDrop.selectAll": "全选",
   "directDrop.deselectAll": "取消全选",
-  "roomDir.sendDirectDropMenu": "发送文件或文件夹（Direct Drop）"
+  "roomDir.sendDirectDropMenu": "发送文件或文件夹（Direct Drop）",
+  "directDrop.composerFilesLabel": "待发送的隔空直传文件",
+  "directDrop.batchFilesLabel": "隔空直传批量文件",
+  "directDrop.removeStagedFile": "移除 {name}"
 }

@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
   applyAcceptedFileIds,
   buildBatchRowsFromComposerItems,
+  buildBatchStatusAnnouncement,
   buildIncomingBatchRows,
   detectCommonRootFolder,
   findNextQueuedRow,
+  getBatchProgressMilestone,
   getDisplayFolderSubpath,
   markRowsForRetry,
   mergeComposerItems,
@@ -117,5 +119,72 @@ describe('directBatch helpers', () => {
     );
     assert.equal(merged.length, 2);
     assert.equal(merged[1].relativePath, 'kit/notes.md');
+  });
+
+  it('buckets transfer progress to 25/50/75 milestones and throttles batch status announcements', () => {
+    assert.equal(getBatchProgressMilestone(-5), 0);
+    assert.equal(getBatchProgressMilestone(0), 0);
+    assert.equal(getBatchProgressMilestone(24), 0);
+    assert.equal(getBatchProgressMilestone(25), 25);
+    assert.equal(getBatchProgressMilestone(49), 25);
+    assert.equal(getBatchProgressMilestone(50), 50);
+    assert.equal(getBatchProgressMilestone(74), 50);
+    assert.equal(getBatchProgressMilestone(75), 75);
+    assert.equal(getBatchProgressMilestone(99), 75);
+    assert.equal(getBatchProgressMilestone(100), 75);
+    assert.equal(getBatchProgressMilestone(Number.NaN), 0);
+
+    const base = {
+      isIncoming: false,
+      isSender: false,
+      negotiated: true,
+      hasBatchError: false,
+      isAllFinished: false,
+      transferPhase: 'transferring_pipe',
+      peerName: 'MacBook Pro',
+      totalRows: 2,
+      doneCount: 0,
+      failedCount: 0,
+      activeTotalCount: 2,
+      overallPct: 0,
+      formattedExpectedBytes: '10 MB',
+    };
+
+    assert.equal(
+      buildBatchStatusAnnouncement({ ...base, isIncoming: true }),
+      'Direct Drop Session · 2 files'
+    );
+    assert.equal(
+      buildBatchStatusAnnouncement({ ...base, isSender: true, negotiated: false, transferPhase: 'negotiating' }),
+      'Waiting for MacBook Pro to accept · 2 files'
+    );
+    assert.equal(
+      buildBatchStatusAnnouncement({ ...base, transferPhase: 'negotiating' }),
+      'Connecting...'
+    );
+
+    // Non-milestone ticks keep the exact same announcement string
+    assert.equal(buildBatchStatusAnnouncement({ ...base, overallPct: 0 }), 'Live Relay');
+    assert.equal(buildBatchStatusAnnouncement({ ...base, overallPct: 12 }), 'Live Relay');
+    assert.equal(buildBatchStatusAnnouncement({ ...base, overallPct: 24 }), 'Live Relay');
+    assert.equal(buildBatchStatusAnnouncement({ ...base, overallPct: 25 }), 'Live Relay · 25%');
+    assert.equal(buildBatchStatusAnnouncement({ ...base, overallPct: 48 }), 'Live Relay · 25%');
+    assert.equal(buildBatchStatusAnnouncement({ ...base, overallPct: 50 }), 'Live Relay · 50%');
+    assert.equal(buildBatchStatusAnnouncement({ ...base, overallPct: 74 }), 'Live Relay · 50%');
+    assert.equal(buildBatchStatusAnnouncement({ ...base, overallPct: 75 }), 'Live Relay · 75%');
+    assert.equal(buildBatchStatusAnnouncement({ ...base, overallPct: 98 }), 'Live Relay · 75%');
+
+    assert.equal(
+      buildBatchStatusAnnouncement({ ...base, transferPhase: 'transferring_p2p', overallPct: 50 }),
+      'Direct LAN P2P · 50%'
+    );
+    assert.equal(
+      buildBatchStatusAnnouncement({ ...base, isAllFinished: true, doneCount: 2 }),
+      'Complete · 2 of 2 transferred · 10 MB'
+    );
+    assert.equal(
+      buildBatchStatusAnnouncement({ ...base, hasBatchError: true, failedCount: 1, doneCount: 1 }),
+      'Failed · 1 failed · 1 done'
+    );
   });
 });

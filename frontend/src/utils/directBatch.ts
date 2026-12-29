@@ -304,3 +304,64 @@ export function mergeComposerItems(
   }
   return next;
 }
+
+export type BatchProgressMilestone = 0 | 25 | 50 | 75;
+
+/**
+ * Bucket a continuous transfer percentage into coarse screen-reader announcement
+ * milestones (25%, 50%, 75%) so polite live regions do not fire on every percent
+ * tick (WCAG 2.2 SC 4.1.3).
+ */
+export function getBatchProgressMilestone(percent: number): BatchProgressMilestone {
+  if (!Number.isFinite(percent)) return 0;
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  if (clamped >= 75) return 75;
+  if (clamped >= 50) return 50;
+  if (clamped >= 25) return 25;
+  return 0;
+}
+
+export interface BatchStatusAnnouncementInput {
+  isIncoming: boolean;
+  isSender: boolean;
+  negotiated: boolean;
+  hasBatchError: boolean;
+  isAllFinished: boolean;
+  transferPhase: string;
+  peerName: string;
+  totalRows: number;
+  doneCount: number;
+  failedCount: number;
+  activeTotalCount: number;
+  overallPct: number;
+  formattedExpectedBytes: string;
+}
+
+/**
+ * Build a milestone-throttled status string for the visually hidden polite live
+ * region inside DirectDropManager's Batch Session modal. Changes only on phase
+ * transitions, 25% / 50% / 75% progress milestones, completion, and failure.
+ */
+export function buildBatchStatusAnnouncement(input: BatchStatusAnnouncementInput): string {
+  if (input.isIncoming) {
+    return `Direct Drop Session · ${input.totalRows} ${input.totalRows === 1 ? 'file' : 'files'}`;
+  }
+  if (input.hasBatchError) {
+    return `Failed · ${input.failedCount} failed · ${input.doneCount} done`;
+  }
+  if (input.isAllFinished) {
+    return `Complete · ${input.doneCount} of ${input.activeTotalCount} transferred · ${input.formattedExpectedBytes}`;
+  }
+  if (input.transferPhase === 'transferring_p2p') {
+    const milestone = getBatchProgressMilestone(input.overallPct);
+    return milestone > 0 ? `Direct LAN P2P · ${milestone}%` : 'Direct LAN P2P';
+  }
+  if (input.transferPhase === 'transferring_pipe') {
+    const milestone = getBatchProgressMilestone(input.overallPct);
+    return milestone > 0 ? `Live Relay · ${milestone}%` : 'Live Relay';
+  }
+  if (input.isSender && !input.negotiated) {
+    return `Waiting for ${input.peerName} to accept · ${input.totalRows} files`;
+  }
+  return 'Connecting...';
+}

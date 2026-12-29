@@ -1527,5 +1527,8 @@
   "directDrop.batchItemsCount": "{count} 件",
   "directDrop.selectAll": "すべて選択",
   "directDrop.deselectAll": "すべて解除",
-  "roomDir.sendDirectDropMenu": "ファイルまたはフォルダを送信 (Direct Drop)"
+  "roomDir.sendDirectDropMenu": "ファイルまたはフォルダを送信 (Direct Drop)",
+  "directDrop.composerFilesLabel": "Direct Drop 送信待ちファイル",
+  "directDrop.batchFilesLabel": "Direct Drop バッチファイル",
+  "directDrop.removeStagedFile": "{name} を削除"
 }

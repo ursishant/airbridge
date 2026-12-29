@@ -21,6 +21,7 @@ export type ScrollableRegionProps = {
   style?: React.CSSProperties;
   id?: string;
   'aria-describedby'?: string;
+  'data-testid'?: string;
   children: React.ReactNode;
 } & ScrollableRegionAccessibleName;
 
@@ -44,6 +45,7 @@ export const ScrollableRegion: React.FC<ScrollableRegionProps> = ({
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledBy,
   'aria-describedby': ariaDescribedBy,
+  'data-testid': dataTestId,
   children,
 }) => {
   const resolvedClassName = `${SCROLLABLE_REGION_FOCUS_RING_CLASS} ${className}`.trim();
@@ -57,6 +59,7 @@ export const ScrollableRegion: React.FC<ScrollableRegionProps> = ({
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledBy}
         aria-describedby={ariaDescribedBy}
+        data-testid={dataTestId}
         className={resolvedClassName}
         style={style}
       >
@@ -73,6 +76,7 @@ export const ScrollableRegion: React.FC<ScrollableRegionProps> = ({
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
       aria-describedby={ariaDescribedBy}
+      data-testid={dataTestId}
       className={resolvedClassName}
       style={style}
     >

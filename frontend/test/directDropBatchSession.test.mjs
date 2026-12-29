@@ -508,6 +508,286 @@ async function testPeerCardDropOpensComposer(browser, baseUrl) {
   }
 }
 
+async function testBatchAccessibilityFocusRolesAndThrottledStatus(browser, baseUrl) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+    acceptDownloads: false,
+  });
+  try {
+    const page = await context.newPage();
+    await page.route('**/api/direct-pipe/**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
+    });
+
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__openComposer === 'function');
+
+    // 1. Composer: ScrollableRegion semantics, per-file remove labels, and focus handoff on row removal
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__openComposer('peer-macbook', 'MacBook Pro', [
+        { name: 'alpha.txt', size: 1024, mime: 'text/plain' },
+        { name: 'beta.pdf', size: 2048, mime: 'application/pdf' },
+        { name: 'gamma.png', size: 4096, mime: 'image/png' },
+      ]);
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+
+    const composerList = dialog.locator('[data-testid="direct-composer-list"]');
+    assert.equal(await composerList.getAttribute('role'), 'region');
+    assert.equal(await composerList.getAttribute('tabindex'), '0');
+    assert.equal(await composerList.getAttribute('aria-label'), 'Staged Direct Drop files');
+    assert.equal(
+      await composerList.evaluate((el) => el.classList.contains('ab-focus-inset')),
+      true,
+      'direct-composer-list must use ScrollableRegion inset focus class'
+    );
+
+    const removeAlpha = dialog.getByRole('button', { name: 'Remove alpha.txt' });
+    const removeBeta = dialog.getByRole('button', { name: 'Remove beta.pdf' });
+    const removeGamma = dialog.getByRole('button', { name: 'Remove gamma.png' });
+    assert.equal(await removeAlpha.count(), 1);
+    assert.equal(await removeBeta.count(), 1);
+    assert.equal(await removeGamma.count(), 1);
+
+    await assertZeroAxeViolations(page, 'composer-a11y-list-and-labels');
+    await maybeScreenshot(page, 'direct-drop-composer-a11y.png');
+
+    // Remove first item -> focus moves to next item (beta.pdf), never document.body
+    await removeAlpha.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Remove beta.pdf',
+      undefined,
+      { timeout: 3000 }
+    );
+
+    // Remove last item (gamma.png) -> focus moves to previous item (beta.pdf)
+    await removeGamma.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('aria-label') === 'Remove beta.pdf',
+      undefined,
+      { timeout: 3000 }
+    );
+
+    // Remove final remaining item (beta.pdf) -> focus falls back to "Send files" toolbar button
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () =>
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement !== document.body &&
+        (document.activeElement.textContent || '').includes('Send files'),
+      undefined,
+      { timeout: 3000 }
+    );
+
+    // 2. Transition Composer -> Batch Session remounts modal and keeps focus inside new modal
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__openComposer('peer-macbook', 'MacBook Pro', [
+        { name: 'report.pdf', size: 8192, mime: 'application/pdf' },
+        { name: 'slides.pdf', size: 16384, mime: 'application/pdf' },
+      ]);
+    });
+    const submitBtn = dialog.locator('[data-testid="direct-composer-submit"]');
+    await submitBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await submitBtn.focus();
+    await page.keyboard.press('Enter');
+
+    const batchList = dialog.locator('[data-testid="direct-batch-list"]');
+    await batchList.waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForFunction(
+      () => {
+        const active = document.activeElement;
+        const dlg = document.querySelector('[role="dialog"]');
+        return Boolean(active && active !== document.body && dlg && dlg.contains(active));
+      },
+      undefined,
+      { timeout: 3000 }
+    );
+
+    assert.equal(await batchList.getAttribute('role'), 'region');
+    assert.equal(await batchList.getAttribute('tabindex'), '0');
+    assert.equal(await batchList.getAttribute('aria-label'), 'Direct Drop batch files');
+    assert.equal(
+      await batchList.evaluate((el) => el.classList.contains('ab-focus-inset')),
+      true,
+      'direct-batch-list must use ScrollableRegion inset focus class'
+    );
+
+    // Close sending batch modal
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'detached', timeout: 5000 });
+
+    // 3. Incoming -> Receiving modal remount focus + milestone-throttled live region
+    const totalSize = 10 * 1024 * 1024;
+    await page.evaluate((size) => {
+      window.__sentSignals = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-macbook',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_throttle_1',
+          sessionId: 'sess_throttle_1',
+          folderName: null,
+          totalSize: size,
+          files: [
+            { fileId: 'f1', name: 'video.mp4', relativePath: 'video.mp4', size, mime: 'video/mp4' },
+          ],
+        },
+      });
+    }, totalSize);
+
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    const visualStatus = dialog.locator('[data-testid="direct-drop-status"]');
+    const liveStatus = dialog.locator('[data-testid="direct-drop-status-live"]');
+
+    // Visual status is a plain <p> without live-region attributes
+    assert.equal(
+      await visualStatus.evaluate((el) => el.tagName === 'P' && !el.hasAttribute('role') && !el.hasAttribute('aria-live')),
+      true,
+      'direct-drop-status must be a plain <p> outside aria-live'
+    );
+    // Visually hidden polite live region is pre-mounted
+    assert.equal(await liveStatus.getAttribute('role'), 'status');
+    assert.equal(await liveStatus.getAttribute('aria-live'), 'polite');
+    assert.equal(await liveStatus.getAttribute('aria-atomic'), 'true');
+    assert.equal(
+      await liveStatus.evaluate((el) => el.classList.contains('sr-only')),
+      true,
+      'direct-drop-status-live must be visually hidden (sr-only)'
+    );
+
+    // Accept incoming batch via keyboard -> remounts under receiving key and keeps focus inside dialog
+    const acceptBtn = dialog.locator('[data-testid="batch-accept-btn"]');
+    await acceptBtn.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      () => {
+        const active = document.activeElement;
+        const dlg = document.querySelector('[role="dialog"]');
+        const acceptGone = !document.querySelector('[data-testid="batch-accept-btn"]');
+        return Boolean(acceptGone && active && active !== document.body && dlg && dlg.contains(active));
+      },
+      undefined,
+      { timeout: 3000 }
+    );
+
+    // Observe every mutation of the hidden live region during progress ticks
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="direct-drop-status-live"]');
+      window.__liveMutations = [(el?.textContent || '').trim()];
+      window.__liveObserver = new MutationObserver(() => {
+        const text = (el?.textContent || '').trim();
+        window.__liveMutations.push(text);
+      });
+      if (el) {
+        window.__liveObserver.observe(el, { childList: true, subtree: true, characterData: true });
+      }
+    });
+
+    // Start live relay pipe for f1
+    await page.evaluate((size) => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        offer: {
+          pipeId: 'pipe_throttle_f1',
+          senderId: 'peer-macbook',
+          senderName: 'MacBook Pro',
+          targetId: 'peer-local',
+          filename: 'video.mp4',
+          size,
+          contentType: 'video/mp4',
+          batchId: 'batch_throttle_1',
+          fileId: 'f1',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    }, totalSize);
+
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="direct-drop-status"]')?.textContent || '').includes('Live Relay'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    // Send progress ticks across non-milestone and milestone percentages
+    for (const pct of [10, 24, 25, 38, 50, 63, 75, 92]) {
+      const transferred = Math.round((totalSize * pct) / 100);
+      await page.evaluate(
+        ({ t, total }) => {
+          window.__dispatchDirectEvent({
+            type: 'direct_pipe_progress',
+            pipeId: 'pipe_throttle_f1',
+            transferred: t,
+            total,
+            speedBps: 10 * 1024 * 1024,
+            etaSecs: 2,
+          });
+        },
+        { t: transferred, total: totalSize }
+      );
+      await page.waitForFunction(
+        (expectedPct) =>
+          (document.querySelector('[data-testid="direct-drop-status"]')?.textContent || '').includes(`${expectedPct}%`),
+        pct,
+        { timeout: 5000 }
+      );
+    }
+
+    await maybeScreenshot(page, 'direct-drop-batch-receiving-progress.png');
+
+    // Complete the transfer
+    await page.evaluate((size) => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_done',
+        pipeId: 'pipe_throttle_f1',
+        transferred: size,
+        total: size,
+        speedBps: 10 * 1024 * 1024,
+      });
+    }, totalSize);
+
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="direct-drop-status"]')?.textContent || '').includes('Complete'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    const liveMutations = await page.evaluate(() => {
+      window.__liveObserver?.disconnect();
+      return window.__liveMutations;
+    });
+
+    assert.equal(liveMutations[0], 'Connecting...');
+    assert.deepEqual(
+      liveMutations.slice(1, 5),
+      ['Live Relay', 'Live Relay · 25%', 'Live Relay · 50%', 'Live Relay · 75%'],
+      `Expected live region to announce only phase + 25/50/75% milestones, got: ${JSON.stringify(liveMutations)}`
+    );
+    assert.ok(
+      liveMutations[liveMutations.length - 1].startsWith('Complete ·'),
+      `Expected final live announcement to start with Complete, got: ${JSON.stringify(liveMutations)}`
+    );
+    assert.equal(
+      liveMutations.length,
+      6,
+      `Expected exactly 6 live states (Connecting, Live Relay, 25%, 50%, 75%, Complete), got ${liveMutations.length}: ${JSON.stringify(liveMutations)}`
+    );
+
+    await assertZeroAxeViolations(page, 'batch-receiving-complete');
+  } finally {
+    await context.close();
+  }
+}
+
 async function run() {
   const { server, baseUrl } = await startServer();
   const browser = await chromium.launch({
@@ -520,6 +800,7 @@ async function run() {
     await testIncomingSelectiveAccept(browser, baseUrl, 'dark');
     await testPartialFailureAndPerFileRetry(browser, baseUrl);
     await testPeerCardDropOpensComposer(browser, baseUrl);
+    await testBatchAccessibilityFocusRolesAndThrottledStatus(browser, baseUrl);
     console.log('directDropBatchSession.test.mjs: all assertions passed!');
   } finally {
     await browser.close();

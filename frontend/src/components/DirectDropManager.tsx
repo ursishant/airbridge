@@ -19,7 +19,9 @@ import {
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ProgressBar } from './ProgressBar';
+import { ScrollableRegion } from './ScrollableRegion';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
+import { useFocusTransition } from '../hooks/useFocusTransition';
 import type { ShowToastOptions } from '../hooks/useWebSocket';
 import { isAbortError } from '../utils/abortError';
 import { getAuthHeaders } from '../utils/device';
@@ -53,6 +55,7 @@ import {
 import {
   applyAcceptedFileIds,
   buildBatchRowsFromComposerItems,
+  buildBatchStatusAnnouncement,
   buildIncomingBatchRows,
   detectCommonRootFolder,
   findNextQueuedRow,
@@ -215,6 +218,18 @@ function getStatusMeta(
   }
 }
 
+const composerItemIds = new WeakMap<DirectBatchComposerItem, string>();
+let nextComposerItemId = 1;
+
+function getComposerItemId(item: DirectBatchComposerItem): string {
+  let id = composerItemIds.get(item);
+  if (!id) {
+    id = `composer-item-${nextComposerItemId++}`;
+    composerItemIds.set(item, id);
+  }
+  return id;
+}
+
 export interface DirectDropManagerProps {
   myDeviceName: string;
   inviteTimeoutMs?: number;
@@ -256,6 +271,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
   const composerFileInputRef = useRef<HTMLInputElement | null>(null);
   const composerFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const composerAddFilesButtonRef = useRef<HTMLButtonElement | null>(null);
+  const composerRemoveButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const { scheduleListRemovalFocus } = useFocusTransition();
   const stateRef = useRef(state);
   const batchSessionRef = useRef<BatchSessionView | null>(batchSession);
   const sendFileRef = useRef<File | null>(null);
@@ -2174,6 +2192,22 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     startBatchSend(composerPeer.peerId, composerPeer.peerName, composerItems);
   }, [composerItems, composerPeer, deliveryMode, onFallbackToVault, resetAll, startBatchSend]);
 
+  const handleRemoveComposerItem = useCallback(
+    (idx: number) => {
+      const orderedKeys = composerItems.map((item) => getComposerItemId(item));
+      const removedKey = orderedKeys[idx];
+      if (!removedKey) return;
+      setComposerItems((prev) => prev.filter((_, itemIdx) => itemIdx !== idx));
+      scheduleListRemovalFocus({
+        orderedKeys,
+        removedKey,
+        getElement: (key) => composerRemoveButtonRefs.current[key],
+        fallback: () => composerAddFilesButtonRef.current,
+      });
+    },
+    [composerItems, scheduleListRemovalFocus]
+  );
+
   const composerSummary = useMemo(() => {
     let totalBytes = 0;
     for (const item of composerItems) {
@@ -2187,6 +2221,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   if (composerPeer) {
     return (
       <AccessibleModal
+        key="direct-drop-composer"
         isOpen
         onClose={resetAll}
         role="dialog"
@@ -2326,6 +2361,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
+                ref={composerAddFilesButtonRef}
                 type="button"
                 onClick={() => composerFileInputRef.current?.click()}
                 className="apple-press min-h-[30px] px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 border"
@@ -2371,8 +2407,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               </p>
             </div>
           ) : (
-            <div
-              tabIndex={0}
+            <ScrollableRegion
+              role="region"
+              aria-label={t('directDrop.composerFilesLabel')}
               className="rounded-xl overflow-y-auto max-h-[240px] divide-y"
               style={{
                 background: 'var(--surface-alt)',
@@ -2382,10 +2419,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               data-testid="direct-composer-list"
             >
               {composerItems.map((item, idx) => {
+                const itemKey = getComposerItemId(item);
                 const subpath = getDisplayFolderSubpath(item.relativePath, composerSummary.folderName);
                 return (
                   <div
-                    key={`${item.relativePath}-${item.file.size}-${idx}`}
+                    key={itemKey}
                     className="flex items-center justify-between gap-3 px-3.5 py-2.5"
                     style={{ borderColor: 'var(--border)' }}
                   >
@@ -2407,11 +2445,16 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                         {formatByteCount(item.file.size)}
                       </span>
                       <button
+                        ref={(el) => {
+                          if (el) {
+                            composerRemoveButtonRefs.current[itemKey] = el;
+                          } else {
+                            delete composerRemoveButtonRefs.current[itemKey];
+                          }
+                        }}
                         type="button"
-                        onClick={() =>
-                          setComposerItems((prev) => prev.filter((_, itemIdx) => itemIdx !== idx))
-                        }
-                        aria-label={t('common.close')}
+                        onClick={() => handleRemoveComposerItem(idx)}
+                        aria-label={t('directDrop.removeStagedFile', { name: item.file.name })}
                         className="apple-press w-7 h-7 rounded-lg inline-flex items-center justify-center"
                         style={{ color: 'var(--text-tertiary)' }}
                       >
@@ -2421,7 +2464,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                   </div>
                 );
               })}
-            </div>
+            </ScrollableRegion>
           )}
         </div>
 
@@ -2516,8 +2559,25 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 ? `Waiting for ${batchSession.peerName} to accept · ${batchSession.rows.length} files`
                 : `Connecting... · ${prog.doneCount}/${prog.activeTotalCount}`;
 
+    const announcedStatusText = buildBatchStatusAnnouncement({
+      isIncoming,
+      isSender,
+      negotiated: batchSession.negotiated,
+      hasBatchError,
+      isAllFinished,
+      transferPhase: state.phase,
+      peerName: batchSession.peerName,
+      totalRows: batchSession.rows.length,
+      doneCount: prog.doneCount,
+      failedCount: prog.failedCount,
+      activeTotalCount: prog.activeTotalCount,
+      overallPct,
+      formattedExpectedBytes: formatByteCount(prog.expectedBytes),
+    });
+
     return (
       <AccessibleModal
+        key={`direct-drop-batch-${batchSession.role}`}
         isOpen
         onClose={isIncoming ? handleDeclineIncoming : handleCancelOrClose}
         role="dialog"
@@ -2542,13 +2602,19 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               <h3 id={titleId} className="text-base font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                 {headingText}
               </h3>
-              <LiveStatusRegion
-                politeness="polite"
+              <p
                 className="text-xs font-mono tabular-nums mt-0.5"
                 style={{ color: 'var(--text-secondary)' }}
                 data-testid="direct-drop-status"
               >
                 {subtitleText}
+              </p>
+              <LiveStatusRegion
+                visuallyHidden
+                politeness="polite"
+                data-testid="direct-drop-status-live"
+              >
+                {announcedStatusText}
               </LiveStatusRegion>
             </div>
           </div>
@@ -2593,8 +2659,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           </div>
 
           {/* Interactive File Table */}
-          <div
-            tabIndex={0}
+          <ScrollableRegion
+            role="region"
+            aria-label={t('directDrop.batchFilesLabel')}
             className="rounded-xl border overflow-y-auto max-h-[260px] divide-y"
             style={{
               background: 'var(--surface-alt)',
@@ -2734,7 +2801,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 </div>
               );
             })}
-          </div>
+          </ScrollableRegion>
 
           {/* Assertive error region (persistently mounted for screen readers) */}
           <LiveStatusRegion
@@ -2871,6 +2938,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
   return (
     <AccessibleModal
+      key="direct-drop-legacy"
       isOpen
       onClose={isIncoming ? handleDeclineIncoming : handleCancelOrClose}
       role="dialog"
