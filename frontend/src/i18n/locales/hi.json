@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "हेडलेस होस्ट (कोई डिस्प्ले सर्वर नहीं मिला)",
   "troubleshooter.hostClipboardUnavailable": "होस्ट क्लिपबोर्ड सिंक अनुपलब्ध ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "डिस्प्ले: {displayServer}",
-  "troubleshooter.hostClipboardTools": "टूल: {tools}"
+  "troubleshooter.hostClipboardTools": "टूल: {tools}",
+  "radar.directDropMode": "Direct Drop",
+  "radar.directDropModeOn": "Direct Drop चालू",
+  "radar.directDropModeTitle": "होस्ट डिस्क पर लिखे बिना चुने हुए डिवाइस पर सीधे भेजें",
+  "radar.directDropSelectDevices": "Direct Drop के लिए कम से कम एक ऑनलाइन डिवाइस चुनें",
+  "directDrop.composerHeadingMulti": "{count} डिवाइस को भेजें",
+  "directDrop.recipientQueueSummary": "कतार: {done}/{total} पूर्ण · {remaining} शेष",
+  "directDrop.recipientQueueSkip": "छोड़ें",
+  "directDrop.recipientQueueSkipAria": "{peerName} को छोड़ें",
+  "directDrop.recipientQueueCancel": "कतार रद्द करें",
+  "directDrop.recipientQueueStatusActive": "सक्रिय",
+  "directDrop.recipientQueueStatusDeclined": "अस्वीकृत",
+  "directDrop.recipientQueueCompleteHeading": "Direct Drop कतार पूर्ण",
+  "directDrop.recipientQueueCompleteSubtitle": "{total} में से {done} भेजे गए · {failed} विफल",
+  "directDrop.recipientQueueCompleteAllDone": "सभी {total} डिवाइस को बैच मिल गया",
+  "directDrop.recipientQueueRetryAll": "विफल पुनः प्रयास करें ({count})",
+  "directDrop.recipientQueueRetryPeerAria": "{peerName} को पुनः भेजें",
+  "directDrop.recipientQueueRemovePeerAria": "{peerName} को हटाएँ"
 }

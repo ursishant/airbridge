@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "مضيف بدون شاشة (لم يتم اكتشاف خادم عرض)",
   "troubleshooter.hostClipboardUnavailable": "مزامنة حافظة المضيف غير متوفرة ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "العرض: {displayServer}",
-  "troubleshooter.hostClipboardTools": "الأدوات: {tools}"
+  "troubleshooter.hostClipboardTools": "الأدوات: {tools}",
+  "radar.directDropMode": "Direct Drop",
+  "radar.directDropModeOn": "Direct Drop مفعّل",
+  "radar.directDropModeTitle": "إرسال مباشر إلى الأجهزة المحددة دون الكتابة على قرص المضيف",
+  "radar.directDropSelectDevices": "حدد جهازاً متصلاً واحداً على الأقل لـ Direct Drop",
+  "directDrop.composerHeadingMulti": "إرسال إلى {count} أجهزة",
+  "directDrop.recipientQueueSummary": "القائمة: {done}/{total} مكتمل · {remaining} متبقٍ",
+  "directDrop.recipientQueueSkip": "تخطي",
+  "directDrop.recipientQueueSkipAria": "تخطي {peerName}",
+  "directDrop.recipientQueueCancel": "إلغاء القائمة",
+  "directDrop.recipientQueueStatusActive": "نشط",
+  "directDrop.recipientQueueStatusDeclined": "مرفوض",
+  "directDrop.recipientQueueCompleteHeading": "اكتملت قائمة Direct Drop",
+  "directDrop.recipientQueueCompleteSubtitle": "تم تسليم {done} من {total} · فشل {failed}",
+  "directDrop.recipientQueueCompleteAllDone": "استلمت جميع الأجهزة ({total}) الحزمة",
+  "directDrop.recipientQueueRetryAll": "إعادة محاولة الفاشلة ({count})",
+  "directDrop.recipientQueueRetryPeerAria": "إعادة المحاولة لـ {peerName}",
+  "directDrop.recipientQueueRemovePeerAria": "إزالة {peerName}"
 }

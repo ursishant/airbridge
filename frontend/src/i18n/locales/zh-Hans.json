@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "无头主机（未检测到显示服务器）",
   "troubleshooter.hostClipboardUnavailable": "主机剪贴板同步不可用（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "显示服务器：{displayServer}",
-  "troubleshooter.hostClipboardTools": "工具：{tools}"
+  "troubleshooter.hostClipboardTools": "工具：{tools}",
+  "radar.directDropMode": "直传模式",
+  "radar.directDropModeOn": "直传模式已开",
+  "radar.directDropModeTitle": "直接发送到已选设备，不写入主机磁盘",
+  "radar.directDropSelectDevices": "请至少选择一个在线设备以使用直传",
+  "directDrop.composerHeadingMulti": "发送至 {count} 台设备",
+  "directDrop.recipientQueueSummary": "队列：{done}/{total} 已完成 · 剩余 {remaining}",
+  "directDrop.recipientQueueSkip": "跳过",
+  "directDrop.recipientQueueSkipAria": "跳过 {peerName}",
+  "directDrop.recipientQueueCancel": "取消队列",
+  "directDrop.recipientQueueStatusActive": "进行中",
+  "directDrop.recipientQueueStatusDeclined": "已拒绝",
+  "directDrop.recipientQueueCompleteHeading": "直传队列已完成",
+  "directDrop.recipientQueueCompleteSubtitle": "已送达 {done}/{total} · 失败 {failed}",
+  "directDrop.recipientQueueCompleteAllDone": "全部 {total} 台设备均已收到",
+  "directDrop.recipientQueueRetryAll": "重试失败项 ({count})",
+  "directDrop.recipientQueueRetryPeerAria": "重试 {peerName}",
+  "directDrop.recipientQueueRemovePeerAria": "移除 {peerName}"
 }

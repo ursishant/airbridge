@@ -118,7 +118,11 @@ import {
   partitionHiddenFiles,
   type TraversedFile,
 } from './utils/folderUpload';
-import type { DirectBatchComposerItem, DirectBatchComposerRequest } from './utils/directBatch';
+import type {
+  DirectBatchComposerItem,
+  DirectBatchComposerRequest,
+  DirectDropRecipient,
+} from './utils/directBatch';
 import { createDirectDropEventGate, DIRECT_DROP_EVENT_NAME } from './utils/directDropGate';
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
 import { useTransferManager } from './hooks/useTransferManager';
@@ -627,6 +631,8 @@ const RoomDashboardContent: React.FC = () => {
   } | null>(null);
   const [transferTimings, setTransferTimings] = useState<Record<string, TransferTimingRecord>>({});
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
+  const [directDropMode, setDirectDropMode] = useState(false);
+  const peerPreferencesRef = useRef<Record<string, import('./utils/peerPreferences').PeerPreference>>({});
   const [decryptTarget, setDecryptTarget] = useState<TransferEncryptedSource | null>(null);
   const [previewFile, setPreviewFile] = useState<VaultFileItem | null>(null);
   const [pendingFolderToOpen, setPendingFolderToOpen] = useState<VaultFileItem | null>(null);
@@ -804,7 +810,14 @@ const RoomDashboardContent: React.FC = () => {
   const [encryptPassphrase, setEncryptPassphrase] = useState('');
   const [initialShareState] = useState(() => readAndClearShareQueryParams());
   const isConsumingShareRef = useRef(false);
-  const stageIncomingFilesRef = useRef<((items: TraversedFile[] | FileList | File[], isFromInput?: boolean, explicitTargetIds?: string[]) => void) | null>(null);
+  const stageIncomingFilesRef = useRef<
+    ((
+      items: TraversedFile[] | FileList | File[],
+      isFromInput?: boolean,
+      explicitTargetIds?: string[],
+      forceVault?: boolean
+    ) => void) | null
+  >(null);
   const [copiedLatestClip, setCopiedLatestClip] = useState(false);
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
 
@@ -989,10 +1002,49 @@ const RoomDashboardContent: React.FC = () => {
     });
   }, [enqueueUpload, deviceName, encryptPassphrase, serverInfo?.skipClientUploadHash]);
 
+  const openDirectDropComposerForTargets = useCallback(
+    (targetIds: string[], items: DirectBatchComposerItem[]): boolean => {
+      const recipients: DirectDropRecipient[] = [];
+      for (const id of targetIds) {
+        if (!id || recipients.some((r) => r.peerId === id)) continue;
+        const dev = devices.find((d) => d.id === id && d.id !== myDeviceId);
+        if (!dev) continue;
+        const dir = roomDirectory.find((e) => e.deviceId === id);
+        recipients.push({
+          peerId: id,
+          peerName: resolvePeerLabel(
+            {
+              id,
+              name: dev.name,
+              roomAlias: dev.roomAlias ?? dir?.roomAlias ?? null,
+              lastKnownName: dir?.lastKnownName ?? null,
+            },
+            peerPreferencesRef.current[id]
+          ).displayName,
+        });
+      }
+      if (recipients.length === 0) {
+        showToast(t('radar.directDropSelectDevices'), 'warning');
+        return false;
+      }
+      setDirectDropActivated(true);
+      setDirectComposerRequest({
+        peerId: recipients[0].peerId,
+        peerName: recipients[0].peerName,
+        recipients,
+        items,
+        nonce: Date.now(),
+      });
+      return true;
+    },
+    [devices, myDeviceId, roomDirectory, showToast, t]
+  );
+
   const handleGlobalUpload = useCallback((
     items: TraversedFile[] | FileList | File[],
     _isFromInput = false,
-    explicitTargetIds?: string[]
+    explicitTargetIds?: string[],
+    forceVault = false
   ) => {
     if (!items || (items as any).length === 0) return;
 
@@ -1031,14 +1083,7 @@ const RoomDashboardContent: React.FC = () => {
       setSelectedTargetIds(explicitTargetIds);
     }
 
-    const totalDropBytes = shareable.reduce((sum, item) => sum + (item.file.size || 0), 0);
-    const capacity = evaluateStagingCapacity(totalDropBytes, serverInfo?.availableUploadBytes);
-    if (instantSend && !encryptEnabled && stagedItems.length === 0 && !capacity.isOverCapacity) {
-      const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
-      dispatchUpload(shareable, targetIds, false);
-      if (activeTabRef.current !== 'files') {
-        handleTabChange('files');
-      }
+    const notifySkippedHidden = () => {
       if (skippedHidden.length > 0) {
         showToast(
           t(skippedHidden.length === 1 ? 'app.skippedHiddenOne' : 'app.skippedHiddenMany', {
@@ -1047,6 +1092,24 @@ const RoomDashboardContent: React.FC = () => {
           'info',
         );
       }
+    };
+
+    const effectiveTargetIds =
+      explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
+    if (directDropMode && !forceVault && serverInfo?.directDropSupported) {
+      openDirectDropComposerForTargets(effectiveTargetIds, shareable);
+      notifySkippedHidden();
+      return;
+    }
+
+    const totalDropBytes = shareable.reduce((sum, item) => sum + (item.file.size || 0), 0);
+    const capacity = evaluateStagingCapacity(totalDropBytes, serverInfo?.availableUploadBytes);
+    if (instantSend && !encryptEnabled && stagedItems.length === 0 && !capacity.isOverCapacity) {
+      dispatchUpload(shareable, effectiveTargetIds, false);
+      if (activeTabRef.current !== 'files') {
+        handleTabChange('files');
+      }
+      notifySkippedHidden();
       return;
     }
 
@@ -1097,15 +1160,21 @@ const RoomDashboardContent: React.FC = () => {
         'info',
       );
     }
-  }, [isOfficeLocked, serverInfo?.isHost, serverInfo?.availableUploadBytes, roomSettings.allowUploads, instantSend, encryptEnabled, stagedItems.length, selectedTargetIds, dispatchUpload, stageFiles, refreshInfo, handleTabChange, showToast, t]);
+  }, [isOfficeLocked, serverInfo?.isHost, serverInfo?.availableUploadBytes, serverInfo?.directDropSupported, roomSettings.allowUploads, directDropMode, openDirectDropComposerForTargets, instantSend, encryptEnabled, stagedItems.length, selectedTargetIds, dispatchUpload, stageFiles, refreshInfo, handleTabChange, showToast, t]);
 
   useEffect(() => {
     stageIncomingFilesRef.current = handleGlobalUpload;
   }, [handleGlobalUpload]);
 
   const handleDirectFallbackToVault = useCallback(
-    (items: DirectBatchComposerItem[], targetPeerId: string) => {
-      stageIncomingFilesRef.current?.(items, false, [targetPeerId]);
+    (items: DirectBatchComposerItem[], targetPeerId: string, targetPeerIds?: string[]) => {
+      const targets =
+        targetPeerIds && targetPeerIds.length > 0
+          ? targetPeerIds
+          : targetPeerId
+            ? [targetPeerId]
+            : undefined;
+      stageIncomingFilesRef.current?.(items, false, targets, true);
     },
     []
   );
@@ -1435,6 +1504,18 @@ const RoomDashboardContent: React.FC = () => {
       return;
     }
 
+    const batchToSend: TraversedFile[] = stagedItems.map((item) => ({
+      file: item.file,
+      relativePath: item.relativePath,
+    }));
+
+    if (directDropMode && serverInfo?.directDropSupported) {
+      if (openDirectDropComposerForTargets(selectedTargetIds, batchToSend)) {
+        clearStagedItems();
+      }
+      return;
+    }
+
     const { totalBytes } = summarizeStagedItems(stagedItems);
     const capacity = evaluateStagingCapacity(totalBytes, serverInfo?.availableUploadBytes);
     if (capacity.isOverCapacity) {
@@ -1444,11 +1525,6 @@ const RoomDashboardContent: React.FC = () => {
       );
       return;
     }
-
-    const batchToSend: TraversedFile[] = stagedItems.map((item) => ({
-      file: item.file,
-      relativePath: item.relativePath,
-    }));
 
     setIsSendingStaged(true);
     try {
@@ -1501,6 +1577,9 @@ const RoomDashboardContent: React.FC = () => {
   useEffect(() => {
     clearFavoritePeerRef.current = clearFavoritePeer;
   }, [clearFavoritePeer]);
+  useEffect(() => {
+    peerPreferencesRef.current = peerPreferences;
+  }, [peerPreferences]);
   const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
   const offlineFavorites = getOfflineFavorites(
     new Set([
@@ -2140,6 +2219,12 @@ const RoomDashboardContent: React.FC = () => {
                 onChangeEncryptPassphrase={setEncryptPassphrase}
                 instantSend={instantSend}
                 onToggleInstantSend={toggleInstantSend}
+                directDropMode={Boolean(serverInfo?.directDropSupported && directDropMode)}
+                onToggleDirectDropMode={
+                  serverInfo?.directDropSupported
+                    ? () => setDirectDropMode((prev) => !prev)
+                    : undefined
+                }
                 stagedItems={stagedItems}
                 onPickText={() => handleOpenStageTextModal('')}
                 onPickClipboard={() => void handlePickClipboardForStaging()}

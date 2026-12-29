@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "Host sin entorno gráfico (no se detectó servidor de pantalla)",
   "troubleshooter.hostClipboardUnavailable": "Sincronización del portapapeles del host no disponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Pantalla: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Herramientas: {tools}"
+  "troubleshooter.hostClipboardTools": "Herramientas: {tools}",
+  "radar.directDropMode": "Direct Drop",
+  "radar.directDropModeOn": "Direct Drop ACTIVO",
+  "radar.directDropModeTitle": "Enviar directamente a los dispositivos seleccionados sin escribir en el disco del host",
+  "radar.directDropSelectDevices": "Selecciona al menos un dispositivo conectado para Direct Drop",
+  "directDrop.composerHeadingMulti": "Enviar a {count} dispositivos",
+  "directDrop.recipientQueueSummary": "Cola: {done}/{total} listos · {remaining} restantes",
+  "directDrop.recipientQueueSkip": "Omitir",
+  "directDrop.recipientQueueSkipAria": "Omitir {peerName}",
+  "directDrop.recipientQueueCancel": "Cancelar cola",
+  "directDrop.recipientQueueStatusActive": "Activo",
+  "directDrop.recipientQueueStatusDeclined": "Rechazado",
+  "directDrop.recipientQueueCompleteHeading": "Cola de Direct Drop completada",
+  "directDrop.recipientQueueCompleteSubtitle": "{done} de {total} entregados · {failed} con error",
+  "directDrop.recipientQueueCompleteAllDone": "Los {total} dispositivos recibieron el lote",
+  "directDrop.recipientQueueRetryAll": "Reintentar fallidos ({count})",
+  "directDrop.recipientQueueRetryPeerAria": "Reintentar {peerName}",
+  "directDrop.recipientQueueRemovePeerAria": "Quitar {peerName}"
 }

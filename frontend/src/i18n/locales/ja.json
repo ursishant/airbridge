@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "ヘッドレスホスト（ディスプレイサーバー未検出）",
   "troubleshooter.hostClipboardUnavailable": "ホストクリップボード同期を利用できません（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "ディスプレイ: {displayServer}",
-  "troubleshooter.hostClipboardTools": "ツール: {tools}"
+  "troubleshooter.hostClipboardTools": "ツール: {tools}",
+  "radar.directDropMode": "Direct Drop",
+  "radar.directDropModeOn": "Direct Drop オン",
+  "radar.directDropModeTitle": "ホストディスクに保存せず選択したデバイスへ直接送信",
+  "radar.directDropSelectDevices": "Direct Drop の対象デバイスを1台以上選択してください",
+  "directDrop.composerHeadingMulti": "{count} 台のデバイスに送信",
+  "directDrop.recipientQueueSummary": "キュー: {done}/{total} 完了 · 残り {remaining}",
+  "directDrop.recipientQueueSkip": "スキップ",
+  "directDrop.recipientQueueSkipAria": "{peerName} をスキップ",
+  "directDrop.recipientQueueCancel": "キューをキャンセル",
+  "directDrop.recipientQueueStatusActive": "送信中",
+  "directDrop.recipientQueueStatusDeclined": "拒否",
+  "directDrop.recipientQueueCompleteHeading": "Direct Drop キュー完了",
+  "directDrop.recipientQueueCompleteSubtitle": "{total} 台中 {done} 台完了 · {failed} 件失敗",
+  "directDrop.recipientQueueCompleteAllDone": "全 {total} 台のデバイスに送信完了",
+  "directDrop.recipientQueueRetryAll": "失敗を再試行 ({count})",
+  "directDrop.recipientQueueRetryPeerAria": "{peerName} を再試行",
+  "directDrop.recipientQueueRemovePeerAria": "{peerName} を削除"
 }

@@ -77,6 +77,8 @@ interface AirDropRadarProps {
   onChangeEncryptPassphrase?: (value: string) => void;
   instantSend?: boolean;
   onToggleInstantSend?: () => void;
+  directDropMode?: boolean;
+  onToggleDirectDropMode?: () => void;
   stagedItems?: StagedItem[];
   onPickText?: () => void;
   onPickClipboard?: () => void;
@@ -123,6 +125,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onChangeEncryptPassphrase,
   instantSend = true,
   onToggleInstantSend,
+  directDropMode = false,
+  onToggleDirectDropMode,
   stagedItems = [],
   onPickText,
   onPickClipboard,
@@ -389,29 +393,37 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                 )}
               </div>
 
-              {(onToggleEncrypt || onToggleInstantSend) && (
+              {(onToggleEncrypt || onToggleInstantSend || onToggleDirectDropMode) && (() => {
+                const pillCls = 'apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors';
+                const pillStyle = (active: boolean) =>
+                  active
+                    ? { background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
+                    : { background: 'var(--surface-alt)', borderColor: 'var(--border)', color: 'var(--text-secondary)' };
+                return (
                 <div className="mt-3 flex flex-col items-center gap-2 w-full max-w-md">
                   <div className="flex flex-wrap items-center justify-center gap-2">
+                    {onToggleDirectDropMode && (
+                      <button
+                        type="button"
+                        onClick={onToggleDirectDropMode}
+                        aria-pressed={directDropMode}
+                        title={t('radar.directDropModeTitle')}
+                        data-testid="radar-direct-drop-toggle"
+                        className={pillCls}
+                        style={pillStyle(directDropMode)}
+                      >
+                        <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <span>{directDropMode ? t('radar.directDropModeOn') : t('radar.directDropMode')}</span>
+                      </button>
+                    )}
                     {onToggleInstantSend && (
                       <button
                         type="button"
                         onClick={onToggleInstantSend}
                         aria-pressed={instantSend}
                         title={t('radar.instantSendTitle')}
-                        className="apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors"
-                        style={
-                          instantSend && !encryptEnabled
-                            ? {
-                                background: 'var(--accent-soft)',
-                                borderColor: 'var(--accent)',
-                                color: 'var(--accent)',
-                              }
-                            : {
-                                background: 'var(--surface-alt)',
-                                borderColor: 'var(--border)',
-                                color: 'var(--text-secondary)',
-                              }
-                        }
+                        className={pillCls}
+                        style={pillStyle(instantSend && !encryptEnabled)}
                       >
                         <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />
                         <span>{instantSend ? t('radar.instantSendOn') : t('radar.stageFirst')}</span>
@@ -438,7 +450,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                     />
                   )}
                 </div>
-              )}
+                );
+              })()}
             </div>
           )}
 

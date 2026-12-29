@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "Headless host (no display server detected)",
   "troubleshooter.hostClipboardUnavailable": "Host clipboard sync unavailable ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Display: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Tools: {tools}"
+  "troubleshooter.hostClipboardTools": "Tools: {tools}",
+  "radar.directDropMode": "Direct Drop",
+  "radar.directDropModeOn": "Direct Drop ON",
+  "radar.directDropModeTitle": "Send directly to selected devices without writing to host disk",
+  "radar.directDropSelectDevices": "Select at least one online device for Direct Drop",
+  "directDrop.composerHeadingMulti": "Send to {count} devices",
+  "directDrop.recipientQueueSummary": "Queue: {done}/{total} done · {remaining} left",
+  "directDrop.recipientQueueSkip": "Skip",
+  "directDrop.recipientQueueSkipAria": "Skip {peerName}",
+  "directDrop.recipientQueueCancel": "Cancel queue",
+  "directDrop.recipientQueueStatusActive": "Active",
+  "directDrop.recipientQueueStatusDeclined": "Declined",
+  "directDrop.recipientQueueCompleteHeading": "Direct Drop queue complete",
+  "directDrop.recipientQueueCompleteSubtitle": "{done} of {total} delivered · {failed} failed",
+  "directDrop.recipientQueueCompleteAllDone": "All {total} devices received the batch",
+  "directDrop.recipientQueueRetryAll": "Retry failed ({count})",
+  "directDrop.recipientQueueRetryPeerAria": "Retry {peerName}",
+  "directDrop.recipientQueueRemovePeerAria": "Remove {peerName}"
 }

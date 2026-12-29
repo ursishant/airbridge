@@ -12,7 +12,9 @@ import {
   Image as ImageIcon,
   RotateCw,
   ShieldCheck,
+  SkipForward,
   Upload,
+  Users,
   X,
   Zap,
 } from 'lucide-react';
@@ -54,13 +56,18 @@ import {
   applyAcceptedFileIds,
   buildBatchRowsFromComposerItems,
   buildIncomingBatchRows,
+  completeActiveRecipient,
+  createRecipientQueue,
   detectCommonRootFolder,
   findNextQueuedRow,
   getDisplayFolderSubpath,
   markRowsForRetry,
   mergeComposerItems,
+  normalizeComposerRecipients,
+  prepareRecipientQueueRetry,
   summarizeBatchProgress,
   summarizeBatchSelection,
+  summarizeRecipientQueue,
   toBatchManifest,
   toggleAllRowSelections,
   toggleRowSelection,
@@ -70,6 +77,9 @@ import {
   type DirectBatchManifestItem,
   type DirectBatchRow,
   type DirectDeliveryMode,
+  type DirectDropRecipient,
+  type RecipientQueueState,
+  type RecipientQueueStatus,
 } from '../utils/directBatch';
 
 export type { DirectPipeOffer };
@@ -219,6 +229,27 @@ function getStatusMeta(
   }
 }
 
+function getRecipientQueueStatusMeta(
+  status: RecipientQueueStatus,
+  t: ReturnType<typeof useTranslation>['t']
+): { label: string; color: string } {
+  switch (status) {
+    case 'active':
+      return { label: t('directDrop.recipientQueueStatusActive'), color: 'var(--accent)' };
+    case 'done':
+      return { label: t('directDrop.statusDone'), color: 'var(--status-success-text)' };
+    case 'declined':
+      return { label: t('directDrop.recipientQueueStatusDeclined'), color: 'var(--status-danger-text)' };
+    case 'failed':
+      return { label: t('directDrop.statusFailed'), color: 'var(--status-danger-text)' };
+    case 'skipped':
+      return { label: t('directDrop.statusSkipped'), color: 'var(--text-secondary)' };
+    case 'queued':
+    default:
+      return { label: t('directDrop.statusQueued'), color: 'var(--text-secondary)' };
+  }
+}
+
 export interface DirectDropManagerProps {
   myDeviceName: string;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
@@ -226,7 +257,11 @@ export interface DirectDropManagerProps {
   onClearPendingSend: () => void;
   composerRequest?: DirectBatchComposerRequest | null;
   onClearComposerRequest?: () => void;
-  onFallbackToVault?: (items: DirectBatchComposerItem[], targetPeerId: string) => void;
+  onFallbackToVault?: (
+    items: DirectBatchComposerItem[],
+    targetPeerId: string,
+    targetPeerIds?: string[]
+  ) => void;
   consumeQueuedEvents?: () => Record<string, unknown>[];
   showToast: (
     msg: string,
@@ -250,16 +285,18 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const titleId = useId();
   const [state, dispatch] = useReducer(directDropReducer, INITIAL_DIRECT_DROP_STATE);
   const [alwaysAcceptChecked, setAlwaysAcceptChecked] = useState(false);
-  const [composerPeer, setComposerPeer] = useState<{ peerId: string; peerName: string } | null>(null);
+  const [composerRecipients, setComposerRecipients] = useState<DirectDropRecipient[]>([]);
   const [composerItems, setComposerItems] = useState<DirectBatchComposerItem[]>([]);
   const [deliveryMode, setDeliveryMode] = useState<DirectDeliveryMode>('direct');
   const [isComposerDragOver, setIsComposerDragOver] = useState(false);
   const [batchSession, setBatchSession] = useState<BatchSessionView | null>(null);
+  const [recipientQueue, setRecipientQueue] = useState<RecipientQueueState | null>(null);
 
   const composerFileInputRef = useRef<HTMLInputElement | null>(null);
   const composerFolderInputRef = useRef<HTMLInputElement | null>(null);
   const stateRef = useRef(state);
   const batchSessionRef = useRef<BatchSessionView | null>(batchSession);
+  const recipientQueueRef = useRef<RecipientQueueState | null>(recipientQueue);
   const sendFileRef = useRef<File | null>(null);
   const activeBatchCtxRef = useRef<PipeBatchContext | null>(null);
   const batchRowsRef = useRef<DirectBatchRow[]>([]);
@@ -270,11 +307,20 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const recvChunksRef = useRef<ArrayBuffer[]>([]);
   const queueTimerRef = useRef<number | null>(null);
   const batchAckTimerRef = useRef<number | null>(null);
+  const batchAcceptTimerRef = useRef<number | null>(null);
   const lastHandledNonceRef = useRef<number>(0);
   const lastHandledComposerNonceRef = useRef<number>(0);
   const transportRegistryRef = useRef<DirectDropTransportRegistry | null>(null);
   const queueRef = useRef<SendQueueState | null>(null);
   const sendNextBatchRowRef = useRef<() => boolean>(() => false);
+  const startBatchSendRef = useRef<
+    (
+      peerId: string,
+      peerName: string,
+      items: DirectBatchComposerItem[],
+      options?: { preserveRecipientQueue?: boolean }
+    ) => void
+  >(() => {});
   const serverPipeSpeedRef = useRef<{ transferId: string; speedBps: number } | null>(null);
   const completedSenderTransferIdRef = useRef<string | null>(null);
 
@@ -299,10 +345,22 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     }
   }, []);
 
+  const clearBatchAcceptTimer = useCallback(() => {
+    if (batchAcceptTimerRef.current !== null) {
+      window.clearTimeout(batchAcceptTimerRef.current);
+      batchAcceptTimerRef.current = null;
+    }
+  }, []);
+
   const setBatchSessionSync = useCallback((next: BatchSessionView | null) => {
     batchSessionRef.current = next;
     batchRowsRef.current = next ? next.rows : [];
     setBatchSession(next);
+  }, []);
+
+  const setRecipientQueueSync = useCallback((next: RecipientQueueState | null) => {
+    recipientQueueRef.current = next;
+    setRecipientQueue(next);
   }, []);
 
   const updateBatchSession = useCallback(
@@ -355,13 +413,15 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     return () => {
       clearQueueTimer();
       clearBatchAckTimer();
+      clearBatchAcceptTimer();
       transportRegistryRef.current?.teardownAll();
     };
-  }, [clearBatchAckTimer, clearQueueTimer]);
+  }, [clearBatchAcceptTimer, clearBatchAckTimer, clearQueueTimer]);
 
   const resetAll = useCallback(() => {
     clearQueueTimer();
     clearBatchAckTimer();
+    clearBatchAcceptTimer();
     transportRegistryRef.current?.teardownAll();
     sendFileRef.current = null;
     queueRef.current = null;
@@ -372,13 +432,76 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     activeBatchFileIdRef.current = '';
     acceptedFileIdsRef.current = new Set();
     setBatchSessionSync(null);
+    setRecipientQueueSync(null);
     setAlwaysAcceptChecked(false);
-    setComposerPeer(null);
+    setComposerRecipients([]);
     setComposerItems([]);
     setDeliveryMode('direct');
     setIsComposerDragOver(false);
     dispatch({ type: 'RESET' });
-  }, [clearBatchAckTimer, clearQueueTimer, setBatchSessionSync]);
+  }, [clearBatchAcceptTimer, clearBatchAckTimer, clearQueueTimer, setBatchSessionSync, setRecipientQueueSync]);
+
+  const finishActiveRecipientAndAdvance = useCallback(
+    (
+      outcome: 'done' | 'declined' | 'skipped' | 'failed',
+      details?: {
+        error?: string;
+        errorLang?: 'en';
+        completedFiles?: number;
+        totalFiles?: number;
+      }
+    ): boolean => {
+      const currentQueue = recipientQueueRef.current;
+      if (!currentQueue || currentQueue.activeIndex < 0) return false;
+
+      clearQueueTimer();
+      clearBatchAckTimer();
+      clearBatchAcceptTimer();
+      transportRegistryRef.current?.teardownAll();
+      dispatch({ type: 'RESET' });
+      sendFileRef.current = null;
+      activeBatchFileIdRef.current = '';
+      activeBatchCtxRef.current = null;
+      batchMetaRef.current = null;
+
+      const { queue: nextQueue, nextRecipient } = completeActiveRecipient(
+        currentQueue,
+        outcome,
+        details
+      );
+      setRecipientQueueSync(nextQueue);
+
+      if (nextRecipient) {
+        queueTimerRef.current = window.setTimeout(() => {
+          queueTimerRef.current = null;
+          const latest = recipientQueueRef.current;
+          if (
+            latest &&
+            latest.activeIndex >= 0 &&
+            latest.recipients[latest.activeIndex]?.peerId === nextRecipient.peerId
+          ) {
+            startBatchSendRef.current(
+              nextRecipient.peerId,
+              nextRecipient.peerName,
+              latest.items,
+              { preserveRecipientQueue: true }
+            );
+          }
+        }, QUEUE_ADVANCE_DELAY_MS);
+        return true;
+      }
+
+      setBatchSessionSync(null);
+      return true;
+    },
+    [
+      clearBatchAcceptTimer,
+      clearBatchAckTimer,
+      clearQueueTimer,
+      setBatchSessionSync,
+      setRecipientQueueSync,
+    ]
+  );
 
   const sendInviteForQueueItem = useCallback(
     (q: SendQueueState) => {
@@ -493,6 +616,22 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       }
 
       const prog = summarizeBatchProgress(nextRows);
+      if (recipientQueueRef.current) {
+        if (prog.failedCount > 0) {
+          finishActiveRecipientAndAdvance('failed', {
+            error: `${prog.failedCount} ${prog.failedCount === 1 ? 'file' : 'files'} failed.`,
+            errorLang: getDeferredEnglishLang(locale),
+            completedFiles: prog.doneCount,
+            totalFiles: prog.activeTotalCount,
+          });
+        } else {
+          finishActiveRecipientAndAdvance('done', {
+            completedFiles: prog.doneCount,
+            totalFiles: prog.activeTotalCount,
+          });
+        }
+        return false;
+      }
       if (prog.failedCount > 0) {
         updateBatchSession((prev) => ({
           ...prev,
@@ -519,11 +658,16 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       }
       return false;
     },
-    [locale, scheduleNextBatchRow, showToast, syncBatchRows, t, updateBatchSession]
+    [finishActiveRecipientAndAdvance, locale, scheduleNextBatchRow, showToast, syncBatchRows, t, updateBatchSession]
   );
 
   const failBatchFileSend = useCallback(
-    (fileId: string, errMsg: string, errorLang?: 'en') => {
+    (
+      fileId: string,
+      errMsg: string,
+      errorLang?: 'en',
+      queueOutcome: 'failed' | 'declined' = 'failed'
+    ) => {
       const nextRows = syncBatchRows((prev) =>
         prev.map((row) =>
           row.fileId === fileId ? { ...row, status: 'failed', error: errMsg } : row
@@ -542,6 +686,18 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         return;
       }
       const prog = summarizeBatchProgress(nextRows);
+      if (recipientQueueRef.current) {
+        finishActiveRecipientAndAdvance(queueOutcome, {
+          error:
+            prog.failedCount === 1
+              ? errMsg
+              : `${prog.failedCount} files failed.`,
+          errorLang: prog.failedCount === 1 ? errorLang : getDeferredEnglishLang(locale),
+          completedFiles: prog.doneCount,
+          totalFiles: prog.activeTotalCount,
+        });
+        return;
+      }
       updateBatchSession((prev) => ({
         ...prev,
         error:
@@ -551,7 +707,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         errorLang: prog.failedCount === 1 ? errorLang : getDeferredEnglishLang(locale),
       }));
     },
-    [locale, scheduleNextBatchRow, syncBatchRows, updateBatchSession]
+    [finishActiveRecipientAndAdvance, locale, scheduleNextBatchRow, syncBatchRows, updateBatchSession]
   );
 
   const completeSenderTransfer = useCallback(
@@ -1095,14 +1251,23 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   }, [sendNextBatchRow]);
 
   const startBatchSend = useCallback(
-    (peerId: string, peerName: string, items: DirectBatchComposerItem[]) => {
+    (
+      peerId: string,
+      peerName: string,
+      items: DirectBatchComposerItem[],
+      options?: { preserveRecipientQueue?: boolean }
+    ) => {
       const validItems = items.filter((item) => Boolean(item?.file));
       if (validItems.length === 0) return;
 
       clearQueueTimer();
       clearBatchAckTimer();
+      clearBatchAcceptTimer();
       transportRegistryRef.current?.teardownAll();
       dispatch({ type: 'RESET' });
+      if (!options?.preserveRecipientQueue) {
+        setRecipientQueueSync(null);
+      }
 
       const batchId = makeOpaqueId('batch');
       const sessionId = makeOpaqueId('dd');
@@ -1120,7 +1285,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       };
       activeBatchFileIdRef.current = '';
       activeBatchCtxRef.current = null;
-      setComposerPeer(null);
+      setComposerRecipients([]);
       setComposerItems([]);
       setDeliveryMode('direct');
       setIsComposerDragOver(false);
@@ -1134,6 +1299,12 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         totalSize,
       });
       if (!sent) {
+        if (recipientQueueRef.current) {
+          finishActiveRecipientAndAdvance('failed', {
+            error: t('directDrop.wsDisconnected'),
+          });
+          return;
+        }
         showToast(t('directDrop.wsDisconnected'), 'error');
         resetAll();
         return;
@@ -1151,18 +1322,63 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         rows,
       });
 
+      // Bound waiting on an unresponsive recipient so multi-recipient queues auto-advance.
+      batchAcceptTimerRef.current = window.setTimeout(() => {
+        batchAcceptTimerRef.current = null;
+        const meta = batchMetaRef.current;
+        if (!meta || meta.batchId !== batchId || meta.legacyFallback || activeBatchFileIdRef.current) {
+          return;
+        }
+        const timeoutMsg = t('directDrop.inviteTimeout', { peerName: meta.peerName });
+        sendDirectSignal(meta.peerId, { kind: 'cancel', sessionId: meta.sessionId });
+        if (recipientQueueRef.current) {
+          finishActiveRecipientAndAdvance('failed', { error: timeoutMsg });
+          return;
+        }
+        syncBatchRows((prev) =>
+          prev.map((row) =>
+            row.status === 'done' || row.status === 'skipped'
+              ? row
+              : { ...row, status: 'failed', error: timeoutMsg }
+          )
+        );
+        updateBatchSession((prev) => ({
+          ...prev,
+          error: timeoutMsg,
+          errorLang: undefined,
+        }));
+      }, INVITE_ACCEPT_TIMEOUT_MS);
+
       // Backward compatibility: if an older peer does not send batch_ack / batch_accept / batch_decline,
       // automatically fall back to legacy single-file invite signals.
       batchAckTimerRef.current = window.setTimeout(() => {
         batchAckTimerRef.current = null;
         const meta = batchMetaRef.current;
         if (!meta || meta.batchId !== batchId || meta.negotiated) return;
+        clearBatchAcceptTimer();
         meta.legacyFallback = true;
         sendNextBatchRowRef.current();
       }, BATCH_OFFER_ACK_TIMEOUT_MS);
     },
-    [clearBatchAckTimer, clearQueueTimer, resetAll, sendDirectSignal, setBatchSessionSync, showToast, t]
+    [
+      clearBatchAcceptTimer,
+      clearBatchAckTimer,
+      clearQueueTimer,
+      finishActiveRecipientAndAdvance,
+      resetAll,
+      sendDirectSignal,
+      setBatchSessionSync,
+      setRecipientQueueSync,
+      showToast,
+      syncBatchRows,
+      t,
+      updateBatchSession,
+    ]
   );
+
+  useEffect(() => {
+    startBatchSendRef.current = startBatchSend;
+  }, [startBatchSend]);
 
   useEffect(() => {
     if (!composerRequest || composerRequest.nonce === lastHandledComposerNonceRef.current) {
@@ -1170,22 +1386,33 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     }
     lastHandledComposerNonceRef.current = composerRequest.nonce;
     const req = composerRequest;
+    const recipients = normalizeComposerRecipients(req);
     window.queueMicrotask(() => {
       clearQueueTimer();
       clearBatchAckTimer();
+      clearBatchAcceptTimer();
       transportRegistryRef.current?.teardownAll();
       dispatch({ type: 'RESET' });
       batchMetaRef.current = null;
       activeBatchFileIdRef.current = '';
       activeBatchCtxRef.current = null;
       setBatchSessionSync(null);
+      setRecipientQueueSync(null);
       setComposerItems(req.items);
       setDeliveryMode('direct');
       setIsComposerDragOver(false);
-      setComposerPeer({ peerId: req.peerId, peerName: req.peerName });
+      setComposerRecipients(recipients);
       onClearComposerRequest?.();
     });
-  }, [clearBatchAckTimer, clearQueueTimer, composerRequest, onClearComposerRequest, setBatchSessionSync]);
+  }, [
+    clearBatchAcceptTimer,
+    clearBatchAckTimer,
+    clearQueueTimer,
+    composerRequest,
+    onClearComposerRequest,
+    setBatchSessionSync,
+    setRecipientQueueSync,
+  ]);
 
   useEffect(() => {
     if (!pendingSend || pendingSend.nonce === lastHandledNonceRef.current) {
@@ -1231,6 +1458,8 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         }
         if (curBatch && activeBatchFileIdRef.current) {
           failBatchFileSend(activeBatchFileIdRef.current, t('directDrop.peerOffline'));
+        } else if (curBatch && recipientQueueRef.current) {
+          finishActiveRecipientAndAdvance('failed', { error: t('directDrop.peerOffline') });
         } else if (curBatch) {
           updateBatchSession((prev) => ({
             ...prev,
@@ -1429,7 +1658,8 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             reason,
           });
           if (curBatch && fileId && curBatch.role === 'sending') {
-            failBatchFileSend(fileId, reason);
+            const isDecline = data.reason !== 'canceled' && data.reason !== 'sender_canceled';
+            failBatchFileSend(fileId, reason, undefined, isDecline ? 'declined' : 'failed');
             return;
           }
           clearQueueTimer();
@@ -1438,7 +1668,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           return;
         }
         if (curBatch && fileId && curBatch.role === 'sending') {
-          failBatchFileSend(fileId, t('directDrop.receiverDeclined'));
+          failBatchFileSend(fileId, t('directDrop.receiverDeclined'), undefined, 'declined');
         }
         return;
       }
@@ -1468,12 +1698,14 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
         clearQueueTimer();
         clearBatchAckTimer();
+        clearBatchAcceptTimer();
         transportRegistryRef.current?.teardownAll();
         dispatch({ type: 'RESET' });
         batchMetaRef.current = null;
         activeBatchFileIdRef.current = '';
         activeBatchCtxRef.current = null;
-        setComposerPeer(null);
+        setRecipientQueueSync(null);
+        setComposerRecipients([]);
 
         if (trusted) {
           const allIds = built.rows.map((r) => r.fileId);
@@ -1535,6 +1767,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         const meta = batchMetaRef.current;
         if (!meta || meta.batchId !== batchId) return;
         clearBatchAckTimer();
+        clearBatchAcceptTimer();
         meta.negotiated = true;
         meta.receiverIsMobile = Boolean(sig.mobile);
         updateBatchSession((prev) => ({ ...prev, negotiated: true }));
@@ -1543,6 +1776,10 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           : [];
         syncBatchRows((prev) => applyAcceptedFileIds(prev, acceptedIds));
         if (acceptedIds.length === 0) {
+          if (recipientQueueRef.current) {
+            finishActiveRecipientAndAdvance('skipped');
+            return;
+          }
           updateBatchSession((prev) => ({ ...prev, error: undefined, errorLang: undefined }));
           showToast(t('directDrop.peerSkippedAllFiles', { peerName: fromName }), 'info');
           return;
@@ -1556,16 +1793,21 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         const meta = batchMetaRef.current;
         if (!meta || meta.batchId !== batchId) return;
         clearBatchAckTimer();
+        clearBatchAcceptTimer();
         clearQueueTimer();
         transportRegistryRef.current?.teardownAll();
+        const declinedMsg = t('directDrop.peerDeclined', { peerName: fromName });
+        if (recipientQueueRef.current) {
+          finishActiveRecipientAndAdvance('declined', { error: declinedMsg });
+          return;
+        }
         if (cur.phase !== 'idle') {
           dispatch({
             type: 'PEER_CANCEL',
             transferId: cur.transferId,
-            reason: t('directDrop.peerDeclined', { peerName: fromName }),
+            reason: declinedMsg,
           });
         }
-        const declinedMsg = t('directDrop.peerDeclined', { peerName: fromName });
         syncBatchRows((prev) =>
           prev.map((row) =>
             row.status === 'done' || row.status === 'skipped'
@@ -1683,7 +1925,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           reason,
         });
         if (kind === 'decline' && curBatch && activeBatchFileIdRef.current && curBatch.role === 'sending') {
-          failBatchFileSend(activeBatchFileIdRef.current, reason);
+          failBatchFileSend(activeBatchFileIdRef.current, reason, undefined, 'declined');
           return;
         }
         clearQueueTimer();
@@ -1913,14 +2155,17 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     return () => window.removeEventListener('airbridge_direct_event', onDirectEvent);
   }, [
     beginSenderWebRTC,
+    clearBatchAcceptTimer,
     clearBatchAckTimer,
     clearQueueTimer,
     consumeQueuedEvents,
     failBatchFileSend,
+    finishActiveRecipientAndAdvance,
     getTransportRegistry,
     locale,
     sendDirectSignal,
     setBatchSessionSync,
+    setRecipientQueueSync,
     showToast,
     syncBatchRows,
     t,
@@ -2014,6 +2259,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const handleCancelOrClose = useCallback(() => {
     clearQueueTimer();
     clearBatchAckTimer();
+    clearBatchAcceptTimer();
     const curBatch = batchSessionRef.current;
 
     if (curBatch) {
@@ -2033,7 +2279,14 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         } else if (state.peerId && state.sessionId) {
           sendDirectSignal(state.peerId, { kind: 'cancel', sessionId: state.sessionId });
         }
+      } else if (curBatch.role === 'sending' && curBatch.peerId && curBatch.sessionId) {
+        sendDirectSignal(curBatch.peerId, { kind: 'cancel', sessionId: curBatch.sessionId });
       }
+      resetAll();
+      return;
+    }
+
+    if (recipientQueueRef.current) {
       resetAll();
       return;
     }
@@ -2073,7 +2326,49 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     getTransportRegistry().teardown(state.transferId);
     setAlwaysAcceptChecked(false);
     dispatch({ type: 'USER_CANCEL', transferId: state.transferId, reason: 'user_canceled' });
-  }, [clearBatchAckTimer, clearQueueTimer, getTransportRegistry, handleDeclineIncoming, resetAll, sendDirectSignal, state]);
+  }, [clearBatchAcceptTimer, clearBatchAckTimer, clearQueueTimer, getTransportRegistry, handleDeclineIncoming, resetAll, sendDirectSignal, state]);
+
+  const handleSkipActiveRecipient = useCallback(() => {
+    const currentQueue = recipientQueueRef.current;
+    if (!currentQueue || currentQueue.activeIndex < 0) return;
+
+    const cur = stateRef.current;
+    const curBatch = batchSessionRef.current;
+    if (cur.phase !== 'idle' && isActiveTransferPhase(cur.phase)) {
+      if (cur.phase === 'transferring_pipe' || cur.pipeId) {
+        const pipeId = cur.pipeId || cur.pipeOffer?.pipeId;
+        if (pipeId) {
+          void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/decline?reason=canceled`), {
+            method: 'POST',
+            headers: getAuthHeaders(),
+          });
+        }
+      } else if (cur.peerId && cur.sessionId) {
+        sendDirectSignal(cur.peerId, { kind: 'cancel', sessionId: cur.sessionId });
+      }
+    } else if (curBatch && curBatch.role === 'sending' && curBatch.peerId && curBatch.sessionId) {
+      sendDirectSignal(curBatch.peerId, { kind: 'cancel', sessionId: curBatch.sessionId });
+    }
+
+    finishActiveRecipientAndAdvance('skipped');
+  }, [finishActiveRecipientAndAdvance, sendDirectSignal]);
+
+  const handleRetryRecipientQueue = useCallback(
+    (targetPeerId?: string) => {
+      const currentQueue = recipientQueueRef.current;
+      if (!currentQueue) return;
+      const { queue: nextQueue, nextRecipient } = prepareRecipientQueueRetry(
+        currentQueue,
+        targetPeerId
+      );
+      if (!nextRecipient) return;
+      setRecipientQueueSync(nextQueue);
+      startBatchSend(nextRecipient.peerId, nextRecipient.peerName, nextQueue.items, {
+        preserveRecipientQueue: true,
+      });
+    },
+    [setRecipientQueueSync, startBatchSend]
+  );
 
   const handleDisableTrust = useCallback(() => {
     const curBatch = batchSessionRef.current;
@@ -2156,16 +2451,36 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   );
 
   const handleSubmitComposer = useCallback(() => {
-    if (composerItems.length === 0 || !composerPeer) return;
+    if (composerItems.length === 0 || composerRecipients.length === 0) return;
     if (deliveryMode === 'vault' && onFallbackToVault) {
       const itemsToUpload = [...composerItems];
-      const targetId = composerPeer.peerId;
+      const targetIds = composerRecipients.map((recipient) => recipient.peerId);
       resetAll();
-      onFallbackToVault(itemsToUpload, targetId);
+      onFallbackToVault(itemsToUpload, targetIds[0], targetIds);
       return;
     }
-    startBatchSend(composerPeer.peerId, composerPeer.peerName, composerItems);
-  }, [composerItems, composerPeer, deliveryMode, onFallbackToVault, resetAll, startBatchSend]);
+    if (composerRecipients.length > 1) {
+      const itemsSnapshot = [...composerItems];
+      const queue = createRecipientQueue(composerRecipients, itemsSnapshot);
+      const first = queue.recipients[0];
+      if (!first) return;
+      setRecipientQueueSync(queue);
+      startBatchSend(first.peerId, first.peerName, queue.items, {
+        preserveRecipientQueue: true,
+      });
+      return;
+    }
+    const singlePeer = composerRecipients[0];
+    startBatchSend(singlePeer.peerId, singlePeer.peerName, composerItems);
+  }, [
+    composerItems,
+    composerRecipients,
+    deliveryMode,
+    onFallbackToVault,
+    resetAll,
+    setRecipientQueueSync,
+    startBatchSend,
+  ]);
 
   const composerSummary = useMemo(() => {
     let totalBytes = 0;
@@ -2176,8 +2491,15 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     return { count: composerItems.length, totalBytes, folderName };
   }, [composerItems]);
 
+  const recipientQueueSummary = useMemo(
+    () => (recipientQueue ? summarizeRecipientQueue(recipientQueue) : null),
+    [recipientQueue]
+  );
+
   // ── 1. Peer-targeted Direct Drop Batch Composer ──
-  if (composerPeer) {
+  if (composerRecipients.length > 0) {
+    const isMultiRecipientComposer = composerRecipients.length > 1;
+    const primaryRecipient = composerRecipients[0];
     return (
       <AccessibleModal
         isOpen
@@ -2218,11 +2540,17 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               className="w-10 h-10 rounded-xl inline-flex items-center justify-center shrink-0"
               style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
             >
-              <Zap className="w-5 h-5" aria-hidden="true" />
+              {isMultiRecipientComposer ? (
+                <Users className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <Zap className="w-5 h-5" aria-hidden="true" />
+              )}
             </span>
             <div className="min-w-0">
               <h3 id={titleId} className="text-base font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                {t('directDrop.composerHeading', { peerName: composerPeer.peerName })}
+                {isMultiRecipientComposer
+                  ? t('directDrop.composerHeadingMulti', { count: composerRecipients.length })
+                  : t('directDrop.composerHeading', { peerName: primaryRecipient.peerName })}
               </h3>
               <p
                 className="text-xs font-mono tabular-nums mt-0.5"
@@ -2268,6 +2596,48 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           }}
           onDrop={(e) => void handleComposerDrop(e)}
         >
+          {/* Queued Recipients Strip (Multi-Recipient) */}
+          {isMultiRecipientComposer && (
+            <div
+              className="flex flex-wrap items-center gap-1.5 mb-3.5"
+              data-testid="direct-composer-recipients"
+            >
+              {composerRecipients.map((recipient, idx) => (
+                <span
+                  key={recipient.peerId}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border"
+                  style={{
+                    background: 'var(--surface-alt)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <span
+                    className="text-[11px] font-mono tabular-nums"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {idx + 1}.
+                  </span>
+                  <span className="truncate max-w-[140px]">{recipient.peerName}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setComposerRecipients((prev) =>
+                        prev.length > 1 ? prev.filter((r) => r.peerId !== recipient.peerId) : prev
+                      )
+                    }
+                    aria-label={t('directDrop.recipientQueueRemovePeerAria', {
+                      peerName: recipient.peerName,
+                    })}
+                    className="apple-press w-4 h-4 rounded-full inline-flex items-center justify-center"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           {/* Delivery Mode Switch */}
           <div
             className="grid grid-cols-2 gap-1.5 p-1 rounded-xl mb-3.5"
@@ -2596,6 +2966,90 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
         {/* Modal Body */}
         <div className="px-6 pb-4">
+          {/* Compact Recipient Queue Summary (Multi-Recipient Active Delivery) */}
+          {isSender && recipientQueue && recipientQueue.recipients.length > 1 && recipientQueueSummary && (
+            <div
+              className="rounded-xl border px-3.5 py-2.5 mb-3"
+              style={{
+                background: 'var(--surface-alt)',
+                borderColor: 'var(--border)',
+              }}
+              data-testid="recipient-queue-summary"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Users className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                  <span
+                    className="text-xs font-mono tabular-nums font-medium truncate"
+                    style={{ color: 'var(--text-primary)' }}
+                    data-testid="recipient-queue-counts"
+                  >
+                    {t('directDrop.recipientQueueSummary', {
+                      done: recipientQueueSummary.completedCount,
+                      total: recipientQueueSummary.totalCount,
+                      remaining: recipientQueueSummary.remainingCount,
+                    })}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {recipientQueueSummary.activeRecipient && (
+                    <button
+                      type="button"
+                      onClick={handleSkipActiveRecipient}
+                      aria-label={t('directDrop.recipientQueueSkipAria', {
+                        peerName: recipientQueueSummary.activeRecipient.peerName,
+                      })}
+                      className="apple-press min-h-[28px] px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1 border"
+                      style={{
+                        background: 'var(--surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                      data-testid="recipient-queue-skip-btn"
+                    >
+                      <SkipForward className="w-3 h-3" aria-hidden="true" />
+                      <span>{t('directDrop.recipientQueueSkip')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleCancelOrClose}
+                    className="apple-press min-h-[28px] px-2.5 py-1 rounded-lg text-xs font-medium border"
+                    style={{
+                      background: 'var(--surface)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--status-danger-text)',
+                    }}
+                    data-testid="recipient-queue-cancel-btn"
+                  >
+                    {t('directDrop.recipientQueueCancel')}
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {recipientQueue.recipients.map((entry) => {
+                  const meta = getRecipientQueueStatusMeta(entry.status, t);
+                  const isActiveEntry = entry.status === 'active';
+                  return (
+                    <span
+                      key={entry.peerId}
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium border"
+                      style={{
+                        background: isActiveEntry ? 'var(--accent-soft)' : 'var(--surface)',
+                        borderColor: isActiveEntry ? 'var(--accent)' : 'var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                      data-testid={`recipient-queue-chip-${entry.peerId}`}
+                    >
+                      <span className="truncate max-w-[110px]">{entry.peerName}</span>
+                      <span style={{ color: meta.color }}>{meta.label}</span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Folder Selection Toolbar */}
           <div className="flex items-center justify-between gap-2 mb-2 px-0.5">
             <div className="flex items-center gap-1.5 min-w-0" style={{ color: 'var(--text-primary)' }}>
@@ -2856,7 +3310,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                   color: 'var(--text-primary)',
                 }}
               >
-                {isTransferActive ? t('common.cancel') : t('common.done')}
+                {isTransferActive
+                  ? recipientQueue && recipientQueue.recipients.length > 1
+                    ? t('directDrop.recipientQueueCancel')
+                    : t('common.cancel')
+                  : t('common.done')}
               </button>
               {isSender && prog.failedCount > 0 && !isTransferActive && (
                 <button
@@ -2873,6 +3331,165 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 </button>
               )}
             </>
+          )}
+        </div>
+      </AccessibleModal>
+    );
+  }
+
+  // ── 2b. Multi-Recipient Queue Completion Summary Modal ──
+  if (recipientQueue && recipientQueue.recipients.length > 1 && recipientQueueSummary?.isFinished) {
+    const failedAndDeclinedCount = recipientQueueSummary.retryableCount;
+    return (
+      <AccessibleModal
+        isOpen
+        onClose={resetAll}
+        role="dialog"
+        ariaLabelledBy={titleId}
+        wrapperClassName="fixed inset-0 z-50 flex items-center justify-center p-4"
+        className="max-w-[540px] w-full p-0 overflow-hidden"
+      >
+        {/* Header */}
+        <div className="px-6 pt-5 pb-4 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <span
+              className="w-10 h-10 rounded-xl inline-flex items-center justify-center shrink-0"
+              style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              <Users className="w-5 h-5" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <h3 id={titleId} className="text-base font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                {t('directDrop.recipientQueueCompleteHeading')}
+              </h3>
+              <LiveStatusRegion
+                politeness="polite"
+                className="text-xs font-mono tabular-nums mt-0.5"
+                style={{ color: 'var(--text-secondary)' }}
+                data-testid="recipient-queue-complete-status"
+              >
+                {failedAndDeclinedCount === 0 && recipientQueueSummary.skippedCount === 0
+                  ? t('directDrop.recipientQueueCompleteAllDone', {
+                      total: recipientQueueSummary.totalCount,
+                    })
+                  : t('directDrop.recipientQueueCompleteSubtitle', {
+                      done: recipientQueueSummary.completedCount,
+                      total: recipientQueueSummary.totalCount,
+                      failed: failedAndDeclinedCount,
+                    })}
+              </LiveStatusRegion>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={resetAll}
+            aria-label={t('common.close')}
+            className="apple-press w-8 h-8 rounded-full inline-flex items-center justify-center shrink-0"
+            style={{ background: 'var(--surface-alt)', color: 'var(--text-secondary)' }}
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Per-Recipient Outcomes */}
+        <div className="px-6 pb-4">
+          <div
+            tabIndex={0}
+            className="rounded-xl border overflow-y-auto max-h-[260px] divide-y"
+            style={{
+              background: 'var(--surface-alt)',
+              borderColor: 'var(--border)',
+            }}
+            data-testid="recipient-queue-results"
+          >
+            {recipientQueue.recipients.map((entry) => {
+              const meta = getRecipientQueueStatusMeta(entry.status, t);
+              const canRetry = entry.status === 'failed' || entry.status === 'declined';
+              return (
+                <div
+                  key={entry.peerId}
+                  className="flex items-center justify-between gap-3 px-4 py-2.5"
+                  style={{ borderColor: 'var(--border)' }}
+                  data-testid={`recipient-queue-result-${entry.peerId}`}
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                      {entry.peerName}
+                    </p>
+                    {entry.error && (
+                      <p
+                        className="text-[11px] truncate mt-0.5"
+                        lang={entry.errorLang}
+                        style={{ color: 'var(--status-danger-text)' }}
+                      >
+                        {entry.error}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <span
+                      className="text-xs font-medium whitespace-nowrap"
+                      style={{ color: meta.color }}
+                    >
+                      {meta.label}
+                    </span>
+                    {canRetry && (
+                      <button
+                        type="button"
+                        onClick={() => handleRetryRecipientQueue(entry.peerId)}
+                        aria-label={t('directDrop.recipientQueueRetryPeerAria', {
+                          peerName: entry.peerName,
+                        })}
+                        className="apple-press min-h-[28px] px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 border"
+                        style={{
+                          background: 'var(--surface)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--accent)',
+                        }}
+                        data-testid={`recipient-queue-retry-${entry.peerId}`}
+                      >
+                        <RotateCw className="w-3 h-3" aria-hidden="true" />
+                        <span>{t('common.retry')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div
+          className="px-6 py-3.5 border-t flex items-center justify-between gap-3"
+          style={{ background: 'var(--surface-alt)', borderColor: 'var(--border)' }}
+        >
+          <button
+            type="button"
+            onClick={resetAll}
+            className="apple-press min-h-[38px] px-4 rounded-xl text-sm font-medium border"
+            style={{
+              background: 'var(--surface)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)',
+            }}
+            data-testid="recipient-queue-done-btn"
+          >
+            {t('common.done')}
+          </button>
+          {failedAndDeclinedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => handleRetryRecipientQueue()}
+              className="apple-press min-h-[38px] px-4 rounded-xl text-sm font-medium inline-flex items-center gap-1.5"
+              style={{ background: 'var(--accent)', color: 'var(--accent-on)' }}
+              data-testid="recipient-queue-retry-btn"
+            >
+              <RotateCw className="w-4 h-4" aria-hidden="true" />
+              <span className="tabular-nums truncate">
+                {t('directDrop.recipientQueueRetryAll', { count: failedAndDeclinedCount })}
+              </span>
+            </button>
           )}
         </div>
       </AccessibleModal>

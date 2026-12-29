@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "Hôte sans écran (aucun serveur d'affichage détecté)",
   "troubleshooter.hostClipboardUnavailable": "Synchronisation du presse-papiers de l'hôte indisponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Affichage : {displayServer}",
-  "troubleshooter.hostClipboardTools": "Outils : {tools}"
+  "troubleshooter.hostClipboardTools": "Outils : {tools}",
+  "radar.directDropMode": "Direct Drop",
+  "radar.directDropModeOn": "Direct Drop ACTIF",
+  "radar.directDropModeTitle": "Envoyer directement aux appareils sélectionnés sans écrire sur le disque hôte",
+  "radar.directDropSelectDevices": "Sélectionnez au moins un appareil en ligne pour Direct Drop",
+  "directDrop.composerHeadingMulti": "Envoyer à {count} appareils",
+  "directDrop.recipientQueueSummary": "File : {done}/{total} terminés · {remaining} restants",
+  "directDrop.recipientQueueSkip": "Ignorer",
+  "directDrop.recipientQueueSkipAria": "Ignorer {peerName}",
+  "directDrop.recipientQueueCancel": "Annuler la file",
+  "directDrop.recipientQueueStatusActive": "Actif",
+  "directDrop.recipientQueueStatusDeclined": "Refusé",
+  "directDrop.recipientQueueCompleteHeading": "File Direct Drop terminée",
+  "directDrop.recipientQueueCompleteSubtitle": "{done} sur {total} livrés · {failed} échecs",
+  "directDrop.recipientQueueCompleteAllDone": "Tous les {total} appareils ont reçu le lot",
+  "directDrop.recipientQueueRetryAll": "Réessayer les échecs ({count})",
+  "directDrop.recipientQueueRetryPeerAria": "Réessayer {peerName}",
+  "directDrop.recipientQueueRemovePeerAria": "Retirer {peerName}"
 }

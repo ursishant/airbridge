@@ -30,12 +30,52 @@ export interface DirectBatchComposerItem {
   relativePath: string;
 }
 
+export interface DirectDropRecipient {
+  peerId: string;
+  peerName: string;
+}
+
 export interface DirectBatchComposerRequest {
   peerId: string;
   peerName: string;
+  recipients?: DirectDropRecipient[];
   items: DirectBatchComposerItem[];
   initialPicker?: 'files' | 'folder';
   nonce: number;
+}
+
+export type RecipientQueueStatus =
+  | 'queued'
+  | 'active'
+  | 'done'
+  | 'declined'
+  | 'skipped'
+  | 'failed';
+
+export interface RecipientQueueEntry extends DirectDropRecipient {
+  status: RecipientQueueStatus;
+  error?: string;
+  errorLang?: 'en';
+  completedFiles?: number;
+  totalFiles?: number;
+}
+
+export interface RecipientQueueState {
+  items: DirectBatchComposerItem[];
+  recipients: RecipientQueueEntry[];
+  activeIndex: number;
+}
+
+export interface RecipientQueueSummary {
+  totalCount: number;
+  completedCount: number;
+  declinedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  remainingCount: number;
+  retryableCount: number;
+  activeRecipient: RecipientQueueEntry | null;
+  isFinished: boolean;
 }
 
 export interface DirectBatchSelectionSummary {
@@ -303,4 +343,195 @@ export function mergeComposerItems(
     next.push({ file: item.file, relativePath: rel });
   }
   return next;
+}
+
+export function normalizeComposerRecipients(
+  request: Pick<DirectBatchComposerRequest, 'peerId' | 'peerName' | 'recipients'>
+): DirectDropRecipient[] {
+  const source: DirectDropRecipient[] =
+    Array.isArray(request.recipients) && request.recipients.length > 0
+      ? request.recipients
+      : request.peerId
+        ? [{ peerId: request.peerId, peerName: request.peerName }]
+        : [];
+  const seen = new Set<string>();
+  const normalized: DirectDropRecipient[] = [];
+  for (const entry of source) {
+    const peerId = String(entry?.peerId || '').trim();
+    if (!peerId || seen.has(peerId)) continue;
+    seen.add(peerId);
+    const peerName = String(entry?.peerName || '').trim() || peerId;
+    normalized.push({ peerId, peerName });
+  }
+  return normalized;
+}
+
+export function createRecipientQueue(
+  recipients: readonly DirectDropRecipient[],
+  items: readonly DirectBatchComposerItem[]
+): RecipientQueueState {
+  const normalized = normalizeComposerRecipients({
+    peerId: '',
+    peerName: '',
+    recipients: [...recipients],
+  });
+  const validItems = items.filter((item) => Boolean(item?.file));
+  const entries: RecipientQueueEntry[] = normalized.map((recipient, idx) => ({
+    peerId: recipient.peerId,
+    peerName: recipient.peerName,
+    status: idx === 0 ? 'active' : 'queued',
+  }));
+  return {
+    items: validItems,
+    recipients: entries,
+    activeIndex: entries.length > 0 ? 0 : -1,
+  };
+}
+
+export function completeActiveRecipient(
+  queue: RecipientQueueState,
+  outcome: 'done' | 'declined' | 'skipped' | 'failed',
+  details?: {
+    error?: string;
+    errorLang?: 'en';
+    completedFiles?: number;
+    totalFiles?: number;
+  }
+): { queue: RecipientQueueState; nextRecipient: RecipientQueueEntry | null } {
+  if (queue.activeIndex < 0 || queue.activeIndex >= queue.recipients.length) {
+    return { queue, nextRecipient: null };
+  }
+  const updated: RecipientQueueEntry[] = queue.recipients.map((entry, idx) => {
+    if (idx !== queue.activeIndex) return entry;
+    return {
+      ...entry,
+      status: outcome,
+      error: outcome === 'done' || outcome === 'skipped' ? undefined : details?.error,
+      errorLang: outcome === 'done' || outcome === 'skipped' ? undefined : details?.errorLang,
+      completedFiles: details?.completedFiles ?? entry.completedFiles,
+      totalFiles: details?.totalFiles ?? entry.totalFiles,
+    };
+  });
+
+  let nextIndex = -1;
+  for (let i = queue.activeIndex + 1; i < updated.length; i += 1) {
+    if (updated[i].status === 'queued') {
+      nextIndex = i;
+      break;
+    }
+  }
+  if (nextIndex === -1) {
+    nextIndex = updated.findIndex((entry) => entry.status === 'queued');
+  }
+
+  if (nextIndex >= 0) {
+    updated[nextIndex] = {
+      ...updated[nextIndex],
+      status: 'active',
+      error: undefined,
+      errorLang: undefined,
+    };
+    return {
+      queue: {
+        ...queue,
+        recipients: updated,
+        activeIndex: nextIndex,
+      },
+      nextRecipient: updated[nextIndex],
+    };
+  }
+
+  return {
+    queue: {
+      ...queue,
+      recipients: updated,
+      activeIndex: -1,
+    },
+    nextRecipient: null,
+  };
+}
+
+export function summarizeRecipientQueue(queue: RecipientQueueState): RecipientQueueSummary {
+  let completedCount = 0;
+  let declinedCount = 0;
+  let skippedCount = 0;
+  let failedCount = 0;
+  let remainingCount = 0;
+
+  for (const entry of queue.recipients) {
+    switch (entry.status) {
+      case 'done':
+        completedCount += 1;
+        break;
+      case 'declined':
+        declinedCount += 1;
+        break;
+      case 'skipped':
+        skippedCount += 1;
+        break;
+      case 'failed':
+        failedCount += 1;
+        break;
+      case 'queued':
+        remainingCount += 1;
+        break;
+      default:
+        break;
+    }
+  }
+
+  const activeRecipient =
+    queue.activeIndex >= 0 && queue.activeIndex < queue.recipients.length
+      ? queue.recipients[queue.activeIndex]
+      : null;
+
+  return {
+    totalCount: queue.recipients.length,
+    completedCount,
+    declinedCount,
+    skippedCount,
+    failedCount,
+    remainingCount,
+    retryableCount: failedCount + declinedCount,
+    activeRecipient,
+    isFinished: activeRecipient === null && remainingCount === 0,
+  };
+}
+
+export function prepareRecipientQueueRetry(
+  queue: RecipientQueueState,
+  targetPeerId?: string
+): { queue: RecipientQueueState; nextRecipient: RecipientQueueEntry | null } {
+  const updated: RecipientQueueEntry[] = queue.recipients.map((entry) => {
+    const isRetryable = entry.status === 'failed' || entry.status === 'declined';
+    if (!isRetryable) return entry;
+    if (targetPeerId && entry.peerId !== targetPeerId) return entry;
+    return {
+      ...entry,
+      status: 'queued',
+      error: undefined,
+      errorLang: undefined,
+      completedFiles: undefined,
+      totalFiles: undefined,
+    };
+  });
+
+  const nextIndex = updated.findIndex((entry) => entry.status === 'queued');
+  if (nextIndex === -1) {
+    return { queue, nextRecipient: null };
+  }
+
+  updated[nextIndex] = {
+    ...updated[nextIndex],
+    status: 'active',
+  };
+
+  return {
+    queue: {
+      ...queue,
+      recipients: updated,
+      activeIndex: nextIndex,
+    },
+    nextRecipient: updated[nextIndex],
+  };
 }

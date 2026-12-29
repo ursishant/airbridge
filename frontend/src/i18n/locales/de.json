@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "Headless-Host (kein Display-Server erkannt)",
   "troubleshooter.hostClipboardUnavailable": "Host-Zwischenablage-Synchronisierung nicht verfügbar ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Anzeige: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}"
+  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}",
+  "radar.directDropMode": "Direct Drop",
+  "radar.directDropModeOn": "Direct Drop EIN",
+  "radar.directDropModeTitle": "Direkt an ausgewählte Geräte senden ohne Host-Speicher zu nutzen",
+  "radar.directDropSelectDevices": "Wähle mindestens ein Online-Gerät für Direct Drop aus",
+  "directDrop.composerHeadingMulti": "An {count} Geräte senden",
+  "directDrop.recipientQueueSummary": "Warteschlange: {done}/{total} fertig · {remaining} offen",
+  "directDrop.recipientQueueSkip": "Überspringen",
+  "directDrop.recipientQueueSkipAria": "{peerName} überspringen",
+  "directDrop.recipientQueueCancel": "Warteschlange abbrechen",
+  "directDrop.recipientQueueStatusActive": "Aktiv",
+  "directDrop.recipientQueueStatusDeclined": "Abgelehnt",
+  "directDrop.recipientQueueCompleteHeading": "Direct-Drop-Warteschlange abgeschlossen",
+  "directDrop.recipientQueueCompleteSubtitle": "{done} von {total} zugestellt · {failed} fehlgeschlagen",
+  "directDrop.recipientQueueCompleteAllDone": "Alle {total} Geräte haben das Paket erhalten",
+  "directDrop.recipientQueueRetryAll": "Fehlgeschlagene wiederholen ({count})",
+  "directDrop.recipientQueueRetryPeerAria": "{peerName} wiederholen",
+  "directDrop.recipientQueueRemovePeerAria": "{peerName} entfernen"
 }
