@@ -9,6 +9,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const docsRoot = path.resolve(__dirname, '..', '..', 'docs');
 
 const MIN_TARGET_PX = 24;
+const MIN_NON_TEXT_CONTRAST = 3.0;
+const MIN_TEXT_CONTRAST = 4.5;
 const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
 const VIEWPORTS = [
@@ -19,9 +21,13 @@ const VIEWPORTS = [
 const THEMES = [
   { name: 'dark-default', theme: 'dark', surface: 'default' },
   { name: 'dark-soft', theme: 'dark', surface: 'soft' },
+  { name: 'dark-crisp', theme: 'dark', surface: 'crisp' },
   { name: 'light-default', theme: 'light', surface: 'default' },
   { name: 'light-soft', theme: 'light', surface: 'soft' },
+  { name: 'light-crisp', theme: 'light', surface: 'crisp' },
 ];
+
+const ACCENTS = ['blue', 'indigo', 'teal', 'emerald', 'violet', 'amber', 'rose', 'slate'];
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -92,11 +98,162 @@ async function collectUndersizedTargets(page) {
   }, MIN_TARGET_PX);
 }
 
-async function runAxe(page, label, failures) {
-  const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+async function runAxe(page, label, failures, rules = null) {
+  let builder = new AxeBuilder({ page });
+  builder = rules ? builder.withRules(rules) : builder.withTags(AXE_TAGS);
+  const results = await builder.analyze();
   for (const v of results.violations) {
     const nodes = v.nodes.map((n) => `${n.target.join(' ')}: ${n.failureSummary}`).join('\n    ');
     failures.push(`[axe][${label}] ${v.id} (${v.impact}): ${v.help}\n    ${nodes}`);
+  }
+}
+
+async function auditComputedContrast(page, { inputSelectors = [], checkSwitches = false, badgeSelectors = [] }) {
+  return page.evaluate(
+    ({ inputs, switches, badges }) => {
+      const parseRgba = (css) => {
+        const match = css && css.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+        if (!match) return { r: 0, g: 0, b: 0, a: 0 };
+        return {
+          r: Number(match[1]),
+          g: Number(match[2]),
+          b: Number(match[3]),
+          a: match[4] === undefined ? 1 : Number(match[4]),
+        };
+      };
+      const composite = (fg, bg) => {
+        const a = Math.max(0, Math.min(1, fg.a));
+        return {
+          r: fg.r * a + bg.r * (1 - a),
+          g: fg.g * a + bg.g * (1 - a),
+          b: fg.b * a + bg.b * (1 - a),
+          a: 1,
+        };
+      };
+      const luminance = ({ r, g, b }) => {
+        const toLinear = (v) => {
+          const s = v / 255;
+          return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        };
+        return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+      };
+      const contrastRatio = (c1, c2) => {
+        const l1 = luminance(c1);
+        const l2 = luminance(c2);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const getEffectiveBg = (startEl) => {
+        const layers = [];
+        let node = startEl;
+        while (node && node.nodeType === 1) {
+          const bg = parseRgba(window.getComputedStyle(node).backgroundColor);
+          if (bg.a > 0) layers.push(bg);
+          if (bg.a >= 1) break;
+          node = node.parentElement;
+        }
+        let acc = { r: 255, g: 255, b: 255, a: 1 };
+        for (let i = layers.length - 1; i >= 0; i -= 1) {
+          acc = composite(layers[i], acc);
+        }
+        return acc;
+      };
+
+      const inputResults = [];
+      for (const spec of inputs) {
+        const nodes = Array.from(document.querySelectorAll(spec.selector));
+        if (nodes.length === 0) {
+          inputResults.push({ selector: spec.selector, missing: true });
+          continue;
+        }
+        for (let i = 0; i < nodes.length; i += 1) {
+          const el = nodes[i];
+          const cs = window.getComputedStyle(el);
+          const border = parseRgba(cs.borderTopColor);
+          const parentBg = getEffectiveBg(el.parentElement);
+          const fillBg = getEffectiveBg(el);
+          const borderOverFill = composite(border, fillBg);
+          const borderOverParent = composite(border, parentBg);
+          inputResults.push({
+            selector: nodes.length > 1 ? `${spec.selector}[${i}]` : spec.selector,
+            missing: false,
+            vsFill: Number(contrastRatio(borderOverFill, fillBg).toFixed(2)),
+            vsParentFromFill: Number(contrastRatio(borderOverFill, parentBg).toFixed(2)),
+            vsParent: Number(contrastRatio(borderOverParent, parentBg).toFixed(2)),
+          });
+        }
+      }
+
+      const switchResults = [];
+      if (switches) {
+        const allSwitches = Array.from(document.querySelectorAll('.d-switch'));
+        for (const sw of allSwitches) {
+          const state = sw.classList.contains('is-on') ? 'on' : 'off';
+          const thumb = sw.querySelector('span');
+          const parentBg = getEffectiveBg(sw.parentElement);
+          const trackBg = getEffectiveBg(sw);
+          const thumbBg = thumb ? getEffectiveBg(thumb) : { r: 255, g: 255, b: 255, a: 1 };
+          switchResults.push({
+            toggle: sw.dataset.demoToggle || sw.id || 'switch',
+            state,
+            vsCard: Number(contrastRatio(trackBg, parentBg).toFixed(2)),
+            vsThumb: Number(contrastRatio(trackBg, thumbBg).toFixed(2)),
+          });
+        }
+      }
+
+      const badgeResults = [];
+      for (const selector of badges) {
+        const el = document.querySelector(selector);
+        if (!el) {
+          badgeResults.push({ selector, missing: true });
+          continue;
+        }
+        const cs = window.getComputedStyle(el);
+        const bg = getEffectiveBg(el);
+        const fg = composite(parseRgba(cs.color), bg);
+        badgeResults.push({
+          selector,
+          missing: false,
+          ratio: Number(contrastRatio(fg, bg).toFixed(2)),
+        });
+      }
+
+      return { inputResults, switchResults, badgeResults };
+    },
+    { inputs: inputSelectors, switches: checkSwitches, badges: badgeSelectors },
+  );
+}
+
+function recordContrastFailures(audit, label, failures) {
+  for (const inp of audit.inputResults) {
+    if (inp.missing) {
+      failures.push(`[contrast-1.4.11][${label}] Missing input element: ${inp.selector}`);
+      continue;
+    }
+    const minRatio = Math.min(inp.vsFill, inp.vsParentFromFill, inp.vsParent);
+    if (minRatio < MIN_NON_TEXT_CONTRAST) {
+      failures.push(
+        `[contrast-1.4.11][${label}] Input ${inp.selector} border contrast below ${MIN_NON_TEXT_CONTRAST}:1 (vsFill=${inp.vsFill}, vsParentFromFill=${inp.vsParentFromFill}, vsParent=${inp.vsParent})`,
+      );
+    }
+  }
+  for (const sw of audit.switchResults) {
+    if (sw.vsCard < MIN_NON_TEXT_CONTRAST || sw.vsThumb < MIN_NON_TEXT_CONTRAST) {
+      failures.push(
+        `[contrast-1.4.11][${label}] Switch ${sw.toggle} (${sw.state}) track contrast below ${MIN_NON_TEXT_CONTRAST}:1 (vsCard=${sw.vsCard}, vsThumb=${sw.vsThumb})`,
+      );
+    }
+  }
+  for (const badge of audit.badgeResults) {
+    if (badge.missing) {
+      failures.push(`[contrast-1.4.3][${label}] Missing badge element: ${badge.selector}`);
+      continue;
+    }
+    if (badge.ratio < MIN_TEXT_CONTRAST) {
+      failures.push(
+        `[contrast-1.4.3][${label}] Badge ${badge.selector} text contrast below ${MIN_TEXT_CONTRAST}:1 (ratio=${badge.ratio})`,
+      );
+    }
   }
 }
 
@@ -474,7 +631,108 @@ async function run() {
       failures.push(`[label-in-name] Expected getByRole('textbox', { name: "${handoffInfo.labelText}" }) to match #mobile-handoff-url, got count=${byVisibleLabelCount}`);
     }
     await runAxe(handoffPage, 'mobile-handoff-fallback', failures);
+    await handoffPage.addStyleTag({
+      content: '*, *::before, *::after { transition: none !important; animation: none !important; }',
+    });
+    for (const th of THEMES) {
+      await handoffPage.evaluate(
+        ({ theme, surface }) => {
+          document.documentElement.classList.toggle('dark', theme === 'dark');
+          document.documentElement.setAttribute('data-surface-style', surface);
+          void document.documentElement.offsetHeight;
+        },
+        { theme: th.theme, surface: th.surface },
+      );
+      const mobileInputAudit = await auditComputedContrast(handoffPage, {
+        inputSelectors: [{ selector: '#mobile-handoff-url' }],
+      });
+      recordContrastFailures(mobileInputAudit, `mobile-handoff/${th.name}`, failures);
+    }
     await handoffContext.close();
+
+    // 10. Full theme x surface x accent matrix: SC 1.4.11 (inputs & switches) + SC 1.4.3 (accent badges) + axe color-contrast
+    const matrixContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      reducedMotion: 'reduce',
+    });
+    const matrixPage = await matrixContext.newPage();
+    await matrixPage.route('https://api.github.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stargazers_count: 128 }) }),
+    );
+    await matrixPage.goto(url, { waitUntil: 'domcontentloaded' });
+    await matrixPage.waitForSelector('#island-shell');
+    await matrixPage.addStyleTag({
+      content: '*, *::before, *::after { transition: none !important; animation: none !important; }',
+    });
+    await matrixPage.evaluate(() => {
+      document.querySelectorAll('.reveal').forEach((el) => el.classList.add('is-visible'));
+    });
+
+    for (const th of THEMES) {
+      for (const accent of ACCENTS) {
+        const comboLabel = `matrix/${th.name}/${accent}`;
+        await matrixPage.evaluate(
+          ({ theme, surface, acc }) => {
+            document.documentElement.classList.toggle('dark', theme === 'dark');
+            document.documentElement.setAttribute('data-surface-style', surface);
+            document.documentElement.setAttribute('data-accent', acc);
+            void document.documentElement.offsetHeight;
+          },
+          { theme: th.theme, surface: th.surface, acc: accent },
+        );
+
+        // Transfer tab + always-visible inputs & accent badges + axe color-contrast
+        await matrixPage.click('.demo-tab[data-demo="transfer"]');
+        const transferAudit = await auditComputedContrast(matrixPage, {
+          inputSelectors: [
+            { selector: '#vault-search' },
+            { selector: '#bento-pin-input' },
+            { selector: '#chat-input' },
+          ],
+          badgeSelectors: [
+            '.demo-ext:not(.is-folder):not(.is-locked)',
+            '.mini-file-badge',
+            '.v-rec:not([hidden])',
+          ],
+        });
+        recordContrastFailures(transferAudit, `${comboLabel}/transfer`, failures);
+        await runAxe(matrixPage, `${comboLabel}/color-contrast`, failures, ['color-contrast']);
+
+        // Clipboard tab inputs
+        await matrixPage.click('.demo-tab[data-demo="clipboard"]');
+        const clipboardAudit = await auditComputedContrast(matrixPage, {
+          inputSelectors: [
+            { selector: '#demo-clip-input' },
+            { selector: '#clip-search' },
+          ],
+        });
+        recordContrastFailures(clipboardAudit, `${comboLabel}/clipboard`, failures);
+
+        // Chat tab input
+        await matrixPage.click('.demo-tab[data-demo="chat"]');
+        const chatAudit = await auditComputedContrast(matrixPage, {
+          inputSelectors: [{ selector: '#demo-chat-input' }],
+        });
+        recordContrastFailures(chatAudit, `${comboLabel}/chat`, failures);
+
+        // Tools tab inputs (.demo-input, 4x .demo-pin-box) + .d-switch (ON & OFF states)
+        await matrixPage.click('.demo-tab[data-demo="tools"]');
+        const toolsAudit = await auditComputedContrast(matrixPage, {
+          inputSelectors: [
+            { selector: '#room-name-input' },
+            { selector: '.demo-pin-box' },
+          ],
+          checkSwitches: true,
+        });
+        const hasOnSwitch = toolsAudit.switchResults.some((s) => s.state === 'on');
+        const hasOffSwitch = toolsAudit.switchResults.some((s) => s.state === 'off');
+        if (!hasOnSwitch || !hasOffSwitch) {
+          failures.push(`[contrast-1.4.11][${comboLabel}/tools] Expected both ON and OFF .d-switch states, got ${JSON.stringify(toolsAudit.switchResults)}`);
+        }
+        recordContrastFailures(toolsAudit, `${comboLabel}/tools`, failures);
+      }
+    }
+    await matrixContext.close();
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));
@@ -488,7 +746,9 @@ async function run() {
     process.exit(1);
   }
 
-  console.log('docs/ accessibility audit passed (0 axe WCAG 2.2 AA violations, 0 undersized targets, 0 320px overflow).');
+  console.log(
+    'docs/ accessibility audit passed (0 axe WCAG 2.2 AA violations, 0 undersized targets, 0 320px overflow, 48/48 theme/surface/accent contrast combinations verified).',
+  );
 }
 
 run().catch((err) => {
