@@ -813,25 +813,104 @@ func parsePartContentLength(part *multipart.Part) int64 {
 	return n
 }
 
-func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+func (s *Server) prepareMultipartUpload(w http.ResponseWriter, r *http.Request) (*multipart.Reader, *preflight.ApprovedSession, *vault.Store, func(), bool) {
 	if !s.requireUploadsAllowed(w, r) {
-		return
+		return nil, nil, nil, nil, false
 	}
 	approved, ok := s.verifyUploadPreflight(w, r)
 	if !ok {
-		return
+		return nil, nil, nil, nil, false
 	}
 	if approved != nil {
 		if pfErr := s.preflight.CheckRequestContentLength(approved.SessionID, r.ContentLength); pfErr != nil {
 			writePreflightErr(w, pfErr)
-			return
+			return nil, nil, nil, nil, false
 		}
 	}
 	mr, err := r.MultipartReader()
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Expected multipart/form-data upload"})
+		return nil, nil, nil, nil, false
+	}
+	store, release, storeErr := s.acquireUploadStore(approved)
+	if storeErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Approved save folder is unavailable"})
+		return nil, nil, nil, nil, false
+	}
+	return mr, approved, store, release, true
+}
+
+func (s *Server) saveMultipartFilePart(
+	w http.ResponseWriter,
+	r *http.Request,
+	approved *preflight.ApprovedSession,
+	store *vault.Store,
+	part *multipart.Part,
+	relCandidate string,
+	requestedPolicy string,
+	saveErrMsg string,
+) (string, int64, bool, bool) {
+	effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
+	requestedOverwrite := strings.EqualFold(strings.TrimSpace(requestedPolicy), "overwrite")
+	var reservation *preflight.UploadReservation
+	if approved != nil {
+		var pfErr *preflight.Error
+		reservation, pfErr = s.preflight.ReserveUploadSlot(approved.SessionID, relCandidate, effectivePolicy, parsePartContentLength(part))
+		if pfErr != nil {
+			_ = part.Close()
+			writePreflightErr(w, pfErr)
+			return "", 0, false, false
+		}
+		relCandidate = reservation.Target.RelativePath
+		effectivePolicy = reservation.Target.Policy
+	}
+	if effectivePolicy == "overwrite" || requestedOverwrite {
+		if status, msg := s.checkUploadOverwriteAllowed(r, store, relCandidate); status != 0 {
+			if reservation != nil {
+				s.preflight.ReleaseUploadSlot(reservation)
+			}
+			_ = part.Close()
+			writeJSON(w, status, map[string]string{"error": msg})
+			return "", 0, false, false
+		}
+	}
+	var reader io.Reader = s.rateLimiter.WrapReader(r.Context(), part)
+	if reservation != nil {
+		reader = s.preflight.WrapBudgetReader(reservation, reader)
+	}
+	savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(relCandidate, effectivePolicy, reader)
+	_ = part.Close()
+	if saveErr != nil {
+		if reservation != nil {
+			s.preflight.ReleaseUploadSlot(reservation)
+		}
+		var pfErr *preflight.Error
+		if errors.As(saveErr, &pfErr) {
+			writePreflightErr(w, pfErr)
+			return "", 0, false, false
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": saveErrMsg})
+		return "", 0, false, false
+	}
+	if reservation != nil {
+		if pfErr := s.preflight.CompleteUploadSlot(reservation, written); pfErr != nil {
+			if !wasSkipped {
+				_ = store.Delete(savedRel)
+			}
+			s.preflight.ReleaseUploadSlot(reservation)
+			writePreflightErr(w, pfErr)
+			return "", 0, false, false
+		}
+	}
+	return savedRel, written, wasSkipped, true
+}
+
+func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+	mr, approved, store, release, ok := s.prepareMultipartUpload(w, r)
+	if !ok {
 		return
 	}
+	defer release()
 
 	type uploadedItem struct {
 		Name         string `json:"name"`
@@ -842,12 +921,6 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		Name         string `json:"name"`
 		RelativePath string `json:"relativePath"`
 	}
-	store, release, storeErr := s.acquireUploadStore(approved)
-	if storeErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Approved save folder is unavailable"})
-		return
-	}
-	defer release()
 
 	saved := make([]uploadedItem, 0)
 	skipped := make([]skippedItem, 0)
@@ -883,57 +956,11 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			relCandidate = pathsList[fileIdx]
 		}
 		fileIdx++
-		effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
-		requestedOverwrite := strings.EqualFold(strings.TrimSpace(requestedPolicy), "overwrite")
-		var reservation *preflight.UploadReservation
-		if approved != nil {
-			var pfErr *preflight.Error
-			reservation, pfErr = s.preflight.ReserveUploadSlot(approved.SessionID, relCandidate, effectivePolicy, parsePartContentLength(part))
-			if pfErr != nil {
-				_ = part.Close()
-				writePreflightErr(w, pfErr)
-				return
-			}
-			relCandidate = reservation.Target.RelativePath
-			effectivePolicy = reservation.Target.Policy
-		}
-		if effectivePolicy == "overwrite" || requestedOverwrite {
-			if status, msg := s.checkUploadOverwriteAllowed(r, store, relCandidate); status != 0 {
-				if reservation != nil {
-					s.preflight.ReleaseUploadSlot(reservation)
-				}
-				_ = part.Close()
-				writeJSON(w, status, map[string]string{"error": msg})
-				return
-			}
-		}
-		var reader io.Reader = s.rateLimiter.WrapReader(r.Context(), part)
-		if reservation != nil {
-			reader = s.preflight.WrapBudgetReader(reservation, reader)
-		}
-		savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(relCandidate, effectivePolicy, reader)
-		_ = part.Close()
-		if saveErr != nil {
-			if reservation != nil {
-				s.preflight.ReleaseUploadSlot(reservation)
-			}
-			var pfErr *preflight.Error
-			if errors.As(saveErr, &pfErr) {
-				writePreflightErr(w, pfErr)
-				return
-			}
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save uploaded file"})
+		savedRel, written, wasSkipped, ok := s.saveMultipartFilePart(
+			w, r, approved, store, part, relCandidate, requestedPolicy, "Failed to save uploaded file",
+		)
+		if !ok {
 			return
-		}
-		if reservation != nil {
-			if pfErr := s.preflight.CompleteUploadSlot(reservation, written); pfErr != nil {
-				if !wasSkipped {
-					_ = store.Delete(savedRel)
-				}
-				s.preflight.ReleaseUploadSlot(reservation)
-				writePreflightErr(w, pfErr)
-				return
-			}
 		}
 		if wasSkipped {
 			skipped = append(skipped, skippedItem{Name: path.Base(savedRel), RelativePath: savedRel})
