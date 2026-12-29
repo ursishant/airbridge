@@ -894,4 +894,50 @@ describe('State Persistence & Atomic Concurrency', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('persists hostClipboardSync across restarts and applies defaults for partial or missing fields', async () => {
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-state-host-clip-'),
+    );
+    try {
+      const store1 = new StateStore({ appDataDir: tempDir });
+      assert.deepEqual(store1.getState().hostClipboardSync, {
+        paused: false,
+        excludePasswords: true,
+      });
+
+      store1.getState().hostClipboardSync = {
+        paused: true,
+        excludePasswords: false,
+      };
+      await store1.save();
+
+      const store2 = new StateStore({ appDataDir: tempDir });
+      assert.deepEqual(store2.getState().hostClipboardSync, {
+        paused: true,
+        excludePasswords: false,
+      });
+
+      // Partial state file (paused only) must keep excludePasswords: true default
+      const partialDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'airbridge-state-host-clip-partial-'),
+      );
+      try {
+        fs.writeFileSync(
+          path.join(partialDir, '.airbridge_state.json'),
+          JSON.stringify({ hostClipboardSync: { paused: true } }),
+          'utf8',
+        );
+        const store3 = new StateStore({ appDataDir: partialDir });
+        assert.deepEqual(store3.getState().hostClipboardSync, {
+          paused: true,
+          excludePasswords: true,
+        });
+      } finally {
+        fs.rmSync(partialDir, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -1,3 +1,6 @@
+import type { TranslationKey } from '../i18n/types.ts';
+import { serverUrl } from './serverUrl.ts';
+
 export interface HostClipboardSyncState {
   paused: boolean;
   excludePasswords: boolean;
@@ -6,6 +9,36 @@ export interface HostClipboardSyncState {
 export type HostClipboardSyncUpdateResult =
   | { ok: true; policy: HostClipboardSyncState }
   | { ok: false; error: string };
+
+export function normalizeHostClipboardSyncPolicy(
+  raw: unknown,
+  fallback: Partial<HostClipboardSyncState> = {},
+): HostClipboardSyncState {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  const paused =
+    obj && typeof obj.paused === 'boolean'
+      ? obj.paused
+      : Boolean(fallback.paused);
+  const excludePasswords =
+    obj && typeof obj.excludePasswords === 'boolean'
+      ? obj.excludePasswords
+      : fallback.excludePasswords !== false;
+  return { paused, excludePasswords };
+}
+
+export function resolveHostClipboardSyncView(
+  serverPolicy: HostClipboardSyncState | null | undefined,
+  pending: Partial<HostClipboardSyncState> | null | undefined = null,
+): HostClipboardSyncState {
+  const base = normalizeHostClipboardSyncPolicy(serverPolicy);
+  return {
+    paused: typeof pending?.paused === 'boolean' ? pending.paused : base.paused,
+    excludePasswords:
+      typeof pending?.excludePasswords === 'boolean'
+        ? pending.excludePasswords
+        : base.excludePasswords,
+  };
+}
 
 export async function patchHostClipboardSyncPolicy(
   patch: Partial<HostClipboardSyncState>,
@@ -18,7 +51,7 @@ export async function patchHostClipboardSyncPolicy(
   } = {},
 ): Promise<HostClipboardSyncUpdateResult> {
   try {
-    const res = await fetchImpl('/api/clipboard/host-sync', {
+    const res = await fetchImpl(serverUrl('/api/clipboard/host-sync'), {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
@@ -49,21 +82,9 @@ export async function patchHostClipboardSyncPolicy(
         ? (payload.hostClipboardSync as Record<string, unknown>)
         : payload;
 
-    const paused =
-      nested && typeof nested.paused === 'boolean'
-        ? nested.paused
-        : Boolean(patch.paused);
-    const excludePasswords =
-      nested && typeof nested.excludePasswords === 'boolean'
-        ? nested.excludePasswords
-        : patch.excludePasswords !== false;
-
     return {
       ok: true,
-      policy: {
-        paused,
-        excludePasswords,
-      },
+      policy: normalizeHostClipboardSyncPolicy(nested, patch),
     };
   } catch (err) {
     const errorMessage =
@@ -71,5 +92,42 @@ export async function patchHostClipboardSyncPolicy(
         ? err.message
         : 'Failed to update host clipboard sync';
     return { ok: false, error: errorMessage };
+  }
+}
+
+export async function toggleHostClipboardSyncField(
+  field: 'paused' | 'excludePasswords',
+  value: boolean,
+  deps: {
+    headers: Record<string, string>;
+    onConfirmed: (policy: HostClipboardSyncState) => void;
+    onToast: (message: string, type: 'info' | 'error', options?: { lang?: string }) => void;
+    fallbackLang?: string;
+    t: (key: TranslationKey) => string;
+    fetchImpl?: typeof fetch;
+  },
+): Promise<void> {
+  try {
+    const result = await patchHostClipboardSyncPolicy(
+      { [field]: value },
+      { headers: deps.headers, fetchImpl: deps.fetchImpl },
+    );
+    if (!result.ok) {
+      deps.onToast(result.error, 'error', { lang: deps.fallbackLang });
+      return;
+    }
+    deps.onConfirmed(result.policy);
+    deps.onToast(
+      field === 'paused'
+        ? result.policy.paused
+          ? deps.t('app.autoClipSyncPaused')
+          : deps.t('app.autoClipSyncOn')
+        : result.policy.excludePasswords
+          ? deps.t('app.excludePasswordsEnabled')
+          : deps.t('app.excludePasswordsDisabled'),
+      'info',
+    );
+  } catch {
+    deps.onToast(deps.t('app.hostClipSyncUpdateFailed'), 'error');
   }
 }

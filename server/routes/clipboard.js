@@ -144,6 +144,15 @@ function createClipboardRouter(options) {
       paused: Boolean(nextPolicy && nextPolicy.paused === true),
       excludePasswords: !nextPolicy || nextPolicy.excludePasswords !== false,
     };
+    if (
+      typeof updateHostClipboardSyncPolicy !== 'function' &&
+      typeof broadcast === 'function'
+    ) {
+      broadcast({
+        type: 'host_clipboard_sync_updated',
+        hostClipboardSync: normalized,
+      });
+    }
     return res.json({
       success: true,
       ...normalized,

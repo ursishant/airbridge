@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "Host sin entorno gráfico (no se detectó servidor de pantalla)",
   "troubleshooter.hostClipboardUnavailable": "Sincronización del portapapeles del host no disponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Pantalla: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Herramientas: {tools}"
+  "troubleshooter.hostClipboardTools": "Herramientas: {tools}",
+  "app.excludePasswordsOn": "Omitir contraseñas SÍ",
+  "app.excludePasswordsOff": "Omitir contraseñas NO",
+  "app.excludePasswordsToggleTitle": "Omitir entradas parecidas a contraseñas al sincronizar el portapapeles del anfitrión",
+  "app.excludePasswordsEnabled": "Filtro de contraseñas ACTIVADO para el portapapeles del anfitrión",
+  "app.excludePasswordsDisabled": "Filtro de contraseñas DESACTIVADO para el portapapeles del anfitrión",
+  "troubleshooter.hostClipboardPolicyActive": "Sincronización del anfitrión: Activa",
+  "troubleshooter.hostClipboardPolicyPaused": "Sincronización del anfitrión: En pausa",
+  "troubleshooter.hostClipboardPasswordsFiltered": "Filtro de contraseñas: Activado",
+  "troubleshooter.hostClipboardPasswordsIncluded": "Filtro de contraseñas: Desactivado"
 }

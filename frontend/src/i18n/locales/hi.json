@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "हेडलेस होस्ट (कोई डिस्प्ले सर्वर नहीं मिला)",
   "troubleshooter.hostClipboardUnavailable": "होस्ट क्लिपबोर्ड सिंक अनुपलब्ध ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "डिस्प्ले: {displayServer}",
-  "troubleshooter.hostClipboardTools": "टूल: {tools}"
+  "troubleshooter.hostClipboardTools": "टूल: {tools}",
+  "app.excludePasswordsOn": "पासवर्ड छोड़ें चालू",
+  "app.excludePasswordsOff": "पासवर्ड छोड़ें बंद",
+  "app.excludePasswordsToggleTitle": "होस्ट क्लिपबोर्ड सिंक के दौरान पासवर्ड जैसी प्रविष्टियाँ छोड़ें",
+  "app.excludePasswordsEnabled": "होस्ट क्लिपबोर्ड सिंक के लिए पासवर्ड फ़िल्टर चालू",
+  "app.excludePasswordsDisabled": "होस्ट क्लिपबोर्ड सिंक के लिए पासवर्ड फ़िल्टर बंद",
+  "troubleshooter.hostClipboardPolicyActive": "होस्ट सिंक: सक्रिय",
+  "troubleshooter.hostClipboardPolicyPaused": "होस्ट सिंक: रुका हुआ",
+  "troubleshooter.hostClipboardPasswordsFiltered": "पासवर्ड फ़िल्टर: चालू",
+  "troubleshooter.hostClipboardPasswordsIncluded": "पासवर्ड फ़िल्टर: बंद"
 }

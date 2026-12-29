@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
@@ -202,5 +203,116 @@ func TestHostClipboardSyncPolicyEndpointAndAuth(t *testing.T) {
 	handler.ServeHTTP(resumeRec, resumeReq)
 	if resumeRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for host PATCH resume, got %d", resumeRec.Code)
+	}
+}
+
+func TestHostClipboardSyncPersistsRefreshesTrayAndBroadcastsHostOnly(t *testing.T) {
+	base := t.TempDir()
+	uploads := filepath.Join(base, "uploads")
+	dataDir := filepath.Join(base, "data")
+
+	store, err := vault.Open(uploads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	clips, err := clipimg.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = clips.Close() })
+
+	st := state.New()
+	sec := security.New()
+	hb := hub.New(st, clips)
+	oc := osclip.New(osclip.Config{Platform: "linux"})
+
+	var configPersistCalls atomic.Int32
+	var trayRefreshCalls atomic.Int32
+
+	cfg := config.Config{
+		Host:       "127.0.0.1",
+		Port:       0,
+		UploadsDir: uploads,
+		DataDir:    dataDir,
+		Version:    "1.2.0",
+	}
+	info := netinfo.Info{
+		PrimaryIP:     "192.168.1.10",
+		AllIPs:        []string{"192.168.1.10"},
+		Hostname:      "test-host",
+		LocalHostname: "test-host.local",
+		OSDisplay:     "macOS",
+		IsMac:         true,
+	}
+
+	api := New(cfg, store, info, Options{
+		State:          st,
+		Clips:          clips,
+		Hub:            hb,
+		Security:       sec,
+		OSClip:         oc,
+		OnConfigChange: func() { configPersistCalls.Add(1) },
+		OnTrayRefresh:  func() { trayRefreshCalls.Add(1) },
+	})
+	ts := httptest.NewServer(api.Handler())
+	t.Cleanup(ts.Close)
+
+	hostWS := dialTestWSWithHeaders(t, ts.URL, "ws?id=host-clip-1", nil)
+	hostWS.waitForType(t, "init")
+
+	peerWS := dialTestWSWithHeaders(t, ts.URL, "ws?id=peer-clip-1", map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	peerWS.waitForType(t, "init")
+
+	patchReq, err := http.NewRequest(http.MethodPatch, ts.URL+"/api/clipboard/host-sync", strings.NewReader(`{"paused":true,"excludePasswords":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchReq.Header.Set("X-Airbridge-Host-Token", sec.HostSecret())
+	patchRes, err := http.DefaultClient.Do(patchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchRes.Body.Close()
+	if patchRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for PATCH /api/clipboard/host-sync, got %d", patchRes.StatusCode)
+	}
+
+	if configPersistCalls.Load() != 1 {
+		t.Fatalf("expected OnConfigChange to be called once, got %d", configPersistCalls.Load())
+	}
+	if trayRefreshCalls.Load() != 1 {
+		t.Fatalf("expected OnTrayRefresh to be called once, got %d", trayRefreshCalls.Load())
+	}
+
+	hostEvt := hostWS.waitForType(t, "host_clipboard_sync_updated")
+	pol, ok := hostEvt["hostClipboardSync"].(map[string]any)
+	if !ok || pol["paused"] != true || pol["excludePasswords"] != false {
+		t.Fatalf("unexpected host_clipboard_sync_updated payload: %#v", hostEvt)
+	}
+
+	// Send a sentinel clipboard broadcast; peerWS must receive clipboard_sync without ever receiving host_clipboard_sync_updated.
+	clipRes, err := http.Post(ts.URL+"/api/clipboard", "application/json", strings.NewReader(`{"text":"sentinel-peer-check","from":"Host"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clipRes.Body.Close()
+	if clipRes.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for sentinel clip, got %d", clipRes.StatusCode)
+	}
+
+	for {
+		msg := peerWS.readJSON(t)
+		msgType, _ := msg["type"].(string)
+		if msgType == "host_clipboard_sync_updated" {
+			t.Fatalf("guest peer WebSocket must never receive host_clipboard_sync_updated: %#v", msg)
+		}
+		if msgType == "clipboard_sync" {
+			break
+		}
 	}
 }

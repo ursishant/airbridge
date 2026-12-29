@@ -863,3 +863,39 @@ html[data-reduced-motion="true"] .ab-skeleton-pulse {
   color: #7dd3fc;
 }
 
+.ab-clip-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.625rem;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text-secondary);
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+
+.ab-clip-switch[aria-checked='true'] {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.3);
+  color: var(--success);
+}
+
+.ab-clip-switch:disabled {
+  opacity: 0.6;
+}
+
+.ab-clip-switch-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 9999px;
+  background: #a1a1aa;
+}
+
+.ab-clip-switch[aria-checked='true'] .ab-clip-switch-dot {
+  background: #10b981;
+}
+
+

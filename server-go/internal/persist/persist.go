@@ -19,27 +19,29 @@ import (
 // Snapshot is the combined in-memory view of persisted control-plane config
 // and clipboard/chat history.
 type Snapshot struct {
-	OfficeSecurity   security.OfficeConfig            `json:"officeSecurity"`
-	ApprovedDevices  []string                         `json:"approvedDevices"`
-	TargetedFiles    map[string]security.TargetedMeta `json:"targetedFiles"`
-	Clipboard        []state.ClipboardItem            `json:"clipboardHistory"`
-	Chat             []state.ChatMessage              `json:"chatHistory"`
-	ShareLinks       []share.PersistedLink            `json:"shareLinks,omitempty"`
-	RoomSettings     *state.RoomSettings              `json:"roomSettings,omitempty"`
-	NetworkSettings  *netinfo.NetworkSettings         `json:"networkSettings,omitempty"`
-	VaultDestination string                           `json:"vaultDestination,omitempty"`
+	OfficeSecurity    security.OfficeConfig            `json:"officeSecurity"`
+	ApprovedDevices   []string                         `json:"approvedDevices"`
+	TargetedFiles     map[string]security.TargetedMeta `json:"targetedFiles"`
+	Clipboard         []state.ClipboardItem            `json:"clipboardHistory"`
+	Chat              []state.ChatMessage              `json:"chatHistory"`
+	ShareLinks        []share.PersistedLink            `json:"shareLinks,omitempty"`
+	RoomSettings      *state.RoomSettings              `json:"roomSettings,omitempty"`
+	HostClipboardSync *state.HostClipboardSyncPolicy   `json:"hostClipboardSync,omitempty"`
+	NetworkSettings   *netinfo.NetworkSettings         `json:"networkSettings,omitempty"`
+	VaultDestination  string                           `json:"vaultDestination,omitempty"`
 }
 
 // ConfigSnapshot holds small, durability-critical control-plane state persisted
 // in config.json.
 type ConfigSnapshot struct {
-	OfficeSecurity   security.OfficeConfig            `json:"officeSecurity"`
-	ApprovedDevices  []string                         `json:"approvedDevices"`
-	TargetedFiles    map[string]security.TargetedMeta `json:"targetedFiles"`
-	ShareLinks       []share.PersistedLink            `json:"shareLinks,omitempty"`
-	RoomSettings     *state.RoomSettings              `json:"roomSettings,omitempty"`
-	NetworkSettings  *netinfo.NetworkSettings         `json:"networkSettings,omitempty"`
-	VaultDestination string                           `json:"vaultDestination,omitempty"`
+	OfficeSecurity    security.OfficeConfig            `json:"officeSecurity"`
+	ApprovedDevices   []string                         `json:"approvedDevices"`
+	TargetedFiles     map[string]security.TargetedMeta `json:"targetedFiles"`
+	ShareLinks        []share.PersistedLink            `json:"shareLinks,omitempty"`
+	RoomSettings      *state.RoomSettings              `json:"roomSettings,omitempty"`
+	HostClipboardSync *state.HostClipboardSyncPolicy   `json:"hostClipboardSync,omitempty"`
+	NetworkSettings   *netinfo.NetworkSettings         `json:"networkSettings,omitempty"`
+	VaultDestination  string                           `json:"vaultDestination,omitempty"`
 }
 
 // HistorySnapshot holds high-frequency clipboard and chat history persisted
@@ -52,13 +54,14 @@ type HistorySnapshot struct {
 // Config extracts the control-plane config domain from a combined Snapshot.
 func (s Snapshot) Config() ConfigSnapshot {
 	return ConfigSnapshot{
-		OfficeSecurity:   s.OfficeSecurity,
-		ApprovedDevices:  s.ApprovedDevices,
-		TargetedFiles:    s.TargetedFiles,
-		ShareLinks:       s.ShareLinks,
-		RoomSettings:     s.RoomSettings,
-		NetworkSettings:  s.NetworkSettings,
-		VaultDestination: s.VaultDestination,
+		OfficeSecurity:    s.OfficeSecurity,
+		ApprovedDevices:   s.ApprovedDevices,
+		TargetedFiles:     s.TargetedFiles,
+		ShareLinks:        s.ShareLinks,
+		RoomSettings:      s.RoomSettings,
+		HostClipboardSync: s.HostClipboardSync,
+		NetworkSettings:   s.NetworkSettings,
+		VaultDestination:  s.VaultDestination,
 	}
 }
 
@@ -73,15 +76,17 @@ func (s Snapshot) History() HistorySnapshot {
 // BuildConfigSnapshot assembles the persisted control-plane config snapshot from live stores.
 func BuildConfigSnapshot(st *state.Store, sec *security.Manager, sh *share.Store) ConfigSnapshot {
 	rs := st.RoomSettings()
+	hc := st.HostClipboardSync()
 	ns := st.NetworkSettings()
 	return ConfigSnapshot{
-		OfficeSecurity:   sec.OfficeStatus(),
-		ApprovedDevices:  sec.ApprovedList(),
-		TargetedFiles:    sec.TargetedSnapshot(),
-		ShareLinks:       sh.Snapshot(),
-		RoomSettings:     &rs,
-		NetworkSettings:  &ns,
-		VaultDestination: st.VaultDestination(),
+		OfficeSecurity:    sec.OfficeStatus(),
+		ApprovedDevices:   sec.ApprovedList(),
+		TargetedFiles:     sec.TargetedSnapshot(),
+		ShareLinks:        sh.Snapshot(),
+		RoomSettings:      &rs,
+		HostClipboardSync: &hc,
+		NetworkSettings:   &ns,
+		VaultDestination:  st.VaultDestination(),
 	}
 }
 
@@ -114,6 +119,7 @@ var persistedConfigKeys = []string{
 	"targetedFiles",
 	"shareLinks",
 	"roomSettings",
+	"hostClipboardSync",
 	"networkSettings",
 	"vaultDestination",
 }
@@ -127,13 +133,19 @@ func hasPersistedConfigKeys(rawMap map[string]json.RawMessage) bool {
 	return false
 }
 
-func normalizeSettingsFromRawMap(rawMap map[string]json.RawMessage, roomOut **state.RoomSettings, netOut **netinfo.NetworkSettings) {
+func normalizeSettingsFromRawMap(rawMap map[string]json.RawMessage, roomOut **state.RoomSettings, hostClipOut **state.HostClipboardSyncPolicy, netOut **netinfo.NetworkSettings) {
 	// Preserve default values for omitted fields in partial Node.js or legacy Go files.
 	if rsRaw, ok := rawMap["roomSettings"]; ok && string(rsRaw) != "null" {
 		rs := state.DefaultRoomSettings()
 		if err := json.Unmarshal(rsRaw, &rs); err == nil {
 			norm := state.NormalizeRoomSettings(rs)
 			*roomOut = &norm
+		}
+	}
+	if hcRaw, ok := rawMap["hostClipboardSync"]; ok && string(hcRaw) != "null" {
+		hc := state.DefaultHostClipboardSyncPolicy()
+		if err := json.Unmarshal(hcRaw, &hc); err == nil {
+			*hostClipOut = &hc
 		}
 	}
 	if nsRaw, ok := rawMap["networkSettings"]; ok && string(nsRaw) != "null" {
@@ -167,7 +179,7 @@ func loadConfigFile(dataDir string) (ConfigSnapshot, bool, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return ConfigSnapshot{}, false, err
 	}
-	normalizeSettingsFromRawMap(rawMap, &cfg.RoomSettings, &cfg.NetworkSettings)
+	normalizeSettingsFromRawMap(rawMap, &cfg.RoomSettings, &cfg.HostClipboardSync, &cfg.NetworkSettings)
 	return cfg, true, nil
 }
 
@@ -204,7 +216,7 @@ func loadLegacyStateFile(dataDir string) (Snapshot, bool, error) {
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return Snapshot{}, false, err
 	}
-	normalizeSettingsFromRawMap(rawMap, &snap.RoomSettings, &snap.NetworkSettings)
+	normalizeSettingsFromRawMap(rawMap, &snap.RoomSettings, &snap.HostClipboardSync, &snap.NetworkSettings)
 	return snap, true, nil
 }
 
@@ -227,6 +239,7 @@ func Load(dataDir string) (Snapshot, bool, error) {
 		snap.TargetedFiles = cfgSnap.TargetedFiles
 		snap.ShareLinks = cfgSnap.ShareLinks
 		snap.RoomSettings = cfgSnap.RoomSettings
+		snap.HostClipboardSync = cfgSnap.HostClipboardSync
 		snap.NetworkSettings = cfgSnap.NetworkSettings
 		snap.VaultDestination = cfgSnap.VaultDestination
 	}
@@ -256,6 +269,7 @@ func Load(dataDir string) (Snapshot, bool, error) {
 		snap.TargetedFiles = legacySnap.TargetedFiles
 		snap.ShareLinks = legacySnap.ShareLinks
 		snap.RoomSettings = legacySnap.RoomSettings
+		snap.HostClipboardSync = legacySnap.HostClipboardSync
 		snap.NetworkSettings = legacySnap.NetworkSettings
 		snap.VaultDestination = legacySnap.VaultDestination
 		_ = SaveConfig(dataDir, snap.Config())

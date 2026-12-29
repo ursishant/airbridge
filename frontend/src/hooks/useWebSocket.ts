@@ -1425,6 +1425,18 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'host_clipboard_sync_updated': {
+              if (data.hostClipboardSync && typeof data.hostClipboardSync === 'object') {
+                const raw = data.hostClipboardSync as Record<string, unknown>;
+                const nextPolicy: HostClipboardSyncPolicy = {
+                  paused: raw.paused === true,
+                  excludePasswords: raw.excludePasswords !== false,
+                };
+                setServerInfo((prev) => (prev ? { ...prev, hostClipboardSync: nextPolicy } : prev));
+              }
+              break;
+            }
+
             case 'network_settings_updated': {
               setServerInfo((prev) => prev ? {
                 ...prev,
@@ -3826,6 +3838,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     connect();
   }, [connect, markDirectoryOffline]);
 
+  const setHostClipboardSyncPolicy = useCallback((policy: HostClipboardSyncPolicy) => {
+    const normalized: HostClipboardSyncPolicy = {
+      paused: policy.paused === true,
+      excludePasswords: policy.excludePasswords !== false,
+    };
+    setServerInfo((prev) => (prev ? { ...prev, hostClipboardSync: normalized } : prev));
+  }, []);
+
   return {
     isConnected,
     connectionState,
@@ -3841,6 +3861,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     deviceName,
     updateDeviceName,
     serverInfo,
+    setHostClipboardSyncPolicy,
     refreshInfo,
     roomSettings,
     roomFullInfo,

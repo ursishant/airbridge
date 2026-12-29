@@ -363,6 +363,7 @@ const RoomDashboardContent: React.FC = () => {
     deviceName,
     updateDeviceName,
     serverInfo,
+    setHostClipboardSyncPolicy,
     refreshInfo,
     roomSettings,
     roomFullInfo,
@@ -770,15 +771,10 @@ const RoomDashboardContent: React.FC = () => {
       return true;
     }
   });
-  const [hostAutoClipSyncOverride, setHostAutoClipSyncOverride] = useState<boolean | null>(null);
-  const [isUpdatingHostClipSync, setIsUpdatingHostClipSync] = useState(false);
-  const serverHostAutoClipSync =
-    serverInfo?.isHost && serverInfo.hostClipboardSync
-      ? !serverInfo.hostClipboardSync.paused
-      : true;
-  const autoClipSync = serverInfo?.isHost
-    ? (hostAutoClipSyncOverride ?? serverHostAutoClipSync)
-    : peerAutoClipSync;
+  const [pendingHostClip, setPendingHostClip] = useState<{ paused?: boolean; excludePasswords?: boolean }>({});
+  const hostClipPaused = pendingHostClip.paused ?? Boolean(serverInfo?.hostClipboardSync?.paused);
+  const hostExcludePasswords = pendingHostClip.excludePasswords ?? serverInfo?.hostClipboardSync?.excludePasswords !== false;
+  const autoClipSync = serverInfo?.isHost ? !hostClipPaused : peerAutoClipSync;
   const [quickPasteDraft, setQuickPasteDraft] = useState('');
   const [sharedClipboardDraft, setSharedClipboardDraft] = useState('');
   const [sharedChatDraft, setSharedChatDraft] = useState('');
@@ -808,40 +804,25 @@ const RoomDashboardContent: React.FC = () => {
   const [copiedLatestClip, setCopiedLatestClip] = useState(false);
   const lastSyncedClipRef = useRef<string>(clipboardItems[0]?.text || '');
 
+  const updateHostClipPolicyField = (field: 'paused' | 'excludePasswords', value: boolean) => {
+    if (!serverInfo?.isHost || pendingHostClip[field] !== undefined) return;
+    setPendingHostClip((prev) => ({ ...prev, [field]: value }));
+    void import('./utils/hostClipboardSync')
+      .then(({ toggleHostClipboardSyncField }) =>
+        toggleHostClipboardSyncField(field, value, {
+          headers: getAuthHeaders(),
+          onConfirmed: setHostClipboardSyncPolicy,
+          onToast: showToast,
+          fallbackLang: getFallbackLang(locale, true),
+          t,
+        }),
+      )
+      .finally(() => setPendingHostClip((p) => ({ ...p, [field]: undefined })));
+  };
+
   const toggleAutoClipSync = () => {
     if (serverInfo?.isHost) {
-      if (isUpdatingHostClipSync) return;
-      const prev = autoClipSync;
-      const next = !prev;
-      setHostAutoClipSyncOverride(next);
-      setIsUpdatingHostClipSync(true);
-      void import('./utils/hostClipboardSync')
-        .then(({ patchHostClipboardSyncPolicy }) =>
-          patchHostClipboardSyncPolicy(
-            { paused: !next },
-            { headers: getAuthHeaders() },
-          ),
-        )
-        .then((result) => {
-          if (!result.ok) {
-            setHostAutoClipSyncOverride(prev);
-            showToast(result.error, 'error', { lang: getFallbackLang(locale, true) });
-            return;
-          }
-          const resolvedActive = !result.policy.paused;
-          setHostAutoClipSyncOverride(resolvedActive);
-          showToast(
-            resolvedActive ? t('app.autoClipSyncOn') : t('app.autoClipSyncPaused'),
-            'info',
-          );
-        })
-        .catch(() => {
-          setHostAutoClipSyncOverride(prev);
-          showToast(t('app.hostClipSyncUpdateFailed'), 'error');
-        })
-        .finally(() => {
-          setIsUpdatingHostClipSync(false);
-        });
+      updateHostClipPolicyField('paused', !hostClipPaused);
       return;
     }
 
@@ -2156,23 +2137,34 @@ const RoomDashboardContent: React.FC = () => {
             {/* Live Bidirectional Clipboard Strip */}
             {(serverInfo?.isHost || roomSettings.allowClipboard !== false) && (
               <div className="ab-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3">
-                <div className="flex items-center justify-between sm:justify-start gap-2.5 shrink-0">
+                <div className="flex items-center justify-between sm:justify-start gap-2 flex-wrap shrink-0">
                   <button
                     type="button"
                     role="switch"
                     aria-checked={autoClipSync}
+                    disabled={Boolean(serverInfo?.isHost && pendingHostClip.paused !== undefined)}
                     onClick={toggleAutoClipSync}
-                    className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors"
-                    style={{
-                      background: autoClipSync ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
-                      borderColor: autoClipSync ? 'rgba(16, 185, 129, 0.3)' : 'var(--border)',
-                      color: autoClipSync ? 'var(--success)' : 'var(--text-secondary)',
-                    }}
+                    className="apple-press ab-clip-switch"
                     title={t('app.liveClipToggleTitle')}
                   >
-                    <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
-                    <span>{autoClipSync ? t('app.liveClipOn') : t('app.liveClipOff')}</span>
+                    <span aria-hidden="true" className="ab-clip-switch-dot" />
+                    <span>{t(autoClipSync ? 'app.liveClipOn' : 'app.liveClipOff')}</span>
                   </button>
+                  {serverInfo?.isHost && (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={hostExcludePasswords}
+                      disabled={pendingHostClip.excludePasswords !== undefined}
+                      onClick={() => updateHostClipPolicyField('excludePasswords', !hostExcludePasswords)}
+                      data-testid="host-exclude-passwords-toggle"
+                      className="apple-press ab-clip-switch"
+                      title={t('app.excludePasswordsToggleTitle')}
+                    >
+                      <span aria-hidden="true" className="ab-clip-switch-dot" />
+                      <span>{t(hostExcludePasswords ? 'app.excludePasswordsOn' : 'app.excludePasswordsOff')}</span>
+                    </button>
+                  )}
                   {clipboardItems[0] && (
                     <button
                       type="button"

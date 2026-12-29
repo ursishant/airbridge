@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "Headless host (no display server detected)",
   "troubleshooter.hostClipboardUnavailable": "Host clipboard sync unavailable ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Display: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Tools: {tools}"
+  "troubleshooter.hostClipboardTools": "Tools: {tools}",
+  "app.excludePasswordsOn": "Skip Passwords ON",
+  "app.excludePasswordsOff": "Skip Passwords OFF",
+  "app.excludePasswordsToggleTitle": "Skip password-like entries during host clipboard sync",
+  "app.excludePasswordsEnabled": "Password filtering ON for host clipboard sync",
+  "app.excludePasswordsDisabled": "Password filtering OFF for host clipboard sync",
+  "troubleshooter.hostClipboardPolicyActive": "Host sync: Active",
+  "troubleshooter.hostClipboardPolicyPaused": "Host sync: Paused",
+  "troubleshooter.hostClipboardPasswordsFiltered": "Password filter: On",
+  "troubleshooter.hostClipboardPasswordsIncluded": "Password filter: Off"
 }

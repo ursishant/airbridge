@@ -547,3 +547,56 @@ func TestBuildSnapshotPopulatesAllNineFields(t *testing.T) {
 		t.Fatalf("VaultDestination mismatch: %q", cfg.VaultDestination)
 	}
 }
+
+func TestHostClipboardSyncPersistenceAndDefaults(t *testing.T) {
+	dir := t.TempDir()
+	st := state.New()
+	sec := security.New()
+	sh := share.New()
+
+	paused := true
+	exclude := false
+	st.UpdateHostClipboardSync(&paused, &exclude)
+
+	cfg := BuildConfigSnapshot(st, sec, sh)
+	if cfg.HostClipboardSync == nil || !cfg.HostClipboardSync.Paused || cfg.HostClipboardSync.ExcludePasswords {
+		t.Fatalf("expected HostClipboardSync {paused:true, excludePasswords:false} in snapshot, got %+v", cfg.HostClipboardSync)
+	}
+	if err := SaveConfig(dir, cfg); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+
+	snap, ok, err := Load(dir)
+	if err != nil || !ok {
+		t.Fatalf("Load failed: ok=%v err=%v", ok, err)
+	}
+	if snap.HostClipboardSync == nil || !snap.HostClipboardSync.Paused || snap.HostClipboardSync.ExcludePasswords {
+		t.Fatalf("expected restored HostClipboardSync {paused:true, excludePasswords:false}, got %+v", snap.HostClipboardSync)
+	}
+
+	// Partial hostClipboardSync in config.json should preserve defaults for omitted fields.
+	partialDir := t.TempDir()
+	if err := os.WriteFile(ConfigPath(partialDir), []byte(`{"hostClipboardSync":{"paused":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partialSnap, ok, err := Load(partialDir)
+	if err != nil || !ok {
+		t.Fatalf("Load partial config failed: ok=%v err=%v", ok, err)
+	}
+	if partialSnap.HostClipboardSync == nil || !partialSnap.HostClipboardSync.Paused || !partialSnap.HostClipboardSync.ExcludePasswords {
+		t.Fatalf("expected partial HostClipboardSync to default excludePasswords=true, got %+v", partialSnap.HostClipboardSync)
+	}
+
+	// Legacy state.json migration should preserve hostClipboardSync.
+	legacyDir := t.TempDir()
+	if err := os.WriteFile(StatePath(legacyDir), []byte(`{"hostClipboardSync":{"excludePasswords":false}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacySnap, ok, err := Load(legacyDir)
+	if err != nil || !ok {
+		t.Fatalf("Load legacy state failed: ok=%v err=%v", ok, err)
+	}
+	if legacySnap.HostClipboardSync == nil || legacySnap.HostClipboardSync.Paused || legacySnap.HostClipboardSync.ExcludePasswords {
+		t.Fatalf("expected legacy HostClipboardSync {paused:false, excludePasswords:false}, got %+v", legacySnap.HostClipboardSync)
+	}
+}

@@ -5,6 +5,8 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const express = require('express');
+const WebSocket = require('ws');
+const { StateStore } = require('../lib/stateStore');
 
 const TEST_ROOT_DIR = fs.mkdtempSync(
   path.join(os.tmpdir(), 'airbridge-host-clip-sync-test-'),
@@ -249,6 +251,120 @@ describe('Host clipboard sync policy API (Node)', () => {
       assert.equal(writtenImages.length, 1);
     } finally {
       await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('persists hostClipboardSync to disk and broadcasts host_clipboard_sync_updated strictly to host WebSocket clients', async () => {
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const wsBase = `ws://127.0.0.1:${port}/ws`;
+
+    const waitForWsMessage = (ws, predicate, timeoutMs = 5000) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          ws.off('message', onMsg);
+          reject(new Error('Timed out waiting for WebSocket message'));
+        }, timeoutMs);
+        const onMsg = (raw) => {
+          try {
+            const parsed = JSON.parse(raw.toString());
+            if (predicate(parsed)) {
+              clearTimeout(timer);
+              ws.off('message', onMsg);
+              resolve(parsed);
+            }
+          } catch {}
+        };
+        ws.on('message', onMsg);
+      });
+
+    let hostWs;
+    let peerWs;
+    const peerMessages = [];
+    try {
+      hostWs = new WebSocket(`${wsBase}?id=host-ws-sync`);
+      const hostInit = waitForWsMessage(hostWs, (m) => m.type === 'init');
+      await new Promise((resolve, reject) => {
+        hostWs.once('open', resolve);
+        hostWs.once('error', reject);
+      });
+      await hostInit;
+
+      peerWs = new WebSocket(`${wsBase}?id=peer-ws-sync`, {
+        headers: { 'x-airbridge-simulated-peer': '1' },
+      });
+      peerWs.on('message', (raw) => {
+        try {
+          peerMessages.push(JSON.parse(raw.toString()));
+        } catch {}
+      });
+      const peerInit = waitForWsMessage(peerWs, (m) => m.type === 'init');
+      await new Promise((resolve, reject) => {
+        peerWs.once('open', resolve);
+        peerWs.once('error', reject);
+      });
+      await peerInit;
+
+      const hostUpdatePromise = waitForWsMessage(
+        hostWs,
+        (m) => m.type === 'host_clipboard_sync_updated',
+      );
+      const patchRes = await fetch(`${baseUrl}/api/clipboard/host-sync`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paused: true, excludePasswords: false }),
+      });
+      assert.equal(patchRes.status, 200);
+
+      const hostUpdate = await hostUpdatePromise;
+      assert.deepEqual(hostUpdate.hostClipboardSync, {
+        paused: true,
+        excludePasswords: false,
+      });
+
+      // Verify sentinel clipboard event arrives at peer without any host_clipboard_sync_updated event
+      const peerSentinel = waitForWsMessage(
+        peerWs,
+        (m) => m.type === 'clipboard_sync',
+      );
+      const clipRes = await fetch(`${baseUrl}/api/clipboard`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'node-sentinel-check', from: 'Host' }),
+      });
+      assert.equal(clipRes.status, 201);
+      await peerSentinel;
+
+      assert.equal(
+        peerMessages.some((m) => m.type === 'host_clipboard_sync_updated'),
+        false,
+        'Guest peer WebSocket must never receive host_clipboard_sync_updated',
+      );
+
+      // Verify policy persisted on disk by loading a fresh StateStore instance
+      await stateStore.writeQueue;
+      const reloaded = new StateStore({
+        appDataDir: process.env.AIRBRIDGE_DATA_DIR,
+      });
+      assert.deepEqual(reloaded.getState().hostClipboardSync, {
+        paused: true,
+        excludePasswords: false,
+      });
+    } finally {
+      try {
+        hostWs?.close();
+      } catch {}
+      try {
+        peerWs?.close();
+      } catch {}
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });

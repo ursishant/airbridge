@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "Hôte sans écran (aucun serveur d'affichage détecté)",
   "troubleshooter.hostClipboardUnavailable": "Synchronisation du presse-papiers de l'hôte indisponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Affichage : {displayServer}",
-  "troubleshooter.hostClipboardTools": "Outils : {tools}"
+  "troubleshooter.hostClipboardTools": "Outils : {tools}",
+  "app.excludePasswordsOn": "Ignorer mots de passe OUI",
+  "app.excludePasswordsOff": "Ignorer mots de passe NON",
+  "app.excludePasswordsToggleTitle": "Ignorer les entrées de type mot de passe lors de la synchronisation du presse-papiers hôte",
+  "app.excludePasswordsEnabled": "Filtre de mots de passe ACTIVÉ pour le presse-papiers hôte",
+  "app.excludePasswordsDisabled": "Filtre de mots de passe DÉSACTIVÉ pour le presse-papiers hôte",
+  "troubleshooter.hostClipboardPolicyActive": "Synchro hôte : Active",
+  "troubleshooter.hostClipboardPolicyPaused": "Synchro hôte : En pause",
+  "troubleshooter.hostClipboardPasswordsFiltered": "Filtre mots de passe : Activé",
+  "troubleshooter.hostClipboardPasswordsIncluded": "Filtre mots de passe : Désactivé"
 }

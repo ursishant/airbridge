@@ -273,6 +273,7 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
 
   const hostClipboard: HostClipboardStatus | null =
     serverDiag?.hostClipboard ?? serverInfo?.hostClipboard ?? null;
+  const hostClipboardSync = serverInfo?.hostClipboardSync ?? null;
 
   const hostClipboardCheck = useMemo<DiagnosticProbeResult | null>(() => {
     if (!hostClipboard) return null;
@@ -663,6 +664,21 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
               {hostClipboardCheck.detail && (
                 <p className="text-[11px] font-mono break-all" style={{ color: 'var(--text-tertiary)' }}>
                   {hostClipboardCheck.detail}
+                </p>
+              )}
+              {hostClipboardSync && (
+                <p
+                  data-testid="host-clipboard-policy-summary"
+                  className="text-[11px] font-medium"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {hostClipboardSync.paused
+                    ? t('troubleshooter.hostClipboardPolicyPaused')
+                    : t('troubleshooter.hostClipboardPolicyActive')}
+                  {' · '}
+                  {hostClipboardSync.excludePasswords
+                    ? t('troubleshooter.hostClipboardPasswordsFiltered')
+                    : t('troubleshooter.hostClipboardPasswordsIncluded')}
                 </p>
               )}
               {hostClipboardCheck.hint && (

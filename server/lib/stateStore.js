@@ -359,6 +359,10 @@ class StateStore {
         collisionPolicy: DEFAULT_COLLISION_POLICY,
         requireReceiveReview: false,
       },
+      hostClipboardSync: {
+        paused: false,
+        excludePasswords: true,
+      },
       networkSettings: {
         ...DEFAULT_NETWORK_SETTINGS,
         interfacePatterns: [],
@@ -1039,6 +1043,18 @@ class StateStore {
         }
       }
       if (
+        parsed.hostClipboardSync &&
+        typeof parsed.hostClipboardSync === 'object'
+      ) {
+        if (typeof parsed.hostClipboardSync.paused === 'boolean') {
+          this.state.hostClipboardSync.paused = parsed.hostClipboardSync.paused;
+        }
+        if (typeof parsed.hostClipboardSync.excludePasswords === 'boolean') {
+          this.state.hostClipboardSync.excludePasswords =
+            parsed.hostClipboardSync.excludePasswords;
+        }
+      }
+      if (
         parsed.networkSettings &&
         typeof parsed.networkSettings === 'object'
       ) {
@@ -1441,6 +1457,11 @@ class StateStore {
         requireReceiveReview: Boolean(
           this.state.roomSettings?.requireReceiveReview,
         ),
+      },
+      hostClipboardSync: {
+        paused: this.state.hostClipboardSync?.paused === true,
+        excludePasswords:
+          this.state.hostClipboardSync?.excludePasswords !== false,
       },
       networkSettings: normalizeNetworkSettings(this.state.networkSettings),
       vaultDestination:

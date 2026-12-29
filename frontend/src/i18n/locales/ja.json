@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "ヘッドレスホスト（ディスプレイサーバー未検出）",
   "troubleshooter.hostClipboardUnavailable": "ホストクリップボード同期を利用できません（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "ディスプレイ: {displayServer}",
-  "troubleshooter.hostClipboardTools": "ツール: {tools}"
+  "troubleshooter.hostClipboardTools": "ツール: {tools}",
+  "app.excludePasswordsOn": "パスワード除外 ON",
+  "app.excludePasswordsOff": "パスワード除外 OFF",
+  "app.excludePasswordsToggleTitle": "ホストのクリップボード同期時にパスワードらしき文字列を除外",
+  "app.excludePasswordsEnabled": "ホストクリップボードのパスワード除外を ON にしました",
+  "app.excludePasswordsDisabled": "ホストクリップボードのパスワード除外を OFF にしました",
+  "troubleshooter.hostClipboardPolicyActive": "ホスト同期: 有効",
+  "troubleshooter.hostClipboardPolicyPaused": "ホスト同期: 一時停止",
+  "troubleshooter.hostClipboardPasswordsFiltered": "パスワード除外: ON",
+  "troubleshooter.hostClipboardPasswordsIncluded": "パスワード除外: OFF"
 }

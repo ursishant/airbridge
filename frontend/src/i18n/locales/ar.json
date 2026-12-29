@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "مضيف بدون شاشة (لم يتم اكتشاف خادم عرض)",
   "troubleshooter.hostClipboardUnavailable": "مزامنة حافظة المضيف غير متوفرة ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "العرض: {displayServer}",
-  "troubleshooter.hostClipboardTools": "الأدوات: {tools}"
+  "troubleshooter.hostClipboardTools": "الأدوات: {tools}",
+  "app.excludePasswordsOn": "تجاهل كلمات المرور مفعّل",
+  "app.excludePasswordsOff": "تجاهل كلمات المرور متوقف",
+  "app.excludePasswordsToggleTitle": "تجاهل النصوص الشبيهة بكلمات المرور أثناء مزامنة حافظة المضيف",
+  "app.excludePasswordsEnabled": "تم تفعيل تصفية كلمات المرور لمزامنة حافظة المضيف",
+  "app.excludePasswordsDisabled": "تم إيقاف تصفية كلمات المرور لمزامنة حافظة المضيف",
+  "troubleshooter.hostClipboardPolicyActive": "مزامنة المضيف: نشطة",
+  "troubleshooter.hostClipboardPolicyPaused": "مزامنة المضيف: متوقفة مؤقتًا",
+  "troubleshooter.hostClipboardPasswordsFiltered": "تصفية كلمات المرور: مفعّلة",
+  "troubleshooter.hostClipboardPasswordsIncluded": "تصفية كلمات المرور: متوقفة"
 }

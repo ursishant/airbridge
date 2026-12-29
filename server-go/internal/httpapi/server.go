@@ -64,6 +64,7 @@ type Server struct {
 	onStateChange   func()
 	onConfigChange  func()
 	onHistoryChange func()
+	onTrayRefresh   func()
 	configWriter    *persist.Writer
 	upd             *updater.Updater
 	embedFS         fs.FS
@@ -105,6 +106,7 @@ type Options struct {
 	OnStateChange   func()
 	OnConfigChange  func()
 	OnHistoryChange func()
+	OnTrayRefresh   func()
 	ConfigWriter    *persist.Writer
 	Updater         *updater.Updater
 	EmbedFS         fs.FS
@@ -146,6 +148,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var onStateChange func()
 	var onConfigChange func()
 	var onHistoryChange func()
+	var onTrayRefresh func()
 	var configWriter *persist.Writer
 	var upd *updater.Updater
 	var embedFS fs.FS
@@ -176,6 +179,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		onStateChange = opts[0].OnStateChange
 		onConfigChange = opts[0].OnConfigChange
 		onHistoryChange = opts[0].OnHistoryChange
+		onTrayRefresh = opts[0].OnTrayRefresh
 		configWriter = opts[0].ConfigWriter
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
@@ -232,6 +236,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		onStateChange:   onStateChange,
 		onConfigChange:  onConfigChange,
 		onHistoryChange: onHistoryChange,
+		onTrayRefresh:   onTrayRefresh,
 		configWriter:    configWriter,
 		upd:             upd,
 		embedFS:         embedFS,
@@ -1095,11 +1100,21 @@ func (s *Server) handleHostClipboardSyncPatch(w http.ResponseWriter, r *http.Req
 		return
 	}
 	prev, next := s.state.UpdateHostClipboardSync(body.Paused, body.ExcludePasswords)
+	s.persistConfig()
 	if s.osclip != nil {
 		if prev.Paused && !next.Paused {
 			s.osclip.Reseed()
 		}
 		s.osclip.NotifyStateChanged()
+	}
+	if s.onTrayRefresh != nil {
+		s.onTrayRefresh()
+	}
+	if s.hub != nil {
+		s.hub.BroadcastHostOnly(map[string]any{
+			"type":              "host_clipboard_sync_updated",
+			"hostClipboardSync": next,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":           true,

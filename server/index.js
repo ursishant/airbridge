@@ -1132,7 +1132,8 @@ function broadcast(message, excludeWs = null) {
     message.type === 'device_approval_requested' ||
     message.type === 'incoming_transfer_review' ||
     message.type === 'incoming_transfer_review_resolved' ||
-    message.type === 'pairing_credential_consumed'
+    message.type === 'pairing_credential_consumed' ||
+    message.type === 'host_clipboard_sync_updated'
   ) {
     const data = JSON.stringify(message);
     for (const clientWs of wss.clients) {
@@ -2326,7 +2327,11 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
           await stateStore.recordClipboardItem(clipItem);
 
-          if (!ws.isHost && !hostClipboardSync.paused && text.trim()) {
+          if (
+            !ws.isHost &&
+            !getHostClipboardSyncPolicy().paused &&
+            text.trim()
+          ) {
             lastSyncedOsClip = text;
             writeOsClipboard(text);
           }
@@ -2648,31 +2653,37 @@ wss.on('connection', (ws, req, wsAuthContext) => {
 
 let lastSyncedOsClip = '';
 let lastSyncedOsClipImageHash = '';
-const hostClipboardSync = {
-  paused: false,
-  excludePasswords: true,
-};
 
 function getHostClipboardSyncPolicy() {
+  const current = stateStore.getState()?.hostClipboardSync;
   return {
-    paused: hostClipboardSync.paused,
-    excludePasswords: hostClipboardSync.excludePasswords,
+    paused: current?.paused === true,
+    excludePasswords: current?.excludePasswords !== false,
   };
 }
 
 async function updateHostClipboardSyncPolicy(patch = {}) {
-  const wasPaused = hostClipboardSync.paused;
-  if (typeof patch.paused === 'boolean') {
-    hostClipboardSync.paused = patch.paused;
-  }
-  if (typeof patch.excludePasswords === 'boolean') {
-    hostClipboardSync.excludePasswords = patch.excludePasswords;
-  }
-  const resumed = wasPaused && !hostClipboardSync.paused;
+  const state = stateStore.getState();
+  const prev = getHostClipboardSyncPolicy();
+  const next = {
+    paused: typeof patch.paused === 'boolean' ? patch.paused : prev.paused,
+    excludePasswords:
+      typeof patch.excludePasswords === 'boolean'
+        ? patch.excludePasswords
+        : prev.excludePasswords,
+  };
+  state.hostClipboardSync = next;
+  await stateStore.save();
+  const resumed = prev.paused && !next.paused;
   if (osClipboardPoller) {
     await osClipboardPoller.refresh({ reseed: resumed });
   }
-  return getHostClipboardSyncPolicy();
+  trayController?.scheduleRefresh();
+  broadcast({
+    type: 'host_clipboard_sync_updated',
+    hostClipboardSync: next,
+  });
+  return { ...next };
 }
 
 let osClipboardPoller = null;

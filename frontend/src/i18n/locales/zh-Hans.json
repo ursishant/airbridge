@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "无头主机（未检测到显示服务器）",
   "troubleshooter.hostClipboardUnavailable": "主机剪贴板同步不可用（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "显示服务器：{displayServer}",
-  "troubleshooter.hostClipboardTools": "工具：{tools}"
+  "troubleshooter.hostClipboardTools": "工具：{tools}",
+  "app.excludePasswordsOn": "跳过密码 开",
+  "app.excludePasswordsOff": "跳过密码 关",
+  "app.excludePasswordsToggleTitle": "主机剪贴板同步时跳过疑似密码内容",
+  "app.excludePasswordsEnabled": "主机剪贴板密码过滤已开启",
+  "app.excludePasswordsDisabled": "主机剪贴板密码过滤已关闭",
+  "troubleshooter.hostClipboardPolicyActive": "主机同步：已开启",
+  "troubleshooter.hostClipboardPolicyPaused": "主机同步：已暂停",
+  "troubleshooter.hostClipboardPasswordsFiltered": "密码过滤：开",
+  "troubleshooter.hostClipboardPasswordsIncluded": "密码过滤：关"
 }

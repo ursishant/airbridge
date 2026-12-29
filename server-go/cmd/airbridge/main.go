@@ -104,6 +104,9 @@ func main() {
 		if snap.RoomSettings != nil {
 			st.SetRoomSettings(*snap.RoomSettings)
 		}
+		if snap.HostClipboardSync != nil {
+			st.SetHostClipboardSync(*snap.HostClipboardSync)
+		}
 		if strings.TrimSpace(snap.VaultDestination) != "" {
 			st.SetVaultDestination(snap.VaultDestination)
 		}
@@ -252,6 +255,7 @@ func main() {
 		}
 	}
 
+	var trayMgr *tray.Manager
 	opts := httpapi.Options{
 		State:           st,
 		Clips:           clipStore,
@@ -264,13 +268,18 @@ func main() {
 		ConfigWriter:    configWriter,
 		OnConfigChange:  configWriter.MarkDirty,
 		OnHistoryChange: historyWriter.MarkDirty,
-		Updater:         upd,
-		EmbedFS:         embedded,
-		HTTPSPort:       httpsPort,
-		TLSStatus:       tlsStatus,
-		TLSError:        tlsErrMsg,
-		RateLimiter:     rl,
-		DetectNet:       netinfo.DetectWithSettings,
+		OnTrayRefresh: func() {
+			if trayMgr != nil {
+				trayMgr.Refresh()
+			}
+		},
+		Updater:     upd,
+		EmbedFS:     embedded,
+		HTTPSPort:   httpsPort,
+		TLSStatus:   tlsStatus,
+		TLSError:    tlsErrMsg,
+		RateLimiter: rl,
+		DetectNet:   netinfo.DetectWithSettings,
 	}
 	if tlsBundle != nil {
 		opts.TLSCertPEM = tlsBundle.CertPEM
@@ -347,7 +356,6 @@ func main() {
 	}
 	tunedHTTPLn := &tunedListener{Listener: httpLn}
 
-	var trayMgr *tray.Manager
 	lc := lifecycle.New(lifecycle.Config{
 		Host:      cfg.Host,
 		DataDir:   cfg.DataDir,
@@ -442,6 +450,11 @@ func main() {
 						cur := st.HostClipboardSync()
 						nextPaused := !cur.Paused
 						prev, next := st.UpdateHostClipboardSync(&nextPaused, nil)
+						configWriter.MarkDirty()
+						hb.BroadcastHostOnly(map[string]any{
+							"type":              "host_clipboard_sync_updated",
+							"hostClipboardSync": next,
+						})
 						if prev.Paused && !next.Paused {
 							clipWatcher.Reseed()
 						}
@@ -450,7 +463,12 @@ func main() {
 					case "toggle_exclude_passwords":
 						cur := st.HostClipboardSync()
 						nextExclude := !cur.ExcludePasswords
-						st.UpdateHostClipboardSync(nil, &nextExclude)
+						_, next := st.UpdateHostClipboardSync(nil, &nextExclude)
+						configWriter.MarkDirty()
+						hb.BroadcastHostOnly(map[string]any{
+							"type":              "host_clipboard_sync_updated",
+							"hostClipboardSync": next,
+						})
 						clipWatcher.NotifyStateChanged()
 						trayMgr.Refresh()
 					case "toggle_room_clipboard":

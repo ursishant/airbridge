@@ -1556,5 +1556,14 @@
   "troubleshooter.hostClipboardHeadless": "Headless-Host (kein Display-Server erkannt)",
   "troubleshooter.hostClipboardUnavailable": "Host-Zwischenablage-Synchronisierung nicht verfügbar ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Anzeige: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}"
+  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}",
+  "app.excludePasswordsOn": "Passwörter filtern AN",
+  "app.excludePasswordsOff": "Passwörter filtern AUS",
+  "app.excludePasswordsToggleTitle": "Passwortähnliche Einträge bei der Host-Zwischenablage überspringen",
+  "app.excludePasswordsEnabled": "Passwortfilter für Host-Zwischenablage AKTIV",
+  "app.excludePasswordsDisabled": "Passwortfilter für Host-Zwischenablage AUS",
+  "troubleshooter.hostClipboardPolicyActive": "Host-Sync: Aktiv",
+  "troubleshooter.hostClipboardPolicyPaused": "Host-Sync: Pausiert",
+  "troubleshooter.hostClipboardPasswordsFiltered": "Passwortfilter: An",
+  "troubleshooter.hostClipboardPasswordsIncluded": "Passwortfilter: Aus"
 }
