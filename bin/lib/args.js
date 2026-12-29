@@ -162,7 +162,14 @@ const CLI_SPEC = Object.freeze({
       flags: Object.freeze(['--get']),
       valueType: 'boolean',
       repeatable: false,
-      description: 'Read latest synced clipboard text (with "clipboard")',
+      description: 'Read latest synced clipboard item (with "clipboard")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--copy']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Copy fetched clipboard text or image into the local OS clipboard (with "paste" or "clipboard --get")',
     }),
     Object.freeze({
       flags: Object.freeze(['-o', '--out']),
@@ -911,9 +918,9 @@ function getHelpText() {
     '  airbridge discover|scan [--timeout <ms>] [--remember] [--remember-as <alias>] [--json]',
     '  airbridge hosts <list|add|remove|default> [options]',
     '  airbridge -t <text|-> [options]',
-    '  airbridge clipboard <text|-> [options]',
-    '  airbridge clipboard [--get] [options]',
-    '  airbridge paste [options]',
+    '  airbridge clipboard [<text|->] [options]',
+    '  airbridge clipboard --get [--copy] [options]',
+    '  airbridge paste [--copy] [options]',
     '  airbridge start [options]',
     '  airbridge stop [options]',
     '  airbridge restart [options]',
@@ -927,7 +934,8 @@ function getHelpText() {
     '',
     'Options:',
     '  -t, --text <text|->         Push text (or "-" for stdin) to the live clipboard',
-    '  --get                       Read latest synced clipboard text (with "clipboard")',
+    '  --get                       Read latest synced clipboard item (with "clipboard")',
+    '  --copy                      Copy fetched clipboard text or image into the local OS clipboard (with "paste" or "clipboard --get")',
     '  -o, --out <dir|->           Output directory for "get"/"watch" (use "-" with "get" for stdout)',
     '  --stdout                    Write downloaded bytes directly to stdout (same as -o -)',
     '  --zip                       Download folder or --all as a ZIP archive',
@@ -1051,6 +1059,7 @@ function parseArgs(argv, env = process.env) {
     text: null,
     readStdin: false,
     get: false,
+    copy: false,
     out: null,
     stdout: false,
     zip: false,
@@ -1153,6 +1162,11 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--get') {
       parsed.get = true;
+      continue;
+    }
+
+    if (arg === '--copy') {
+      parsed.copy = true;
       continue;
     }
 
@@ -1427,14 +1441,6 @@ function parseArgs(argv, env = process.env) {
 
   if (parsed.command === 'clipboard') {
     if (
-      !parsed.get &&
-      parsed.text === null &&
-      !parsed.readStdin &&
-      parsed.paths.length === 0
-    ) {
-      parsed.get = true;
-    }
-    if (
       parsed.get &&
       (parsed.text !== null || parsed.readStdin || parsed.paths.length > 0)
     ) {
@@ -1442,6 +1448,17 @@ function parseArgs(argv, env = process.env) {
         'Cannot combine clipboard read mode (--get/paste) with clipboard text input.',
       );
     }
+  }
+
+  if (
+    parsed.copy &&
+    !parsed.help &&
+    !parsed.version &&
+    (parsed.command !== 'clipboard' || !parsed.get)
+  ) {
+    throw new Error(
+      '--copy is only supported with clipboard read mode ("airbridge paste --copy" or "airbridge clipboard --get --copy").',
+    );
   }
 
   if (

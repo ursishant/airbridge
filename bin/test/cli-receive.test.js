@@ -191,14 +191,16 @@ describe('CLI receive & peer discovery argument parsing', () => {
     );
   });
 
-  it('parses clipboard read modes (clipboard --get, bare clipboard, paste) and rejects conflicts', () => {
+  it('parses clipboard read modes (clipboard --get, paste) and bare clipboard push mode and rejects conflicts', () => {
     const withFlag = parseArgs(['clipboard', '--get'], {});
     assert.equal(withFlag.command, 'clipboard');
     assert.equal(withFlag.get, true);
 
     const bare = parseArgs(['clipboard'], {});
     assert.equal(bare.command, 'clipboard');
-    assert.equal(bare.get, true);
+    assert.equal(bare.get, false);
+    assert.equal(bare.text, null);
+    assert.equal(bare.readStdin, false);
 
     const paste = parseArgs(['paste', '--url', 'http://192.168.1.9:5050'], {});
     assert.equal(paste.command, 'clipboard');
@@ -1468,7 +1470,7 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
         'nested spec doc',
       );
 
-      // 7. Clipboard push + read via `clipboard --get`, bare `clipboard`, `paste`, and `--json`
+      // 7. Clipboard push + read via `clipboard --get`, `paste`, and `--json`
       const pushCode = await runCli(
         [
           'clipboard',
@@ -1483,7 +1485,6 @@ describe('CLI receive, clipboard read, and peer discovery end-to-end against unm
 
       for (const args of [
         ['clipboard', '--get', '--port', String(port), '--no-autostart'],
-        ['clipboard', '--port', String(port), '--no-autostart'],
         ['paste', '--port', String(port), '--no-autostart'],
       ]) {
         const cOut = createCaptureStream();

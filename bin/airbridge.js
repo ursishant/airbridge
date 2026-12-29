@@ -1691,10 +1691,19 @@ async function runCli(argv, io = {}) {
     if (parsed.command === 'clipboard') {
       const {
         readStdinText,
+        readLocalOsClipboard,
+        writeLocalOsClipboardText,
+        writeLocalOsClipboardImage,
         pushClipboardText,
         fetchClipboardHistory,
+        fetchClipboardImage,
       } = require('./lib/clipboard');
       const target = resolveCommandTarget(parsed, profileOptions);
+      const osClipboardOptions = {
+        env,
+        platform: parsed.platform || io.platform || process.platform,
+        osClipboard: io.osClipboard || null,
+      };
 
       if (parsed.get) {
         const serverState = await ensureTargetServerRunning(target, parsed, {
@@ -1707,7 +1716,7 @@ async function runCli(argv, io = {}) {
           httpsAgent,
         });
 
-        const { items, latest } = await fetchClipboardHistory({
+        const { items, latest, latestItem } = await fetchClipboardHistory({
           baseUrl: target.baseUrl,
           pin: target.pin,
           fetchImpl: effectiveFetchImpl,
@@ -1720,12 +1729,50 @@ async function runCli(argv, io = {}) {
           profileOptions,
         );
 
+        const activeItem = latestItem || latest;
+        let copied = false;
+
+        if (parsed.copy) {
+          if (!activeItem) {
+            throw new Error('No clipboard items available.');
+          }
+          if (activeItem.kind === 'image') {
+            const imageId = activeItem.imageId || activeItem.id;
+            const downloaded = await fetchClipboardImage({
+              baseUrl: target.baseUrl,
+              imageId,
+              pin: target.pin,
+              fetchImpl: effectiveFetchImpl,
+            });
+            await writeLocalOsClipboardImage(
+              downloaded.buffer,
+              downloaded.mimeType || activeItem.mimeType || 'image/png',
+              osClipboardOptions,
+            );
+            copied = true;
+          } else {
+            const textToCopy =
+              typeof activeItem.text === 'string' && activeItem.text.length > 0
+                ? activeItem.text
+                : latest && typeof latest.text === 'string'
+                  ? latest.text
+                  : '';
+            if (!textToCopy) {
+              throw new Error('No clipboard text available.');
+            }
+            await writeLocalOsClipboardText(textToCopy, osClipboardOptions);
+            copied = true;
+          }
+        }
+
         if (parsed.json) {
           stdout.write(
             `${JSON.stringify(
               {
                 items,
                 latest,
+                latestItem,
+                ...(copied ? { copied: true } : {}),
                 serverStarted: serverState.started,
                 ...(rememberedHost ? { rememberedHost } : {}),
               },
@@ -1736,11 +1783,50 @@ async function runCli(argv, io = {}) {
           return 0;
         }
 
-        if (!latest) {
+        if (!activeItem) {
           throw new Error('No clipboard text available.');
         }
 
-        stdout.write(latest.text);
+        if (activeItem.kind === 'image') {
+          const imageId = activeItem.imageId || activeItem.id || 'image';
+          const filename = activeItem.filename || imageId;
+          const mimeType = activeItem.mimeType || 'image/png';
+          const sizeLabel = Number.isFinite(activeItem.size)
+            ? `, ${activeItem.size} B`
+            : '';
+          const imagePath =
+            typeof activeItem.imageUrl === 'string' && activeItem.imageUrl
+              ? activeItem.imageUrl
+              : `/api/clipboard/image/${encodeURIComponent(imageId)}`;
+          if (copied) {
+            stdout.write(
+              `Copied clipboard image to local OS clipboard: ${filename} (${mimeType}${sizeLabel})\n`,
+            );
+          } else {
+            stdout.write(
+              `Clipboard image: ${filename} (${mimeType}${sizeLabel}) ${target.baseUrl}${imagePath}\n` +
+                'Tip: Pass --copy to copy this image into your local OS clipboard.\n',
+            );
+          }
+          if (rememberedHost) {
+            stderr.write(
+              `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
+            );
+          }
+          return 0;
+        }
+
+        const outputText =
+          typeof activeItem.text === 'string' && activeItem.text.length > 0
+            ? activeItem.text
+            : latest && typeof latest.text === 'string'
+              ? latest.text
+              : '';
+        if (!outputText) {
+          throw new Error('No clipboard text available.');
+        }
+
+        stdout.write(outputText);
         if (rememberedHost) {
           stderr.write(
             `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
@@ -1752,6 +1838,8 @@ async function runCli(argv, io = {}) {
       let text = parsed.text;
       if (parsed.readStdin) {
         text = await readStdinText(stdin);
+      } else if (text === null) {
+        text = await readLocalOsClipboard(osClipboardOptions);
       }
       if (typeof text !== 'string' || text.length === 0) {
         throw new Error(
