@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "हेडलेस होस्ट (कोई डिस्प्ले सर्वर नहीं मिला)",
   "troubleshooter.hostClipboardUnavailable": "होस्ट क्लिपबोर्ड सिंक अनुपलब्ध ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "डिस्प्ले: {displayServer}",
-  "troubleshooter.hostClipboardTools": "टूल: {tools}"
+  "troubleshooter.hostClipboardTools": "टूल: {tools}",
+  "radar.directDropModeTitle": "चयनित उपकरणों के लिए बिना डिस्क Direct Drop और रूम वॉल्ट के बीच स्विच करें",
+  "radar.directDropModeOn": "Direct Drop (बिना डिस्क)",
+  "radar.vaultModeOn": "रूम वॉल्ट",
+  "directDrop.composerHeadingMany": "{count} उपकरणों को भेजें",
+  "directDrop.sendingToMany": "{count} उपकरणों पर Direct Drop",
+  "directDrop.removeRecipientAria": "{peerName} को हटाएं",
+  "directDrop.fanoutSummary": "{total} में से {done} पूर्ण · {active} सक्रिय",
+  "directDrop.fanoutSummaryWithFailed": "{done} पूर्ण · {failed} विफल · {active} सक्रिय",
+  "directDrop.fanoutSummaryComplete": "पूर्ण · {total} में से {done} उपकरण · {size}",
+  "directDrop.peerStatusWaiting": "प्रतीक्षा में...",
+  "directDrop.peerStatusQueued": "कतार में",
+  "directDrop.peerStatusDeclined": "अस्वीकृत",
+  "directDrop.peerStatusCanceled": "रद्द किया गया",
+  "directDrop.peerFilesProgress": "{done}/{total} फ़ाइलें",
+  "directDrop.cancelPeerAria": "{peerName} को ट्रांसफ़र रद्द करें",
+  "directDrop.retryPeerAria": "{peerName} को ट्रांसफ़र पुनः प्रयास करें",
+  "directDrop.cancelAll": "सभी रद्द करें"
 }

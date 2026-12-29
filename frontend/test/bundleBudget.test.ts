@@ -218,13 +218,13 @@ describe('frontend production bundle budget', () => {
     assert.ok(dashboardChunk, 'Expected RoomDashboardApp-*.js chunk in build output');
 
     // DirectDropManager is lazy-split into its own chunk; allow ~1.8 kB for the inline Instant Send,
-    // Direct Drop trigger, Auto-accept toggle, and HTTP fast-mode controls while keeping >=113 kB off baseline.
+    // Direct Drop delivery mode toggle, multi-recipient routing, Auto-accept toggle, and HTTP fast-mode controls.
     const dashboardBuf = fs.readFileSync(path.join(ASSETS_DIR, dashboardChunk));
     const dashboardRawBytes = dashboardBuf.length;
     const dashboardGzipBytes = zlib.gzipSync(dashboardBuf, { level: 9 }).length;
     assert.ok(
-      dashboardRawBytes <= 157_500,
-      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 157.50 kB regression budget`
+      dashboardRawBytes <= 159_500,
+      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 159.50 kB regression budget`
     );
     assert.ok(
       dashboardGzipBytes <= 44_500,

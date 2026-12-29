@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "ヘッドレスホスト（ディスプレイサーバー未検出）",
   "troubleshooter.hostClipboardUnavailable": "ホストクリップボード同期を利用できません（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "ディスプレイ: {displayServer}",
-  "troubleshooter.hostClipboardTools": "ツール: {tools}"
+  "troubleshooter.hostClipboardTools": "ツール: {tools}",
+  "radar.directDropModeTitle": "選択したデバイス向けにディスクレスのDirect Dropとルーム保管庫を切り替えます",
+  "radar.directDropModeOn": "Direct Drop（ディスクレス）",
+  "radar.vaultModeOn": "ルーム保管庫",
+  "directDrop.composerHeadingMany": "{count}台のデバイスに送信",
+  "directDrop.sendingToMany": "{count}台のデバイスへDirect Drop",
+  "directDrop.removeRecipientAria": "{peerName}を削除",
+  "directDrop.fanoutSummary": "{done}/{total} 完了 · {active} 転送中",
+  "directDrop.fanoutSummaryWithFailed": "{done} 完了 · {failed} 失敗 · {active} 転送中",
+  "directDrop.fanoutSummaryComplete": "完了 · {done}/{total}台のデバイス · {size}",
+  "directDrop.peerStatusWaiting": "待機中...",
+  "directDrop.peerStatusQueued": "キュー中",
+  "directDrop.peerStatusDeclined": "辞退",
+  "directDrop.peerStatusCanceled": "キャンセル済み",
+  "directDrop.peerFilesProgress": "{done}/{total} ファイル",
+  "directDrop.cancelPeerAria": "{peerName}への転送をキャンセル",
+  "directDrop.retryPeerAria": "{peerName}への転送を再試行",
+  "directDrop.cancelAll": "すべてキャンセル"
 }

@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "Hôte sans écran (aucun serveur d'affichage détecté)",
   "troubleshooter.hostClipboardUnavailable": "Synchronisation du presse-papiers de l'hôte indisponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Affichage : {displayServer}",
-  "troubleshooter.hostClipboardTools": "Outils : {tools}"
+  "troubleshooter.hostClipboardTools": "Outils : {tools}",
+  "radar.directDropModeTitle": "Basculer entre Direct Drop sans disque et Coffre de salle pour les appareils sélectionnés",
+  "radar.directDropModeOn": "Direct Drop (sans disque)",
+  "radar.vaultModeOn": "Coffre de salle",
+  "directDrop.composerHeadingMany": "Envoyer à {count} appareils",
+  "directDrop.sendingToMany": "Direct Drop vers {count} appareils",
+  "directDrop.removeRecipientAria": "Retirer {peerName}",
+  "directDrop.fanoutSummary": "{done} sur {total} terminés · {active} actifs",
+  "directDrop.fanoutSummaryWithFailed": "{done} terminés · {failed} échoués · {active} actifs",
+  "directDrop.fanoutSummaryComplete": "Terminé · {done} sur {total} appareils · {size}",
+  "directDrop.peerStatusWaiting": "En attente...",
+  "directDrop.peerStatusQueued": "En file",
+  "directDrop.peerStatusDeclined": "Refusé",
+  "directDrop.peerStatusCanceled": "Annulé",
+  "directDrop.peerFilesProgress": "{done}/{total} fichiers",
+  "directDrop.cancelPeerAria": "Annuler le transfert vers {peerName}",
+  "directDrop.retryPeerAria": "Réessayer le transfert vers {peerName}",
+  "directDrop.cancelAll": "Tout annuler"
 }

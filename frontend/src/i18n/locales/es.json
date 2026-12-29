@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "Host sin entorno gráfico (no se detectó servidor de pantalla)",
   "troubleshooter.hostClipboardUnavailable": "Sincronización del portapapeles del host no disponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Pantalla: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Herramientas: {tools}"
+  "troubleshooter.hostClipboardTools": "Herramientas: {tools}",
+  "radar.directDropModeTitle": "Cambiar entre Direct Drop sin disco y Bóveda de sala para los dispositivos seleccionados",
+  "radar.directDropModeOn": "Direct Drop (sin disco)",
+  "radar.vaultModeOn": "Bóveda de sala",
+  "directDrop.composerHeadingMany": "Enviar a {count} dispositivos",
+  "directDrop.sendingToMany": "Direct Drop a {count} dispositivos",
+  "directDrop.removeRecipientAria": "Quitar a {peerName}",
+  "directDrop.fanoutSummary": "{done} de {total} listos · {active} activos",
+  "directDrop.fanoutSummaryWithFailed": "{done} listos · {failed} fallidos · {active} activos",
+  "directDrop.fanoutSummaryComplete": "Completado · {done} de {total} dispositivos · {size}",
+  "directDrop.peerStatusWaiting": "Esperando...",
+  "directDrop.peerStatusQueued": "En cola",
+  "directDrop.peerStatusDeclined": "Rechazado",
+  "directDrop.peerStatusCanceled": "Cancelado",
+  "directDrop.peerFilesProgress": "{done}/{total} archivos",
+  "directDrop.cancelPeerAria": "Cancelar transferencia a {peerName}",
+  "directDrop.retryPeerAria": "Reintentar transferencia a {peerName}",
+  "directDrop.cancelAll": "Cancelar todo"
 }

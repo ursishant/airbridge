@@ -30,12 +30,58 @@ export interface DirectBatchComposerItem {
   relativePath: string;
 }
 
-export interface DirectBatchComposerRequest {
+export interface DirectBatchRecipient {
   peerId: string;
   peerName: string;
+}
+
+export interface DirectBatchComposerRequest {
+  peerId?: string;
+  peerName?: string;
+  recipients?: DirectBatchRecipient[];
   items: DirectBatchComposerItem[];
   initialPicker?: 'files' | 'folder';
   nonce: number;
+}
+
+export function normalizeComposerRecipients(
+  req: Pick<DirectBatchComposerRequest, 'peerId' | 'peerName' | 'recipients'> | null | undefined
+): DirectBatchRecipient[] {
+  if (!req) return [];
+  const rawList: DirectBatchRecipient[] =
+    Array.isArray(req.recipients) && req.recipients.length > 0
+      ? req.recipients
+      : req.peerId
+        ? [{ peerId: req.peerId, peerName: req.peerName || req.peerId }]
+        : [];
+
+  const seen = new Set<string>();
+  const normalized: DirectBatchRecipient[] = [];
+  for (const entry of rawList) {
+    const peerId = String(entry?.peerId || '').trim();
+    if (!peerId || seen.has(peerId)) continue;
+    seen.add(peerId);
+    const peerName = String(entry?.peerName || '').trim() || peerId;
+    normalized.push({ peerId, peerName });
+  }
+  return normalized;
+}
+
+export function createDirectBatchComposerRequest(
+  recipients: DirectBatchRecipient[],
+  items: DirectBatchComposerItem[],
+  options?: { initialPicker?: 'files' | 'folder'; nonce?: number }
+): DirectBatchComposerRequest {
+  const normalizedRecipients = normalizeComposerRecipients({ recipients });
+  const primary = normalizedRecipients[0];
+  return {
+    peerId: primary?.peerId ?? '',
+    peerName: primary?.peerName ?? '',
+    recipients: normalizedRecipients,
+    items,
+    initialPicker: options?.initialPicker,
+    nonce: options?.nonce ?? Date.now(),
+  };
 }
 
 export interface DirectBatchSelectionSummary {

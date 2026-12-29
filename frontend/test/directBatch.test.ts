@@ -4,11 +4,13 @@ import {
   applyAcceptedFileIds,
   buildBatchRowsFromComposerItems,
   buildIncomingBatchRows,
+  createDirectBatchComposerRequest,
   detectCommonRootFolder,
   findNextQueuedRow,
   getDisplayFolderSubpath,
   markRowsForRetry,
   mergeComposerItems,
+  normalizeComposerRecipients,
   sanitizeRelativeDisplayPath,
   summarizeBatchProgress,
   summarizeBatchSelection,
@@ -117,5 +119,38 @@ describe('directBatch helpers', () => {
     );
     assert.equal(merged.length, 2);
     assert.equal(merged[1].relativePath, 'kit/notes.md');
+  });
+
+  it('normalizes multi-recipient and legacy single-peer composer requests with deduplication', () => {
+    const legacy = normalizeComposerRecipients({
+      peerId: 'peer-1',
+      peerName: 'iPad Pro',
+    });
+    assert.deepEqual(legacy, [{ peerId: 'peer-1', peerName: 'iPad Pro' }]);
+
+    const multi = normalizeComposerRecipients({
+      recipients: [
+        { peerId: 'peer-1', peerName: 'iPad Pro' },
+        { peerId: 'peer-2', peerName: 'Pixel 9' },
+        { peerId: 'peer-1', peerName: 'iPad Pro duplicate' },
+        { peerId: '   ', peerName: 'Blank' },
+      ],
+    });
+    assert.deepEqual(multi, [
+      { peerId: 'peer-1', peerName: 'iPad Pro' },
+      { peerId: 'peer-2', peerName: 'Pixel 9' },
+    ]);
+
+    const req = createDirectBatchComposerRequest(
+      [
+        { peerId: 'peer-a', peerName: 'MacBook' },
+        { peerId: 'peer-b', peerName: 'iPhone' },
+      ],
+      [{ file: makeFile('spec.pdf', 512, 'application/pdf'), relativePath: 'spec.pdf' }]
+    );
+    assert.equal(req.peerId, 'peer-a');
+    assert.equal(req.peerName, 'MacBook');
+    assert.equal(req.recipients?.length, 2);
+    assert.equal(typeof req.nonce, 'number');
   });
 });

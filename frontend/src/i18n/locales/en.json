@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "Headless host (no display server detected)",
   "troubleshooter.hostClipboardUnavailable": "Host clipboard sync unavailable ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Display: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Tools: {tools}"
+  "troubleshooter.hostClipboardTools": "Tools: {tools}",
+  "radar.directDropModeTitle": "Switch between zero-disk Direct Drop and Room Vault delivery for selected devices",
+  "radar.directDropModeOn": "Direct Drop (no disk)",
+  "radar.vaultModeOn": "Room Vault",
+  "directDrop.composerHeadingMany": "Send to {count} devices",
+  "directDrop.sendingToMany": "Direct Drop to {count} devices",
+  "directDrop.removeRecipientAria": "Remove {peerName}",
+  "directDrop.fanoutSummary": "{done} of {total} done · {active} active",
+  "directDrop.fanoutSummaryWithFailed": "{done} done · {failed} failed · {active} active",
+  "directDrop.fanoutSummaryComplete": "Complete · {done} of {total} devices · {size}",
+  "directDrop.peerStatusWaiting": "Waiting...",
+  "directDrop.peerStatusQueued": "Queued",
+  "directDrop.peerStatusDeclined": "Declined",
+  "directDrop.peerStatusCanceled": "Canceled",
+  "directDrop.peerFilesProgress": "{done}/{total} files",
+  "directDrop.cancelPeerAria": "Cancel transfer to {peerName}",
+  "directDrop.retryPeerAria": "Retry transfer to {peerName}",
+  "directDrop.cancelAll": "Cancel all"
 }

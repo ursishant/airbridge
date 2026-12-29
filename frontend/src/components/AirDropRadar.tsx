@@ -28,6 +28,7 @@ const StagingQueueCard = LazyStagingQueueCard.Component;
 import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
 import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
+import type { DirectDeliveryMode } from '../utils/directBatch';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
 
 interface AirDropRadarProps {
@@ -77,6 +78,8 @@ interface AirDropRadarProps {
   onChangeEncryptPassphrase?: (value: string) => void;
   instantSend?: boolean;
   onToggleInstantSend?: () => void;
+  deliveryMode?: DirectDeliveryMode;
+  onToggleDeliveryMode?: () => void;
   stagedItems?: StagedItem[];
   onPickText?: () => void;
   onPickClipboard?: () => void;
@@ -123,6 +126,8 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onChangeEncryptPassphrase,
   instantSend = true,
   onToggleInstantSend,
+  deliveryMode = 'vault',
+  onToggleDeliveryMode,
   stagedItems = [],
   onPickText,
   onPickClipboard,
@@ -389,9 +394,27 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
                 )}
               </div>
 
-              {(onToggleEncrypt || onToggleInstantSend) && (
+              {(onToggleEncrypt || onToggleInstantSend || onToggleDeliveryMode) && (
                 <div className="mt-3 flex flex-col items-center gap-2 w-full max-w-md">
                   <div className="flex flex-wrap items-center justify-center gap-2">
+                    {onToggleDeliveryMode && (
+                      <button
+                        type="button"
+                        onClick={onToggleDeliveryMode}
+                        aria-pressed={deliveryMode === 'direct'}
+                        title={t('radar.directDropModeTitle')}
+                        data-testid="radar-delivery-mode-toggle"
+                        className="apple-press inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors"
+                        style={
+                          deliveryMode === 'direct'
+                            ? { background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
+                            : { background: 'var(--surface-alt)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }
+                        }
+                      >
+                        <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <span>{t(deliveryMode === 'direct' ? 'radar.directDropModeOn' : 'radar.vaultModeOn')}</span>
+                      </button>
+                    )}
                     {onToggleInstantSend && (
                       <button
                         type="button"

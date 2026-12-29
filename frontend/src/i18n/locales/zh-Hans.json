@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "无头主机（未检测到显示服务器）",
   "troubleshooter.hostClipboardUnavailable": "主机剪贴板同步不可用（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "显示服务器：{displayServer}",
-  "troubleshooter.hostClipboardTools": "工具：{tools}"
+  "troubleshooter.hostClipboardTools": "工具：{tools}",
+  "radar.directDropModeTitle": "为已选设备切换无落盘直传或房间保险库传输",
+  "radar.directDropModeOn": "直传（不落盘）",
+  "radar.vaultModeOn": "房间保险库",
+  "directDrop.composerHeadingMany": "发送到 {count} 台设备",
+  "directDrop.sendingToMany": "直传到 {count} 台设备",
+  "directDrop.removeRecipientAria": "移除 {peerName}",
+  "directDrop.fanoutSummary": "已完成 {done}/{total} · {active} 进行中",
+  "directDrop.fanoutSummaryWithFailed": "{done} 已完成 · {failed} 失败 · {active} 进行中",
+  "directDrop.fanoutSummaryComplete": "已完成 · {done}/{total} 台设备 · {size}",
+  "directDrop.peerStatusWaiting": "等待中...",
+  "directDrop.peerStatusQueued": "排队中",
+  "directDrop.peerStatusDeclined": "已拒绝",
+  "directDrop.peerStatusCanceled": "已取消",
+  "directDrop.peerFilesProgress": "{done}/{total} 个文件",
+  "directDrop.cancelPeerAria": "取消发送到 {peerName}",
+  "directDrop.retryPeerAria": "重试发送到 {peerName}",
+  "directDrop.cancelAll": "全部取消"
 }

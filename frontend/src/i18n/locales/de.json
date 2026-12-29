@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "Headless-Host (kein Display-Server erkannt)",
   "troubleshooter.hostClipboardUnavailable": "Host-Zwischenablage-Synchronisierung nicht verfügbar ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Anzeige: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}"
+  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}",
+  "radar.directDropModeTitle": "Zwischen Direct Drop ohne Datenträger und Raum-Tresor für ausgewählte Geräte wechseln",
+  "radar.directDropModeOn": "Direct Drop (ohne Disk)",
+  "radar.vaultModeOn": "Raum-Tresor",
+  "directDrop.composerHeadingMany": "An {count} Geräte senden",
+  "directDrop.sendingToMany": "Direct Drop an {count} Geräte",
+  "directDrop.removeRecipientAria": "{peerName} entfernen",
+  "directDrop.fanoutSummary": "{done} von {total} fertig · {active} aktiv",
+  "directDrop.fanoutSummaryWithFailed": "{done} fertig · {failed} fehlgeschlagen · {active} aktiv",
+  "directDrop.fanoutSummaryComplete": "Abgeschlossen · {done} von {total} Geräten · {size}",
+  "directDrop.peerStatusWaiting": "Warten...",
+  "directDrop.peerStatusQueued": "In Warteschlange",
+  "directDrop.peerStatusDeclined": "Abgelehnt",
+  "directDrop.peerStatusCanceled": "Abgebrochen",
+  "directDrop.peerFilesProgress": "{done}/{total} Dateien",
+  "directDrop.cancelPeerAria": "Übertragung an {peerName} abbrechen",
+  "directDrop.retryPeerAria": "Übertragung an {peerName} wiederholen",
+  "directDrop.cancelAll": "Alle abbrechen"
 }

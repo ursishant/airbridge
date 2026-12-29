@@ -1556,5 +1556,22 @@
   "troubleshooter.hostClipboardHeadless": "مضيف بدون شاشة (لم يتم اكتشاف خادم عرض)",
   "troubleshooter.hostClipboardUnavailable": "مزامنة حافظة المضيف غير متوفرة ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "العرض: {displayServer}",
-  "troubleshooter.hostClipboardTools": "الأدوات: {tools}"
+  "troubleshooter.hostClipboardTools": "الأدوات: {tools}",
+  "radar.directDropModeTitle": "التبديل بين الإرسال المباشر بدون قرص وخزنة الغرفة للأجهزة المحددة",
+  "radar.directDropModeOn": "إرسال مباشر (بدون قرص)",
+  "radar.vaultModeOn": "خزنة الغرفة",
+  "directDrop.composerHeadingMany": "إرسال إلى {count} أجهزة",
+  "directDrop.sendingToMany": "إرسال مباشر إلى {count} أجهزة",
+  "directDrop.removeRecipientAria": "إزالة {peerName}",
+  "directDrop.fanoutSummary": "اكتمل {done} من {total} · {active} نشط",
+  "directDrop.fanoutSummaryWithFailed": "اكتمل {done} · فشل {failed} · {active} نشط",
+  "directDrop.fanoutSummaryComplete": "مكتمل · {done} من {total} أجهزة · {size}",
+  "directDrop.peerStatusWaiting": "جارٍ الانتظار...",
+  "directDrop.peerStatusQueued": "في الانتظار",
+  "directDrop.peerStatusDeclined": "مرفوض",
+  "directDrop.peerStatusCanceled": "ملغى",
+  "directDrop.peerFilesProgress": "{done}/{total} ملفات",
+  "directDrop.cancelPeerAria": "إلغاء النقل إلى {peerName}",
+  "directDrop.retryPeerAria": "إعادة محاولة النقل إلى {peerName}",
+  "directDrop.cancelAll": "إلغاء الكل"
 }
