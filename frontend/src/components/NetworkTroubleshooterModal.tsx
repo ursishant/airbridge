@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { m, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, m, useReducedMotion } from 'framer-motion';
 import {
   Activity,
   AlertTriangle,
@@ -13,7 +13,9 @@ import {
   Network,
   RefreshCw,
   Shield,
+  Smartphone,
   Terminal,
+  Usb,
   WifiOff,
   X,
   XCircle,
@@ -106,6 +108,14 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
   } = useDisclosure({
     isOpen: logsExpanded,
     onOpenChange: setLogsExpanded,
+  });
+  const [hotspotGuideExpanded, setHotspotGuideExpanded] = useState(false);
+  const {
+    getTriggerProps: getHotspotGuideTriggerProps,
+    getPanelProps: getHotspotGuidePanelProps,
+  } = useDisclosure({
+    isOpen: hotspotGuideExpanded,
+    onOpenChange: setHotspotGuideExpanded,
   });
   const [auditEvents, setAuditEvents] = useState<SecurityAuditEvent[]>([]);
   const [isLoadingAuditLogs, setIsLoadingAuditLogs] = useState(false);
@@ -700,8 +710,94 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             <li>Confirm AirBridge is running on the host computer and listening on port <span className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>{activeHttpPort}</span>.</li>
             <li>Ensure both devices are connected to the same Wi-Fi network (guest Wi-Fi often blocks peer-to-peer traffic with AP isolation).</li>
             <li>Temporarily pause VPN clients (Tailscale, WireGuard, corporate VPN) that reroute local LAN traffic.</li>
-            <li>Allow port <span className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>{activeHttpPort}</span> in the host firewall using the command below, or switch to Hotspot / USB Cable mode.</li>
+            <li>{t('troubleshooter.offlineFirewallOrHotspot', { port: activeHttpPort })}</li>
           </ul>
+
+          {/* Collapsible Hotspot & USB Tethering Guide */}
+          <div
+            className="pt-2.5 mt-2.5 border-t"
+            style={{ borderColor: 'var(--border)' }}
+          >
+            <CompactButton
+              {...getHotspotGuideTriggerProps()}
+              data-testid="hotspot-usb-guide-toggle"
+              variant="text"
+              expandTouchTarget
+              className="w-full justify-between gap-2 text-start font-display text-xs font-bold transition-opacity hover:opacity-80"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Smartphone className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                <span className="truncate">{t('troubleshooter.hotspotGuideTitle')}</span>
+                <span className="text-[11px] font-normal truncate hidden sm:inline" style={{ color: 'var(--text-tertiary)' }}>
+                  — {t('troubleshooter.hotspotGuideSubtitle')}
+                </span>
+              </span>
+              {hotspotGuideExpanded ? (
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-tertiary)' }} aria-hidden="true" />
+              )}
+            </CompactButton>
+
+            <AnimatePresence initial={false}>
+              {hotspotGuideExpanded && (
+                <m.div
+                  {...getHotspotGuidePanelProps()}
+                  role="region"
+                  aria-label={t('troubleshooter.hotspotGuideAria')}
+                  data-testid="hotspot-usb-guide-panel"
+                  initial={shouldReduceMotion ? false : { opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                  transition={
+                    shouldReduceMotion
+                      ? { duration: 0 }
+                      : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }
+                  }
+                  className="overflow-hidden"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3">
+                    <div
+                      className="rounded-xl p-3 border space-y-1.5"
+                      style={{
+                        background: 'var(--surface)',
+                        borderColor: 'var(--border)',
+                      }}
+                    >
+                      <h4 className="font-display text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                        <Smartphone className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                        <span>{t('troubleshooter.hotspotHeading')}</span>
+                      </h4>
+                      <ol className="text-xs space-y-1 list-decimal ps-4" style={{ color: 'var(--text-secondary)' }}>
+                        <li>{t('troubleshooter.hotspotStep1')}</li>
+                        <li>{t('troubleshooter.hotspotStep2')}</li>
+                        <li>{t('troubleshooter.hotspotStep3', { port: activeHttpPort })}</li>
+                      </ol>
+                    </div>
+
+                    <div
+                      className="rounded-xl p-3 border space-y-1.5"
+                      style={{
+                        background: 'var(--surface)',
+                        borderColor: 'var(--border)',
+                      }}
+                    >
+                      <h4 className="font-display text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                        <Usb className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                        <span>{t('troubleshooter.usbHeading')}</span>
+                      </h4>
+                      <ol className="text-xs space-y-1 list-decimal ps-4" style={{ color: 'var(--text-secondary)' }}>
+                        <li>{t('troubleshooter.usbStep1')}</li>
+                        <li>{t('troubleshooter.usbStep2')}</li>
+                        <li>{t('troubleshooter.usbStep3', { port: activeHttpPort })}</li>
+                      </ol>
+                    </div>
+                  </div>
+                </m.div>
+              )}
+            </AnimatePresence>
+          </div>
         </section>
       )}
 

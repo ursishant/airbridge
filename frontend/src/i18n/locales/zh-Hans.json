@@ -1556,5 +1556,17 @@
   "troubleshooter.hostClipboardHeadless": "无头主机（未检测到显示服务器）",
   "troubleshooter.hostClipboardUnavailable": "主机剪贴板同步不可用（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "显示服务器：{displayServer}",
-  "troubleshooter.hostClipboardTools": "工具：{tools}"
+  "troubleshooter.hostClipboardTools": "工具：{tools}",
+  "troubleshooter.offlineFirewallOrHotspot": "使用下方命令在主机防火墙中放行端口 {port}，或展开“热点与 USB 共享网络”指南。",
+  "troubleshooter.hotspotGuideTitle": "热点与 USB 共享网络",
+  "troubleshooter.hotspotGuideSubtitle": "绕过访客或企业 Wi-Fi 的 AP 隔离限制",
+  "troubleshooter.hotspotGuideAria": "热点与 USB 共享网络步骤",
+  "troubleshooter.hotspotHeading": "移动热点",
+  "troubleshooter.hotspotStep1": "在手机（或笔记本电脑）上开启个人热点 / 移动热点。",
+  "troubleshooter.hotspotStep2": "将另一台设备连接到该热点 Wi-Fi 网络。",
+  "troubleshooter.hotspotStep3": "重新运行诊断，或通过端口 {port} 打开主机更新后的局域网地址。",
+  "troubleshooter.usbHeading": "USB 共享网络",
+  "troubleshooter.usbStep1": "使用支持数据传输的 USB 线直接连接手机与电脑。",
+  "troubleshooter.usbStep2": "开启 USB 网络共享（Android）或通过 USB 共享个人热点（iPhone），并在提示时信任主机。",
+  "troubleshooter.usbStep3": "在主机上刷新 AirBridge 以检测 USB 网卡 IP，然后通过端口 {port} 访问。"
 }

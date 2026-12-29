@@ -1556,5 +1556,17 @@
   "troubleshooter.hostClipboardHeadless": "Host sin entorno gráfico (no se detectó servidor de pantalla)",
   "troubleshooter.hostClipboardUnavailable": "Sincronización del portapapeles del host no disponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Pantalla: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Herramientas: {tools}"
+  "troubleshooter.hostClipboardTools": "Herramientas: {tools}",
+  "troubleshooter.offlineFirewallOrHotspot": "Permite el puerto {port} en el firewall del host con los comandos de abajo o despliega la guía de Punto de acceso y anclaje USB.",
+  "troubleshooter.hotspotGuideTitle": "Punto de acceso y anclaje USB",
+  "troubleshooter.hotspotGuideSubtitle": "Evita el aislamiento de clientes en redes Wi-Fi de invitados o corporativas",
+  "troubleshooter.hotspotGuideAria": "Instrucciones de punto de acceso y anclaje USB",
+  "troubleshooter.hotspotHeading": "Punto de acceso móvil",
+  "troubleshooter.hotspotStep1": "Activa el Punto de acceso personal o Zona Wi-Fi móvil en tu teléfono (o portátil).",
+  "troubleshooter.hotspotStep2": "Conecta el otro dispositivo a esa red Wi-Fi del punto de acceso.",
+  "troubleshooter.hotspotStep3": "Vuelve a ejecutar el diagnóstico o abre la dirección LAN actualizada del host en el puerto {port}.",
+  "troubleshooter.usbHeading": "Anclaje de red por USB",
+  "troubleshooter.usbStep1": "Conecta tu teléfono y computadora directamente con un cable USB de datos.",
+  "troubleshooter.usbStep2": "Activa Compartir conexión por USB (Android) o Punto de acceso personal por USB (iPhone) y confía en el host si se solicita.",
+  "troubleshooter.usbStep3": "Actualiza AirBridge en el host para detectar la IP del adaptador USB y ábrela en el puerto {port}."
 }

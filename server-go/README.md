@@ -117,6 +117,7 @@ flowchart LR
 | `internal/persist` | Atomic `state.json` persistence (`0600`, temp file + rename) across restarts. |
 | `internal/tlscert` | Loads or creates an 825-day ECDSA P-256 self-signed cert (`<dataDir>/tls/{cert,key}.pem`) covering `localhost`, hostname/`.local`, and LAN IPv4s, exposing its SHA-256 fingerprint. |
 | `internal/updater` | Background auto-updater (`allowedHosts` redirect enforcement, `60s` download timeout, `SHA256SUMS.txt` check, pure-Go `archive/zip` extractor on Windows, `tar -xJf` on Unix, atomic swap, `.old` cleanup). |
+| `internal/tray` | Automatically launches and syncs state with the optional native `airbridge-tray` menu bar / system tray helper over NDJSON stdio. |
 | `internal/embedui` | Build-tag switch (`embed_none.go` vs `embed_all.go`) embedding `internal/embedui/web` when compiled with `-tags embed_ui`. |
 | `internal/httpapi` | HTTP router, security headers (`nosniff`, `same-origin`), Office PIN middleware, static/SPA handlers (safe with `.cache` parent directories on Linux), and integration tests. |
 | `scripts/build.sh` | Reproducible 5-target cross-compiler, archive compressor, and `SHA256SUMS.txt` generator. |
@@ -157,6 +158,7 @@ When Office Room PIN is enabled, all `/api/*` routes require authorization **exc
 |:---|:---|
 | `GET /api/files` | Lists vault contents safely inside `os.Root`. |
 | `GET /api/files/*`, `/api/files-ranged/*`, `/api/files-raw/*` | Serves files with full HTTP `Range` (`206`) support; `?download=1` sets `Content-Disposition: attachment`. |
+| `GET /api/thumbnails/` | Generates and serves resized image thumbnails for vault images. |
 | `DELETE /api/files/*`, `POST /api/files/delete` | Deletes a non-symlink file or directory inside the vault. |
 | `POST /api/files/stat` | Returns metadata for up to `500` vault paths. |
 | `POST /api/files/rename` | Renames or moves a vault entry safely inside `os.Root`. |
@@ -170,6 +172,7 @@ When Office Room PIN is enabled, all `/api/*` routes require authorization **exc
 |:---|:---|
 | `POST /api/upload-preflight` | Checks `AllowUploads`, disk headroom (`507` if insufficient), and vault collisions; returns `status: "approved"`, `sessionId`, `collisionCount`, and per-file collision flags. |
 | `GET /api/upload-preflight/{sessionId}/status` | Returns `{"success":true,"status":"approved","sessionId":"..."}`. |
+| `POST /api/upload-preflight/{sessionId}/preview`, `/decision` | Serves receive-review previews and accepts or declines pending upload preflight sessions. |
 | `POST /api/upload` | Streams multipart uploads preserving nested folders via `paths` JSON array; honors `collisionPolicy` (`auto_suffix`, `overwrite`, `skip`). |
 | `POST /api/upload-snap` | Single-file camera snap upload (`file` multipart field). |
 | `POST /api/upload-parallel` | Resumable chunked upload (`fileId` up to `128` chars, `chunkIndex`, `totalChunks`, `relativePath`/`filename`, `chunk`). Final response includes `completed: true`, `success: true`, and `file: {name, relativePath, size}`. |
@@ -185,6 +188,7 @@ When Office Room PIN is enabled, all `/api/*` routes require authorization **exc
 | `POST /api/chat/clear` | Host-only; clears broadcast chat history. |
 | `GET /api/clipboard`, `POST /api/clipboard` | Lists or adds text clips (max `256 KiB`, `50` unpinned + `20` pinned). |
 | `POST /api/clipboard/image`, `GET /api/clipboard/image/{id}` | Stores/serves PNG, JPEG, WebP, or GIF clips (magic-byte sniffed, max `10 MiB`). |
+| `POST /api/clipboard/image/{id}/copy-host` | Host-only; copies a stored clipboard image directly to the host OS clipboard. |
 | `PATCH /api/clipboard/{id}/pin` | Pins or unpins a clip (`409 CLIPBOARD_PIN_LIMIT` above `20`). |
 | `DELETE /api/clipboard/{id}` | Deletes a clip (and its image file) if host or owner. |
 | `POST /api/clipboard/clear` | Host-only; optionally preserves pinned clips (`includePinned`). |
@@ -196,14 +200,29 @@ When Office Room PIN is enabled, all `/api/*` routes require authorization **exc
 | `GET /api/office/room-directory` | Lists merged live + historical devices with `deviceId`, `roomAlias`, `isPinned`, `isOnline`, `battery`, and `lastSeenAt`. |
 | `PATCH\|DELETE /api/office/room-directory/{deviceId}` | Host-only; updates `roomAlias`/`isPinned` or removes a stale device. |
 | `POST /api/office/configure` | Host-only; configures Office PIN and approval requirement. |
+| `POST /api/office/room-settings` | Host-only; updates room name, participant cap, feature permissions, collision policy, and receive review mode. |
 | `POST /api/office/verify-pin` | Rate-limited constant-time PIN check; issues HMAC-SHA256 session cookie. |
 | `GET /api/office/approval-status`, `POST /api/office/approve-device`, `POST /api/office/kick-device` | Host approval queue and peer removal. |
 | `POST /api/office/pairing-code`, `POST /api/office/redeem-code` | Single-use 6-digit pairing codes. |
+| `POST /api/office/join-ticket`, `POST /api/office/redeem-ticket`, `GET /api/office/pairing-events` | Short-lived QR/link join tickets and pairing event stream. |
 | `GET /api/office/security-audit` | Host-only bounded audit event log. |
 | `POST\|GET /api/share-links`, `GET\|PATCH\|DELETE /api/share-links/{id}` | Manage scoped share links (expiry, PIN, download quota). |
+| `POST /api/share-links/{id}/requests/{requestId}/decision` | Host-only; approves or denies pending guest share access requests. |
 | `GET /api/share/{token}/meta`, `POST /api/share/{token}/verify` | Public share metadata and PIN verification. |
 | `GET /api/share/{token}/encrypted-header` | Bounded ABENC2 header fetch (max `65,594` B, `30/min` limit, zero quota burn). |
-| `GET\|HEAD /api/share/{token}/download` | Atomic-quota file download. |
+| `GET\|HEAD /api/share/{token}/download`, `/preview` | Atomic-quota file download and inline preview. |
+| `GET /api/share/{token}/events`, `POST /api/share/{token}/request-access`, `GET /api/share/{token}/request-status/{requestId}`, `POST /api/share/{token}/upload` | Guest share-request SSE stream, access requests, and guest upload dropbox. |
+
+### Desktop, Diagnostics & Network Settings
+
+| Method & Path | Notes |
+|:---|:---|
+| `POST /api/vault/destination`, `POST /api/vault/pick-folder` | Host-only; updates or opens a native folder picker for the vault save directory. |
+| `POST /api/open-in-finder`, `POST /api/open-url` | Host-only; reveals a vault file in the OS file manager or opens an HTTP(S) URL in the host browser. |
+| `GET /api/diagnostics`, `POST /api/diagnostics/open-firewall` | Returns host network interfaces, active ports, WebSocket counts, OS firewall commands, and opens host firewall settings. |
+| `GET /api/network-settings`, `POST /api/network-settings` | Host-only; reads and updates bound ports, interface filters, and TLS settings. |
+| `POST /api/network-settings/restart`, `POST /api/network-settings/stop` | Host-only; rebinds listeners to updated ports or gracefully stops the host server. |
+| `GET /api/network-settings/autostart`, `POST /api/network-settings/autostart` | Host-only; reads and toggles OS login autostart configuration. |
 
 ### WebSocket Protocol (`/ws` or `/`)
 
@@ -224,17 +243,17 @@ Accepts `?id=`, `?deviceId=`, or `X-Device-Id` for persistent device IDs and `?n
 
 Before replacing the Node.js `v1.2.0` release workflow, these remaining deltas from `server/` still need Go implementations:
 
-- **Office/host helpers**: `POST /api/office/room-settings`, `POST /api/office/download-token`, `POST /api/office/join-ticket`, `POST /api/office/redeem-ticket`, `GET /api/office/pairing-events`.
-- **Desktop/settings helpers**: `GET /api/thumbnails/*`, `POST /api/clipboard/image/:id/copy-host`, `POST /api/open-in-finder`, `POST /api/open-url`, `POST /api/vault/destination`, `POST /api/host/stage`, `GET /api/battery`, `GET /api/diagnostics`, `POST /api/diagnostics/open-firewall`, `GET/POST /api/network-settings*`, `POST /api/update/apply-restart`, and wiring `AUTO_OPEN`.
-- **Review & share-request SSE**: `/api/upload-preflight/:sessionId/preview`, `/api/upload-preflight/:sessionId/decision`, `/api/share-links/:id/requests/:requestId/decision`, `/api/share/:token/events`, `/api/share/:token/request*`, `/api/share/:token/preview`.
-- **Optional**: Pure-Go mDNS responder (`_http._tcp.local`) and native tray helper launching.
+- **Office/host helpers**: `POST /api/office/download-token`.
+- **Desktop/settings helpers**: `POST /api/host/stage`, `GET /api/battery`, `POST /api/update/apply-restart`, and wiring `AUTO_OPEN`.
+- **Optional**: Pure-Go mDNS responder (`_http._tcp.local`).
 
 ## Contributing a Route
 
 1. Check the matching handler in `server/routes/*.js` so JSON keys, status codes, and host/PIN rules match the React frontend exactly.
 2. Add the handler in `server-go/internal/httpapi/` (keep non-HTTP logic inside the relevant `internal/` package, keeping zero external Go dependencies).
 3. Add a test covering success, auth rejection, and edge cases in `server-go/internal/httpapi/*_test.go`.
-4. Verify before opening a PR:
+4. Update the implemented API reference and "Not Ported Yet" lists in both `server-go/README.md` and the root `README.md` whenever you add, port, or remove routes or host helpers.
+5. Verify before opening a PR:
    ```bash
    cd server-go
    go vet ./...
@@ -242,4 +261,4 @@ Before replacing the Node.js `v1.2.0` release workflow, these remaining deltas f
    GOOS=linux GOARCH=amd64 go vet ./...
    go test -race ./...
    ```
-5. Do not modify `.github/workflows/release.yml` or `server/` unless explicitly part of a switchover PR.
+6. Do not modify `.github/workflows/release.yml` or `server/` unless explicitly part of a switchover PR.

@@ -1556,5 +1556,17 @@
   "troubleshooter.hostClipboardHeadless": "Hôte sans écran (aucun serveur d'affichage détecté)",
   "troubleshooter.hostClipboardUnavailable": "Synchronisation du presse-papiers de l'hôte indisponible ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Affichage : {displayServer}",
-  "troubleshooter.hostClipboardTools": "Outils : {tools}"
+  "troubleshooter.hostClipboardTools": "Outils : {tools}",
+  "troubleshooter.offlineFirewallOrHotspot": "Autorisez le port {port} dans le pare-feu de l'hôte à l'aide des commandes ci-dessous, ou développez le guide Point d'accès et partage USB.",
+  "troubleshooter.hotspotGuideTitle": "Point d'accès et partage USB",
+  "troubleshooter.hotspotGuideSubtitle": "Contournez l'isolation AP des réseaux Wi-Fi invités ou d'entreprise",
+  "troubleshooter.hotspotGuideAria": "Instructions pour le point d'accès et le partage USB",
+  "troubleshooter.hotspotHeading": "Point d'accès mobile",
+  "troubleshooter.hotspotStep1": "Activez le Partage de connexion ou Point d'accès mobile sur votre téléphone (ou ordinateur portable).",
+  "troubleshooter.hotspotStep2": "Connectez l'autre appareil à ce réseau Wi-Fi de point d'accès.",
+  "troubleshooter.hotspotStep3": "Relancez le diagnostic ou ouvrez la nouvelle adresse LAN de l'hôte sur le port {port}.",
+  "troubleshooter.usbHeading": "Partage de connexion USB",
+  "troubleshooter.usbStep1": "Reliez directement votre téléphone et votre ordinateur avec un câble USB de données.",
+  "troubleshooter.usbStep2": "Activez le partage de connexion USB (Android) ou le Partage de connexion via USB (iPhone) et faites confiance à l'hôte si demandé.",
+  "troubleshooter.usbStep3": "Actualisez AirBridge sur l'hôte pour détecter l'IP de l'adaptateur USB, puis ouvrez-la sur le port {port}."
 }

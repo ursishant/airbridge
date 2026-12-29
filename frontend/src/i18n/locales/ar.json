@@ -1556,5 +1556,17 @@
   "troubleshooter.hostClipboardHeadless": "مضيف بدون شاشة (لم يتم اكتشاف خادم عرض)",
   "troubleshooter.hostClipboardUnavailable": "مزامنة حافظة المضيف غير متوفرة ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "العرض: {displayServer}",
-  "troubleshooter.hostClipboardTools": "الأدوات: {tools}"
+  "troubleshooter.hostClipboardTools": "الأدوات: {tools}",
+  "troubleshooter.offlineFirewallOrHotspot": "اسمح بالمنفذ {port} في جدار حماية المضيف باستخدام الأوامر أدناه، أو وسّع دليل نقطة الاتصال والربط عبر USB.",
+  "troubleshooter.hotspotGuideTitle": "نقطة الاتصال والربط عبر USB",
+  "troubleshooter.hotspotGuideSubtitle": "تجاوز عزل الأجهزة في شبكات Wi-Fi للضيوف أو الشركات",
+  "troubleshooter.hotspotGuideAria": "تعليمات نقطة الاتصال والربط عبر USB",
+  "troubleshooter.hotspotHeading": "نقطة الاتصال المحمولة",
+  "troubleshooter.hotspotStep1": "فعّل نقطة الاتصال الشخصية أو نقطة اتصال الهاتف على هاتفك (أو الحاسوب المحمول).",
+  "troubleshooter.hotspotStep2": "وصّل الجهاز الآخر بشبكة Wi-Fi الخاصة بنقطة الاتصال.",
+  "troubleshooter.hotspotStep3": "أعد تشغيل التشخيص أو افتح عنوان LAN المحدّث للمضيف على المنفذ {port}.",
+  "troubleshooter.usbHeading": "الربط عبر USB",
+  "troubleshooter.usbStep1": "وصّل الهاتف والحاسوب مباشرة بكابل USB لنقل البيانات.",
+  "troubleshooter.usbStep2": "فعّل الربط عبر USB (Android) أو نقطة الاتصال الشخصية عبر USB (iPhone) واثق بالمضيف إذا طُلب منك ذلك.",
+  "troubleshooter.usbStep3": "حدّث AirBridge على المضيف لاكتشاف عنوان IP لمحوّل USB، ثم افتحه على المنفذ {port}."
 }

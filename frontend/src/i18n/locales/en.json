@@ -1556,5 +1556,17 @@
   "troubleshooter.hostClipboardHeadless": "Headless host (no display server detected)",
   "troubleshooter.hostClipboardUnavailable": "Host clipboard sync unavailable ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Display: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Tools: {tools}"
+  "troubleshooter.hostClipboardTools": "Tools: {tools}",
+  "troubleshooter.offlineFirewallOrHotspot": "Allow port {port} in the host firewall using the commands below, or expand the Hotspot & USB Tethering guide.",
+  "troubleshooter.hotspotGuideTitle": "Hotspot & USB Tethering",
+  "troubleshooter.hotspotGuideSubtitle": "Bypass guest or corporate Wi-Fi AP isolation",
+  "troubleshooter.hotspotGuideAria": "Hotspot and USB tethering instructions",
+  "troubleshooter.hotspotHeading": "Mobile Hotspot",
+  "troubleshooter.hotspotStep1": "Enable Personal Hotspot or Mobile Hotspot on your phone (or laptop).",
+  "troubleshooter.hotspotStep2": "Connect the other device to that hotspot Wi-Fi network.",
+  "troubleshooter.hotspotStep3": "Re-run diagnostics or open the host's updated LAN address on port {port}.",
+  "troubleshooter.usbHeading": "USB Tethering",
+  "troubleshooter.usbStep1": "Connect your phone and computer directly with a USB data cable.",
+  "troubleshooter.usbStep2": "Enable USB Tethering (Android) or Personal Hotspot over USB (iPhone) and trust the host if prompted.",
+  "troubleshooter.usbStep3": "Refresh AirBridge on the host to detect the USB adapter IP, then open it on port {port}."
 }

@@ -304,4 +304,28 @@ describe('buildDiagnosticReport & sanitization', () => {
     assert.match(report, /Host Clipboard: partial \(displayServer=x11, text=yes, images=no, tools=xsel\)/);
     assert.match(report, /Host Clipboard Hint: .*xclip/);
   });
+
+  it('directs unreachable users to inline firewall commands or the collapsible Hotspot & USB Tethering guide', async () => {
+    const controller = new AbortController();
+    const offlineRun = await runNetworkDiagnostics({
+      isConnected: false,
+      connectionState: 'reconnecting',
+      lastCloseEvent: { code: 1006, reason: 'Abnormal closure', timestamp: Date.now() },
+      signal: controller.signal,
+      isBrowserOnline: () => true,
+      fetchImpl: (async () => {
+        throw new Error('ECONNREFUSED');
+      }) as typeof fetch,
+      resolveUrl: (p) => `http://127.0.0.1:5050${p}`,
+      getHeaders: () => ({}),
+    });
+
+    const diagProbe = offlineRun.probes.find((p) => p.id === 'host_diagnostics');
+    assert.ok(diagProbe);
+    assert.equal(diagProbe.status, 'fail');
+    assert.equal(
+      diagProbe.hint,
+      'Use the inline firewall commands below or expand the Hotspot & USB Tethering guide.'
+    );
+  });
 });

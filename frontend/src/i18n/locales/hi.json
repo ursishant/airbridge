@@ -1556,5 +1556,17 @@
   "troubleshooter.hostClipboardHeadless": "हेडलेस होस्ट (कोई डिस्प्ले सर्वर नहीं मिला)",
   "troubleshooter.hostClipboardUnavailable": "होस्ट क्लिपबोर्ड सिंक अनुपलब्ध ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "डिस्प्ले: {displayServer}",
-  "troubleshooter.hostClipboardTools": "टूल: {tools}"
+  "troubleshooter.hostClipboardTools": "टूल: {tools}",
+  "troubleshooter.offlineFirewallOrHotspot": "नीचे दिए गए कमांड से होस्ट फ़ायरवॉल में पोर्ट {port} की अनुमति दें, या हॉटस्पॉट और USB टेदरिंग गाइड खोलें।",
+  "troubleshooter.hotspotGuideTitle": "हॉटस्पॉट और USB टेदरिंग",
+  "troubleshooter.hotspotGuideSubtitle": "गेस्ट या कॉर्पोरेट Wi-Fi के AP आइसोलेशन को बायपास करें",
+  "troubleshooter.hotspotGuideAria": "हॉटस्पॉट और USB टेदरिंग निर्देश",
+  "troubleshooter.hotspotHeading": "मोबाइल हॉटस्पॉट",
+  "troubleshooter.hotspotStep1": "अपने फ़ोन (या लैपटॉप) पर पर्सनल हॉटस्पॉट / मोबाइल हॉटस्पॉट चालू करें।",
+  "troubleshooter.hotspotStep2": "दूसरे डिवाइस को उस हॉटस्पॉट Wi-Fi नेटवर्क से कनेक्ट करें।",
+  "troubleshooter.hotspotStep3": "डायग्नोस्टिक्स फिर से चलाएँ या पोर्ट {port} पर होस्ट का नया LAN पता खोलें।",
+  "troubleshooter.usbHeading": "USB टेदरिंग",
+  "troubleshooter.usbStep1": "अपने फ़ोन और कंप्यूटर को USB डेटा केबल से सीधे कनेक्ट करें।",
+  "troubleshooter.usbStep2": "USB टेदरिंग (Android) या USB के ज़रिए पर्सनल हॉटस्पॉट (iPhone) चालू करें और पूछे जाने पर होस्ट पर भरोसा करें।",
+  "troubleshooter.usbStep3": "USB एडाप्टर IP का पता लगाने के लिए होस्ट पर AirBridge रिफ़्रेश करें, फिर इसे पोर्ट {port} पर खोलें।"
 }

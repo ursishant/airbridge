@@ -1556,5 +1556,17 @@
   "troubleshooter.hostClipboardHeadless": "Headless-Host (kein Display-Server erkannt)",
   "troubleshooter.hostClipboardUnavailable": "Host-Zwischenablage-Synchronisierung nicht verfügbar ({displayServer})",
   "troubleshooter.hostClipboardDisplay": "Anzeige: {displayServer}",
-  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}"
+  "troubleshooter.hostClipboardTools": "Werkzeuge: {tools}",
+  "troubleshooter.offlineFirewallOrHotspot": "Gib Port {port} in der Host-Firewall mit den Befehlen unten frei oder klappe die Anleitung für Hotspot & USB-Tethering auf.",
+  "troubleshooter.hotspotGuideTitle": "Hotspot & USB-Tethering",
+  "troubleshooter.hotspotGuideSubtitle": "AP-Isolation in Gäste- oder Firmen-WLANs umgehen",
+  "troubleshooter.hotspotGuideAria": "Anleitung für Hotspot und USB-Tethering",
+  "troubleshooter.hotspotHeading": "Mobiler Hotspot",
+  "troubleshooter.hotspotStep1": "Aktiviere den persönlichen bzw. mobilen Hotspot auf deinem Smartphone (oder Laptop).",
+  "troubleshooter.hotspotStep2": "Verbinde das andere Gerät mit diesem Hotspot-WLAN.",
+  "troubleshooter.hotspotStep3": "Führe die Diagnose erneut aus oder öffne die aktualisierte LAN-Adresse des Hosts auf Port {port}.",
+  "troubleshooter.usbHeading": "USB-Tethering",
+  "troubleshooter.usbStep1": "Verbinde Smartphone und Computer direkt über ein USB-Datenkabel.",
+  "troubleshooter.usbStep2": "Aktiviere USB-Tethering (Android) bzw. Persönlicher Hotspot über USB (iPhone) und bestätige bei Bedarf die Vertrauensabfrage.",
+  "troubleshooter.usbStep3": "Aktualisiere AirBridge auf dem Host, um die IP des USB-Adapters zu erkennen, und öffne sie auf Port {port}."
 }

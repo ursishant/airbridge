@@ -1556,5 +1556,17 @@
   "troubleshooter.hostClipboardHeadless": "ヘッドレスホスト（ディスプレイサーバー未検出）",
   "troubleshooter.hostClipboardUnavailable": "ホストクリップボード同期を利用できません（{displayServer}）",
   "troubleshooter.hostClipboardDisplay": "ディスプレイ: {displayServer}",
-  "troubleshooter.hostClipboardTools": "ツール: {tools}"
+  "troubleshooter.hostClipboardTools": "ツール: {tools}",
+  "troubleshooter.offlineFirewallOrHotspot": "下のコマンドでホストのファイアウォールでポート {port} を許可するか、「ホットスポットと USB テザリング」ガイドを開いてください。",
+  "troubleshooter.hotspotGuideTitle": "ホットスポットと USB テザリング",
+  "troubleshooter.hotspotGuideSubtitle": "ゲスト Wi-Fi や社内 Wi-Fi の AP 分離を回避",
+  "troubleshooter.hotspotGuideAria": "ホットスポットと USB テザリングの手順",
+  "troubleshooter.hotspotHeading": "モバイルホットスポット",
+  "troubleshooter.hotspotStep1": "スマートフォン（またはノート PC）でインターネット共有 / モバイルホットスポットを有効にします。",
+  "troubleshooter.hotspotStep2": "もう一方のデバイスをそのホットスポット Wi-Fi に接続します。",
+  "troubleshooter.hotspotStep3": "診断を再実行するか、ポート {port} でホストの新しい LAN アドレスを開きます。",
+  "troubleshooter.usbHeading": "USB テザリング",
+  "troubleshooter.usbStep1": "スマートフォンとコンピューターをデータ通信対応の USB ケーブルで直接接続します。",
+  "troubleshooter.usbStep2": "USB テザリング（Android）または USB 経由のインターネット共有（iPhone）を有効にし、求められたらホストを信頼します。",
+  "troubleshooter.usbStep3": "ホスト側で AirBridge を更新して USB アダプターの IP を検出し、ポート {port} で開きます。"
 }
