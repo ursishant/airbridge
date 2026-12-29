@@ -1692,6 +1692,28 @@ async function runCli(argv, io = {}) {
               ).catch(() => {});
             }
           },
+          onFileSkipped: ({
+            remotePath,
+            size,
+            sender,
+            senderDeviceId,
+            reason,
+          }) => {
+            if (parsed.json) {
+              stdout.write(
+                `${JSON.stringify({
+                  type: 'file_skipped',
+                  remotePath,
+                  ...(Number.isFinite(size) ? { size } : {}),
+                  sender,
+                  senderDeviceId,
+                  reason,
+                })}\n`,
+              );
+            } else if (reason === 'declined') {
+              stderr.write(`Skipped ${remotePath}\n`);
+            }
+          },
           onFileError: ({ remotePath, error, sender }) => {
             const message =
               error && error.message ? error.message : String(error);

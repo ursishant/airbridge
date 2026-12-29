@@ -988,6 +988,188 @@ describe('CLI watch unit tests (backoff, files_uploaded dispatch, fatal errors)'
     }
   });
 
+  it('emits Skipped message on stderr and file_skipped NDJSON when declining a prompt via runCli', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'watch-cli-skip-'));
+    const sockets = [];
+    class FakeWebSocket extends EventEmitter {
+      constructor(url) {
+        super();
+        this.url = url;
+        this.readyState = 1;
+        sockets.push(this);
+      }
+      close() {
+        this.readyState = 3;
+      }
+      terminate() {
+        this.readyState = 3;
+      }
+    }
+
+    const downloadCalls = [];
+    const probeServer = http.createServer((req, res) => {
+      if (req.url === '/api/health' || req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'ok',
+            hostname: 'test-host',
+            primaryIp: '127.0.0.1',
+            allIps: ['127.0.0.1'],
+            platform: 'linux',
+            officeSecurity: { enabled: false },
+            roomSettings: { roomName: 'Test Room' },
+          }),
+        );
+        return;
+      }
+      downloadCalls.push(req.url);
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end('should-not-download');
+    });
+    await new Promise((resolve) => probeServer.listen(0, '127.0.0.1', resolve));
+    const probeBaseUrl = `http://127.0.0.1:${probeServer.address().port}`;
+
+    try {
+      // Text mode: declining writes "Skipped secret.txt" to stderr
+      const textStdout = createCaptureStream();
+      const textStderr = createCaptureStream();
+      const textStdin = new PassThrough();
+      const textController = new AbortController();
+
+      const textPromise = runCli(
+        [
+          'watch',
+          '--prompt',
+          '--no-autostart',
+          '--url',
+          probeBaseUrl,
+          '--out',
+          outDir,
+        ],
+        {
+          stdin: textStdin,
+          stdout: textStdout,
+          stderr: textStderr,
+          signal: textController.signal,
+          WebSocketImpl: FakeWebSocket,
+        },
+      );
+
+      await waitForCondition(() => sockets.length === 1);
+      sockets[0].emit(
+        'message',
+        JSON.stringify({
+          type: 'init',
+          clientId: 'cli-skip-text',
+          devices: [],
+        }),
+      );
+      sockets[0].emit(
+        'message',
+        JSON.stringify({
+          type: 'files_uploaded',
+          isSelfUpload: false,
+          sender: 'Pixel',
+          senderDeviceId: 'dev-pixel',
+          files: [
+            { name: 'secret.txt', relativePath: 'secret.txt', size: 128 },
+          ],
+        }),
+      );
+
+      await waitForCondition(() =>
+        textStderr.getText().includes('Receive secret.txt'),
+      );
+      textStdin.write('n\n');
+      await waitForCondition(() =>
+        textStderr.getText().includes('Skipped secret.txt\n'),
+      );
+
+      textController.abort();
+      const textExit = await textPromise;
+      assert.equal(textExit, 0, textStderr.getText());
+      assert.equal(downloadCalls.length, 0);
+      assert.equal(fs.existsSync(path.join(outDir, 'secret.txt')), false);
+
+      // JSON mode with explicit --prompt: declining emits file_skipped NDJSON on stdout
+      const jsonStdout = createCaptureStream();
+      const jsonStderr = createCaptureStream();
+      const jsonStdin = new PassThrough();
+      const jsonController = new AbortController();
+
+      const jsonPromise = runCli(
+        [
+          'watch',
+          '--prompt',
+          '--json',
+          '--no-autostart',
+          '--url',
+          probeBaseUrl,
+          '--out',
+          outDir,
+        ],
+        {
+          stdin: jsonStdin,
+          stdout: jsonStdout,
+          stderr: jsonStderr,
+          signal: jsonController.signal,
+          WebSocketImpl: FakeWebSocket,
+        },
+      );
+
+      await waitForCondition(() => sockets.length === 2);
+      sockets[1].emit(
+        'message',
+        JSON.stringify({
+          type: 'init',
+          clientId: 'cli-skip-json',
+          devices: [],
+        }),
+      );
+      sockets[1].emit(
+        'message',
+        JSON.stringify({
+          type: 'files_uploaded',
+          isSelfUpload: false,
+          sender: 'Pixel',
+          senderDeviceId: 'dev-pixel',
+          files: [{ name: 'notes.txt', relativePath: 'notes.txt', size: 64 }],
+        }),
+      );
+
+      await waitForCondition(() =>
+        jsonStderr.getText().includes('Receive notes.txt'),
+      );
+      jsonStdin.write('n\n');
+      await waitForCondition(() =>
+        jsonStdout.getText().includes('"type":"file_skipped"'),
+      );
+
+      jsonController.abort();
+      const jsonExit = await jsonPromise;
+      assert.equal(jsonExit, 0, jsonStderr.getText());
+      const events = jsonStdout
+        .getText()
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      const skippedEvent = events.find((e) => e.type === 'file_skipped');
+      assert.deepEqual(skippedEvent, {
+        type: 'file_skipped',
+        remotePath: 'notes.txt',
+        size: 64,
+        sender: 'Pixel',
+        senderDeviceId: 'dev-pixel',
+        reason: 'declined',
+      });
+      assert.equal(downloadCalls.length, 0);
+    } finally {
+      probeServer.closeAllConnections?.();
+      await new Promise((resolve) => probeServer.close(resolve));
+    }
+  });
+
   it('reconnects with exponential backoff on transient disconnects, resets after init, and dispatches files_uploaded', async () => {
     const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'watch-unit-'));
     fs.writeFileSync(path.join(outDir, 'notes.txt'), 'existing-local');
