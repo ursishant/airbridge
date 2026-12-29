@@ -30,21 +30,20 @@ Latest release page: https://github.com/ursishant/airbridge/releases/latest
 ## First-Run Notes
 
 - Binaries are currently unsigned:
-  - **macOS (automatic, recommended):** Use the one-line installer, which clears macOS quarantine automatically:
-    ```bash
-    curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash
-    ```
   - **macOS (if Apple shows "could not verify" / unverified developer):**
-    1. Try opening AirBridge once, then click **Done**.
-    2. Open **System Settings -> Privacy & Security**, scroll to **Security**, and click **Open Anyway**.
-    - Or clear the quarantine attribute directly in Terminal:
-      ```bash
-      # Standalone binary (use AirBridge-macos-x64 on Intel Macs)
-      xattr -d com.apple.quarantine ./AirBridge-macos-arm64
+    1. **Without Terminal (System Settings):** Extract your downloaded archive (`AirBridge-v1.2.0-macos-arm64.tar.xz` or `AirBridge-v1.2.0-macos-x64.tar.xz`), try opening AirBridge once, then click **Done**. Open **System Settings -> Privacy & Security**, scroll to **Security**, and click **Open Anyway**.
+    2. **Terminal (direct download):** Extract and clear the quarantine attribute directly:
+       ```bash
+       # Apple Silicon (M1+)
+       tar -xJf AirBridge-v1.2.0-macos-arm64.tar.xz
+       xattr -d com.apple.quarantine ./AirBridge-macos-arm64
+       ./AirBridge-macos-arm64
 
-      # Or for the app bundle
-      xattr -dr com.apple.quarantine /Applications/AirBridge.app
-      ```
+       # Intel Macs (x64)
+       tar -xJf AirBridge-v1.2.0-macos-x64.tar.xz
+       xattr -d com.apple.quarantine ./AirBridge-macos-x64
+       ./AirBridge-macos-x64
+       ```
   - **Windows:** click **More info** -> **Run anyway** if SmartScreen prompts.
   - **Linux (x64):** run `tar -xJf AirBridge-v1.2.0-linux-x64.tar.xz && chmod +x AirBridge-linux-x64 && ./AirBridge-linux-x64`.
   - **Linux (ARM64):** run `tar -xJf AirBridge-v1.2.0-linux-arm64.tar.xz && chmod +x AirBridge-linux-arm64 && ./AirBridge-linux-arm64`.

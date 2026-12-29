@@ -138,19 +138,20 @@ Run AirBridge on your host computer without installing Node.js or cloning the re
 
 #### macOS First-Run ("Apple could not verify")
 
-Standalone binaries are currently unsigned, so macOS Gatekeeper may block the first launch:
+Standalone `v1.2.0` binaries are currently unsigned, so macOS Gatekeeper may block the first launch. Extract your downloaded archive (`AirBridge-v1.2.0-macos-arm64.tar.xz` or `AirBridge-v1.2.0-macos-x64.tar.xz`) and allow the binary once using either option:
 
-1. **Automatic (recommended):** Run the one-line installer, which removes the quarantine flag automatically:
+1. **Without Terminal (System Settings):** Try opening AirBridge once and click **Done**, then go to **System Settings -> Privacy & Security**, scroll to **Security**, and click **Open Anyway**.
+2. **Terminal (direct download):**
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash
-   ```
-2. **Without Terminal:** Open AirBridge once and click **Done**, then go to **System Settings -> Privacy & Security**, scroll to **Security**, and click **Open Anyway**.
-3. **Terminal (direct download):**
-   ```bash
-   # Use AirBridge-macos-x64 on Intel Macs
+   # Apple Silicon (M1+)
+   tar -xJf AirBridge-v1.2.0-macos-arm64.tar.xz
    xattr -d com.apple.quarantine ./AirBridge-macos-arm64
-   # Or for the app bundle
-   xattr -dr com.apple.quarantine /Applications/AirBridge.app
+   ./AirBridge-macos-arm64
+
+   # Intel Macs (x64)
+   tar -xJf AirBridge-v1.2.0-macos-x64.tar.xz
+   xattr -d com.apple.quarantine ./AirBridge-macos-x64
+   ./AirBridge-macos-x64
    ```
 
 #### Experimental Beta: Pure-Go Engine (`go-beta-1` / `v2.0.0-beta.1`)
@@ -170,6 +171,11 @@ Try the preview rewrite of the AirBridge backend written in pure Go (`server-go/
   ```bash
   tar -xJf AirBridge-v2.0.0-beta.1-macos-arm64.tar.xz
   PORT=5051 HTTPS_PORT=5444 ./AirBridge-macos-arm64
+  ```
+- **Pure-Go beta installer (`server-go/install.sh`)**: Installs the experimental Pure-Go beta binary (not `v1.2.0` Node SEA) and registers **login autostart by default**. Without `--tag` or `--from`, the script requires a published Go release carrying `airbridge-go-release.json` (neither `v1.2.0` nor `go-beta-1` ships that marker yet, so use `--from <path-to-go-binary>` for local/beta installs or `--tag <tag>` for a compatible Go release). Pass `--no-autostart` to skip login autostart:
+  ```bash
+  # Example: install a compatible Pure-Go release without login autostart
+  curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash -s -- --no-autostart
   ```
 - **Beta status**: Core HTTP/HTTPS, WebSockets, Room Directory, clipboard/chat, file vault, streaming ZIP, upload preflight, nested folders, resumable parallel chunks, Office PIN, share links, and auto-updater work; some desktop/host helpers (thumbnails, `room-settings`, `diagnostics`, `network-settings*`, native tray launching, mDNS, and share-request SSE) are not ported yet. Unsigned beta binaries (macOS may require `xattr -d com.apple.quarantine` on first run). See [server-go/README.md](server-go/README.md) for architecture, API reference, and build instructions.
 

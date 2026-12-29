@@ -64,7 +64,9 @@ VERSION=2.0.0-beta.1 PUBLIC_SRC=../server/public ./scripts/build.sh
 
 ### macOS First-Run (Gatekeeper)
 
-Because standalone binaries are currently unsigned, `server-go/install.sh` removes `com.apple.quarantine` and applies an ad-hoc signature automatically. If you run a downloaded archive directly and macOS displays **"Apple could not verify"**:
+Because standalone binaries are currently unsigned, `server-go/install.sh` (for **Pure-Go beta** releases only, not `v1.2.0` Node SEA) removes `com.apple.quarantine` and applies an ad-hoc signature automatically. Note that `server-go/install.sh` requires a published Go release carrying `airbridge-go-release.json` unless `--tag <tag>` or `--from <path>` is passed (neither `v1.2.0` nor `go-beta-1` currently ships `airbridge-go-release.json`), and it registers **login autostart by default** (pass `--no-autostart` to disable).
+
+If you run a downloaded archive directly and macOS displays **"Apple could not verify"**:
 
 1. Click **Done**, open **System Settings -> Privacy & Security**, scroll to **Security**, and click **Open Anyway**.
 2. Or remove quarantine in Terminal: `xattr -d com.apple.quarantine ./AirBridge-macos-arm64` (use `AirBridge-macos-x64` on Intel Macs, or `xattr -dr com.apple.quarantine /Applications/AirBridge.app` for the app bundle).

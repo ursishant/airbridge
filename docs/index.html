@@ -616,6 +616,9 @@
           <span>·</span>
           <a href="https://github.com/ursishant/airbridge/releases/tag/go-beta-1" target="_blank" rel="noopener noreferrer">Release notes &amp; known beta limits</a>
         </div>
+        <p class="dl-beta-note">
+          <strong>Beta installer note:</strong> <code>server-go/install.sh</code> targets Pure-Go beta releases only (not stable <code>v1.2.0</code>) and requires a release publishing <code>airbridge-go-release.json</code> (not shipped in <code>v1.2.0</code> or <code>go-beta-1</code>; pass <code>--from</code> or <code>--tag</code>). It enables login autostart by default&mdash;pass <code>--no-autostart</code> to opt out.
+        </p>
         <div class="checksum-drawer" id="beta-checksum-drawer" hidden>
           <div class="cs-row"><span>macos-arm64</span><code>23df7d95bdbd22b0303f879487c1982384f90cc01130109f4bf4aa03d6de50ef</code><button type="button" class="demo-vact apple-press" data-copy-hash="23df7d95bdbd22b0303f879487c1982384f90cc01130109f4bf4aa03d6de50ef">Copy</button></div>
           <div class="cs-row"><span>macos-x64</span><code>862d45adf909e909212fb74836892231de1ca9538953e760c7129c63f6921968</code><button type="button" class="demo-vact apple-press" data-copy-hash="862d45adf909e909212fb74836892231de1ca9538953e760c7129c63f6921968">Copy</button></div>
@@ -624,34 +627,77 @@
           <div class="cs-row"><span>linux-arm64</span><code>4de88d9e51ac0cb13466a424b4f3729c1a918475574a7b4caff43bca5b2bf0e3</code><button type="button" class="demo-vact apple-press" data-copy-hash="4de88d9e51ac0cb13466a424b4f3729c1a918475574a7b4caff43bca5b2bf0e3">Copy</button></div>
         </div>
 
-        <div class="gatekeeper-card reveal" id="macos-first-run">
-          <div class="gk-head">
-            <div>
-              <span class="sec-kicker">MACOS FIRST-RUN · GATEKEEPER</span>
-              <h3>Seeing "Apple could not verify AirBridge"?</h3>
-              <p>Standalone binaries are currently unsigned. Use the one-line installer (clears macOS quarantine automatically) or allow the app once using either step below.</p>
+        <div class="first-run-cards reveal" id="first-run-cards">
+          <div class="gatekeeper-card" id="macos-first-run" data-first-run-os="macos">
+            <div class="gk-head">
+              <div>
+                <span class="sec-kicker">MACOS FIRST-RUN · GATEKEEPER</span>
+                <h3>Seeing "Apple could not verify AirBridge"?</h3>
+                <p>Standalone <code>v1.2.0</code> binaries are currently unsigned. Extract your downloaded archive and allow the binary once using either step below.</p>
+              </div>
             </div>
+            <ol class="gk-steps">
+              <li>
+                <strong>Without Terminal (System Settings):</strong> Try opening AirBridge once and click <strong>Done</strong>. Open <strong>System Settings -&gt; Privacy &amp; Security</strong>, scroll to <strong>Security</strong>, and click <strong>Open Anyway</strong>.
+              </li>
+              <li>
+                <strong>Terminal one-liner (direct download):</strong>
+                <div class="gk-cmd">
+                  <code tabindex="0">tar -xJf AirBridge-v1.2.0-macos-arm64.tar.xz &amp;&amp; xattr -d com.apple.quarantine ./AirBridge-macos-arm64 &amp;&amp; ./AirBridge-macos-arm64</code>
+                  <button type="button" class="demo-vact apple-press" data-copy-cmd="tar -xJf AirBridge-v1.2.0-macos-arm64.tar.xz && xattr -d com.apple.quarantine ./AirBridge-macos-arm64 && ./AirBridge-macos-arm64">Copy</button>
+                </div>
+                <span class="gk-hint">On Intel Macs, extract <code>AirBridge-v1.2.0-macos-x64.tar.xz</code> and run <code>xattr -d com.apple.quarantine ./AirBridge-macos-x64 &amp;&amp; ./AirBridge-macos-x64</code>.</span>
+              </li>
+            </ol>
           </div>
-          <ol class="gk-steps">
-            <li>
-              <strong>Automatic installer (recommended):</strong>
-              <div class="gk-cmd">
-                <code tabindex="0">curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash</code>
-                <button type="button" class="demo-vact apple-press" data-copy-cmd="curl -fsSL https://raw.githubusercontent.com/ursishant/airbridge/main/server-go/install.sh | bash">Copy</button>
+
+          <div class="gatekeeper-card" id="windows-first-run" data-first-run-os="windows">
+            <div class="gk-head">
+              <div>
+                <span class="sec-kicker">WINDOWS FIRST-RUN · SMARTSCREEN</span>
+                <h3>Seeing "Windows protected your PC"?</h3>
+                <p>Standalone <code>v1.2.0</code> binaries are currently unsigned. Extract <code>AirBridge-v1.2.0-windows-x64.zip</code> and allow it once through Windows Defender SmartScreen.</p>
               </div>
-            </li>
-            <li>
-              <strong>Without Terminal (System Settings):</strong> Try opening AirBridge once and click <strong>Done</strong>. Open <strong>System Settings -&gt; Privacy &amp; Security</strong>, scroll to <strong>Security</strong>, and click <strong>Open Anyway</strong>.
-            </li>
-            <li>
-              <strong>Terminal one-liner (direct download):</strong>
-              <div class="gk-cmd">
-                <code tabindex="0">xattr -d com.apple.quarantine ./AirBridge-macos-arm64</code>
-                <button type="button" class="demo-vact apple-press" data-copy-cmd="xattr -d com.apple.quarantine ./AirBridge-macos-arm64">Copy</button>
+            </div>
+            <ol class="gk-steps">
+              <li>
+                <strong>Extract the archive:</strong> Right-click <code>AirBridge-v1.2.0-windows-x64.zip</code>, select <strong>Extract All...</strong>, and open the extracted folder.
+              </li>
+              <li>
+                <strong>Bypass SmartScreen once:</strong> Double-click the AirBridge executable. If SmartScreen prompts, click <strong>More info</strong> -&gt; <strong>Run anyway</strong>.
+              </li>
+              <li>
+                <strong>Allow local Wi-Fi access:</strong> If Windows Firewall prompts, allow access on your <strong>Private</strong> network so phones and laptops on the same Wi-Fi can connect.
+              </li>
+            </ol>
+          </div>
+
+          <div class="gatekeeper-card" id="linux-first-run" data-first-run-os="linux">
+            <div class="gk-head">
+              <div>
+                <span class="sec-kicker">LINUX FIRST-RUN · TERMINAL</span>
+                <h3>Extract and launch on Linux</h3>
+                <p>Extract the downloaded <code>v1.2.0</code> archive, mark the binary executable, and start AirBridge from Terminal.</p>
               </div>
-              <span class="gk-hint">Use <code>AirBridge-macos-x64</code> on Intel Macs, or <code>xattr -dr com.apple.quarantine /Applications/AirBridge.app</code> for the app bundle.</span>
-            </li>
-          </ol>
+            </div>
+            <ol class="gk-steps">
+              <li>
+                <strong>Linux (x64):</strong>
+                <div class="gk-cmd">
+                  <code tabindex="0">tar -xJf AirBridge-v1.2.0-linux-x64.tar.xz &amp;&amp; chmod +x AirBridge-linux-x64 &amp;&amp; ./AirBridge-linux-x64</code>
+                  <button type="button" class="demo-vact apple-press" data-copy-cmd="tar -xJf AirBridge-v1.2.0-linux-x64.tar.xz && chmod +x AirBridge-linux-x64 && ./AirBridge-linux-x64">Copy</button>
+                </div>
+              </li>
+              <li>
+                <strong>Linux (ARM64 / Raspberry Pi):</strong>
+                <div class="gk-cmd">
+                  <code tabindex="0">tar -xJf AirBridge-v1.2.0-linux-arm64.tar.xz &amp;&amp; chmod +x AirBridge-linux-arm64 &amp;&amp; ./AirBridge-linux-arm64</code>
+                  <button type="button" class="demo-vact apple-press" data-copy-cmd="tar -xJf AirBridge-v1.2.0-linux-arm64.tar.xz && chmod +x AirBridge-linux-arm64 && ./AirBridge-linux-arm64">Copy</button>
+                </div>
+                <span class="gk-hint">For full host clipboard sync (text and images), install <code>wl-clipboard</code> (Wayland) or <code>xclip</code> (X11).</span>
+              </li>
+            </ol>
+          </div>
         </div>
       </section>
 

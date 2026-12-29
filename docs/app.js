@@ -1495,6 +1495,9 @@
     document.querySelectorAll('.dl-card .vault-row').forEach((r) => {
       r.hidden = next !== 'all' && r.dataset.osCat !== next;
     });
+    document.querySelectorAll('[data-first-run-os]').forEach((card) => {
+      card.hidden = next !== 'all' && card.dataset.firstRunOs !== next;
+    });
     if (persist) {
       animateRows('.dl-card .vault-row');
       saveState();
