@@ -44,7 +44,9 @@ npm run test:incoming-modal
 npm run test:command-palette
 npm run test:pairing-stage
 npm run test:drag-drop
+npm run test:docs-a11y
 npm run test:undo-flows
+npm run test:browser-flows
 ```
 
 - `npm run typecheck`: Runs `tsc -b --noEmit` to typecheck all referenced TypeScript projects (`tsconfig.app.json`, `tsconfig.node.json`, and `tsconfig.test.json`).
@@ -55,12 +57,14 @@ npm run test:undo-flows
 - `npm run test:contrast`: Runs the Playwright light and dark accessibility contrast audit (`contrast` job in CI).
 - `npm run test:scrollable`: Runs the Playwright scrollable-region keyboard accessibility audit (`contrast` job in CI).
 - `npm run test:target-size`: Runs the Playwright touch/pointer target-size accessibility audit (`contrast` job in CI).
-- `npm run test:a11y-flows`: Runs all 14 Playwright accessibility flow suites concurrently via `test/run-a11y-flows.mjs` with continue-on-failure summary reporting (default concurrency 2; override with `A11Y_FLOWS_CONCURRENCY`, e.g., `A11Y_FLOWS_CONCURRENCY=1` for serial debugging; `contrast` job in CI).
+- `npm run test:a11y-flows`: Runs all 15 Playwright accessibility flow suites concurrently via `test/run-a11y-flows.mjs` with continue-on-failure summary reporting (default concurrency 2; override with `A11Y_FLOWS_CONCURRENCY`, e.g., `A11Y_FLOWS_CONCURRENCY=1` for serial debugging; `contrast` job in CI).
 - `npm run test:incoming-modal`: Runs the Playwright suite for `IncomingTransferModal` (`contrast` job in CI).
 - `npm run test:command-palette`: Runs the Playwright suite for `CommandPaletteModal` sub-menus, ring picker, and non-host `OfficeSecuritySettingsModal` guards (`contrast` job in CI).
 - `npm run test:pairing-stage`: Runs the Playwright suite for `FirstRunPairingStage` and `DevicePairingQR` 6-digit pairing codes, TLS fingerprint, and guided recovery drawer (`contrast` job in CI).
 - `npm run test:drag-drop`: Runs the Playwright suite for `DragDropPortal` visibility, peer-chat dropzone handoff, and window blur cleanup (`contrast` job in CI).
-- `npm run test:undo-flows`: Runs the Playwright suites for `ConfirmModal`, `PeerChat`, `UniversalClipboard`, and `RoomDirectoryCard` destructive guards/undo flows (`test/destructiveGuardsAndUndo.test.mjs`) and the docked Undo pill across desktop and mobile viewports (`test/dockedUndoPill.test.mjs`) (`contrast` job in CI).
+- `npm run test:docs-a11y`: Runs the Playwright accessibility and mobile handoff suites for the documentation and landing pages (`test/docs-a11y.audit.mjs`, `test/docs-landing-a11y.audit.mjs`, and `test/docs-mobile-handoff.test.mjs`) (`contrast` job in CI).
+- `npm run test:undo-flows`: Runs the Playwright suites for `ConfirmModal`, `PeerChat`, `UniversalClipboard`, and `RoomDirectoryCard` destructive guards/undo flows (`test/destructiveGuardsAndUndo.test.mjs`), the docked Undo pill across desktop and mobile viewports (`test/dockedUndoPill.test.mjs`), and the docked Toast pill (`test/dockedToastPill.test.mjs`) (`contrast` job in CI).
+- `npm run test:browser-flows`: Runs all 3 Playwright browser flow suites for Direct Drop batch sessions (`test/directDropBatchSession.test.mjs`), live relay race handling (`test/directDropRelayRace.test.mjs`), and native save-folder picker modals (`test/saveFolderPicker.test.mjs`) concurrently via `test/run-browser-flows.mjs` with continue-on-failure summary reporting (default concurrency 2; override with `BROWSER_FLOWS_CONCURRENCY`, e.g., `BROWSER_FLOWS_CONCURRENCY=1` for serial debugging; `contrast` job in CI).
 
 ### Server (`server/`)
 
