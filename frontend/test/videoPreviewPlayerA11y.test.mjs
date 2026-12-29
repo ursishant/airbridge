@@ -45,6 +45,12 @@ const SAMPLE_FILES = [
     size: 51200,
     uploadedAt: Date.now(),
   },
+  {
+    name: 'snippet.ts',
+    path: '/api/files/snippet.ts',
+    size: 42,
+    uploadedAt: Date.now(),
+  },
 ];
 
 function VideoPreviewA11yHarness() {
@@ -195,6 +201,13 @@ async function run() {
         document.dispatchEvent(new Event('fullscreenchange'));
       };
 
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async () => undefined,
+        },
+      });
+
       const origRequestFullscreen = HTMLElement.prototype.requestFullscreen;
       HTMLElement.prototype.requestFullscreen = async function () {
         fsEl = this;
@@ -280,6 +293,13 @@ async function run() {
     );
     await page.route('**/api/files-raw/still-frame.png**', async (route) => {
       await route.fulfill({ status: 200, contentType: 'image/png', body: tinyPng });
+    });
+    await page.route('**/api/files-raw/snippet.ts**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/plain; charset=utf-8',
+        body: 'export const greeting = "Hello AirBridge";\n',
+      });
     });
     await page.route('**/api/files-raw/demo-clip.mp4**', async (route) => {
       // Keep the response pending so invalid bytes do not trigger an HTMLVideoElement error event;
@@ -518,7 +538,7 @@ async function run() {
     assert.equal(await pipBtn.getAttribute('aria-pressed'), 'false');
     assert.equal(await waitForPoliteText(page, 'Picture in picture disabled'), 'Picture in picture disabled');
 
-    // 8. Axe-core WCAG 2.2 A/AA audit
+    // 8. Axe-core WCAG 2.2 A/AA audit on light-mode video preview
     const axeResults = await new AxeBuilder({ page })
       .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
       .analyze();
@@ -528,7 +548,274 @@ async function run() {
       `Expected 0 axe violations, found:\n${JSON.stringify(axeResults.violations, null, 2)}`
     );
 
-    console.log('All VideoPreviewPlayer WCAG 2.2 accessibility checks passed!');
+    // 9. WCAG 2.2 SC 1.4.11: Verify light-mode & dark-mode preview slider track contrast and buffer layering
+    const tokenContrast = await page.evaluate(() => {
+      const parseColor = (str) => {
+        const m = str.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+        if (!m) return null;
+        return {
+          r: Number(m[1]),
+          g: Number(m[2]),
+          b: Number(m[3]),
+          a: m[4] === undefined ? 1 : Number(m[4]),
+        };
+      };
+      const composite = (fg, bg) => ({
+        r: fg.r * fg.a + bg.r * (1 - fg.a),
+        g: fg.g * fg.a + bg.g * (1 - fg.a),
+        b: fg.b * fg.a + bg.b * (1 - fg.a),
+        a: 1,
+      });
+      const luminance = (c) => {
+        const ch = [c.r, c.g, c.b].map((v) => {
+          const s = v / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+      };
+      const contrast = (c1, c2) => {
+        const l1 = luminance(c1);
+        const l2 = luminance(c2);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const resolveCssColor = (expr, container = document.documentElement) => {
+        const probe = document.createElement('span');
+        probe.style.color = expr;
+        container.appendChild(probe);
+        const computed = window.getComputedStyle(probe).color;
+        probe.remove();
+        return parseColor(computed);
+      };
+
+      const white = { r: 255, g: 255, b: 255, a: 1 };
+      const stageLight = { r: 244, g: 245, b: 248, a: 1 };
+      const lightTrack = resolveCssColor('var(--preview-slider-track)');
+      const lightBuffer = resolveCssColor('var(--preview-slider-buffer)');
+      const trackOnDock = composite(lightTrack, white);
+      const trackOnStage = composite(lightTrack, stageLight);
+      const bufferedOnDock = composite(lightBuffer, trackOnDock);
+
+      // Verify .ab-preview-dark retains passing dark-mode slider track contrast
+      const darkHost = document.createElement('div');
+      darkHost.className = 'ab-preview-dark';
+      document.body.appendChild(darkHost);
+      const darkTrack = resolveCssColor('var(--preview-slider-track)', darkHost);
+      const darkDock = resolveCssColor('var(--preview-dock)', darkHost);
+      const darkStage = resolveCssColor('var(--preview-stage)', darkHost);
+      darkHost.remove();
+      const darkDockBase = composite(darkDock, { r: 0, g: 0, b: 0, a: 1 });
+      const darkTrackOnDock = composite(darkTrack, darkDockBase);
+      const darkTrackOnStage = composite(darkTrack, darkStage);
+
+      return {
+        lightTrackOnDockContrast: contrast(trackOnDock, white),
+        lightTrackOnStageContrast: contrast(trackOnStage, stageLight),
+        bufferedDarkerThanTrack: luminance(bufferedOnDock) < luminance(trackOnDock),
+        darkTrackOnDockContrast: contrast(darkTrackOnDock, darkDockBase),
+        darkTrackOnStageContrast: contrast(darkTrackOnStage, darkStage),
+      };
+    });
+    assert.ok(
+      tokenContrast.lightTrackOnDockContrast >= 3.0,
+      `Light-mode --preview-slider-track on #FFFFFF must be >= 3.00:1, got ${tokenContrast.lightTrackOnDockContrast.toFixed(2)}:1`
+    );
+    assert.ok(
+      tokenContrast.lightTrackOnStageContrast >= 3.0,
+      `Light-mode --preview-slider-track on #F4F5F8 must be >= 3.00:1, got ${tokenContrast.lightTrackOnStageContrast.toFixed(2)}:1`
+    );
+    assert.equal(
+      tokenContrast.bufferedDarkerThanTrack,
+      true,
+      'Light-mode --preview-slider-buffer must composite visually darker than --preview-slider-track'
+    );
+    assert.ok(
+      tokenContrast.darkTrackOnDockContrast >= 3.7,
+      `Dark-mode .ab-preview-dark slider track on dock must remain >= 3.70:1, got ${tokenContrast.darkTrackOnDockContrast.toFixed(2)}:1`
+    );
+    assert.ok(
+      tokenContrast.darkTrackOnStageContrast >= 3.7,
+      `Dark-mode .ab-preview-dark slider track on stage must remain >= 3.70:1, got ${tokenContrast.darkTrackOnStageContrast.toFixed(2)}:1`
+    );
+
+    // 10. WCAG 2.2 SC 1.4.11: Navigate to image preview and verify .ab-focus-inset ring on image zoom button
+    await page.locator('button[aria-label="Close"]').focus();
+    await page.keyboard.press('ArrowRight');
+    const previewImg = page.locator('img[alt="still-frame.png"]');
+    await previewImg.waitFor({ state: 'visible' });
+    const stageZoomBtn = page.locator('button.ab-focus-inset[aria-label*="still-frame.png"]');
+    await stageZoomBtn.waitFor({ state: 'visible' });
+
+    // Tab until the stage image zoom toggle receives keyboard focus (:focus-visible)
+    for (let i = 0; i < 12; i++) {
+      const isFocused = await stageZoomBtn.evaluate((el) => document.activeElement === el);
+      if (isFocused) break;
+      await page.keyboard.press('Tab');
+    }
+    assert.equal(
+      await stageZoomBtn.evaluate((el) => document.activeElement === el),
+      true,
+      'Image zoom toggle button in MediaPreviewSurface must be reachable via Tab'
+    );
+
+    const imageZoomFocus = await stageZoomBtn.evaluate((el) => {
+      const parseColor = (str) => {
+        const m = str.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+        return m ? { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]) } : null;
+      };
+      const lum = (c) => {
+        const ch = [c.r, c.g, c.b].map((v) => {
+          const s = v / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+      };
+      const contrast = (c1, c2) => {
+        const l1 = lum(c1);
+        const l2 = lum(c2);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const styles = window.getComputedStyle(el);
+      const outlineColor = parseColor(styles.outlineColor);
+      const stageColor = { r: 244, g: 245, b: 248 };
+      return {
+        outlineStyle: styles.outlineStyle,
+        outlineColor: styles.outlineColor,
+        outlineOffset: styles.outlineOffset,
+        boxShadow: styles.boxShadow,
+        contrastOnStage: outlineColor ? contrast(outlineColor, stageColor) : 0,
+      };
+    });
+    assert.notEqual(imageZoomFocus.outlineStyle, 'none', 'Image zoom button must show visible inset outline');
+    assert.equal(imageZoomFocus.outlineOffset, '-2px', 'Image zoom button must use .ab-focus-inset negative outline-offset');
+    assert.notEqual(imageZoomFocus.boxShadow, 'none', 'Image zoom button must render two-color inset box-shadow');
+    assert.ok(
+      imageZoomFocus.contrastOnStage >= 4.7,
+      `Image zoom focus ring (${imageZoomFocus.outlineColor}) must achieve >= 4.70:1 on --preview-stage, got ${imageZoomFocus.contrastOnStage.toFixed(2)}:1`
+    );
+
+    if (SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'light-mode-image-zoom-focus.png') });
+    }
+
+    // 11. WCAG 2.2 SC 1.4.11 + SC 4.1.2: Navigate to code snippet preview and verify Copy Snippet button
+    await page.locator('button[aria-label="Close"]').focus();
+    await page.keyboard.press('ArrowRight');
+    await page.locator('pre', { hasText: 'Hello AirBridge' }).waitFor({ state: 'visible' });
+
+    const copyBtn = page.locator('button[aria-label="Copy"]');
+    await copyBtn.waitFor({ state: 'visible' });
+    assert.equal(await copyBtn.getAttribute('type'), 'button', 'Copy Snippet button must specify type="button"');
+    assert.equal(await copyBtn.getAttribute('title'), 'Copy', 'Copy Snippet button title must be "Copy" before activation');
+    assert.equal(
+      await copyBtn.locator('svg').getAttribute('aria-hidden'),
+      'true',
+      'Copy icon inside Copy Snippet button must be aria-hidden="true"'
+    );
+
+    await copyBtn.click();
+    const copiedBtn = page.locator('button[aria-label="Copied!"]');
+    await copiedBtn.waitFor({ state: 'visible' });
+    assert.equal(await copiedBtn.getAttribute('title'), 'Copied!', 'Copy Snippet button title must switch to "Copied!"');
+    assert.equal(
+      await copiedBtn.locator('svg').getAttribute('aria-hidden'),
+      'true',
+      'Copied Check icon inside Copy Snippet button must be aria-hidden="true"'
+    );
+
+    const checkContrast = await copiedBtn.locator('svg').evaluate((svg) => {
+      const parseColor = (str) => {
+        const m = str.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+        if (!m) return null;
+        return {
+          r: Number(m[1]),
+          g: Number(m[2]),
+          b: Number(m[3]),
+          a: m[4] === undefined ? 1 : Number(m[4]),
+        };
+      };
+      const composite = (fg, bg) => ({
+        r: fg.r * fg.a + bg.r * (1 - fg.a),
+        g: fg.g * fg.a + bg.g * (1 - fg.a),
+        b: fg.b * fg.a + bg.b * (1 - fg.a),
+        a: 1,
+      });
+      const lum = (c) => {
+        const ch = [c.r, c.g, c.b].map((v) => {
+          const s = v / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+      };
+      const contrast = (c1, c2) => {
+        const l1 = lum(c1);
+        const l2 = lum(c2);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const iconColor = parseColor(window.getComputedStyle(svg).color);
+      const white = { r: 255, g: 255, b: 255, a: 1 };
+      const restBg = composite({ r: 17, g: 24, b: 39, a: 0.06 }, white);
+      const hoverBg = composite({ r: 17, g: 24, b: 39, a: 0.12 }, white);
+      return {
+        color: window.getComputedStyle(svg).color,
+        restContrast: iconColor ? contrast(iconColor, restBg) : 0,
+        hoverContrast: iconColor ? contrast(iconColor, hoverBg) : 0,
+      };
+    });
+    assert.ok(
+      checkContrast.restContrast >= 4.2,
+      `Copied Check icon (${checkContrast.color}) must achieve >= 4.20:1 on rest bg, got ${checkContrast.restContrast.toFixed(2)}:1`
+    );
+    assert.ok(
+      checkContrast.hoverContrast >= 4.2,
+      `Copied Check icon (${checkContrast.color}) must achieve >= 4.20:1 on hover bg, got ${checkContrast.hoverContrast.toFixed(2)}:1`
+    );
+
+    if (SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'light-mode-code-copied-desktop.png') });
+    }
+
+    // 12. Narrow viewport (< 640px): verify Copy Snippet button keeps accessible name & single-row toolbar
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(100);
+    const narrowBtn = page.locator('button[aria-label="Copy"], button[aria-label="Copied!"]');
+    await narrowBtn.waitFor({ state: 'visible' });
+    if ((await narrowBtn.getAttribute('aria-label')) === 'Copy') {
+      await narrowBtn.click();
+      await copiedBtn.waitFor({ state: 'visible' });
+    }
+    const narrowState = await copiedBtn.evaluate((btn) => {
+      const span = btn.querySelector('span');
+      const toolbar = btn.parentElement;
+      const buttons = Array.from(toolbar.querySelectorAll('button, a'));
+      const rects = buttons.map((b) => b.getBoundingClientRect());
+      const minTop = Math.min(...rects.map((r) => r.top));
+      const maxTop = Math.max(...rects.map((r) => r.top));
+      return {
+        ariaLabel: btn.getAttribute('aria-label'),
+        title: btn.getAttribute('title'),
+        spanDisplay: span ? window.getComputedStyle(span).display : null,
+        toolbarSingleRow: maxTop - minTop < 12,
+      };
+    });
+    assert.equal(narrowState.ariaLabel, 'Copied!', 'Narrow viewport Copy button must keep non-empty aria-label');
+    assert.equal(narrowState.title, 'Copied!', 'Narrow viewport Copy button must keep non-empty title');
+    assert.equal(narrowState.spanDisplay, 'none', 'Narrow viewport Copy button text span must remain hidden below 640px');
+    assert.equal(narrowState.toolbarSingleRow, true, 'Top toolbar controls must remain on a single row below 640px');
+
+    if (SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'light-mode-code-copied-mobile.png') });
+    }
+
+    const narrowAxeResults = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    assert.deepEqual(
+      narrowAxeResults.violations,
+      [],
+      `Expected 0 axe violations on narrow code snippet preview, found:\n${JSON.stringify(narrowAxeResults.violations, null, 2)}`
+    );
+
+    console.log('All VideoPreviewPlayer & light-mode preview WCAG 2.2 accessibility checks passed!');
   } finally {
     await browser.close();
     await server.close();

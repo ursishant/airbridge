@@ -917,7 +917,7 @@ export const MediaPreviewSurface: React.FC<MediaPreviewSurfaceProps> = ({
             onClick={onToggleZoom}
             aria-pressed={zoomed}
             aria-label={zoomed ? `${t('filePreview.zoomOut')} ${fileName}` : `${t('filePreview.zoomIn')} ${fileName}`}
-            className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] focus-visible:ring-inset ${
+            className={`flex items-center justify-center bg-transparent border-0 p-0 rounded-2xl ab-focus-inset ${
               zoomed ? 'm-auto shrink-0 cursor-zoom-out' : 'w-full h-full cursor-zoom-in'
             }`}
           >

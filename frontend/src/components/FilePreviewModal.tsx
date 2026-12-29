@@ -242,7 +242,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   href={mediaUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-xs font-semibold text-[var(--preview-text)] transition-colors"
+                  className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-xs font-semibold text-[var(--preview-text)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--preview-surface)]"
                   title={t('common.open')}
                 >
                   <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
@@ -265,26 +265,35 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
               {kind === 'code' && textContent && (
                 <button
+                  type="button"
                   onClick={handleCopySnippet}
-                  className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-xs font-semibold text-[var(--preview-text)] transition-colors"
+                  aria-label={copiedText ? t('common.copied') : t('common.copy')}
+                  title={copiedText ? t('common.copied') : t('common.copy')}
+                  className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-xs font-semibold text-[var(--preview-text)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--preview-surface)]"
                 >
-                  {copiedText ? <Check className="w-3.5 h-3.5 text-[#10B981]" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedText ? (
+                    <Check className="w-3.5 h-3.5 text-[var(--success)]" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
                   <span className="hidden sm:inline">{copiedText ? t('common.copied') : t('common.copy')}</span>
                 </button>
               )}
 
               <button
+                type="button"
                 onClick={() => onDownload(file)}
-                className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] text-xs font-semibold transition-colors"
+                className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--preview-surface)]"
               >
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{t('filePreview.download')}</span>
               </button>
 
               <button
                 ref={closeButtonRef}
+                type="button"
                 onClick={onClose}
-                className="group apple-press p-2 rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-[var(--preview-text)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                className="group apple-press p-2 rounded-xl bg-[var(--preview-btn-bg)] hover:bg-[var(--preview-btn-hover)] text-[var(--preview-text)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--preview-surface)]"
                 aria-label={t('common.close')}
               >
                 <X className="w-4 h-4 transition-transform duration-200 group-hover:rotate-90" aria-hidden="true" />
