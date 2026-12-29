@@ -414,6 +414,7 @@ const RoomDashboardContent: React.FC = () => {
     dismissRing,
     pingMac,
     pingHost,
+    sendUrlToPeer,
     sendChatMessage,
     queueChatMessage,
     updateOutboxMessage,
@@ -2452,8 +2453,10 @@ const RoomDashboardContent: React.FC = () => {
                 roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
+                roomSettings={roomSettings}
                 onRingPhone={() => ringDevice('mobile')}
                 onPingMac={pingMac}
+                onSendUrlToPeer={sendUrlToPeer}
                 onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
                 onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
                 pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -1284,6 +1285,78 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		}
 		for _, hc := range hosts {
 			h.sendText(hc, rawMsg)
+		}
+
+	case "host_send_url":
+		if !c.isHost {
+			h.sendJSON(c, map[string]any{
+				"type":      "toast",
+				"toastType": "error",
+				"message":   "Only the host machine can send links to peers",
+			})
+			return
+		}
+		var p struct {
+			TargetDeviceID string `json:"targetDeviceId"`
+			URL            string `json:"url"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if len(env.Payload) > 0 {
+			var sub struct {
+				TargetDeviceID string `json:"targetDeviceId"`
+				URL            string `json:"url"`
+			}
+			_ = json.Unmarshal(env.Payload, &sub)
+			if p.TargetDeviceID == "" {
+				p.TargetDeviceID = sub.TargetDeviceID
+			}
+			if p.URL == "" {
+				p.URL = sub.URL
+			}
+		}
+		targetID := trimStr(strings.TrimSpace(p.TargetDeviceID), 80)
+		rawURL := strings.TrimSpace(p.URL)
+		if targetID == "" {
+			h.sendJSON(c, map[string]any{
+				"type":      "toast",
+				"toastType": "error",
+				"message":   "Select a connected peer to send a link",
+			})
+			return
+		}
+		parsed, err := url.Parse(rawURL)
+		if err != nil || parsed.Scheme == "" || strings.TrimSpace(parsed.Host) == "" {
+			h.sendJSON(c, map[string]any{
+				"type":      "toast",
+				"toastType": "error",
+				"message":   "Invalid URL format",
+			})
+			return
+		}
+		scheme := strings.ToLower(parsed.Scheme)
+		if scheme != "http" && scheme != "https" {
+			h.sendJSON(c, map[string]any{
+				"type":      "toast",
+				"toastType": "error",
+				"message":   "Only HTTP and HTTPS URLs are permitted",
+			})
+			return
+		}
+		fromName := strings.TrimSpace(c.info.Name)
+		if fromName == "" {
+			fromName = "Host"
+		}
+		if !h.SendToDevice(targetID, map[string]any{
+			"type":      "host_url_notification",
+			"url":       parsed.String(),
+			"from":      fromName,
+			"timestamp": time.Now().UnixMilli(),
+		}) {
+			h.sendJSON(c, map[string]any{
+				"type":      "toast",
+				"toastType": "error",
+				"message":   "Selected device is offline",
+			})
 		}
 
 	case "direct_signal":

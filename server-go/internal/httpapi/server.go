@@ -86,10 +86,12 @@ type Server struct {
 	tlsStatus      string
 	tlsErrMsg      string
 
-	thumbs     *thumbnails.Service
-	pairingSSE *pairingSSEBroker
-	mux        *http.ServeMux
-	pubAbs     string
+	thumbs          *thumbnails.Service
+	pairingSSE      *pairingSSEBroker
+	openURLRateMu   sync.Mutex
+	openURLPeerHits map[string][]time.Time
+	mux             *http.ServeMux
+	pubAbs          string
 }
 
 type Options struct {
@@ -252,6 +254,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		tlsErrMsg:       tlsErrMsg,
 		thumbs:          thumbnails.New(thumbnails.Options{}),
 		pairingSSE:      newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
+		openURLPeerHits: make(map[string][]time.Time),
 		mux:             http.NewServeMux(),
 		pubAbs:          pubAbs,
 	}

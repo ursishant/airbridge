@@ -889,6 +889,114 @@ func BenchmarkBroadcastDevicesDedup(b *testing.B) {
 	}
 }
 
+func TestHostSendURL(t *testing.T) {
+	h := New(state.New(), nil)
+	h.pingInterval = 0
+	h.pongWait = 0
+
+	hostSrv, hostRaw, hostCleanup := newTestWSConn(t)
+	defer hostCleanup()
+	targetSrv, targetRaw, targetCleanup := newTestWSConn(t)
+	defer targetCleanup()
+	otherSrv, otherRaw, otherCleanup := newTestWSConn(t)
+	defer otherCleanup()
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		h.ServeConn(hostSrv, state.DeviceInfo{ID: "host_1", Name: "Studio Mac", OS: "macOS"}, true, map[string]any{})
+	}()
+	go func() {
+		defer wg.Done()
+		h.ServeConn(targetSrv, state.DeviceInfo{ID: "phone_1", Name: "Pixel 9", OS: "Android"}, false, map[string]any{})
+	}()
+	go func() {
+		defer wg.Done()
+		h.ServeConn(otherSrv, state.DeviceInfo{ID: "phone_2", Name: "iPhone", OS: "iOS"}, false, map[string]any{})
+	}()
+	defer func() {
+		_ = hostRaw.Close()
+		_ = targetRaw.Close()
+		_ = otherRaw.Close()
+		wg.Wait()
+	}()
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		return h.ActiveClientCount() == 3
+	}, "all 3 clients registered")
+
+	hostBr := bufio.NewReader(hostRaw)
+	targetBr := bufio.NewReader(targetRaw)
+	otherBr := bufio.NewReader(otherRaw)
+
+	// Drain initial init/devices_update frames.
+	drainFrames := func(conn net.Conn, br *bufio.Reader) {
+		for {
+			if _, _, err := readServerFrame(conn, br, 80*time.Millisecond); err != nil {
+				return
+			}
+		}
+	}
+	drainFrames(hostRaw, hostBr)
+	drainFrames(targetRaw, targetBr)
+	drainFrames(otherRaw, otherBr)
+
+	// 1. Host sends valid HTTPS URL to phone_1 -> phone_1 receives host_url_notification; phone_2 does not.
+	if err := writeMaskedClientFrame(hostRaw, 0x1, []byte(`{"type":"host_send_url","targetDeviceId":"phone_1","url":"https://example.com/handoff"}`)); err != nil {
+		t.Fatalf("write host_send_url: %v", err)
+	}
+	rawFrame := readServerTextFrame(t, targetRaw, targetBr)
+	var notif struct {
+		Type string `json:"type"`
+		URL  string `json:"url"`
+		From string `json:"from"`
+	}
+	if err := json.Unmarshal(rawFrame, &notif); err != nil {
+		t.Fatalf("unmarshal host_url_notification: %v", err)
+	}
+	if notif.Type != "host_url_notification" || notif.URL != "https://example.com/handoff" || notif.From != "Studio Mac" {
+		t.Fatalf("unexpected notification payload: %+v", notif)
+	}
+	if _, _, err := readServerFrame(otherRaw, otherBr, 120*time.Millisecond); err == nil {
+		t.Fatal("other peer should not receive host_url_notification")
+	}
+
+	// 2. Non-host peer attempts host_send_url -> gets error toast, target receives nothing.
+	if err := writeMaskedClientFrame(otherRaw, 0x1, []byte(`{"type":"host_send_url","targetDeviceId":"phone_1","url":"https://example.com/evil"}`)); err != nil {
+		t.Fatalf("write non-host host_send_url: %v", err)
+	}
+	errFrame := readServerTextFrame(t, otherRaw, otherBr)
+	var errToast struct {
+		Type      string `json:"type"`
+		ToastType string `json:"toastType"`
+	}
+	if err := json.Unmarshal(errFrame, &errToast); err != nil {
+		t.Fatalf("unmarshal errToast: %v", err)
+	}
+	if errToast.Type != "toast" || errToast.ToastType != "error" {
+		t.Fatalf("expected error toast for non-host, got %+v", errToast)
+	}
+	if _, _, err := readServerFrame(targetRaw, targetBr, 120*time.Millisecond); err == nil {
+		t.Fatal("target should not receive notification from non-host")
+	}
+
+	// 3. Host sends invalid scheme -> gets error toast, target receives nothing.
+	if err := writeMaskedClientFrame(hostRaw, 0x1, []byte(`{"type":"host_send_url","targetDeviceId":"phone_1","url":"javascript:alert(1)"}`)); err != nil {
+		t.Fatalf("write invalid scheme host_send_url: %v", err)
+	}
+	hostErrFrame := readServerTextFrame(t, hostRaw, hostBr)
+	if err := json.Unmarshal(hostErrFrame, &errToast); err != nil {
+		t.Fatalf("unmarshal host errToast: %v", err)
+	}
+	if errToast.Type != "toast" || errToast.ToastType != "error" {
+		t.Fatalf("expected error toast for invalid scheme, got %+v", errToast)
+	}
+	if _, _, err := readServerFrame(targetRaw, targetBr, 120*time.Millisecond); err == nil {
+		t.Fatal("target should not receive notification for invalid scheme")
+	}
+}
+
 func BenchmarkBroadcastDevicesConcurrentReads(b *testing.B) {
 	h := New(state.New(), nil)
 	for i := 0; i < 50; i++ {

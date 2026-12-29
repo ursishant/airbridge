@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -461,6 +462,136 @@ func TestOpenURL(t *testing.T) {
 	p, cmd, args = browserURLCommand("linux", testURL)
 	if p != "linux" || cmd != "xdg-open" || len(args) != 1 || args[0] != testURL {
 		t.Fatalf("unexpected linux command: %q %q %v", p, cmd, args)
+	}
+}
+
+func TestOpenURLOptInPeerRelayAndSecurity(t *testing.T) {
+	var opened []string
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.OpenBrowserURL = func(targetURL string) (string, error) {
+			opened = append(opened, targetURL)
+			return "linux", nil
+		}
+	})
+
+	// Default allowPeerOpenUrl is false -> simulated peer gets 403.
+	if env.st.RoomSettings().AllowPeerOpenUrl {
+		t.Fatal("expected AllowPeerOpenUrl to default to false")
+	}
+	res, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", "", map[string]any{"url": "https://example.com/blocked"}, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"X-Airbridge-Device-Id":      "peer_phone_1",
+	})
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when allowPeerOpenUrl is false, got %d", res.StatusCode)
+	}
+	if len(opened) != 0 {
+		t.Fatalf("expected launcher not called, got %v", opened)
+	}
+
+	// Host enables allowPeerOpenUrl via room-settings.
+	hostWS := dialTestWS(t, env.srv.URL, "")
+	_ = waitForWSEvent(t, hostWS, "init")
+
+	toggleRes, toggleBody := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/room-settings", env.hostToken, map[string]any{
+		"allowPeerOpenUrl": true,
+	}, nil)
+	if toggleRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 enabling allowPeerOpenUrl, got %d %v", toggleRes.StatusCode, toggleBody)
+	}
+	if !env.st.RoomSettings().AllowPeerOpenUrl {
+		t.Fatal("expected AllowPeerOpenUrl to be true after toggle")
+	}
+
+	// Non-HTTP/HTTPS scheme from peer still returns 400.
+	res, _ = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", "", map[string]any{"url": "javascript:alert(1)"}, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"X-Airbridge-Device-Id":      "peer_phone_1",
+	})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for javascript: scheme, got %d", res.StatusCode)
+	}
+
+	// Authenticated peer opens valid HTTPS URL -> 200 + host-only peer_opened_url event.
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", "", map[string]any{"url": "https://example.com/from-peer"}, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"X-Airbridge-Device-Id":      "peer_phone_1",
+	})
+	if res.StatusCode != http.StatusOK || body["success"] != true {
+		t.Fatalf("expected 200 for allowed peer open-url, got %d %v", res.StatusCode, body)
+	}
+	auditEvt := waitForWSEvent(t, hostWS, "peer_opened_url")
+	if auditEvt["url"] != "https://example.com/from-peer" {
+		t.Fatalf("expected peer_opened_url audit event with url, got %+v", auditEvt)
+	}
+
+	// Per-peer rate limit: 4 more succeed (total 5), 6th returns 429.
+	for i := 0; i < 4; i++ {
+		r, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", "", map[string]any{"url": fmt.Sprintf("https://example.com/p-%d", i)}, map[string]string{
+			"X-Airbridge-Simulated-Peer": "1",
+			"X-Airbridge-Device-Id":      "peer_phone_1",
+		})
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 on request %d, got %d", i+2, r.StatusCode)
+		}
+	}
+	rlRes, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", "", map[string]any{"url": "https://example.com/flood"}, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"X-Airbridge-Device-Id":      "peer_phone_1",
+	})
+	if rlRes.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on 6th peer open-url request, got %d", rlRes.StatusCode)
+	}
+
+	// Office Security regression: unauthenticated or unapproved peers get 401/403 even when allowPeerOpenUrl is true.
+	env.sec.ConfigureOffice(true, true, "7777")
+
+	unauthRes, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", "", map[string]any{"url": "https://example.com/unauth"}, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"X-Airbridge-Device-Id":      "unapproved_peer_go",
+		"X-Airbridge-Device-Token":   env.sec.SignDeviceToken("unapproved_peer_go"),
+	})
+	if unauthRes.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without PIN in Office Mode, got %d", unauthRes.StatusCode)
+	}
+
+	verifyRes, verifyBody := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/office/verify-pin", "", map[string]any{
+		"pin":      "7777",
+		"deviceId": "approved_peer_go",
+	}, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"X-Airbridge-Device-Id":      "approved_peer_go",
+		"X-Airbridge-Device-Token":   env.sec.SignDeviceToken("approved_peer_go"),
+	})
+	if verifyRes.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 pending approval from verify-pin, got %d %v", verifyRes.StatusCode, verifyBody)
+	}
+	approvedSession, _ := verifyBody["token"].(string)
+	if approvedSession == "" {
+		t.Fatalf("expected session token from verify-pin, got %v", verifyBody)
+	}
+
+	// Pending (unapproved) peer with valid PIN session -> 403
+	pendingRes, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", "", map[string]any{"url": "https://example.com/pending"}, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"X-Airbridge-Device-Id":      "approved_peer_go",
+		"X-Airbridge-Device-Token":   env.sec.SignDeviceToken("approved_peer_go"),
+		"Authorization":              "Bearer " + approvedSession,
+	})
+	if pendingRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unapproved peer in Office Mode, got %d", pendingRes.StatusCode)
+	}
+
+	// After host approves the device -> 200
+	env.sec.DecideApproval("approved_peer_go", true)
+	approvedRes, _ := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/open-url", "", map[string]any{"url": "https://example.com/approved"}, map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+		"X-Airbridge-Device-Id":      "approved_peer_go",
+		"X-Airbridge-Device-Token":   env.sec.SignDeviceToken("approved_peer_go"),
+		"Authorization":              "Bearer " + approvedSession,
+	})
+	if approvedRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for approved peer with session in Office Mode, got %d", approvedRes.StatusCode)
 	}
 }
 

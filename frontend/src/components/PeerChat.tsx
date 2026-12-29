@@ -681,8 +681,9 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   }, [initialDraft, onConsumeDraft]);
 
   const isHost = Boolean(isHostProp ?? serverInfo?.isHost);
+  const allowPeerOpenUrl = Boolean(serverInfo?.roomSettings?.allowPeerOpenUrl);
   const canOpenUrlOnHost =
-    isHost && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
+    (isHost || allowPeerOpenUrl) && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
   const isChatDisabledForGuest = !isHost && !allowChat;
   const canClearChat = isHost;
   const hostLabel = getHostLabel(serverInfo || { isMac, isWindows });

@@ -1146,6 +1146,7 @@ function createOfficeRouter(options) {
         allowUploads: true,
         allowChat: true,
         allowClipboard: true,
+        allowPeerOpenUrl: false,
         collisionPolicy: 'auto_suffix',
         requireReceiveReview: false,
       };
@@ -1157,6 +1158,7 @@ function createOfficeRouter(options) {
       allowUploads,
       allowChat,
       allowClipboard,
+      allowPeerOpenUrl,
       collisionPolicy,
       requireReceiveReview,
     } = req.body || {};
@@ -1182,6 +1184,8 @@ function createOfficeRouter(options) {
       state.roomSettings.allowChat = allowChat;
     if (typeof allowClipboard === 'boolean')
       state.roomSettings.allowClipboard = allowClipboard;
+    if (typeof allowPeerOpenUrl === 'boolean')
+      state.roomSettings.allowPeerOpenUrl = allowPeerOpenUrl;
     if (typeof requireReceiveReview === 'boolean')
       state.roomSettings.requireReceiveReview = requireReceiveReview;
 

@@ -10,6 +10,7 @@ import {
   Users,
   Activity,
   FolderOpen,
+  Globe,
   Inbox,
   AlertCircle,
   ChevronDown,
@@ -41,6 +42,7 @@ export interface SecurityTabPanelProps {
   localEnabled: boolean;
   localRequireApproval: boolean;
   localRequireReceiveReview: boolean;
+  localAllowPeerOpenUrl: boolean;
   defaultFolderInput: string;
   isSavingDefaultFolder: boolean;
   isPickingDefaultFolder?: boolean;
@@ -65,6 +67,7 @@ export interface SecurityTabPanelProps {
   onBrowseDefaultFolder?: () => void;
   onSelectFolderPreset?: (presetPath: string) => void;
   onToggleReceiveReview: () => void;
+  onToggleAllowPeerOpenUrl: () => void;
   onCustomLimitChange: (value: string) => void;
   onCustomLimitBlur: () => void;
   onSelectRoomLimitPreset: (val: number) => void;
@@ -89,6 +92,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   localEnabled,
   localRequireApproval,
   localRequireReceiveReview,
+  localAllowPeerOpenUrl,
   defaultFolderInput,
   isSavingDefaultFolder,
   isPickingDefaultFolder = false,
@@ -113,6 +117,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   onBrowseDefaultFolder,
   onSelectFolderPreset,
   onToggleReceiveReview,
+  onToggleAllowPeerOpenUrl,
   onCustomLimitChange,
   onCustomLimitBlur,
   onSelectRoomLimitPreset,
@@ -272,6 +277,18 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
               onChange={onToggleReceiveReview}
               activeColor="bg-[#0071E3]"
               ariaLabel={t('officeSecurity.receiveReviewAriaLabel')}
+            />
+          )}
+
+          {hasUpdateRoomSettings && (
+            <ToggleCard
+              title={t('officeSecurity.allowPeerOpenUrlTitle')}
+              description={t('officeSecurity.allowPeerOpenUrlDesc')}
+              icon={<Globe className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8]" />}
+              checked={localAllowPeerOpenUrl}
+              onChange={onToggleAllowPeerOpenUrl}
+              activeColor="bg-[#0071E3]"
+              ariaLabel={t('officeSecurity.allowPeerOpenUrlAriaLabel')}
             />
           )}
         </div>

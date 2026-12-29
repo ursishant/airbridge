@@ -94,6 +94,7 @@ type RoomSettings struct {
 	AllowUploads         bool   `json:"allowUploads"`
 	AllowChat            bool   `json:"allowChat"`
 	AllowClipboard       bool   `json:"allowClipboard"`
+	AllowPeerOpenUrl     bool   `json:"allowPeerOpenUrl"`
 	CollisionPolicy      string `json:"collisionPolicy"`
 	RequireReceiveReview bool   `json:"requireReceiveReview"`
 }
@@ -110,6 +111,7 @@ func DefaultRoomSettings() RoomSettings {
 		AllowUploads:         true,
 		AllowChat:            true,
 		AllowClipboard:       true,
+		AllowPeerOpenUrl:     false,
 		CollisionPolicy:      "auto_suffix",
 		RequireReceiveReview: false,
 	}

@@ -112,6 +112,7 @@ const DEFAULT_ROOM_SETTINGS = {
   allowUploads: true,
   allowChat: true,
   allowClipboard: true,
+  allowPeerOpenUrl: false,
   collisionPolicy: 'auto_suffix',
   requireReceiveReview: false,
 };

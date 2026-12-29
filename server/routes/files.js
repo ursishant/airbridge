@@ -113,6 +113,8 @@ const DEFAULT_MAX_STAT_PATHS = 500;
 const BATCH_FS_CONCURRENCY = 16;
 const CATALOG_SCAN_CONCURRENCY = 8;
 const FOLDER_PICKER_TIMEOUT_MS = 120 * 1000;
+const OPEN_URL_PEER_RATE_WINDOW_MS = 30 * 1000;
+const OPEN_URL_PEER_RATE_MAX = 5;
 
 function resolvePositiveInt(value, envVar, fallback) {
   const candidate =
@@ -161,7 +163,59 @@ function createFilesRouter(options) {
     downloadResumeLeaseTtlMs,
     bandwidthLimiter = null,
     pickFolder: injectedPickFolder = null,
+    openBrowserUrl: injectedOpenBrowserUrl = null,
   } = options;
+
+  let openBrowserUrlImpl =
+    typeof injectedOpenBrowserUrl === 'function'
+      ? injectedOpenBrowserUrl
+      : openBrowserUrl;
+  const peerOpenUrlHits = new Map();
+
+  function checkPeerOpenUrlRateLimit(peerKey, now = Date.now()) {
+    const cutoff = now - OPEN_URL_PEER_RATE_WINDOW_MS;
+    if (peerOpenUrlHits.size > 512) {
+      for (const [key, timestamps] of peerOpenUrlHits.entries()) {
+        const recent = timestamps.filter((ts) => ts > cutoff);
+        if (recent.length === 0) {
+          peerOpenUrlHits.delete(key);
+        } else {
+          peerOpenUrlHits.set(key, recent);
+        }
+      }
+    }
+    const existing = peerOpenUrlHits.get(peerKey) || [];
+    const recent = existing.filter((ts) => ts > cutoff);
+    if (recent.length >= OPEN_URL_PEER_RATE_MAX) {
+      peerOpenUrlHits.set(peerKey, recent);
+      return false;
+    }
+    recent.push(now);
+    peerOpenUrlHits.set(peerKey, recent);
+    return true;
+  }
+
+  function resolvePeerOpenUrlLabel(req, state) {
+    const deviceId = getClientDeviceId(req);
+    if (deviceId && Array.isArray(state?.knownDevices)) {
+      const known = state.knownDevices.find(
+        (d) => d && (d.deviceId === deviceId || d.id === deviceId),
+      );
+      const alias =
+        typeof known?.roomAlias === 'string' ? known.roomAlias.trim() : '';
+      if (alias) return alias.slice(0, 80);
+      const lastKnownName =
+        typeof known?.lastKnownName === 'string'
+          ? known.lastKnownName.trim()
+          : '';
+      if (lastKnownName) return lastKnownName.slice(0, 80);
+      const name = typeof known?.name === 'string' ? known.name.trim() : '';
+      if (name) return name.slice(0, 80);
+    }
+    const remoteIp = getNormalizedRemoteAddress(req);
+    if (remoteIp) return remoteIp;
+    return 'A connected peer';
+  }
 
   const grantTtlMs = resolvePositiveInt(
     downloadGrantTtlMs,
@@ -6611,9 +6665,12 @@ function createFilesRouter(options) {
     }
   });
 
-  // Open URL on host browser (host-only)
+  // Open URL on host browser (host-only by default; opt-in for authenticated peers via roomSettings.allowPeerOpenUrl)
   router.post('/open-url', (req, res) => {
-    if (!isHostRequest(req, true)) {
+    const isHost = isHostRequest(req, true);
+    const state = stateStore?.getState?.();
+    const allowPeerOpenUrl = Boolean(state?.roomSettings?.allowPeerOpenUrl);
+    if (!isHost && !allowPeerOpenUrl) {
       return res.status(403).json({
         error: 'Only the host machine can open URLs in the host browser',
       });
@@ -6625,7 +6682,7 @@ function createFilesRouter(options) {
 
     let parsedUrl;
     try {
-      parsedUrl = new URL(url);
+      parsedUrl = new URL(url.trim());
     } catch {
       return res.status(400).json({ error: 'Invalid URL format' });
     }
@@ -6635,14 +6692,39 @@ function createFilesRouter(options) {
         .status(400)
         .json({ error: 'Only HTTP and HTTPS URLs are permitted' });
     }
+    if (!parsedUrl.hostname) {
+      return res.status(400).json({ error: 'Invalid URL format' });
+    }
+
+    if (!isHost) {
+      const peerKey =
+        getClientDeviceId(req) || getNormalizedRemoteAddress(req) || 'peer';
+      if (!checkPeerOpenUrlRateLimit(peerKey)) {
+        return res.status(429).json({
+          error:
+            'Too many open-URL requests. Please wait a moment and try again.',
+        });
+      }
+    }
 
     const targetPlatform = isWindows ? 'win32' : isMac ? 'darwin' : 'linux';
     const responsePlatform = isWindows ? 'windows' : isMac ? 'macos' : 'linux';
-    openBrowserUrl(parsedUrl.href, {
+    openBrowserUrlImpl(parsedUrl.href, {
       platform: targetPlatform,
       onComplete: (err) => {
         if (err) {
           return res.status(500).json({ error: 'Failed to open URL' });
+        }
+        if (!isHost && typeof broadcast === 'function') {
+          const peerDeviceId = getClientDeviceId(req) || null;
+          const peerName = resolvePeerOpenUrlLabel(req, state);
+          broadcast({
+            type: 'peer_opened_url',
+            url: parsedUrl.href,
+            from: peerName,
+            fromDeviceId: peerDeviceId,
+            timestamp: Date.now(),
+          });
         }
         res.json({
           success: true,
@@ -6652,6 +6734,13 @@ function createFilesRouter(options) {
       },
     });
   });
+
+  router.setOpenBrowserUrl = (fn) => {
+    openBrowserUrlImpl = typeof fn === 'function' ? fn : openBrowserUrl;
+  };
+  router.resetOpenUrlRateLimit = () => {
+    peerOpenUrlHits.clear();
+  };
 
   router.serveScopedFile = (req, res, targetRelPath, options = {}) =>
     handleServeFile(req, res, {

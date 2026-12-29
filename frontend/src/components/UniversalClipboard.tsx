@@ -566,8 +566,9 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const canClearClipboard = Boolean(isHost);
+  const allowPeerOpenUrl = Boolean(serverInfo?.roomSettings?.allowPeerOpenUrl);
   const canOpenUrlOnHost =
-    Boolean(isHost) && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
+    (Boolean(isHost) || allowPeerOpenUrl) && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
   const roomDirectoryMap = useMemo(
     () => buildRoomDirectoryMap(roomDirectory),
     [roomDirectory],

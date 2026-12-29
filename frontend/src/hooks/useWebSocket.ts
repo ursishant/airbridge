@@ -157,6 +157,7 @@ export interface ToastInfo {
   id?: number;
   lang?: string;
   actionLabel?: string;
+  actionHref?: string;
   onAction?: () => void;
   onDismiss?: () => void;
   restoreFocusTarget?: () => HTMLElement | null;
@@ -166,6 +167,7 @@ export interface ToastInfo {
 export interface ShowToastOptions {
   lang?: string;
   actionLabel?: string;
+  actionHref?: string;
   onAction?: () => void;
   onDismiss?: () => void;
   restoreFocusTarget?: () => HTMLElement | null;
@@ -250,6 +252,7 @@ export interface RoomSettings {
   allowUploads: boolean;
   allowChat: boolean;
   allowClipboard: boolean;
+  allowPeerOpenUrl?: boolean;
   collisionPolicy?: CollisionPolicy;
   requireReceiveReview?: boolean;
 }
@@ -598,6 +601,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     allowUploads: true,
     allowChat: true,
     allowClipboard: true,
+    allowPeerOpenUrl: false,
     collisionPolicy: 'auto_suffix',
     requireReceiveReview: false,
   };
@@ -1048,6 +1052,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         id: toastId,
         ...(options?.lang ? { lang: options.lang } : {}),
         ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
+        ...(options?.actionHref ? { actionHref: options.actionHref } : {}),
         ...(options?.restoreFocusTarget ? { restoreFocusTarget: options.restoreFocusTarget } : {}),
         ...(options?.dismissFocusTarget ? { dismissFocusTarget: options.dismissFocusTarget } : {}),
         onDismiss: () => {
@@ -1882,6 +1887,61 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   lang: getFallbackLang(getActiveLocale(), true),
                 });
               }
+              break;
+            }
+
+            case 'peer_opened_url': {
+              const rawUrl = typeof data.url === 'string' ? data.url.trim() : '';
+              if (!rawUrl) break;
+              const activeLocale = getActiveLocale();
+              const peerName =
+                typeof data.from === 'string' && data.from.trim()
+                  ? data.from.trim()
+                  : translate(activeLocale, 'tools.unknownPeer');
+              showToast(
+                translate(activeLocale, 'tools.peerOpenedUrlAudit', {
+                  peer: peerName,
+                  url: rawUrl,
+                }),
+                'info',
+                { durationMs: 7000 }
+              );
+              break;
+            }
+
+            case 'host_url_notification': {
+              const rawUrl = typeof data.url === 'string' ? data.url.trim() : '';
+              if (!rawUrl) break;
+              let safeHref = '';
+              try {
+                const parsed = new URL(rawUrl);
+                if (
+                  (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+                  parsed.hostname
+                ) {
+                  safeHref = parsed.href;
+                }
+              } catch {
+                break;
+              }
+              if (!safeHref) break;
+              const activeLocale = getActiveLocale();
+              const hostName =
+                typeof data.from === 'string' && data.from.trim()
+                  ? data.from.trim()
+                  : translate(activeLocale, 'tools.hostFallbackName');
+              showToast(
+                translate(activeLocale, 'tools.hostSentUrlToast', {
+                  from: hostName,
+                  url: safeHref,
+                }),
+                'info',
+                {
+                  actionLabel: translate(activeLocale, 'tools.openLinkAction'),
+                  actionHref: safeHref,
+                  durationMs: 15000,
+                }
+              );
               break;
             }
 
@@ -3070,6 +3130,22 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
+  const sendUrlToPeer = useCallback((targetDeviceId: string, url: string): boolean => {
+    const cleanTargetId = typeof targetDeviceId === 'string' ? targetDeviceId.trim() : '';
+    const cleanUrl = typeof url === 'string' ? url.trim() : '';
+    if (!cleanTargetId || !cleanUrl) return false;
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+      return false;
+    }
+    wsRef.current.send(JSON.stringify({
+      type: 'host_send_url',
+      targetDeviceId: cleanTargetId,
+      url: cleanUrl,
+    }));
+    return true;
+  }, [showToast]);
+
   const updateDeviceName = useCallback((newName: string) => {
     setDeviceName(newName);
     localStorage.setItem('airbridge_device_name', newName);
@@ -3893,6 +3969,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     dismissRing,
     pingMac: pingHost,
     pingHost,
+    sendUrlToPeer,
     sendChatMessage,
     queueChatMessage,
     updateOutboxMessage,

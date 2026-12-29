@@ -141,6 +141,12 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 			cur.AllowClipboard = b
 		}
 	}
+	if v, ok := raw["allowPeerOpenUrl"]; ok {
+		var b bool
+		if err := json.Unmarshal(v, &b); err == nil {
+			cur.AllowPeerOpenUrl = b
+		}
+	}
 	if v, ok := raw["requireReceiveReview"]; ok {
 		var b bool
 		if err := json.Unmarshal(v, &b); err == nil {
@@ -525,12 +531,101 @@ func defaultOpenInFileManager(targetPath string, isDir bool) (string, error) {
 	}
 }
 
+const (
+	openURLPeerRateWindow = 30 * time.Second
+	openURLPeerRateMax    = 5
+)
+
+func (s *Server) allowPeerOpenURLRate(peerKey string) bool {
+	now := time.Now()
+	cutoff := now.Add(-openURLPeerRateWindow)
+
+	s.openURLRateMu.Lock()
+	defer s.openURLRateMu.Unlock()
+
+	if s.openURLPeerHits == nil {
+		s.openURLPeerHits = make(map[string][]time.Time)
+	}
+	if len(s.openURLPeerHits) > 512 {
+		for k, hits := range s.openURLPeerHits {
+			recent := hits[:0]
+			for _, ts := range hits {
+				if ts.After(cutoff) {
+					recent = append(recent, ts)
+				}
+			}
+			if len(recent) == 0 {
+				delete(s.openURLPeerHits, k)
+			} else {
+				s.openURLPeerHits[k] = recent
+			}
+		}
+	}
+	existing := s.openURLPeerHits[peerKey]
+	recent := make([]time.Time, 0, len(existing)+1)
+	for _, ts := range existing {
+		if ts.After(cutoff) {
+			recent = append(recent, ts)
+		}
+	}
+	if len(recent) >= openURLPeerRateMax {
+		s.openURLPeerHits[peerKey] = recent
+		return false
+	}
+	recent = append(recent, now)
+	s.openURLPeerHits[peerKey] = recent
+	return true
+}
+
+func (s *Server) resolvePeerOpenURLLabel(r *http.Request, devID string) string {
+	if devID != "" && s.hub != nil {
+		for _, entry := range s.hub.RoomDirectory() {
+			if entry.DeviceID == devID {
+				if entry.RoomAlias != nil && strings.TrimSpace(*entry.RoomAlias) != "" {
+					return strings.TrimSpace(*entry.RoomAlias)
+				}
+				if strings.TrimSpace(entry.LastKnownName) != "" {
+					return strings.TrimSpace(entry.LastKnownName)
+				}
+			}
+		}
+		for _, dev := range s.hub.Devices() {
+			if dev.ID == devID && strings.TrimSpace(dev.Name) != "" {
+				return strings.TrimSpace(dev.Name)
+			}
+		}
+	}
+	if ip := strings.TrimSpace(clientIP(r)); ip != "" {
+		return ip
+	}
+	return "A connected peer"
+}
+
 func (s *Server) handleOpenURL(w http.ResponseWriter, r *http.Request) {
-	if !s.isVerifiedHostRequest(r) {
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error": "Only the host machine can open URLs in the host browser",
-		})
-		return
+	isHost := s.isVerifiedHostRequest(r)
+	devID := s.resolveClientDeviceID(r)
+	if !isHost {
+		if !s.state.RoomSettings().AllowPeerOpenUrl {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error": "Only the host machine can open URLs in the host browser",
+			})
+			return
+		}
+		authed, pending := s.sec.IsAuthorized(r, false, devID)
+		if !authed {
+			status := http.StatusUnauthorized
+			msg := "Room PIN required"
+			if pending {
+				status = http.StatusForbidden
+				msg = "Host approval required"
+			}
+			writeJSON(w, status, map[string]any{
+				"error":             msg,
+				"requiresAuth":      true,
+				"isPendingApproval": pending,
+			})
+			return
+		}
 	}
 
 	var body struct {
@@ -563,6 +658,22 @@ func (s *Server) handleOpenURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !isHost {
+		peerKey := devID
+		if peerKey == "" {
+			peerKey = clientIP(r)
+		}
+		if peerKey == "" {
+			peerKey = "peer"
+		}
+		if !s.allowPeerOpenURLRate(peerKey) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{
+				"error": "Too many open-URL requests. Please wait a moment and try again.",
+			})
+			return
+		}
+	}
+
 	targetURL := parsed.String()
 	runner := s.openBrowserURL
 	if runner == nil {
@@ -572,6 +683,17 @@ func (s *Server) handleOpenURL(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to open URL"})
 		return
+	}
+
+	if !isHost && s.hub != nil {
+		peerName := s.resolvePeerOpenURLLabel(r, devID)
+		s.hub.BroadcastHostOnly(map[string]any{
+			"type":         "peer_opened_url",
+			"url":          targetURL,
+			"from":         peerName,
+			"fromDeviceId": devID,
+			"timestamp":    time.Now().UnixMilli(),
+		})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

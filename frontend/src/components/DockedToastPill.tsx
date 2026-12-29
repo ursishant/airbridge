@@ -1,10 +1,23 @@
 import React, { useCallback } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
-import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, ExternalLink, Info, X } from 'lucide-react';
 import type { ToastInfo } from '../hooks/useWebSocket';
 import { useDockedPillFocus } from '../hooks/useDockedPillFocus';
 import { CompactButton } from './CompactButton';
 import { useTranslation } from '../i18n';
+
+function resolveSafeHttpHref(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+      return parsed.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 export interface DockedToastPillProps {
   toast: ToastInfo | null;
@@ -75,6 +88,7 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
   }, [toast, onDismissToast]);
 
   const canDismiss = Boolean(toast?.onDismiss || onDismissToast);
+  const safeActionHref = resolveSafeHttpHref(toast?.actionHref);
 
   return (
     <AnimatePresence initial={false}>
@@ -109,6 +123,19 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
               {toast.message}
             </span>
           </div>
+          {safeActionHref && toast.actionLabel && (
+            <a
+              href={safeActionHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={handleDismiss}
+              data-testid="docked-toast-pill-link-action"
+              className="apple-press inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 bg-[var(--accent)] text-[var(--accent-on)]"
+            >
+              <span>{toast.actionLabel}</span>
+              <ExternalLink className="w-3 h-3" aria-hidden="true" />
+            </a>
+          )}
           {canDismiss && (
             <CompactButton
               variant="icon"

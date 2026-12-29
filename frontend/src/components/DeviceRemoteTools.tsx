@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { ExternalLink, Globe, QrCode, WifiOff } from 'lucide-react';
-import type { ConnectedDevice, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
+import { ExternalLink, Globe, QrCode, Send, WifiOff } from 'lucide-react';
+import type { ConnectedDevice, RoomDirectoryEntry, RoomSettings, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { requestHostAction } from '../utils/hostActions';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
@@ -17,8 +17,10 @@ interface DeviceRemoteToolsProps {
   roomDirectory?: RoomDirectoryEntry[];
   myDeviceId?: string;
   serverInfo?: ServerInfo | null;
+  roomSettings?: RoomSettings;
   onRingPhone: () => void;
   onPingMac: () => void;
+  onSendUrlToPeer?: (targetDeviceId: string, url: string) => boolean;
   onUpdateRoomDirectoryEntry?: (
     deviceId: string,
     updates: { roomAlias?: string | null; isPinned?: boolean }
@@ -44,8 +46,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   roomDirectory = [],
   myDeviceId,
   serverInfo,
+  roomSettings,
   onRingPhone,
   onPingMac,
+  onSendUrlToPeer,
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
   pendingRoomDirectoryRemovals = [],
@@ -59,13 +63,18 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 }) => {
   const { t, locale } = useTranslation();
   const [remoteUrl, setRemoteUrl] = useState('');
+  const [peerUrl, setPeerUrl] = useState('');
+  const [selectedPeerId, setSelectedPeerId] = useState('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
   const [fallbackConnectedAt] = useState(() => Date.now());
 
   const hostLabel = getHostLabel(serverInfo);
   const isHost = Boolean(serverInfo?.isHost);
+  const allowPeerOpenUrl = Boolean(
+    roomSettings?.allowPeerOpenUrl ?? serverInfo?.roomSettings?.allowPeerOpenUrl
+  );
   const canOpenUrlOnHost =
-    isHost && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
+    (isHost || allowPeerOpenUrl) && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
 
   const handleOpenRemoteUrl = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -129,6 +138,46 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const mobilePeers = otherDevices.filter((d) => d.os === 'Android' || d.os === 'iOS');
   const hasRemotePeers = otherDevices.length > 0;
   const hasMobilePeers = mobilePeers.length > 0;
+  const effectiveSelectedPeerId = otherDevices.some((d) => d.id === selectedPeerId)
+    ? selectedPeerId
+    : otherDevices[0]?.id || '';
+
+  const handleSendUrlToPeer = (e: React.SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!isConnected || !isHost || !onSendUrlToPeer || !effectiveSelectedPeerId || !peerUrl.trim()) {
+      return;
+    }
+
+    let formattedUrl = peerUrl.trim();
+    if (!/^https?:\/\//i.test(formattedUrl)) {
+      formattedUrl = 'https://' + formattedUrl;
+    }
+
+    let safeHref = '';
+    try {
+      const parsed = new URL(formattedUrl);
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+        safeHref = parsed.href;
+      }
+    } catch {
+      safeHref = '';
+    }
+
+    if (!safeHref) {
+      showToast(t('tools.invalidUrlFormat'), 'error');
+      return;
+    }
+
+    const targetPeer = otherDevices.find((d) => d.id === effectiveSelectedPeerId);
+    const sent = onSendUrlToPeer(effectiveSelectedPeerId, safeHref);
+    if (sent) {
+      showToast(
+        t('tools.sentLinkToPeer', { peer: targetPeer?.roomAlias || targetPeer?.name || t('tools.unknownPeer') }),
+        'success'
+      );
+      setPeerUrl('');
+    }
+  };
   const displayDevices: ConnectedDevice[] =
     cleanDevices.length > 0
       ? cleanDevices
@@ -301,7 +350,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                     {t('common.open')} ({hostLabel})
                   </p>
                   <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
-                    {t('tools.subtitle')}
+                    {t('tools.openOnHostDesc', { host: hostLabel })}
                   </p>
                 </div>
               </div>
@@ -313,6 +362,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                   onChange={(e) => setRemoteUrl(e.target.value)}
                   disabled={!isConnected}
                   placeholder="https://example.com"
+                  aria-label={t('tools.openOnHostUrlAria', { host: hostLabel })}
                   className="ab-input flex-1 text-xs h-9 px-3.5 disabled:opacity-50"
                 />
                 <button
@@ -321,7 +371,60 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                   className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0"
                 >
                   <span>{t('common.open')}</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </form>
+            </div>
+          )}
+
+          {isHost && onSendUrlToPeer && (
+            <div className="p-4 space-y-3" style={{ borderColor: 'var(--border)' }} data-testid="send-url-to-peer-section">
+              <div className="flex items-center gap-3 min-w-0">
+                <Send className="w-5 h-5 shrink-0" style={{ color: isConnected && hasRemotePeers ? 'var(--accent)' : 'var(--text-tertiary)' }} />
+                <div className="min-w-0">
+                  <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    {t('tools.sendLinkToPeerTitle')}
+                  </p>
+                  <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
+                    {t('tools.sendLinkToPeerDesc')}
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleSendUrlToPeer} className="flex flex-col sm:flex-row gap-2">
+                <select
+                  value={effectiveSelectedPeerId}
+                  onChange={(e) => setSelectedPeerId(e.target.value)}
+                  disabled={!isConnected || !hasRemotePeers}
+                  aria-label={t('tools.selectPeerForLinkAria')}
+                  className="ab-input text-xs h-9 px-3 sm:w-44 shrink-0 disabled:opacity-50"
+                >
+                  {hasRemotePeers ? (
+                    otherDevices.map((dev) => (
+                      <option key={dev.id} value={dev.id}>
+                        {dev.roomAlias || dev.name}
+                      </option>
+                    ))
+                  ) : (
+                    <option value="">{t('tools.noConnectedPeersOption')}</option>
+                  )}
+                </select>
+                <input
+                  type="text"
+                  value={peerUrl}
+                  onChange={(e) => setPeerUrl(e.target.value)}
+                  disabled={!isConnected || !hasRemotePeers}
+                  placeholder="https://example.com"
+                  aria-label={t('tools.peerUrlInputAria')}
+                  className="ab-input flex-1 text-xs h-9 px-3.5 disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={!isConnected || !hasRemotePeers || !effectiveSelectedPeerId || !peerUrl.trim()}
+                  className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0"
+                >
+                  <span>{t('tools.sendLinkButton')}</span>
+                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               </form>
             </div>

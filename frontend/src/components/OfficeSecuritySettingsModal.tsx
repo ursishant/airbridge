@@ -325,6 +325,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setLocalRequireReceiveReview(requireReceiveReview);
   }
 
+  const allowPeerOpenUrl = Boolean(roomSettings?.allowPeerOpenUrl);
+  const [localAllowPeerOpenUrl, setLocalAllowPeerOpenUrl] = useState(allowPeerOpenUrl);
+  const [prevAllowPeerOpenUrl, setPrevAllowPeerOpenUrl] = useState(allowPeerOpenUrl);
+  if (allowPeerOpenUrl !== prevAllowPeerOpenUrl) {
+    setPrevAllowPeerOpenUrl(allowPeerOpenUrl);
+    setLocalAllowPeerOpenUrl(allowPeerOpenUrl);
+  }
+
   useEffect(() => {
     return () => {
       if (copiedFingerprintTimerRef.current) {
@@ -1361,6 +1369,21 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   };
 
+  const handleToggleAllowPeerOpenUrl = async () => {
+    if (!onUpdateRoomSettings) return;
+    const next = !localAllowPeerOpenUrl;
+    setLocalAllowPeerOpenUrl(next);
+    try {
+      const ok = await onUpdateRoomSettings({ allowPeerOpenUrl: next });
+      if (!ok) {
+        setLocalAllowPeerOpenUrl(!next);
+      }
+    } catch {
+      setLocalAllowPeerOpenUrl(!next);
+      showToast(t('officeSecurity.allowPeerOpenUrlSaveFailed'));
+    }
+  };
+
   const saveDefaultFolderPath = async (rawPath: string) => {
     if (!onUpdateVaultDestination || isSavingDefaultFolder) return;
     const trimmed = rawPath.trim();
@@ -1694,6 +1717,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               localEnabled={localEnabled}
               localRequireApproval={localRequireApproval}
               localRequireReceiveReview={localRequireReceiveReview}
+              localAllowPeerOpenUrl={localAllowPeerOpenUrl}
               defaultFolderInput={defaultFolderInput}
               isSavingDefaultFolder={isSavingDefaultFolder}
               isPickingDefaultFolder={isPickingDefaultFolder}
@@ -1721,6 +1745,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               onBrowseDefaultFolder={() => void handleBrowseDefaultFolder()}
               onSelectFolderPreset={(presetPath) => void handleSelectFolderPreset(presetPath)}
               onToggleReceiveReview={() => void handleToggleReceiveReview()}
+              onToggleAllowPeerOpenUrl={() => void handleToggleAllowPeerOpenUrl()}
               onCustomLimitChange={setCustomLimit}
               onCustomLimitBlur={() => {
                 if (!isHost || !onUpdateRoomSettings) return;

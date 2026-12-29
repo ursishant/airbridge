@@ -1132,7 +1132,8 @@ function broadcast(message, excludeWs = null) {
     message.type === 'device_approval_requested' ||
     message.type === 'incoming_transfer_review' ||
     message.type === 'incoming_transfer_review_resolved' ||
-    message.type === 'pairing_credential_consumed'
+    message.type === 'pairing_credential_consumed' ||
+    message.type === 'peer_opened_url'
   ) {
     const data = JSON.stringify(message);
     for (const clientWs of wss.clients) {
@@ -2363,6 +2364,106 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             type: 'toast',
             message: `Ping received from ${initialDeviceInfo.name}`,
           });
+          break;
+        }
+
+        case 'host_send_url': {
+          if (!ws.isHost) {
+            ws.send(
+              JSON.stringify({
+                type: 'toast',
+                toastType: 'error',
+                message: 'Only the host machine can send links to peers',
+              }),
+            );
+            break;
+          }
+          const rawTargetId =
+            typeof msg.targetDeviceId === 'string'
+              ? msg.targetDeviceId.trim().slice(0, 80)
+              : typeof msg.payload?.targetDeviceId === 'string'
+                ? msg.payload.targetDeviceId.trim().slice(0, 80)
+                : '';
+          const rawUrl =
+            typeof msg.url === 'string'
+              ? msg.url.trim()
+              : typeof msg.payload?.url === 'string'
+                ? msg.payload.url.trim()
+                : '';
+
+          if (!rawTargetId) {
+            ws.send(
+              JSON.stringify({
+                type: 'toast',
+                toastType: 'error',
+                message: 'Select a connected peer to send a link',
+              }),
+            );
+            break;
+          }
+
+          let parsedUrl;
+          try {
+            parsedUrl = new URL(rawUrl);
+          } catch {
+            ws.send(
+              JSON.stringify({
+                type: 'toast',
+                toastType: 'error',
+                message: 'Invalid URL format',
+              }),
+            );
+            break;
+          }
+          if (
+            (parsedUrl.protocol !== 'http:' &&
+              parsedUrl.protocol !== 'https:') ||
+            !parsedUrl.hostname
+          ) {
+            ws.send(
+              JSON.stringify({
+                type: 'toast',
+                toastType: 'error',
+                message: 'Only HTTP and HTTPS URLs are permitted',
+              }),
+            );
+            break;
+          }
+
+          const isSecEnabled = Boolean(s.officeSecurity?.enabled);
+          const targetSockets = [];
+          for (const clientWs of wss.clients) {
+            if (clientWs.readyState !== WebSocket.OPEN) continue;
+            if (isSecEnabled && !clientWs.isAuthenticated && !clientWs.isHost)
+              continue;
+            const info = connectedClients.get(clientWs);
+            if (info && info.id === rawTargetId) {
+              targetSockets.push(clientWs);
+            }
+          }
+
+          if (targetSockets.length === 0) {
+            ws.send(
+              JSON.stringify({
+                type: 'toast',
+                toastType: 'error',
+                message: 'Selected device is offline',
+              }),
+            );
+            break;
+          }
+
+          const notificationPayload = JSON.stringify({
+            type: 'host_url_notification',
+            url: parsedUrl.href,
+            from: initialDeviceInfo.name || 'Host',
+            timestamp: Date.now(),
+          });
+          for (const targetWs of targetSockets) {
+            if (targetWs.readyState === WebSocket.OPEN) {
+              targetWs.send(notificationPayload);
+            }
+          }
           break;
         }
 
@@ -4332,6 +4433,7 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
 
 module.exports = {
   app,
+  filesRouter,
   get server() {
     return server;
   },
