@@ -5,7 +5,11 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const { WebSocket } = require('ws');
 
-const { app, filesRouter, stateStore, BOOT_HOST_SECRET } = require('../index');
+const { app, stateStore, BOOT_HOST_SECRET } = require('../index');
+const {
+  setOpenBrowserUrlOverride,
+  resetOpenUrlRateLimit,
+} = require('../routes/files');
 const {
   issueSession,
   verifySessionToken,
@@ -76,7 +80,7 @@ describe('Opt-in peer /api/open-url relay and host_send_url WS notifications', (
     prevApprovedDevices = [...(state.approvedDevices || [])];
     prevKnownDevices = [...(state.knownDevices || [])];
 
-    filesRouter.setOpenBrowserUrl((url, { onComplete }) => {
+    setOpenBrowserUrlOverride((url, { onComplete }) => {
       launchedUrls.push(url);
       onComplete?.(null);
     });
@@ -93,8 +97,8 @@ describe('Opt-in peer /api/open-url relay and host_send_url WS notifications', (
 
   after(async () => {
     const { server: indexServer } = require('../index');
-    filesRouter.setOpenBrowserUrl(null);
-    filesRouter.resetOpenUrlRateLimit();
+    setOpenBrowserUrlOverride(null);
+    resetOpenUrlRateLimit();
     const state = stateStore.getState();
     state.roomSettings = prevRoomSettings;
     state.officeSecurity = prevOfficeSecurity;
@@ -108,7 +112,7 @@ describe('Opt-in peer /api/open-url relay and host_send_url WS notifications', (
 
   beforeEach(() => {
     launchedUrls = [];
-    filesRouter.resetOpenUrlRateLimit();
+    resetOpenUrlRateLimit();
     const state = stateStore.getState();
     state.roomSettings.allowPeerOpenUrl = false;
     state.officeSecurity.enabled = false;

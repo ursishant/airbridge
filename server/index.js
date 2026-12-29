@@ -4433,7 +4433,6 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
 
 module.exports = {
   app,
-  filesRouter,
   get server() {
     return server;
   },

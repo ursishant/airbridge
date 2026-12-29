@@ -116,6 +116,17 @@ const FOLDER_PICKER_TIMEOUT_MS = 120 * 1000;
 const OPEN_URL_PEER_RATE_WINDOW_MS = 30 * 1000;
 const OPEN_URL_PEER_RATE_MAX = 5;
 
+let openBrowserUrlOverride = null;
+let openUrlRateLimitEpoch = 0;
+
+function setOpenBrowserUrlOverride(fn) {
+  openBrowserUrlOverride = typeof fn === 'function' ? fn : null;
+}
+
+function resetOpenUrlRateLimit() {
+  openUrlRateLimitEpoch += 1;
+}
+
 function resolvePositiveInt(value, envVar, fallback) {
   const candidate =
     value !== undefined ? Number(value) : Number(process.env[envVar]);
@@ -166,13 +177,18 @@ function createFilesRouter(options) {
     openBrowserUrl: injectedOpenBrowserUrl = null,
   } = options;
 
-  let openBrowserUrlImpl =
+  const openBrowserUrlImpl =
     typeof injectedOpenBrowserUrl === 'function'
       ? injectedOpenBrowserUrl
       : openBrowserUrl;
   const peerOpenUrlHits = new Map();
+  let lastOpenUrlRateLimitEpoch = openUrlRateLimitEpoch;
 
   function checkPeerOpenUrlRateLimit(peerKey, now = Date.now()) {
+    if (lastOpenUrlRateLimitEpoch !== openUrlRateLimitEpoch) {
+      peerOpenUrlHits.clear();
+      lastOpenUrlRateLimitEpoch = openUrlRateLimitEpoch;
+    }
     const cutoff = now - OPEN_URL_PEER_RATE_WINDOW_MS;
     if (peerOpenUrlHits.size > 512) {
       for (const [key, timestamps] of peerOpenUrlHits.entries()) {
@@ -6709,7 +6725,11 @@ function createFilesRouter(options) {
 
     const targetPlatform = isWindows ? 'win32' : isMac ? 'darwin' : 'linux';
     const responsePlatform = isWindows ? 'windows' : isMac ? 'macos' : 'linux';
-    openBrowserUrlImpl(parsedUrl.href, {
+    const openUrlRunner =
+      typeof injectedOpenBrowserUrl === 'function'
+        ? openBrowserUrlImpl
+        : openBrowserUrlOverride || openBrowserUrlImpl;
+    openUrlRunner(parsedUrl.href, {
       platform: targetPlatform,
       onComplete: (err) => {
         if (err) {
@@ -6734,13 +6754,6 @@ function createFilesRouter(options) {
       },
     });
   });
-
-  router.setOpenBrowserUrl = (fn) => {
-    openBrowserUrlImpl = typeof fn === 'function' ? fn : openBrowserUrl;
-  };
-  router.resetOpenUrlRateLimit = () => {
-    peerOpenUrlHits.clear();
-  };
 
   router.serveScopedFile = (req, res, targetRelPath, options = {}) =>
     handleServeFile(req, res, {
@@ -6802,4 +6815,6 @@ module.exports = {
   MAX_BULK_DELETE_FILES,
   CATALOG_SCAN_CONCURRENCY,
   buildTargetedTopLevelSet,
+  setOpenBrowserUrlOverride,
+  resetOpenUrlRateLimit,
 };
