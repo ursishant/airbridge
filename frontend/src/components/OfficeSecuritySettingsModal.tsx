@@ -74,12 +74,14 @@ interface OfficeSecuritySettingsModalProps {
   officePin: string;
   serverUrl?: string;
   serverInfo?: any;
+  devices?: Array<{ id: string; name?: string }>;
   roomSettings?: RoomSettings;
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
   onPickVaultFolder?: (initialPath?: string) => Promise<PickVaultFolderResult>;
   onConfigureSecurity: (enabled: boolean, pin?: string, requireApproval?: boolean) => Promise<boolean>;
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
+  onKickDevice?: (deviceId: string) => Promise<boolean>;
   onServerStopped?: () => void;
   showToast: (msg: string) => void;
 }
@@ -91,12 +93,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   officePin,
   serverUrl = '',
   serverInfo,
+  devices,
   roomSettings,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
   onPickVaultFolder,
   onConfigureSecurity,
   onApproveDevice,
+  onKickDevice,
   onServerStopped,
   showToast,
 }) => {
@@ -1688,6 +1692,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               shouldReduceMotion={shouldReduceMotion}
               isHost={isHost}
               serverInfo={serverInfo}
+              devices={devices}
               roomSettings={roomSettings}
               officePin={officePin}
               customPin={customPin}
@@ -1736,6 +1741,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               }}
               onToggleRequireApproval={() => void handleToggleRequireApproval()}
               onApproveDeviceDecision={handleApproveDeviceDecision}
+              onKickDevice={onKickDevice}
               onGenerateNewPin={() => void handleGenerateNewPin()}
               onCopyPin={() => void handleCopyPin()}
               onCopyLink={() => void handleCopyLink()}

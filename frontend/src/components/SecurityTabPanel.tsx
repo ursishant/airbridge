@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Copy,
@@ -22,6 +22,7 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import type { SecurityAuditState, AuditLogViewState } from '../utils/securityAuditHelpers';
+import { resolveApprovedDeviceEntries, type LivePeerNameSource } from '../utils/approvedDevices';
 
 const DEFAULT_SAVE_FOLDER_PRESETS = [
   '~/Downloads/AirBridge',
@@ -35,6 +36,7 @@ export interface SecurityTabPanelProps {
   shouldReduceMotion: boolean;
   isHost: boolean;
   serverInfo?: any;
+  devices?: readonly LivePeerNameSource[];
   roomSettings?: RoomSettings;
   officePin: string;
   customPin: string;
@@ -70,6 +72,7 @@ export interface SecurityTabPanelProps {
   onSelectRoomLimitPreset: (val: number) => void;
   onToggleRequireApproval: () => void;
   onApproveDeviceDecision: (deviceId: string, approved: boolean) => Promise<void>;
+  onKickDevice?: (deviceId: string) => Promise<boolean>;
   onGenerateNewPin: () => void;
   onCopyPin: () => void;
   onCopyLink: () => void;
@@ -83,6 +86,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   shouldReduceMotion,
   isHost,
   serverInfo,
+  devices,
   roomSettings,
   officePin,
   customPin,
@@ -118,6 +122,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   onSelectRoomLimitPreset,
   onToggleRequireApproval,
   onApproveDeviceDecision,
+  onKickDevice,
   onGenerateNewPin,
   onCopyPin,
   onCopyLink,
@@ -128,7 +133,30 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   const { t, locale } = useTranslation();
   const defaultFolderErrorId = useId();
   const pendingRequests = serverInfo?.pendingApprovalRequests || [];
-  const approvedDevices = serverInfo?.approvedDevices || [];
+  const approvedDeviceEntries = useMemo(
+    () => resolveApprovedDeviceEntries(serverInfo, devices),
+    [serverInfo, devices]
+  );
+  const [revokingIds, setRevokingIds] = useState<Set<string>>(() => new Set());
+
+  const handleRevokeApprovedDevice = async (deviceId: string) => {
+    if (!isHost || !onKickDevice || revokingIds.has(deviceId)) return;
+    setRevokingIds((prev) => {
+      const next = new Set(prev);
+      next.add(deviceId);
+      return next;
+    });
+    try {
+      await onKickDevice(deviceId);
+    } finally {
+      setRevokingIds((prev) => {
+        if (!prev.has(deviceId)) return prev;
+        const next = new Set(prev);
+        next.delete(deviceId);
+        return next;
+      });
+    }
+  };
 
   return (
     <m.div
@@ -434,7 +462,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Approved Devices Count */}
+      {/* Approved Devices List */}
       <AnimatePresence>
         {localEnabled && localRequireApproval && (
           <m.div
@@ -445,11 +473,96 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
             transition={{ duration: 0.2 }}
             className="overflow-hidden mb-3"
           >
-            <div className="px-3 py-2 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] text-[11px] text-[var(--text-tertiary)] dark:text-[#94A3B8] flex items-center justify-between">
-              <span>{t('officeSecurity.approvedDevices')}:</span>
-              <span className="font-bold text-[#0F1115] dark:text-white">
-                {approvedDevices.length} {t('common.devices')}
-              </span>
+            <div
+              data-testid="approved-devices-card"
+              className="px-3 py-2 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06] space-y-2"
+            >
+              <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] flex items-center justify-between gap-2">
+                <span>{t('officeSecurity.approvedDevices')}:</span>
+                <span className="font-bold text-[#0F1115] dark:text-white">
+                  {approvedDeviceEntries.length} {t('common.devices')}
+                </span>
+              </div>
+
+              {approvedDeviceEntries.length === 0 ? (
+                <p
+                  data-testid="approved-devices-empty"
+                  className="text-[11px] text-[#475569] dark:text-[#94A3B8] pt-1.5 border-t border-black/[0.05] dark:border-white/[0.06]"
+                >
+                  {t('officeSecurity.noApprovedDevices')}
+                </p>
+              ) : (
+                <ScrollableRegion
+                  role="region"
+                  aria-label={t('officeSecurity.approvedDevicesListAria')}
+                  className="max-h-36 overflow-y-auto pt-1.5 pe-1 border-t border-black/[0.05] dark:border-white/[0.06]"
+                >
+                  <ul className="space-y-1.5" data-testid="approved-devices-list">
+                    {approvedDeviceEntries.map((entry) => {
+                      const isRevoking = revokingIds.has(entry.id);
+                      const revokeAriaLabel = t('officeSecurity.revokeDeviceAria', {
+                        device: entry.displayName,
+                      });
+                      return (
+                        <li
+                          key={entry.id}
+                          data-testid={`approved-device-row-${entry.id}`}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#1A1D26] border border-black/[0.06] dark:border-white/[0.08]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            {entry.hasPeerName ? (
+                              <>
+                                <p
+                                  className="text-[11px] font-semibold text-[#0F1115] dark:text-white truncate"
+                                  title={entry.displayName}
+                                >
+                                  {entry.displayName}
+                                </p>
+                                <p
+                                  dir="ltr"
+                                  className="text-[10px] font-mono text-[#475569] dark:text-[#94A3B8] truncate text-start"
+                                  title={entry.id}
+                                >
+                                  {entry.truncatedId}
+                                </p>
+                              </>
+                            ) : (
+                              <p
+                                dir="ltr"
+                                className="text-[11px] font-mono font-medium text-[#0F1115] dark:text-white truncate text-start"
+                                title={entry.id}
+                              >
+                                {entry.truncatedId}
+                              </p>
+                            )}
+                          </div>
+                          {isHost && onKickDevice && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRevokeApprovedDevice(entry.id)}
+                              disabled={isRevoking}
+                              aria-label={revokeAriaLabel}
+                              title={revokeAriaLabel}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[28px] min-w-[28px] rounded-lg text-[11px] font-semibold bg-red-50 dark:bg-red-500/15 hover:bg-red-100 dark:hover:bg-red-500/25 active:scale-95 text-[#B91C1C] dark:text-[#FCA5A5] border border-red-200 dark:border-red-500/30 transition-colors disabled:opacity-60 disabled:cursor-not-allowed shrink-0 cursor-pointer"
+                            >
+                              {isRevoking ? (
+                                <RefreshCw className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                              ) : (
+                                <UserX className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              )}
+                              <span>
+                                {isRevoking
+                                  ? t('officeSecurity.revokingDevice')
+                                  : t('officeSecurity.revokeDevice')}
+                              </span>
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </ScrollableRegion>
+              )}
             </div>
           </m.div>
         )}

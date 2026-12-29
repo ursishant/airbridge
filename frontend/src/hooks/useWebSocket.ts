@@ -3531,6 +3531,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         body: JSON.stringify({ deviceId }),
       });
       if (res.ok) {
+        setServerInfo((prev) => {
+          if (!prev || !Array.isArray(prev.approvedDevices)) return prev;
+          return {
+            ...prev,
+            approvedDevices: prev.approvedDevices.filter((id) => id !== deviceId),
+          };
+        });
         showToast(translate(getActiveLocale(), 'ws.participantRemoved'), 'info');
         return true;
       }
