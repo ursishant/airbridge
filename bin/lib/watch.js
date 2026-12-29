@@ -10,6 +10,7 @@ const {
   closeSocketSafely,
 } = require('./wsPeers');
 const { mapWithConcurrency } = require('../../server/lib/concurrency');
+const { compileExcludeMatcher } = require('../../server/lib/excludePatterns');
 const {
   DEFAULT_CONCURRENCY,
   normalizeSafeRelativePath,
@@ -18,6 +19,7 @@ const {
   downloadAndMaybeDecryptFile,
 } = require('./receive');
 const { createCachedPassphraseResolver } = require('./e2ee');
+const { formatBytes } = require('./progress');
 
 const DEFAULT_INITIAL_RECONNECT_DELAY_MS = 500;
 const DEFAULT_MAX_RECONNECT_DELAY_MS = 30000;
@@ -45,14 +47,14 @@ function computeReconnectDelayMs(attempt, options = {}) {
   );
 }
 
-function extractUploadedFilePaths(files) {
+function extractUploadedFiles(files) {
   if (!Array.isArray(files) || files.length === 0) {
     return [];
   }
-  const paths = [];
+  const items = [];
   for (const item of files) {
     if (typeof item === 'string' && item.trim()) {
-      paths.push(item.trim());
+      items.push({ path: item.trim(), size: null });
       continue;
     }
     if (!item || typeof item !== 'object') {
@@ -65,10 +67,171 @@ function extractUploadedFilePaths(files) {
           ? item.name.trim()
           : null;
     if (candidate) {
-      paths.push(candidate);
+      const numericSize = Number(item.size);
+      const size =
+        item.size !== null &&
+        item.size !== undefined &&
+        item.size !== '' &&
+        Number.isFinite(numericSize) &&
+        numericSize >= 0
+          ? numericSize
+          : null;
+      items.push({ path: candidate, size });
     }
   }
-  return paths;
+  return items;
+}
+
+function extractUploadedFilePaths(files) {
+  return extractUploadedFiles(files).map((item) => item.path);
+}
+
+function normalizeSenderFilters(from) {
+  if (!Array.isArray(from) || from.length === 0) {
+    return [];
+  }
+  return from
+    .map((entry) =>
+      String(entry || '')
+        .trim()
+        .toLowerCase(),
+    )
+    .filter(Boolean);
+}
+
+function matchesSenderFilter(normalizedFrom, sender, senderDeviceId) {
+  if (normalizedFrom.length === 0) return true;
+  const normSender =
+    typeof sender === 'string' ? sender.trim().toLowerCase() : '';
+  const normDeviceId =
+    typeof senderDeviceId === 'string'
+      ? senderDeviceId.trim().toLowerCase()
+      : '';
+  return normalizedFrom.some(
+    (allowed) =>
+      (normSender && normSender === allowed) ||
+      (normDeviceId && normDeviceId === allowed),
+  );
+}
+
+function formatReceivePrompt({ remotePath, size, sender, senderDeviceId }) {
+  const sizePart =
+    Number.isFinite(size) && size >= 0 ? ` (${formatBytes(size)})` : '';
+  const senderLabel = sender || senderDeviceId;
+  const fromPart = senderLabel ? ` from ${senderLabel}` : '';
+  return `Receive ${remotePath}${sizePart}${fromPart}? [Y/n] `;
+}
+
+function createStdinLineReader(stdin) {
+  let buffer = '';
+  const lines = [];
+  const waiters = [];
+  let attached = false;
+  let ended = false;
+
+  const flushWaiters = (value) => {
+    while (waiters.length > 0) {
+      const resolve = waiters.shift();
+      resolve(value);
+    }
+  };
+
+  const deliverLine = (line) => {
+    if (waiters.length > 0) {
+      const resolve = waiters.shift();
+      resolve(line);
+    } else {
+      lines.push(line);
+    }
+  };
+
+  const onData = (chunk) => {
+    buffer += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+    let idx = buffer.indexOf('\n');
+    while (idx !== -1) {
+      let line = buffer.slice(0, idx);
+      if (line.endsWith('\r')) {
+        line = line.slice(0, -1);
+      }
+      buffer = buffer.slice(idx + 1);
+      deliverLine(line);
+      idx = buffer.indexOf('\n');
+    }
+  };
+
+  const detach = () => {
+    if (!attached || !stdin) return;
+    attached = false;
+    if (typeof stdin.off === 'function') {
+      stdin.off('data', onData);
+      stdin.off('end', onEnd);
+      stdin.off('close', onEnd);
+      stdin.off('error', onError);
+    } else if (typeof stdin.removeListener === 'function') {
+      stdin.removeListener('data', onData);
+      stdin.removeListener('end', onEnd);
+      stdin.removeListener('close', onEnd);
+      stdin.removeListener('error', onError);
+    }
+    if (typeof stdin.pause === 'function') {
+      try {
+        stdin.pause();
+      } catch {
+        // Ignore pause errors
+      }
+    }
+  };
+
+  const onEnd = () => {
+    ended = true;
+    if (buffer.length > 0) {
+      const remaining = buffer.replace(/\r$/, '');
+      buffer = '';
+      deliverLine(remaining);
+    }
+    detach();
+    flushWaiters(null);
+  };
+
+  const onError = () => {
+    ended = true;
+    detach();
+    flushWaiters(null);
+  };
+
+  const attach = () => {
+    if (attached || ended || !stdin || typeof stdin.on !== 'function') {
+      return;
+    }
+    attached = true;
+    stdin.on('data', onData);
+    stdin.on('end', onEnd);
+    stdin.on('close', onEnd);
+    stdin.on('error', onError);
+    if (typeof stdin.resume === 'function') {
+      stdin.resume();
+    }
+  };
+
+  return {
+    readLine() {
+      if (lines.length > 0) {
+        return Promise.resolve(lines.shift());
+      }
+      if (ended || !stdin || typeof stdin.on !== 'function') {
+        return Promise.resolve(null);
+      }
+      attach();
+      return new Promise((resolve) => {
+        waiters.push(resolve);
+      });
+    },
+    close() {
+      ended = true;
+      detach();
+      flushWaiters(null);
+    },
+  };
 }
 
 function isFatalWsErrorEvent(errEvent) {
@@ -91,6 +254,12 @@ function watchFiles(options) {
     outDir = process.cwd(),
     overwrite = false,
     rename = false,
+    resume = false,
+    prompt = false,
+    yes = false,
+    json = false,
+    filter = [],
+    from = [],
     concurrency = DEFAULT_CONCURRENCY,
     pin = null,
     name = 'AirBridge CLI',
@@ -114,6 +283,7 @@ function watchFiles(options) {
     clearTimeoutImpl = clearTimeout,
     onConnected = null,
     onFileReceived = null,
+    onFileSkipped = null,
     onFileError = null,
     onReconnecting = null,
   } = options;
@@ -122,6 +292,14 @@ function watchFiles(options) {
     return Promise.reject(
       new Error('Cannot combine --rename with --overwrite.'),
     );
+  }
+
+  if (rename && resume) {
+    return Promise.reject(new Error('Cannot combine --rename with --resume.'));
+  }
+
+  if (prompt && yes) {
+    return Promise.reject(new Error('Cannot combine --prompt with --yes.'));
   }
 
   if (decrypt && keepEncrypted) {
@@ -133,7 +311,11 @@ function watchFiles(options) {
   let WebSocketCtor;
   let wsUrl;
   let hasCustomTls = false;
+  let filterMatcher = null;
   try {
+    if (Array.isArray(filter) && filter.length > 0) {
+      filterMatcher = compileExcludeMatcher(filter);
+    }
     wsUrl = buildPeersWsUrl(baseUrl, { pin, name });
     hasCustomTls = Boolean(
       wsUrl.startsWith('wss:') &&
@@ -155,6 +337,12 @@ function watchFiles(options) {
   const createdDirs = new Set();
   const inFlightDirs = new Map();
   const inFlightBatches = new Set();
+  const normalizedFrom = normalizeSenderFilters(from);
+  const shouldPrompt = Boolean(
+    prompt || (stdin && stdin.isTTY && !yes && !json),
+  );
+  const lineReader = createStdinLineReader(stdin);
+  let promptQueue = Promise.resolve();
 
   const getPassphrase = createCachedPassphraseResolver({
     passphrase,
@@ -212,6 +400,7 @@ function watchFiles(options) {
       if (settled) return;
       settled = true;
       stopping = true;
+      lineReader.close();
       removeAbortListener();
       clearReconnectTimer();
       detachActiveSocket(false);
@@ -228,6 +417,7 @@ function watchFiles(options) {
       if (settled) return;
       settled = true;
       stopping = true;
+      lineReader.close();
       removeAbortListener();
       clearReconnectTimer();
       detachActiveSocket(true);
@@ -246,12 +436,44 @@ function watchFiles(options) {
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
+    const confirmDownload = (info) => {
+      if (!shouldPrompt) {
+        return Promise.resolve(true);
+      }
+      const runPrompt = async () => {
+        if (stopping || settled || (signal && signal.aborted)) {
+          return false;
+        }
+        const promptText = formatReceivePrompt(info);
+        if (stderr && typeof stderr.write === 'function') {
+          stderr.write(promptText);
+        }
+        const answer = await lineReader.readLine();
+        if (
+          answer === null ||
+          stopping ||
+          settled ||
+          (signal && signal.aborted)
+        ) {
+          return false;
+        }
+        const normalized = answer.trim().toLowerCase();
+        return normalized === '' || normalized === 'y' || normalized === 'yes';
+      };
+      const queued = promptQueue.then(runPrompt, runPrompt);
+      promptQueue = queued.then(
+        () => {},
+        () => {},
+      );
+      return queued;
+    };
+
     const handleFilesUploaded = (msg) => {
       if (stopping || settled) return;
       if (msg.isSelfUpload === true) return;
 
-      const rawPaths = extractUploadedFilePaths(msg.files);
-      if (rawPaths.length === 0) return;
+      const uploadedFiles = extractUploadedFiles(msg.files);
+      if (uploadedFiles.length === 0) return;
 
       const sender =
         typeof msg.sender === 'string' && msg.sender.trim()
@@ -262,15 +484,45 @@ function watchFiles(options) {
           ? msg.senderDeviceId.trim()
           : null;
 
+      if (!matchesSenderFilter(normalizedFrom, sender, senderDeviceId)) {
+        return;
+      }
+
       const batchPromise = mapWithConcurrency(
-        rawPaths,
+        uploadedFiles,
         concurrency,
-        async (rawPath) => {
+        async ({ path: rawPath, size: announcedSize }) => {
           if (stopping || settled || (signal && signal.aborted)) {
             return;
           }
           try {
             const safeRel = normalizeSafeRelativePath(rawPath);
+            if (filterMatcher && !filterMatcher.isEmpty) {
+              const baseName = path.posix.basename(safeRel);
+              if (!filterMatcher.isExcluded(safeRel, baseName, false)) {
+                return;
+              }
+            }
+            const accepted = await confirmDownload({
+              remotePath: safeRel,
+              size: announcedSize,
+              sender,
+              senderDeviceId,
+            });
+            if (!accepted) {
+              if (!stopping && !settled && !(signal && signal.aborted)) {
+                if (typeof onFileSkipped === 'function') {
+                  onFileSkipped({
+                    remotePath: safeRel,
+                    size: announcedSize,
+                    sender,
+                    senderDeviceId,
+                    reason: 'declined',
+                  });
+                }
+              }
+              return;
+            }
             const { destPath } = resolveSafeOutputPath(resolvedOutDir, safeRel);
             const fileUrl = `${baseUrl}/api/files/${encodeRemotePath(safeRel)}`;
             const res = await downloadAndMaybeDecryptFile({
@@ -280,7 +532,7 @@ function watchFiles(options) {
               outDir: resolvedOutDir,
               overwrite,
               rename,
-              resume: false,
+              resume,
               pin,
               decrypt,
               keepEncrypted,
@@ -300,6 +552,7 @@ function watchFiles(options) {
                   ? Boolean(res.renamed)
                   : res.localPath !== destPath,
                 ...(res.decrypted ? { decrypted: true } : {}),
+                ...(res.resumed ? { resumed: true } : {}),
                 sender,
                 senderDeviceId,
               });
@@ -497,6 +750,8 @@ module.exports = {
   DEFAULT_INITIAL_RECONNECT_DELAY_MS,
   DEFAULT_MAX_RECONNECT_DELAY_MS,
   computeReconnectDelayMs,
+  extractUploadedFiles,
   extractUploadedFilePaths,
+  formatReceivePrompt,
   watchFiles,
 };

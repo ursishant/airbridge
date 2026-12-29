@@ -518,7 +518,7 @@ describe('CLI receive decryption flags & share-link URL parsing', () => {
     assert.equal(d.passphraseFile, './key.txt');
   });
 
-  it('rejects conflicting decryption flag combinations and --resume with decryption', () => {
+  it('rejects conflicting decryption flag combinations and allows --resume with decryption', () => {
     assert.throws(
       () => parseArgs(['get', 'a.abenc', '--decrypt', '--keep-encrypted'], {}),
       /Cannot combine --decrypt with --keep-encrypted/,
@@ -533,19 +533,19 @@ describe('CLI receive decryption flags & share-link URL parsing', () => {
       /Specify at most one of --passphrase, --passphrase-env, or --passphrase-file/,
     );
 
-    assert.throws(
-      () => parseArgs(['get', 'a.abenc', '--resume', '--decrypt'], {}),
-      /Cannot combine --resume with decryption/,
+    const resumeDecrypt = parseArgs(
+      ['get', 'a.abenc', '--resume', '--decrypt'],
+      {},
     );
+    assert.equal(resumeDecrypt.resume, true);
+    assert.equal(resumeDecrypt.decrypt, true);
 
-    assert.throws(
-      () =>
-        parseArgs(
-          ['get', 'a.abenc', '--resume', '--passphrase-env', 'AB_PASS'],
-          {},
-        ),
-      /Cannot combine --resume with decryption/,
+    const resumePassEnv = parseArgs(
+      ['get', 'a.abenc', '--resume', '--passphrase-env', 'AB_PASS'],
+      {},
     );
+    assert.equal(resumePassEnv.resume, true);
+    assert.equal(resumePassEnv.passphraseEnv, 'AB_PASS');
   });
 
   it('parses valid /s/<token> share URLs and ignores vault paths or non-share URLs', () => {
@@ -1076,17 +1076,60 @@ describe('Live server E2E: share-link pulling and ABENC1 auto-decryption', () =>
         false,
       );
 
-      // 7. --resume is rejected when auto-decrypting an .abenc file without --keep-encrypted
+      // 7. --resume resumes partial .abenc.part ciphertext, preserves .part on wrong passphrase, and cleans up after decryption
+      const outResumeEnc = fs.mkdtempSync(
+        path.join(TEST_ROOT_DIR, 'out-resume-enc-'),
+      );
+      const origEncBuf = fs.readFileSync(path.join(UPLOADS_DIR, encryptedName));
+      const partPath = path.join(outResumeEnc, `${encryptedName}.part`);
+      fs.writeFileSync(
+        partPath,
+        origEncBuf.subarray(0, Math.floor(origEncBuf.length / 2)),
+      );
+
+      // First attempt with wrong passphrase downloads remaining ciphertext to .part, fails decryption, and keeps .part
       await assert.rejects(
         () =>
           downloadTargets({
             baseUrl,
             targets: [encryptedName],
-            outDir: outWrong,
+            outDir: outResumeEnc,
             resume: true,
-            passphrase: null,
+            passphrase: 'wrong-resume-passphrase',
           }),
-        /Cannot combine --resume with decryption/,
+        /Incorrect passphrase or tampered encrypted file/,
+      );
+      assert.equal(
+        fs.existsSync(partPath),
+        true,
+        '.part ciphertext file must be preserved when decryption fails with wrong passphrase',
+      );
+      assert.equal(fs.statSync(partPath).size, origEncBuf.length);
+
+      // Second attempt with right passphrase reuses completed .part, decrypts to plaintext, and removes .part + sidecar
+      const resumedRes = await downloadTargets({
+        baseUrl,
+        targets: [encryptedName],
+        outDir: outResumeEnc,
+        resume: true,
+        passphrase,
+      });
+      assert.equal(resumedRes.files.length, 1);
+      assert.equal(resumedRes.files[0].decrypted, true);
+      assert.equal(resumedRes.files[0].resumed, true);
+      assert.deepEqual(
+        fs.readFileSync(path.join(outResumeEnc, 'report.txt')),
+        originalBytes,
+      );
+      assert.equal(fs.existsSync(partPath), false);
+      assert.equal(
+        fs.existsSync(
+          path.join(
+            outResumeEnc,
+            `.${encryptedName}.part.airbridge-resume.json`,
+          ),
+        ),
+        false,
       );
     });
   });

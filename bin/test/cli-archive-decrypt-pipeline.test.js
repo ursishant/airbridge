@@ -784,18 +784,37 @@ describe('Live server E2E: pipelined archive decryption across share links, fold
         true,
       );
 
-      // 6. --resume on folder containing .abenc fails with RESUME_DECRYPT_ERROR_MESSAGE
+      // 6. --resume on folder containing .abenc resumes partial .part ciphertext and decrypts cleanly
       const outResume = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'e2e-resume-'));
-      await assert.rejects(
-        () =>
-          downloadTargets({
-            baseUrl,
-            targets: ['vault-folder'],
-            outDir: outResume,
-            resume: true,
-          }),
-        /Cannot combine --resume with decryption/,
+      const partialDir = path.join(outResume, 'vault-folder');
+      fs.mkdirSync(partialDir, { recursive: true });
+      const origEncA = fs.readFileSync(
+        path.join(UPLOADS_DIR, 'vault-folder', 'a.txt.abenc'),
       );
+      const partialAPath = path.join(partialDir, 'a.txt.abenc.part');
+      fs.writeFileSync(
+        partialAPath,
+        origEncA.subarray(0, Math.floor(origEncA.length / 2)),
+      );
+
+      const resResume = await downloadTargets({
+        baseUrl,
+        targets: ['vault-folder'],
+        outDir: outResume,
+        resume: true,
+        passphrase,
+      });
+      assert.equal(resResume.files.length, 4);
+      assert.equal(
+        fs.readFileSync(path.join(partialDir, 'a.txt'), 'utf8'),
+        'alpha-secret',
+      );
+      assert.equal(fs.existsSync(partialAPath), false);
+      const resumeEntryA = resResume.files.find(
+        (f) => f.remotePath === 'vault-folder/a.txt',
+      );
+      assert.equal(resumeEntryA.decrypted, true);
+      assert.equal(resumeEntryA.resumed, true);
 
       // 7. downloadFolderViaManifest direct call with wrong passphrase fails fast and cleans temp files
       const outManifestWrong = fs.mkdtempSync(

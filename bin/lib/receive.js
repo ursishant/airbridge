@@ -32,8 +32,6 @@ const {
 const DEFAULT_CONCURRENCY = 6;
 const DEFAULT_APPROVAL_POLL_INTERVAL_MS = 1000;
 const DEFAULT_APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
-const RESUME_DECRYPT_ERROR_MESSAGE =
-  'Cannot combine --resume with decryption (resumable decryption of encrypted payloads is not currently supported). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.';
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const RESUME_SIDECAR_SUFFIX = '.airbridge-resume.json';
 const CHECKPOINT_VERSION = 1;
@@ -1600,14 +1598,6 @@ async function downloadFolderViaManifest(options) {
     return { combinedRel, destPath, fileUrl, needsDecrypt };
   });
 
-  if (
-    resume &&
-    !keepEncrypted &&
-    normalizedEntries.some((item) => item.needsDecrypt)
-  ) {
-    throw new Error(RESUME_DECRYPT_ERROR_MESSAGE);
-  }
-
   const shouldDecryptManifest =
     !keepEncrypted && typeof getPassphrase === 'function';
   let resolvedPassphrase = null;
@@ -1675,14 +1665,16 @@ async function downloadFolderViaManifest(options) {
 
         const targetDir = path.dirname(destPath);
         await ensureDirCached(targetDir, createdDirs, inFlightDirs);
-        const tempEncPath = makeTempPath(targetDir, 'enc');
+        const tempEncPath = resume
+          ? `${destPath}.part`
+          : makeTempPath(targetDir, 'enc');
 
         try {
-          await downloadUrlToFile({
+          const downloadRes = await downloadUrlToFile({
             url: fileUrl,
             destPath: tempEncPath,
             overwrite: true,
-            resume: false,
+            resume,
             pin,
             createdDirs,
             inFlightDirs,
@@ -1701,7 +1693,7 @@ async function downloadFolderViaManifest(options) {
           const decrypted = await runDecryptLimited(() =>
             decryptDownloadedFile({
               encryptedPath: tempEncPath,
-              removeEncryptedSource: true,
+              removeEncryptedSource: !resume,
               targetDir,
               outDir,
               fallbackName: path.basename(destPath),
@@ -1713,14 +1705,24 @@ async function downloadFolderViaManifest(options) {
             }),
           );
 
+          if (resume) {
+            await unlinkQuietly(tempEncPath);
+            await removeResumeSidecar(getResumeSidecarPath(tempEncPath));
+            await removeSha256Checkpoint(tempEncPath);
+          }
+
           return {
             remotePath: decrypted.remotePath,
             localPath: decrypted.localPath,
             size: decrypted.size,
             decrypted: true,
+            ...(downloadRes.resumed ? { resumed: true } : {}),
+            ...(downloadRes.alreadyComplete ? { alreadyComplete: true } : {}),
           };
         } catch (err) {
-          await unlinkQuietly(tempEncPath);
+          if (!resume) {
+            await unlinkQuietly(tempEncPath);
+          }
           if (!folderController.signal.aborted) {
             folderController.abort(err);
           }
@@ -2027,20 +2029,18 @@ async function downloadAndMaybeDecryptFile(options) {
     };
   }
 
-  if (resume) {
-    throw new Error(RESUME_DECRYPT_ERROR_MESSAGE);
-  }
-
   const targetDir = path.dirname(destPath);
   await ensureDirCached(targetDir, createdDirs, inFlightDirs);
-  const tempEncPath = makeTempPath(targetDir, 'enc');
+  const tempEncPath = resume
+    ? `${destPath}.part`
+    : makeTempPath(targetDir, 'enc');
 
   try {
-    await downloadUrlToFile({
+    const downloadRes = await downloadUrlToFile({
       url,
       destPath: tempEncPath,
       overwrite: true,
-      resume: false,
+      resume,
       pin,
       extraHeaders,
       createdDirs,
@@ -2056,7 +2056,7 @@ async function downloadAndMaybeDecryptFile(options) {
     const passphrase = await getPassphrase();
     const decrypted = await decryptDownloadedFile({
       encryptedPath: tempEncPath,
-      removeEncryptedSource: true,
+      removeEncryptedSource: !resume,
       targetDir,
       outDir,
       fallbackName: path.basename(destPath),
@@ -2068,15 +2068,25 @@ async function downloadAndMaybeDecryptFile(options) {
       signal,
     });
 
+    if (resume) {
+      await unlinkQuietly(tempEncPath);
+      await removeResumeSidecar(getResumeSidecarPath(tempEncPath));
+      await removeSha256Checkpoint(tempEncPath);
+    }
+
     return {
       remotePath: decrypted.remotePath,
       localPath: decrypted.localPath,
       size: decrypted.size,
       decrypted: true,
       ...(decrypted.renamed ? { renamed: true } : {}),
+      ...(downloadRes.resumed ? { resumed: true } : {}),
+      ...(downloadRes.alreadyComplete ? { alreadyComplete: true } : {}),
     };
   } catch (err) {
-    await unlinkQuietly(tempEncPath);
+    if (!resume) {
+      await unlinkQuietly(tempEncPath);
+    }
     throw err;
   }
 }
@@ -2631,17 +2641,6 @@ async function downloadTargets(options) {
 
   if (decrypt && keepEncrypted) {
     throw new Error('Cannot combine --decrypt with --keep-encrypted.');
-  }
-
-  if (
-    resume &&
-    !keepEncrypted &&
-    (decrypt ||
-      passphrase !== null ||
-      passphraseEnv !== null ||
-      passphraseFile !== null)
-  ) {
-    throw new Error(RESUME_DECRYPT_ERROR_MESSAGE);
   }
 
   if (all && targets.length > 0) {

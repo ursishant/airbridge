@@ -211,6 +211,35 @@ const CLI_SPEC = Object.freeze({
         'Resume partially uploaded large files or partially downloaded files when possible',
     }),
     Object.freeze({
+      flags: Object.freeze(['--prompt']),
+      valueType: 'boolean',
+      repeatable: false,
+      description:
+        'Prompt for confirmation before downloading incoming files (for "watch")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['-y', '--yes']),
+      valueType: 'boolean',
+      repeatable: false,
+      description: 'Auto-accept incoming files without prompting (for "watch")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--filter']),
+      valueType: 'string',
+      valueHint: '<pattern>',
+      repeatable: true,
+      description:
+        'Only download incoming files matching glob pattern in "watch" (repeatable)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--from']),
+      valueType: 'string',
+      valueHint: '<sender>',
+      repeatable: true,
+      description:
+        'Only download incoming files from matching sender or device ID in "watch" (repeatable)',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--concurrency']),
       valueType: 'number',
       valueHint: '<n>',
@@ -738,6 +767,22 @@ const VALUE_OPTION_HANDLERS = new Map([
     },
   ],
   [
+    '--filter',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.filter.push(requireTrimmedValue(value, flagName));
+      },
+    },
+  ],
+  [
+    '--from',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.from.push(requireTrimmedValue(value, flagName));
+      },
+    },
+  ],
+  [
     '--concurrency',
     {
       apply(value, { parsed, flagName }) {
@@ -935,6 +980,10 @@ function getHelpText() {
     '  --overwrite                 Overwrite existing local files when downloading',
     '  --rename                    Save colliding downloads as "name (1).ext" instead of failing',
     '  --resume                    Resume partially uploaded large files or partially downloaded files when possible',
+    '  --prompt                    Prompt for confirmation before downloading incoming files (for "watch")',
+    '  -y, --yes                   Auto-accept incoming files without prompting (for "watch")',
+    '  --filter <pattern>          Only download incoming files matching glob pattern in "watch" (repeatable)',
+    '  --from <sender>             Only download incoming files from matching sender or device ID in "watch" (repeatable)',
     `  --concurrency <n>           Max parallel downloads for multi-file pulls (default: ${DEFAULT_CONCURRENCY})`,
     '  --throttle <rate>           Cap transfer speed for "send"/"get" (e.g. 500k, 2m, 1g; 0 = unlimited)',
     '  --no-archive-stream         Disable streaming ZIP extraction for folder/--all pulls',
@@ -1058,6 +1107,10 @@ function parseArgs(argv, env = process.env) {
     overwrite: false,
     rename: false,
     resume: false,
+    prompt: false,
+    yes: false,
+    filter: [],
+    from: [],
     concurrency: DEFAULT_CONCURRENCY,
     throttleBytesPerSec: 0,
     archiveStream: true,
@@ -1184,6 +1237,16 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--resume') {
       parsed.resume = true;
+      continue;
+    }
+
+    if (arg === '--prompt') {
+      parsed.prompt = true;
+      continue;
+    }
+
+    if (arg === '-y' || arg === '--yes') {
+      parsed.yes = true;
       continue;
     }
 
@@ -1494,6 +1557,10 @@ function parseArgs(argv, env = process.env) {
     throw new Error('Cannot combine --rename with --resume.');
   }
 
+  if (parsed.prompt && parsed.yes) {
+    throw new Error('Cannot combine --prompt with --yes.');
+  }
+
   if (
     parsed.command === 'send' &&
     parsed.resume &&
@@ -1530,17 +1597,6 @@ function parseArgs(argv, env = process.env) {
   if (parsed.command === 'get' && parsed.resume && parsed.zip) {
     throw new Error(
       'Cannot combine --resume with --zip (ZIP archives are streamed dynamically and do not support byte-range resumption). Omit --zip to resume individual files, or pass --overwrite without --resume to replace an existing archive.',
-    );
-  }
-
-  if (
-    parsed.command === 'get' &&
-    parsed.resume &&
-    !parsed.keepEncrypted &&
-    (parsed.decrypt || passphraseSourceCount > 0)
-  ) {
-    throw new Error(
-      'Cannot combine --resume with decryption (resumable decryption of encrypted payloads is not currently supported). Omit --resume, or pass --keep-encrypted to resume raw ciphertext.',
     );
   }
 

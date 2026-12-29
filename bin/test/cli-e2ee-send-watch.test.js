@@ -328,12 +328,21 @@ describe('CLI --encrypt argument parsing & validation', () => {
       /--encrypt is only supported with "send"/,
     );
 
-    assert.throws(
-      () => parseArgs(['get', '--resume', '--decrypt', 'a.abenc'], {}),
-      (err) =>
-        /Cannot combine --resume with decryption/.test(err.message) &&
-        !/ABENC1/.test(err.message),
+    const getResumeDecrypt = parseArgs(
+      ['get', '--resume', '--decrypt', 'a.abenc'],
+      {},
     );
+    assert.equal(getResumeDecrypt.command, 'get');
+    assert.equal(getResumeDecrypt.resume, true);
+    assert.equal(getResumeDecrypt.decrypt, true);
+
+    const watchResumeDecrypt = parseArgs(
+      ['watch', '--resume', '--decrypt'],
+      {},
+    );
+    assert.equal(watchResumeDecrypt.command, 'watch');
+    assert.equal(watchResumeDecrypt.resume, true);
+    assert.equal(watchResumeDecrypt.decrypt, true);
 
     const help = getHelpText();
     assert.match(help, /--encrypt/);

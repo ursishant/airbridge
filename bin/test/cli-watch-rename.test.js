@@ -30,9 +30,13 @@ const {
 } = require('../lib/zipExtract');
 const {
   computeReconnectDelayMs,
+  extractUploadedFiles,
   extractUploadedFilePaths,
+  formatReceivePrompt,
   watchFiles,
 } = require('../lib/watch');
+const { PassThrough } = require('node:stream');
+const { encryptBufferAesGcm } = require('../lib/e2ee');
 const { runCli } = require('../airbridge');
 const { ZipArchive } = require('../../server/node_modules/archiver');
 const {
@@ -264,6 +268,59 @@ describe('CLI --rename and watch/receive argument parsing', () => {
     assert.match(help, /--passphrase-env <var>\s+.*encryption\/decryption/);
     assert.match(help, /--passphrase-file <path>\s+.*encryption\/decryption/);
   });
+
+  it('parses watch --prompt, --yes/-y, repeatable --filter and --from, and rejects --prompt with --yes', async () => {
+    const parsedPrompt = parseArgs(
+      [
+        'watch',
+        '--prompt',
+        '--resume',
+        '--filter',
+        '*.pdf',
+        '--filter=docs/*.md',
+        '--from',
+        'Pixel',
+        '--from=dev-macbook',
+      ],
+      {},
+    );
+    assert.equal(parsedPrompt.command, 'watch');
+    assert.equal(parsedPrompt.prompt, true);
+    assert.equal(parsedPrompt.yes, false);
+    assert.equal(parsedPrompt.resume, true);
+    assert.deepEqual(parsedPrompt.filter, ['*.pdf', 'docs/*.md']);
+    assert.deepEqual(parsedPrompt.from, ['Pixel', 'dev-macbook']);
+
+    const parsedYesShort = parseArgs(['watch', '-y'], {});
+    assert.equal(parsedYesShort.yes, true);
+    assert.equal(parsedYesShort.prompt, false);
+
+    const parsedYesLong = parseArgs(['watch', '--yes'], {});
+    assert.equal(parsedYesLong.yes, true);
+
+    assert.throws(
+      () => parseArgs(['watch', '--prompt', '--yes'], {}),
+      /Cannot combine --prompt with --yes/,
+    );
+    assert.throws(
+      () => parseArgs(['watch', '--prompt', '-y'], {}),
+      /Cannot combine --prompt with --yes/,
+    );
+
+    const stderr = createCaptureStream();
+    const code = await runCli(['watch', '--prompt', '--yes'], {
+      stdout: createCaptureStream(),
+      stderr,
+    });
+    assert.equal(code, 1);
+    assert.match(stderr.getText(), /Cannot combine --prompt with --yes/);
+
+    const help = getHelpText();
+    assert.match(help, /--prompt/);
+    assert.match(help, /-y, --yes/);
+    assert.match(help, /--filter <pattern>/);
+    assert.match(help, /--from <sender>/);
+  });
 });
 
 describe('Atomic --rename collision handling for files and ZIP streams', () => {
@@ -486,6 +543,449 @@ describe('CLI watch unit tests (backoff, files_uploaded dispatch, fatal errors)'
       ]),
       ['a.txt', 'dir/b.txt', 'c.txt'],
     );
+
+    assert.deepEqual(
+      extractUploadedFiles([
+        { name: 'a.txt', size: 1536 },
+        { name: 'b.txt', relativePath: 'dir/b.txt', size: 0 },
+        { name: 'c.txt', size: 'invalid' },
+        'd.txt',
+      ]),
+      [
+        { path: 'a.txt', size: 1536 },
+        { path: 'dir/b.txt', size: 0 },
+        { path: 'c.txt', size: null },
+        { path: 'd.txt', size: null },
+      ],
+    );
+
+    assert.equal(
+      formatReceivePrompt({
+        remotePath: 'report.pdf',
+        size: 1536,
+        sender: 'Pixel',
+        senderDeviceId: 'dev-1',
+      }),
+      'Receive report.pdf (1.5 KB) from Pixel? [Y/n] ',
+    );
+  });
+
+  it('filters incoming files by --from sender/deviceId and --filter glob patterns', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'watch-filter-'));
+    const sockets = [];
+    class FakeWebSocket extends EventEmitter {
+      constructor(url) {
+        super();
+        this.url = url;
+        this.readyState = 1;
+        sockets.push(this);
+      }
+      close() {
+        this.readyState = 3;
+      }
+      terminate() {
+        this.readyState = 3;
+      }
+    }
+
+    const received = [];
+    const controller = new AbortController();
+    const watchPromise = watchFiles({
+      baseUrl: 'http://127.0.0.1:5050',
+      outDir,
+      from: ['pixel', 'dev-ipad'],
+      filter: ['*.pdf', 'docs/*.md'],
+      WebSocketImpl: FakeWebSocket,
+      signal: controller.signal,
+      fetchImpl: async (url) => createFakeResponse(200, `body:${url}`),
+      onFileReceived: (evt) => received.push(evt),
+    });
+
+    await waitForCondition(() => sockets.length === 1);
+    sockets[0].emit(
+      'message',
+      JSON.stringify({ type: 'init', clientId: 'cli-filter', devices: [] }),
+    );
+
+    // Ignored sender
+    sockets[0].emit(
+      'message',
+      JSON.stringify({
+        type: 'files_uploaded',
+        isSelfUpload: false,
+        sender: 'Stranger',
+        senderDeviceId: 'dev-stranger',
+        files: [{ name: 'invoice.pdf', relativePath: 'invoice.pdf', size: 10 }],
+      }),
+    );
+
+    // Allowed by display name (case-insensitive), mixed matching/non-matching paths
+    sockets[0].emit(
+      'message',
+      JSON.stringify({
+        type: 'files_uploaded',
+        isSelfUpload: false,
+        sender: 'Pixel',
+        senderDeviceId: 'dev-pixel',
+        files: [
+          { name: 'report.pdf', relativePath: 'report.pdf', size: 120 },
+          { name: 'ignore.txt', relativePath: 'ignore.txt', size: 50 },
+        ],
+      }),
+    );
+
+    // Allowed by device ID
+    sockets[0].emit(
+      'message',
+      JSON.stringify({
+        type: 'files_uploaded',
+        isSelfUpload: false,
+        sender: 'Tablet',
+        senderDeviceId: 'dev-ipad',
+        files: [
+          { name: 'guide.md', relativePath: 'docs/guide.md', size: 64 },
+          { name: 'notes.md', relativePath: 'other/notes.md', size: 64 },
+        ],
+      }),
+    );
+
+    await waitForCondition(() => received.length === 2);
+    const remotes = received.map((r) => r.remotePath).sort();
+    assert.deepEqual(remotes, ['docs/guide.md', 'report.pdf']);
+    assert.equal(fs.existsSync(path.join(outDir, 'invoice.pdf')), false);
+    assert.equal(fs.existsSync(path.join(outDir, 'ignore.txt')), false);
+    assert.equal(fs.existsSync(path.join(outDir, 'other', 'notes.md')), false);
+
+    controller.abort();
+    const summary = await watchPromise;
+    assert.equal(summary.downloadsCompleted, 2);
+  });
+
+  it('prompts on TTY by default, respects --yes/--json/--prompt, and serializes concurrent prompts in FIFO order', async () => {
+    class FakeWebSocket extends EventEmitter {
+      constructor(url) {
+        super();
+        this.url = url;
+        this.readyState = 1;
+        FakeWebSocket.last = this;
+      }
+      close() {
+        this.readyState = 3;
+      }
+      terminate() {
+        this.readyState = 3;
+      }
+    }
+
+    // 1. TTY default prompts and serializes concurrent files_uploaded broadcasts in FIFO order
+    const ttyOutDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'watch-tty-'));
+    const ttyStdin = new PassThrough();
+    ttyStdin.isTTY = true;
+    const ttyStderr = createCaptureStream();
+    const received = [];
+    const skipped = [];
+    const controller = new AbortController();
+
+    const watchPromise = watchFiles({
+      baseUrl: 'http://127.0.0.1:5050',
+      outDir: ttyOutDir,
+      stdin: ttyStdin,
+      stderr: ttyStderr,
+      WebSocketImpl: FakeWebSocket,
+      signal: controller.signal,
+      fetchImpl: async (url) => createFakeResponse(200, `data:${url}`),
+      onFileReceived: (evt) => received.push(evt),
+      onFileSkipped: (evt) => skipped.push(evt),
+    });
+
+    await waitForCondition(() => Boolean(FakeWebSocket.last));
+    const ws = FakeWebSocket.last;
+    ws.emit(
+      'message',
+      JSON.stringify({ type: 'init', clientId: 'cli-tty', devices: [] }),
+    );
+
+    // Emit two concurrent files_uploaded broadcasts before answering
+    ws.emit(
+      'message',
+      JSON.stringify({
+        type: 'files_uploaded',
+        isSelfUpload: false,
+        sender: 'Alice',
+        files: [{ name: 'first.txt', relativePath: 'first.txt', size: 2048 }],
+      }),
+    );
+    ws.emit(
+      'message',
+      JSON.stringify({
+        type: 'files_uploaded',
+        isSelfUpload: false,
+        sender: 'Bob',
+        files: [{ name: 'second.txt', relativePath: 'second.txt', size: 512 }],
+      }),
+    );
+
+    // Only the first prompt should be displayed until answered
+    await waitForCondition(() =>
+      ttyStderr.getText().includes('Receive first.txt (2.0 KB) from Alice?'),
+    );
+    assert.equal(
+      ttyStderr.getText().includes('Receive second.txt'),
+      false,
+      'Second prompt must wait in FIFO queue until first is answered',
+    );
+
+    // Decline first, then accept second
+    ttyStdin.write('n\n');
+    await waitForCondition(() =>
+      ttyStderr.getText().includes('Receive second.txt (512 B) from Bob?'),
+    );
+    ttyStdin.write('y\n');
+
+    await waitForCondition(() => received.length === 1 && skipped.length === 1);
+    assert.equal(skipped[0].remotePath, 'first.txt');
+    assert.equal(received[0].remotePath, 'second.txt');
+    assert.equal(fs.existsSync(path.join(ttyOutDir, 'first.txt')), false);
+    assert.equal(fs.existsSync(path.join(ttyOutDir, 'second.txt')), true);
+
+    controller.abort();
+    await watchPromise;
+
+    // 2. --yes and --json suppress prompts even when stdin.isTTY is true
+    for (const extraOpts of [{ yes: true }, { json: true }]) {
+      FakeWebSocket.last = null;
+      const autoDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'watch-auto-'));
+      const autoStdin = new PassThrough();
+      autoStdin.isTTY = true;
+      const autoStderr = createCaptureStream();
+      const autoReceived = [];
+      const autoCtrl = new AbortController();
+
+      const autoPromise = watchFiles({
+        baseUrl: 'http://127.0.0.1:5050',
+        outDir: autoDir,
+        stdin: autoStdin,
+        stderr: autoStderr,
+        ...extraOpts,
+        WebSocketImpl: FakeWebSocket,
+        signal: autoCtrl.signal,
+        fetchImpl: async () => createFakeResponse(200, 'auto-body'),
+        onFileReceived: (evt) => autoReceived.push(evt),
+      });
+
+      await waitForCondition(() => Boolean(FakeWebSocket.last));
+      FakeWebSocket.last.emit(
+        'message',
+        JSON.stringify({ type: 'init', clientId: 'cli-auto', devices: [] }),
+      );
+      FakeWebSocket.last.emit(
+        'message',
+        JSON.stringify({
+          type: 'files_uploaded',
+          isSelfUpload: false,
+          sender: 'Alice',
+          files: [{ name: 'auto.txt', relativePath: 'auto.txt', size: 9 }],
+        }),
+      );
+
+      await waitForCondition(() => autoReceived.length === 1);
+      assert.equal(autoStderr.getText(), '');
+      autoCtrl.abort();
+      await autoPromise;
+    }
+
+    // 3. --prompt forces prompting even on non-TTY stdin
+    FakeWebSocket.last = null;
+    const forcedDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'watch-prompt-'));
+    const nonTtyStdin = new PassThrough();
+    nonTtyStdin.isTTY = false;
+    const forcedStderr = createCaptureStream();
+    const forcedReceived = [];
+    const forcedCtrl = new AbortController();
+
+    const forcedPromise = watchFiles({
+      baseUrl: 'http://127.0.0.1:5050',
+      outDir: forcedDir,
+      prompt: true,
+      stdin: nonTtyStdin,
+      stderr: forcedStderr,
+      WebSocketImpl: FakeWebSocket,
+      signal: forcedCtrl.signal,
+      fetchImpl: async () => createFakeResponse(200, 'forced-body'),
+      onFileReceived: (evt) => forcedReceived.push(evt),
+    });
+
+    await waitForCondition(() => Boolean(FakeWebSocket.last));
+    FakeWebSocket.last.emit(
+      'message',
+      JSON.stringify({ type: 'init', clientId: 'cli-forced', devices: [] }),
+    );
+    FakeWebSocket.last.emit(
+      'message',
+      JSON.stringify({
+        type: 'files_uploaded',
+        isSelfUpload: false,
+        sender: 'Carol',
+        files: [{ name: 'forced.txt', relativePath: 'forced.txt', size: 11 }],
+      }),
+    );
+
+    await waitForCondition(() =>
+      forcedStderr.getText().includes('Receive forced.txt (11 B) from Carol?'),
+    );
+    nonTtyStdin.write('\n'); // Empty enter accepts default Y
+    await waitForCondition(() => forcedReceived.length === 1);
+    assert.equal(
+      fs.readFileSync(path.join(forcedDir, 'forced.txt'), 'utf8'),
+      'forced-body',
+    );
+    forcedCtrl.abort();
+    await forcedPromise;
+  });
+
+  it('forwards --resume through watch CLI and resumes partial encrypted .abenc.part downloads', async () => {
+    const outDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'watch-resume-'));
+    const { bytes: fullEncBytes } = await encryptBufferAesGcm(
+      Buffer.from('resumed-watch-secret-payload', 'utf8'),
+      'watch-resume-pass',
+      { name: 'secret.txt' },
+    );
+
+    // Pre-seed first half of ciphertext in deterministic .part staging file
+    const splitAt = Math.floor(fullEncBytes.length / 2);
+    const partPath = path.join(outDir, 'secret.txt.abenc.part');
+    fs.writeFileSync(partPath, fullEncBytes.subarray(0, splitAt));
+
+    const sockets = [];
+    class FakeWebSocket extends EventEmitter {
+      constructor(url) {
+        super();
+        this.url = url;
+        this.readyState = 1;
+        sockets.push(this);
+      }
+      close() {
+        this.readyState = 3;
+      }
+      terminate() {
+        this.readyState = 3;
+      }
+    }
+
+    const seenRanges = [];
+    const rangeServer = http.createServer((req, res) => {
+      if (req.url === '/api/health' || req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'ok',
+            hostname: 'test-host',
+            primaryIp: '127.0.0.1',
+            allIps: ['127.0.0.1'],
+            platform: 'linux',
+            officeSecurity: { enabled: false },
+            roomSettings: { roomName: 'Test Room' },
+          }),
+        );
+        return;
+      }
+      if (req.url === '/api/files/secret.txt.abenc') {
+        const rangeHeader = req.headers.range || null;
+        seenRanges.push(rangeHeader);
+        if (rangeHeader === `bytes=${splitAt}-`) {
+          const rest = fullEncBytes.subarray(splitAt);
+          res.writeHead(206, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Range': `bytes ${splitAt}-${fullEncBytes.length - 1}/${fullEncBytes.length}`,
+            'Content-Length': String(rest.length),
+          });
+          res.end(rest);
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(fullEncBytes.length),
+        });
+        res.end(fullEncBytes);
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    });
+
+    await new Promise((resolve) => rangeServer.listen(0, '127.0.0.1', resolve));
+    const rangePort = rangeServer.address().port;
+    const rangeBaseUrl = `http://127.0.0.1:${rangePort}`;
+
+    const stdout = createCaptureStream();
+    const stderr = createCaptureStream();
+    const controller = new AbortController();
+
+    try {
+      const cliPromise = runCli(
+        [
+          'watch',
+          '--resume',
+          '--yes',
+          '--no-autostart',
+          '--url',
+          rangeBaseUrl,
+          '--out',
+          outDir,
+          '--passphrase-env',
+          'AB_WATCH_PASS',
+        ],
+        {
+          stdout,
+          stderr,
+          env: { AB_WATCH_PASS: 'watch-resume-pass' },
+          signal: controller.signal,
+          WebSocketImpl: FakeWebSocket,
+        },
+      );
+
+      await waitForCondition(() => sockets.length === 1);
+      sockets[0].emit(
+        'message',
+        JSON.stringify({ type: 'init', clientId: 'cli-resume', devices: [] }),
+      );
+      sockets[0].emit(
+        'message',
+        JSON.stringify({
+          type: 'files_uploaded',
+          isSelfUpload: false,
+          sender: 'Phone',
+          files: [
+            {
+              name: 'secret.txt.abenc',
+              relativePath: 'secret.txt.abenc',
+              size: fullEncBytes.length,
+            },
+          ],
+        }),
+      );
+
+      await waitForCondition(() =>
+        fs.existsSync(path.join(outDir, 'secret.txt')),
+      );
+      assert.deepEqual(seenRanges, [`bytes=${splitAt}-`]);
+      assert.equal(
+        fs.readFileSync(path.join(outDir, 'secret.txt'), 'utf8'),
+        'resumed-watch-secret-payload',
+      );
+      assert.equal(
+        fs.existsSync(partPath),
+        false,
+        '.part staging file must be deleted after successful decryption',
+      );
+
+      controller.abort();
+      const exitCode = await cliPromise;
+      assert.equal(exitCode, 0, stderr.getText());
+    } finally {
+      rangeServer.closeAllConnections?.();
+      await new Promise((resolve) => rangeServer.close(resolve));
+    }
   });
 
   it('reconnects with exponential backoff on transient disconnects, resets after init, and dispatches files_uploaded', async () => {
