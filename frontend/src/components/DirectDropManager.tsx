@@ -2176,8 +2176,6 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             sendDirectSignal(state.peerId, { kind: 'cancel', sessionId: state.sessionId });
           }
         }
-      } else if (curBatch.role === 'sending' && curBatch.peerId && curBatch.sessionId) {
-        sendDirectSignal(curBatch.peerId, { kind: 'cancel', sessionId: curBatch.sessionId });
       }
       resetAll();
       return;
@@ -2240,6 +2238,18 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
     const cur = stateRef.current;
     const curBatch = batchStateRef.current;
+    if (
+      curBatch.phase !== 'idle' &&
+      curBatch.role === 'sending' &&
+      isBatchCancellablePhase(curBatch.phase) &&
+      curBatch.peerId
+    ) {
+      sendDirectSignal(curBatch.peerId, {
+        kind: 'batch_cancel',
+        batchId: curBatch.batchId,
+        sessionId: curBatch.sessionId,
+      });
+    }
     if (cur.phase !== 'idle' && isActiveTransferPhase(cur.phase)) {
       if (cur.phase === 'transferring_pipe' || cur.pipeId) {
         const pipeId = cur.pipeId || cur.pipeOffer?.pipeId;
@@ -2252,17 +2262,6 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       } else if (cur.peerId && cur.sessionId) {
         sendDirectSignal(cur.peerId, { kind: 'cancel', sessionId: cur.sessionId });
       }
-    } else if (
-      curBatch.phase !== 'idle' &&
-      curBatch.role === 'sending' &&
-      curBatch.peerId &&
-      curBatch.sessionId
-    ) {
-      sendDirectSignal(curBatch.peerId, {
-        kind: 'batch_cancel',
-        batchId: curBatch.batchId,
-        sessionId: curBatch.sessionId,
-      });
     }
 
     finishActiveRecipientAndAdvance('skipped');
