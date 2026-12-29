@@ -2974,7 +2974,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
   return (
     <AccessibleModal
-      key="direct-drop-legacy"
+      key={isIncoming ? 'direct-drop-legacy-incoming' : 'direct-drop-legacy-active'}
       isOpen
       onClose={isIncoming ? handleDeclineIncoming : handleCancelOrClose}
       role="dialog"

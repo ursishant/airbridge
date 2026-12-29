@@ -239,9 +239,25 @@ async function runThemeSuite(browser, baseUrl, theme) {
     // 2. Accept with "Always accept" checked -> transitions to transferring + autoAccepted
     const alwaysAcceptCheckbox = dialog.locator('input[type="checkbox"]');
     await alwaysAcceptCheckbox.check();
-    await dialog.getByRole('button', { name: 'Accept' }).click();
+    const acceptButton = dialog.getByRole('button', { name: 'Accept' });
+    await acceptButton.focus();
+    await page.keyboard.press('Enter');
 
     await waitForActiveLiveRegion(statusRegion, { expectedText: 'Live Relay (native speed)' });
+    await page.waitForFunction(
+      () => {
+        const el = document.querySelector('[role="dialog"]');
+        if (!el) return false;
+        const style = getComputedStyle(el);
+        const settled =
+          Number.parseFloat(style.opacity) >= 0.99 &&
+          (style.transform === 'none' || style.transform === 'matrix(1, 0, 0, 1, 0, 0)');
+        const active = document.activeElement;
+        return settled && active !== document.body && el.contains(active);
+      },
+      undefined,
+      { timeout: 5000 }
+    );
 
     // Send progress tick (42%)
     await page.evaluate(() => {
