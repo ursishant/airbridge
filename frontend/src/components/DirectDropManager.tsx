@@ -81,6 +81,8 @@ interface BatchSessionMeta {
   peerName: string;
   folderName: string | null;
   negotiated: boolean;
+  accepted: boolean;
+  declined: boolean;
   receiverIsMobile: boolean;
   legacyFallback: boolean;
 }
@@ -93,6 +95,8 @@ interface BatchSessionView {
   peerName: string;
   folderName: string | null;
   negotiated: boolean;
+  accepted: boolean;
+  declined: boolean;
   autoAccepted: boolean;
   rows: DirectBatchRow[];
   error?: string;
@@ -270,6 +274,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const recvChunksRef = useRef<ArrayBuffer[]>([]);
   const queueTimerRef = useRef<number | null>(null);
   const batchAckTimerRef = useRef<number | null>(null);
+  const batchAcceptTimerRef = useRef<number | null>(null);
   const lastHandledNonceRef = useRef<number>(0);
   const lastHandledComposerNonceRef = useRef<number>(0);
   const transportRegistryRef = useRef<DirectDropTransportRegistry | null>(null);
@@ -296,6 +301,13 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     if (batchAckTimerRef.current !== null) {
       window.clearTimeout(batchAckTimerRef.current);
       batchAckTimerRef.current = null;
+    }
+  }, []);
+
+  const clearBatchAcceptTimer = useCallback(() => {
+    if (batchAcceptTimerRef.current !== null) {
+      window.clearTimeout(batchAcceptTimerRef.current);
+      batchAcceptTimerRef.current = null;
     }
   }, []);
 
@@ -355,13 +367,15 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     return () => {
       clearQueueTimer();
       clearBatchAckTimer();
+      clearBatchAcceptTimer();
       transportRegistryRef.current?.teardownAll();
     };
-  }, [clearBatchAckTimer, clearQueueTimer]);
+  }, [clearBatchAcceptTimer, clearBatchAckTimer, clearQueueTimer]);
 
   const resetAll = useCallback(() => {
     clearQueueTimer();
     clearBatchAckTimer();
+    clearBatchAcceptTimer();
     transportRegistryRef.current?.teardownAll();
     sendFileRef.current = null;
     queueRef.current = null;
@@ -370,6 +384,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     activeBatchCtxRef.current = null;
     batchMetaRef.current = null;
     activeBatchFileIdRef.current = '';
+    acceptedBatchIdRef.current = '';
     acceptedFileIdsRef.current = new Set();
     setBatchSessionSync(null);
     setAlwaysAcceptChecked(false);
@@ -378,7 +393,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     setDeliveryMode('direct');
     setIsComposerDragOver(false);
     dispatch({ type: 'RESET' });
-  }, [clearBatchAckTimer, clearQueueTimer, setBatchSessionSync]);
+  }, [clearBatchAcceptTimer, clearBatchAckTimer, clearQueueTimer, setBatchSessionSync]);
 
   const sendInviteForQueueItem = useCallback(
     (q: SendQueueState) => {
@@ -1101,6 +1116,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
       clearQueueTimer();
       clearBatchAckTimer();
+      clearBatchAcceptTimer();
       transportRegistryRef.current?.teardownAll();
       dispatch({ type: 'RESET' });
 
@@ -1115,6 +1131,8 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         peerName,
         folderName,
         negotiated: false,
+        accepted: false,
+        declined: false,
         receiverIsMobile: false,
         legacyFallback: false,
       };
@@ -1147,6 +1165,8 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         peerName,
         folderName,
         negotiated: false,
+        accepted: false,
+        declined: false,
         autoAccepted: false,
         rows,
       });
@@ -1161,7 +1181,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         sendNextBatchRowRef.current();
       }, BATCH_OFFER_ACK_TIMEOUT_MS);
     },
-    [clearBatchAckTimer, clearQueueTimer, resetAll, sendDirectSignal, setBatchSessionSync, showToast, t]
+    [clearBatchAcceptTimer, clearBatchAckTimer, clearQueueTimer, resetAll, sendDirectSignal, setBatchSessionSync, showToast, t]
   );
 
   useEffect(() => {
@@ -1173,6 +1193,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     window.queueMicrotask(() => {
       clearQueueTimer();
       clearBatchAckTimer();
+      clearBatchAcceptTimer();
       transportRegistryRef.current?.teardownAll();
       dispatch({ type: 'RESET' });
       batchMetaRef.current = null;
@@ -1185,7 +1206,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       setComposerPeer({ peerId: req.peerId, peerName: req.peerName });
       onClearComposerRequest?.();
     });
-  }, [clearBatchAckTimer, clearQueueTimer, composerRequest, onClearComposerRequest, setBatchSessionSync]);
+  }, [clearBatchAcceptTimer, clearBatchAckTimer, clearQueueTimer, composerRequest, onClearComposerRequest, setBatchSessionSync]);
 
   useEffect(() => {
     if (!pendingSend || pendingSend.nonce === lastHandledNonceRef.current) {
@@ -1219,6 +1240,8 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
       if (type === 'direct_signal_error') {
         clearQueueTimer();
+        clearBatchAckTimer();
+        clearBatchAcceptTimer();
         sendFileRef.current = null;
         queueRef.current = null;
         if (cur.phase !== 'idle' && isActiveTransferPhase(cur.phase)) {
@@ -1468,11 +1491,14 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
         clearQueueTimer();
         clearBatchAckTimer();
+        clearBatchAcceptTimer();
         transportRegistryRef.current?.teardownAll();
         dispatch({ type: 'RESET' });
         batchMetaRef.current = null;
         activeBatchFileIdRef.current = '';
         activeBatchCtxRef.current = null;
+        acceptedBatchIdRef.current = '';
+        acceptedFileIdsRef.current = new Set();
         setComposerPeer(null);
 
         if (trusted) {
@@ -1488,6 +1514,8 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             peerName: fromName,
             folderName,
             negotiated: true,
+            accepted: true,
+            declined: false,
             autoAccepted: true,
             rows: acceptedRows,
           });
@@ -1514,6 +1542,8 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           peerName: fromName,
           folderName,
           negotiated: true,
+          accepted: false,
+          declined: false,
           autoAccepted: false,
           rows: built.rows,
         });
@@ -1522,10 +1552,40 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
       if (kind === 'batch_ack') {
         const batchId = String(sig.batchId || '');
-        if (batchMetaRef.current && batchMetaRef.current.batchId === batchId) {
-          batchMetaRef.current.negotiated = true;
+        const meta = batchMetaRef.current;
+        if (meta && meta.batchId === batchId) {
+          meta.negotiated = true;
           clearBatchAckTimer();
           updateBatchSession((prev) => ({ ...prev, negotiated: true }));
+          if (!meta.accepted && !meta.declined && batchAcceptTimerRef.current === null) {
+            batchAcceptTimerRef.current = window.setTimeout(() => {
+              batchAcceptTimerRef.current = null;
+              const currentMeta = batchMetaRef.current;
+              if (
+                !currentMeta ||
+                currentMeta.batchId !== batchId ||
+                currentMeta.accepted ||
+                currentMeta.declined
+              ) {
+                return;
+              }
+              currentMeta.declined = true;
+              const timeoutMsg = t('directDrop.inviteTimeout', { peerName: currentMeta.peerName });
+              syncBatchRows((prev) =>
+                prev.map((row) =>
+                  row.status === 'done' || row.status === 'skipped'
+                    ? row
+                    : { ...row, status: 'failed', error: timeoutMsg }
+                )
+              );
+              updateBatchSession((prev) => ({
+                ...prev,
+                declined: true,
+                error: timeoutMsg,
+                errorLang: undefined,
+              }));
+            }, INVITE_ACCEPT_TIMEOUT_MS);
+          }
         }
         return;
       }
@@ -1533,11 +1593,14 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       if (kind === 'batch_accept') {
         const batchId = String(sig.batchId || '');
         const meta = batchMetaRef.current;
-        if (!meta || meta.batchId !== batchId) return;
+        if (!meta || meta.batchId !== batchId || meta.declined) return;
         clearBatchAckTimer();
+        clearBatchAcceptTimer();
         meta.negotiated = true;
+        meta.accepted = true;
+        meta.declined = false;
         meta.receiverIsMobile = Boolean(sig.mobile);
-        updateBatchSession((prev) => ({ ...prev, negotiated: true }));
+        updateBatchSession((prev) => ({ ...prev, negotiated: true, accepted: true, declined: false }));
         const acceptedIds = Array.isArray(sig.acceptedFileIds)
           ? sig.acceptedFileIds.map((id) => String(id))
           : [];
@@ -1556,7 +1619,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         const meta = batchMetaRef.current;
         if (!meta || meta.batchId !== batchId) return;
         clearBatchAckTimer();
+        clearBatchAcceptTimer();
         clearQueueTimer();
+        meta.declined = true;
         transportRegistryRef.current?.teardownAll();
         if (cur.phase !== 'idle') {
           dispatch({
@@ -1575,9 +1640,29 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         );
         updateBatchSession((prev) => ({
           ...prev,
+          declined: true,
           error: declinedMsg,
           errorLang: undefined,
         }));
+        return;
+      }
+
+      if (kind === 'batch_cancel') {
+        const batchId = String(sig.batchId || '');
+        if (!curBatch || (batchId && curBatch.batchId !== batchId)) return;
+        if (cur.phase !== 'idle' && isActiveTransferPhase(cur.phase)) {
+          if (cur.phase === 'transferring_pipe' || cur.pipeId) {
+            const pipeId = cur.pipeId || cur.pipeOffer?.pipeId;
+            if (pipeId) {
+              void fetch(serverUrl(`/api/direct-pipe/${encodeURIComponent(pipeId)}/decline?reason=canceled`), {
+                method: 'POST',
+                headers: getAuthHeaders(),
+              });
+            }
+          }
+        }
+        resetAll();
+        showToast(t('directDrop.transferInterrupted'), 'info');
         return;
       }
 
@@ -1913,12 +1998,14 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     return () => window.removeEventListener('airbridge_direct_event', onDirectEvent);
   }, [
     beginSenderWebRTC,
+    clearBatchAcceptTimer,
     clearBatchAckTimer,
     clearQueueTimer,
     consumeQueuedEvents,
     failBatchFileSend,
     getTransportRegistry,
     locale,
+    resetAll,
     sendDirectSignal,
     setBatchSessionSync,
     showToast,
@@ -1942,6 +2029,8 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       setBatchSessionSync({
         ...curBatch,
         role: 'receiving',
+        accepted: true,
+        declined: false,
         autoAccepted: alwaysAcceptChecked,
         rows: nextRows,
       });
@@ -2014,12 +2103,22 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const handleCancelOrClose = useCallback(() => {
     clearQueueTimer();
     clearBatchAckTimer();
+    clearBatchAcceptTimer();
     const curBatch = batchSessionRef.current;
 
     if (curBatch) {
       if (curBatch.role === 'incoming') {
         handleDeclineIncoming();
         return;
+      }
+      const prog = summarizeBatchProgress(curBatch.rows);
+      const isBatchFinished = prog.activeCount === 0 && prog.queuedCount === 0;
+      if (curBatch.peerId && !curBatch.declined && !isBatchFinished) {
+        sendDirectSignal(curBatch.peerId, {
+          kind: 'batch_cancel',
+          batchId: curBatch.batchId,
+          sessionId: curBatch.sessionId,
+        });
       }
       if (state.phase !== 'idle' && isActiveTransferPhase(state.phase)) {
         if (state.phase === 'transferring_pipe' || state.pipeId) {
@@ -2073,7 +2172,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     getTransportRegistry().teardown(state.transferId);
     setAlwaysAcceptChecked(false);
     dispatch({ type: 'USER_CANCEL', transferId: state.transferId, reason: 'user_canceled' });
-  }, [clearBatchAckTimer, clearQueueTimer, getTransportRegistry, handleDeclineIncoming, resetAll, sendDirectSignal, state]);
+  }, [clearBatchAcceptTimer, clearBatchAckTimer, clearQueueTimer, getTransportRegistry, handleDeclineIncoming, resetAll, sendDirectSignal, state]);
 
   const handleDisableTrust = useCallback(() => {
     const curBatch = batchSessionRef.current;
@@ -2093,7 +2192,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const handleRetryBatch = useCallback(
     (targetFileId?: string) => {
       const curBatch = batchSessionRef.current;
-      if (!curBatch || curBatch.role !== 'sending') return;
+      if (!curBatch || curBatch.role !== 'sending' || curBatch.declined || !curBatch.accepted) return;
       const nextRows = syncBatchRows((prev) => markRowsForRetry(prev, targetFileId));
       const hasQueued = Boolean(findNextQueuedRow(nextRows));
       if (!hasQueued) return;
@@ -2532,7 +2631,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                   total: prog.activeTotalCount,
                   percent: overallPct,
                 })
-              : isSender && !batchSession.negotiated
+              : isSender && !batchSession.accepted
                 ? batchSession.rows.length === 1
                   ? t('directDrop.batchSubtitleWaitingOne', {
                       peerName: batchSession.peerName,
@@ -2726,7 +2825,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                           ? `${rowPct}%`
                           : formatByteCount(row.size)}
                       </span>
-                      {isSender && row.status === 'failed' ? (
+                      {isSender && !batchSession.declined && batchSession.accepted && row.status === 'failed' ? (
                         <button
                           type="button"
                           onClick={() => handleRetryBatch(row.fileId)}
@@ -2858,7 +2957,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               >
                 {isTransferActive ? t('common.cancel') : t('common.done')}
               </button>
-              {isSender && prog.failedCount > 0 && !isTransferActive && (
+              {isSender && !batchSession.declined && batchSession.accepted && prog.failedCount > 0 && !isTransferActive && (
                 <button
                   type="button"
                   onClick={() => handleRetryBatch()}
