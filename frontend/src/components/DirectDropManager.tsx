@@ -2228,7 +2228,12 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               <Zap className="w-5 h-5" aria-hidden="true" />
             </span>
             <div className="min-w-0">
-              <h3 id={titleId} className="text-base font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+              <h3
+                id={titleId}
+                lang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
+                className="text-base font-semibold truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
                 Send to {composerPeer.peerName}
               </h3>
               <p
@@ -2539,11 +2544,17 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               )}
             </span>
             <div className="min-w-0">
-              <h3 id={titleId} className="text-base font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+              <h3
+                id={titleId}
+                lang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
+                className="text-base font-semibold truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
                 {headingText}
               </h3>
               <LiveStatusRegion
                 politeness="polite"
+                lang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
                 className="text-xs font-mono tabular-nums mt-0.5"
                 style={{ color: 'var(--text-secondary)' }}
                 data-testid="direct-drop-status"
@@ -2647,6 +2658,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                         {formatByteCount(row.size)}
                       </span>
                       <span
+                        lang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
                         className="text-xs font-medium w-14 text-right"
                         style={{ color: statusMeta.color }}
                       >
@@ -2712,6 +2724,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                         </button>
                       ) : (
                         <span
+                          lang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
                           className="text-xs font-medium min-w-[56px] text-right"
                           style={{ color: statusMeta.color }}
                         >
@@ -2725,6 +2738,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                       value={rowPct}
                       label={`Transfer progress for ${row.name}`}
                       valueText={`${rowPct}%`}
+                      lang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
                       trackClassName="w-full h-1 rounded-full mt-2 overflow-hidden"
                       trackStyle={{ background: 'var(--border)' }}
                       fillClassName="h-full rounded-full transition-all duration-150"
@@ -2805,7 +2819,10 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 data-testid="batch-accept-btn"
               >
                 <Check className="w-4 h-4" aria-hidden="true" />
-                <span className="tabular-nums">
+                <span
+                  lang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
+                  className="tabular-nums"
+                >
                   Accept selected ({sel.selectedCount} · {formatByteCount(sel.selectedBytes)})
                 </span>
               </button>
@@ -2833,7 +2850,12 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                   data-testid="batch-retry-failed-btn"
                 >
                   <RotateCw className="w-4 h-4" aria-hidden="true" />
-                  <span className="tabular-nums">Retry failed ({prog.failedCount})</span>
+                  <span
+                    lang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
+                    className="tabular-nums"
+                  >
+                    Retry failed ({prog.failedCount})
+                  </span>
                 </button>
               )}
             </>

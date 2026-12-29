@@ -1450,4 +1450,114 @@ describe('i18n core locale resolution & typed catalogs', () => {
       `Found untagged hardcoded English in showToast calls:\n${toastViolations.join('\n')}`
     );
   });
+
+  it('tags deferred English passages in DirectDropManager, NetworkTroubleshooterModal, and ProgressBar with H58 lang', () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const readSrc = (rel: string) => fs.readFileSync(path.resolve(testDir, rel), 'utf8');
+
+    // Verify helper returns undefined for English and "en" for all 7 non-English locales
+    for (const locale of SUPPORTED_LOCALES) {
+      assert.equal(
+        getDeferredEnglishLang(locale),
+        locale === 'en' ? undefined : 'en',
+        `getDeferredEnglishLang(${locale}) must ${locale === 'en' ? 'omit lang' : 'emit "en"'}`
+      );
+    }
+
+    // 1. ProgressBar supports optional lang prop and forwards it to role="progressbar"
+    const progressBarSrc = readSrc('../src/components/ProgressBar.tsx');
+    assert.match(progressBarSrc, /\blang\?:\s*string;/, 'ProgressBarProps must accept optional lang?: string');
+    assert.match(
+      progressBarSrc,
+      /role="progressbar"[\s\S]{0,120}\blang=\{lang\}/,
+      'ProgressBar must forward lang={lang} onto its role="progressbar" container'
+    );
+
+    // 2. DirectDropManager tags all deferred English passages with H58_DEFERRED_EN + getDeferredEnglishLang(locale)
+    const directDropSrc = readSrc('../src/components/DirectDropManager.tsx');
+    const h58LangExpr = /lang=\{\/\*\s*H58_DEFERRED_EN\s*\*\/\s*getDeferredEnglishLang\(locale\)\}/;
+
+    // Composer heading
+    assert.match(
+      directDropSrc,
+      /<h3[\s\S]{0,200}lang=\{\/\*\s*H58_DEFERRED_EN\s*\*\/\s*getDeferredEnglishLang\(locale\)\}[\s\S]{0,200}>[\s\S]{0,60}Send to \{composerPeer\.peerName\}/,
+      'DirectDropManager composer heading must be tagged with H58_DEFERRED_EN getDeferredEnglishLang(locale)'
+    );
+    // Batch modal heading
+    assert.match(
+      directDropSrc,
+      /<h3[\s\S]{0,200}lang=\{\/\*\s*H58_DEFERRED_EN\s*\*\/\s*getDeferredEnglishLang\(locale\)\}[\s\S]{0,200}>[\s\S]{0,40}\{headingText\}/,
+      'DirectDropManager batch modal heading must be tagged with H58_DEFERRED_EN getDeferredEnglishLang(locale)'
+    );
+    // Batch modal LiveStatusRegion subtitle
+    assert.match(
+      directDropSrc,
+      /<LiveStatusRegion[\s\S]{0,260}lang=\{\/\*\s*H58_DEFERRED_EN\s*\*\/\s*getDeferredEnglishLang\(locale\)\}[\s\S]{0,260}data-testid="direct-drop-status"[\s\S]{0,80}>[\s\S]{0,40}\{subtitleText\}/,
+      'DirectDropManager batch LiveStatusRegion subtitle must be tagged with H58_DEFERRED_EN getDeferredEnglishLang(locale)'
+    );
+    // Both per-row status labels (incoming and active)
+    const statusLabelMatches = directDropSrc.match(
+      /<span[\s\S]{0,220}lang=\{\/\*\s*H58_DEFERRED_EN\s*\*\/\s*getDeferredEnglishLang\(locale\)\}[\s\S]{0,220}>[\s\S]{0,40}\{statusMeta\.label\}/g
+    );
+    assert.equal(
+      statusLabelMatches?.length,
+      2,
+      'DirectDropManager must tag both incoming and active per-row statusMeta.label spans with H58_DEFERRED_EN'
+    );
+    // Per-row ProgressBar
+    assert.match(
+      directDropSrc,
+      /<ProgressBar[\s\S]{0,260}label=\{`Transfer progress for \$\{row\.name\}`\}[\s\S]{0,260}lang=\{\/\*\s*H58_DEFERRED_EN\s*\*\/\s*getDeferredEnglishLang\(locale\)\}/,
+      'DirectDropManager per-row ProgressBar must pass lang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}'
+    );
+    // Footer buttons: Accept selected & Retry failed
+    assert.match(
+      directDropSrc,
+      /<span[\s\S]{0,160}lang=\{\/\*\s*H58_DEFERRED_EN\s*\*\/\s*getDeferredEnglishLang\(locale\)\}[\s\S]{0,160}>[\s\S]{0,40}Accept selected \(/,
+      'DirectDropManager Accept selected button text must be tagged with H58_DEFERRED_EN'
+    );
+    assert.match(
+      directDropSrc,
+      /<span[\s\S]{0,160}lang=\{\/\*\s*H58_DEFERRED_EN\s*\*\/\s*getDeferredEnglishLang\(locale\)\}[\s\S]{0,160}>[\s\S]{0,40}Retry failed \(/,
+      'DirectDropManager Retry failed button text must be tagged with H58_DEFERRED_EN'
+    );
+    // Localized close button remains outside lang="en"
+    assert.doesNotMatch(
+      directDropSrc,
+      /<button[^>]*lang=[^>]*aria-label=\{t\('common\.close'\)\}/,
+      'Localized common.close button must remain outside lang="en" scope'
+    );
+
+    // 3. NetworkTroubleshooterModal Host Clipboard card tags English copy while keeping renderStatusBadge outside
+    const troubleshooterSrc = readSrc('../src/components/NetworkTroubleshooterModal.tsx');
+    assert.ok(
+      troubleshooterSrc.includes('getDeferredEnglishLang'),
+      'NetworkTroubleshooterModal must import getDeferredEnglishLang'
+    );
+    const cardIdx = troubleshooterSrc.indexOf('data-testid="host-clipboard-status-card"');
+    assert.ok(cardIdx !== -1, 'Host Clipboard card must exist in NetworkTroubleshooterModal.tsx');
+    const sectionEndIdx = troubleshooterSrc.indexOf('</section>', cardIdx);
+    assert.ok(sectionEndIdx !== -1, 'Host Clipboard card section closing tag must exist');
+    const cardSnippet = troubleshooterSrc.slice(cardIdx, sectionEndIdx);
+    assert.match(
+      cardSnippet,
+      h58LangExpr,
+      'Host Clipboard card content container must apply H58_DEFERRED_EN getDeferredEnglishLang(locale)'
+    );
+    // Ensure the outer card div itself does not wrap renderStatusBadge in lang="en"
+    const outerCardTagEnd = cardSnippet.indexOf('>');
+    const outerCardTag = cardSnippet.slice(0, outerCardTagEnd);
+    assert.doesNotMatch(
+      outerCardTag,
+      /\blang=/,
+      'Outer host-clipboard-status-card div must not wrap renderStatusBadge in lang="en"'
+    );
+    const badgeIdx = cardSnippet.indexOf('{renderStatusBadge(hostClipboardCheck.status)}');
+    assert.ok(badgeIdx !== -1, 'Host Clipboard card must render renderStatusBadge(hostClipboardCheck.status)');
+    const langDivIdx = cardSnippet.search(h58LangExpr);
+    assert.ok(
+      langDivIdx !== -1 && langDivIdx < badgeIdx,
+      'H58_DEFERRED_EN lang container must precede sibling renderStatusBadge'
+    );
+  });
 });

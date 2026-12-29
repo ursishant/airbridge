@@ -44,7 +44,7 @@ import type { SecurityAuditEvent } from '../utils/securityAuditHelpers';
 import { getAuthHeaders, getHostToken, getOfficePin, getSessionAuthToken } from '../utils/device';
 import { serverUrl } from '../utils/serverUrl';
 import { copyToClipboard } from '../utils/clipboard';
-import { translateSecurityAuditEventType, useTranslation } from '../i18n';
+import { getDeferredEnglishLang, translateSecurityAuditEventType, useTranslation } from '../i18n';
 
 interface NetworkTroubleshooterModalProps {
   isOpen: boolean;
@@ -650,7 +650,10 @@ export const NetworkTroubleshooterModal: React.FC<NetworkTroubleshooterModalProp
             data-testid="host-clipboard-status-card"
             className="ab-card-flush p-3.5 flex items-start justify-between gap-3"
           >
-            <div className="min-w-0 space-y-1">
+            <div
+              lang={/* H58_DEFERRED_EN */ getDeferredEnglishLang(locale)}
+              className="min-w-0 space-y-1"
+            >
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-display text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
                   {hostClipboardCheck.label}

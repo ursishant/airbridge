@@ -19,6 +19,8 @@ export interface ProgressBarProps {
   fillClassName?: string;
   /** Optional inline styles for the inner progress fill bar. */
   fillStyle?: React.CSSProperties;
+  /** Optional BCP-47 language tag (e.g. "en") for fallback passages per WCAG 2.2 Technique H58. */
+  lang?: string;
   'data-testid'?: string;
 }
 
@@ -32,6 +34,7 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
   trackStyle,
   fillClassName = 'h-full rounded-full transition-all duration-200',
   fillStyle,
+  lang,
   'data-testid': dataTestId,
 }) => {
   const safeValue = Number.isFinite(value) ? value : min;
@@ -43,6 +46,7 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
   return (
     <div
       role="progressbar"
+      lang={lang}
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={rounded}
