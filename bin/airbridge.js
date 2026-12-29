@@ -1160,16 +1160,26 @@ async function runCli(argv, io = {}) {
             ? 'uninstall'
             : parsed.contextMenuAction || 'status';
       if (action === 'on' || action === 'enable' || action === 'install') {
+        const hostAlias =
+          parsed.cliFlags.hostAlias !== null
+            ? parsed.cliFlags.hostAlias
+            : parsed.cliFlags.host !== null
+              ? parsed.cliFlags.host
+              : parsed.hostAlias || undefined;
         const result = await installContextMenu({
           platform: parsed.platform || undefined,
           homeDir: io.homeDir || undefined,
           appDataDir: io.appDataDir || undefined,
           execFileImpl: io.execFileImpl || undefined,
+          hostAlias,
         });
         if (parsed.json) {
           stdout.write(`${JSON.stringify(result, null, 2)}\n`);
         } else {
           stdout.write(`Installed ${result.label}:\n  ${result.path}\n`);
+          if (result.hostAlias) {
+            stdout.write(`  Host Alias: ${result.hostAlias}\n`);
+          }
         }
         return 0;
       }

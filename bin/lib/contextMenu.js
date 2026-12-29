@@ -13,6 +13,7 @@ const {
   pathExists,
   removeIfExists,
 } = require('./autostart');
+const { normalizeHostAlias } = require('./hostProfiles');
 
 const ACTION_NAME = 'Send with AirBridge';
 const WINDOWS_REGISTRY_KEYS = [
@@ -23,6 +24,18 @@ const THUNAR_ACTION_UID = 'airbridge-send';
 
 function escapePosixSingleQuoted(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+function resolveOptionalHostAlias(rawHostAlias) {
+  if (rawHostAlias === undefined || rawHostAlias === null) {
+    return null;
+  }
+  return normalizeHostAlias(rawHostAlias);
+}
+
+function buildHostAliasArgFragment(hostAlias) {
+  const normalized = resolveOptionalHostAlias(hostAlias);
+  return normalized ? ` --host-alias ${normalized}` : '';
 }
 
 function resolveTarget(options = {}) {
@@ -36,6 +49,7 @@ function resolveTarget(options = {}) {
   const homeDir = options.homeDir || os.homedir();
   const nodePath = options.nodePath || process.execPath;
   const cliPath = options.cliPath || path.resolve(__dirname, '../airbridge.js');
+  const hostAlias = resolveOptionalHostAlias(options.hostAlias);
 
   if (platform === 'darwin') {
     const servicesDir = path.join(homeDir, 'Library', 'Services');
@@ -46,6 +60,7 @@ function resolveTarget(options = {}) {
       targetPath: workflowDir,
       nodePath,
       cliPath,
+      hostAlias,
     };
   }
 
@@ -63,6 +78,7 @@ function resolveTarget(options = {}) {
       registryKeys: [...WINDOWS_REGISTRY_KEYS],
       nodePath,
       cliPath,
+      hostAlias,
     };
   }
 
@@ -101,6 +117,7 @@ function resolveTarget(options = {}) {
     thunarUcaPath,
     nodePath,
     cliPath,
+    hostAlias,
   };
 }
 
@@ -132,10 +149,11 @@ function buildMacInfoPlist() {
   ].join('\n');
 }
 
-function buildMacDocumentWflow(nodePath, cliPath) {
+function buildMacDocumentWflow(nodePath, cliPath, hostAlias = null) {
+  const hostAliasArg = buildHostAliasArgFragment(hostAlias);
   const commandString = [
     'export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"',
-    `${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify -- "$@"`,
+    `${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify${hostAliasArg} -- "$@"`,
   ].join('\n');
 
   return [
@@ -256,17 +274,43 @@ function buildMacDocumentWflow(nodePath, cliPath) {
   ].join('\n');
 }
 
-function buildWindowsSendToVbs(nodePath, cliPath) {
+function buildWindowsSendToVbs(nodePath, cliPath, hostAlias = null) {
   const escapedNode = escapeVbsString(nodePath);
   const escapedCli = escapeVbsString(cliPath);
+  const batchHelperPath = path.win32.join(
+    path.win32.dirname(cliPath),
+    'lib',
+    'contextMenuBatch.js',
+  );
+  const escapedBatchHelper = escapeVbsString(batchHelperPath);
+  const hostAliasArg = buildHostAliasArgFragment(hostAlias);
   return [
     'Option Explicit',
-    'Dim WshShell, cmd, i',
+    'Dim WshShell, cmd, i, startIndex',
     'If WScript.Arguments.Count = 0 Then WScript.Quit 0',
     'Set WshShell = CreateObject("WScript.Shell")',
-    `cmd = """${escapedNode}"" ""${escapedCli}"" send --notify --"`,
-    'For i = 0 To WScript.Arguments.Count - 1',
-    '  cmd = cmd & " """ & Replace(WScript.Arguments(i), """", """""") & """"',
+    'Function QuoteArg(val)',
+    '  Dim s, trailing, idx',
+    '  s = Replace(CStr(val), """", "\\""")',
+    '  trailing = 0',
+    '  idx = Len(s)',
+    '  Do While idx > 0 And Mid(s, idx, 1) = "\\"',
+    '    trailing = trailing + 1',
+    '    idx = idx - 1',
+    '  Loop',
+    '  If trailing > 0 Then s = s & String(trailing, "\\")',
+    '  QuoteArg = """" & s & """"',
+    'End Function',
+    'If WScript.Arguments(0) = "--batch" Then',
+    '  If WScript.Arguments.Count < 2 Then WScript.Quit 0',
+    `  cmd = """${escapedNode}"" ""${escapedBatchHelper}"" --cli ""${escapedCli}""${hostAliasArg} --"`,
+    '  startIndex = 1',
+    'Else',
+    `  cmd = """${escapedNode}"" ""${escapedCli}"" send --notify${hostAliasArg} --"`,
+    '  startIndex = 0',
+    'End If',
+    'For i = startIndex To WScript.Arguments.Count - 1',
+    '  cmd = cmd & " " & QuoteArg(WScript.Arguments(i))',
     'Next',
     'WshShell.Run cmd, 0, False',
     '',
@@ -274,15 +318,16 @@ function buildWindowsSendToVbs(nodePath, cliPath) {
 }
 
 function buildWindowsRegistryCommand(launcherPath) {
-  return `wscript.exe //nologo "${launcherPath}" "%1"`;
+  return `wscript.exe //nologo "${launcherPath}" --batch "%1"`;
 }
 
-function buildLinuxNautilusScript(nodePath, cliPath) {
+function buildLinuxNautilusScript(nodePath, cliPath, hostAlias = null) {
+  const hostAliasArg = buildHostAliasArgFragment(hostAlias);
   return [
     '#!/usr/bin/env sh',
     'set -eu',
     'if [ "$#" -gt 0 ]; then',
-    `  exec ${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify -- "$@"`,
+    `  exec ${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify${hostAliasArg} -- "$@"`,
     'fi',
     'if [ -n "${NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-}" ]; then',
     '  OLD_IFS="$IFS"',
@@ -290,14 +335,15 @@ function buildLinuxNautilusScript(nodePath, cliPath) {
     "'",
     '  set -- $NAUTILUS_SCRIPT_SELECTED_FILE_PATHS',
     '  IFS="$OLD_IFS"',
-    `  exec ${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify -- "$@"`,
+    `  exec ${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify${hostAliasArg} -- "$@"`,
     'fi',
     '',
   ].join('\n');
 }
 
-function buildLinuxDesktopEntry(nodePath, cliPath) {
-  const execLine = `${escapeDesktopExecArg(nodePath)} ${escapeDesktopExecArg(cliPath)} send --notify -- %F`;
+function buildLinuxDesktopEntry(nodePath, cliPath, hostAlias = null) {
+  const hostAliasArg = buildHostAliasArgFragment(hostAlias);
+  const execLine = `${escapeDesktopExecArg(nodePath)} ${escapeDesktopExecArg(cliPath)} send --notify${hostAliasArg} -- %F`;
   return [
     '[Desktop Entry]',
     'Type=Application',
@@ -313,8 +359,9 @@ function buildLinuxDesktopEntry(nodePath, cliPath) {
   ].join('\n');
 }
 
-function buildLinuxDolphinServiceMenu(nodePath, cliPath) {
-  const execLine = `${escapeDesktopExecArg(nodePath)} ${escapeDesktopExecArg(cliPath)} send --notify -- %F`;
+function buildLinuxDolphinServiceMenu(nodePath, cliPath, hostAlias = null) {
+  const hostAliasArg = buildHostAliasArgFragment(hostAlias);
+  const execLine = `${escapeDesktopExecArg(nodePath)} ${escapeDesktopExecArg(cliPath)} send --notify${hostAliasArg} -- %F`;
   return [
     '[Desktop Entry]',
     'Type=Service',
@@ -330,8 +377,9 @@ function buildLinuxDolphinServiceMenu(nodePath, cliPath) {
   ].join('\n');
 }
 
-function buildLinuxThunarActionXml(nodePath, cliPath) {
-  const command = `${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify -- %F`;
+function buildLinuxThunarActionXml(nodePath, cliPath, hostAlias = null) {
+  const hostAliasArg = buildHostAliasArgFragment(hostAlias);
+  const command = `${escapePosixSingleQuoted(nodePath)} ${escapePosixSingleQuoted(cliPath)} send --notify${hostAliasArg} -- %F`;
   return [
     '  <action>',
     '    <icon>document-send</icon>',
@@ -368,8 +416,13 @@ function removeAirBridgeFromThunarXml(xmlText) {
   return current;
 }
 
-async function upsertLinuxThunarAction(ucaPath, nodePath, cliPath) {
-  const actionBlock = buildLinuxThunarActionXml(nodePath, cliPath);
+async function upsertLinuxThunarAction(
+  ucaPath,
+  nodePath,
+  cliPath,
+  hostAlias = null,
+) {
+  const actionBlock = buildLinuxThunarActionXml(nodePath, cliPath, hostAlias);
   let existing = null;
   try {
     existing = await fs.promises.readFile(ucaPath, 'utf8');
@@ -437,6 +490,17 @@ async function registerWindowsRegistryVerbs(target, execFileImpl) {
     ]);
     await runExecFile(execFileImpl, 'reg.exe', [
       'add',
+      key,
+      '/v',
+      'MultiSelectModel',
+      '/t',
+      'REG_SZ',
+      '/d',
+      'Player',
+      '/f',
+    ]);
+    await runExecFile(execFileImpl, 'reg.exe', [
+      'add',
       `${key}\\command`,
       '/ve',
       '/d',
@@ -472,7 +536,7 @@ async function installContextMenu(options = {}) {
     );
     await fs.promises.writeFile(
       path.join(contentsDir, 'document.wflow'),
-      buildMacDocumentWflow(target.nodePath, target.cliPath),
+      buildMacDocumentWflow(target.nodePath, target.cliPath, target.hostAlias),
       'utf8',
     );
     return {
@@ -480,6 +544,7 @@ async function installContextMenu(options = {}) {
       platform: target.platform,
       path: target.targetPath,
       paths: [target.targetPath],
+      hostAlias: target.hostAlias,
       label: 'macOS Finder Quick Action',
     };
   }
@@ -488,7 +553,7 @@ async function installContextMenu(options = {}) {
     await fs.promises.mkdir(target.targetDir, { recursive: true });
     await fs.promises.writeFile(
       target.targetPath,
-      buildWindowsSendToVbs(target.nodePath, target.cliPath),
+      buildWindowsSendToVbs(target.nodePath, target.cliPath, target.hostAlias),
       'utf8',
     );
 
@@ -511,6 +576,7 @@ async function installContextMenu(options = {}) {
       paths: [target.targetPath],
       registryKeys: target.registryKeys,
       registryApplied,
+      hostAlias: target.hostAlias,
       label: 'Windows Explorer context menu (HKCU) & SendTo launcher',
     };
   }
@@ -518,7 +584,7 @@ async function installContextMenu(options = {}) {
   await fs.promises.mkdir(target.targetDir, { recursive: true });
   await fs.promises.writeFile(
     target.targetPath,
-    buildLinuxNautilusScript(target.nodePath, target.cliPath),
+    buildLinuxNautilusScript(target.nodePath, target.cliPath, target.hostAlias),
     { encoding: 'utf8', mode: 0o755 },
   );
   await fs.promises.chmod(target.targetPath, 0o755);
@@ -526,14 +592,18 @@ async function installContextMenu(options = {}) {
   await fs.promises.mkdir(target.desktopAppsDir, { recursive: true });
   await fs.promises.writeFile(
     target.desktopFilePath,
-    buildLinuxDesktopEntry(target.nodePath, target.cliPath),
+    buildLinuxDesktopEntry(target.nodePath, target.cliPath, target.hostAlias),
     'utf8',
   );
 
   await fs.promises.mkdir(target.dolphinMenusDir, { recursive: true });
   await fs.promises.writeFile(
     target.dolphinServiceMenuPath,
-    buildLinuxDolphinServiceMenu(target.nodePath, target.cliPath),
+    buildLinuxDolphinServiceMenu(
+      target.nodePath,
+      target.cliPath,
+      target.hostAlias,
+    ),
     'utf8',
   );
 
@@ -541,6 +611,7 @@ async function installContextMenu(options = {}) {
     target.thunarUcaPath,
     target.nodePath,
     target.cliPath,
+    target.hostAlias,
   );
 
   return {
@@ -553,6 +624,7 @@ async function installContextMenu(options = {}) {
       target.dolphinServiceMenuPath,
       target.thunarUcaPath,
     ],
+    hostAlias: target.hostAlias,
     label: 'Linux file-manager actions (Nautilus, Dolphin, Thunar, .desktop)',
   };
 }

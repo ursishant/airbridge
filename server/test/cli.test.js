@@ -14,12 +14,18 @@ const TEST_ROOT_DIR = fs.mkdtempSync(
 process.env.AIRBRIDGE_UPLOADS_DIR = path.join(TEST_ROOT_DIR, 'uploads');
 process.env.AIRBRIDGE_DATA_DIR = path.join(TEST_ROOT_DIR, 'data');
 
-const { parseArgs } = require('../../bin/lib/args');
+const { parseArgs, getHelpText } = require('../../bin/lib/args');
 const { walkUploadItems } = require('../../bin/lib/upload');
 const {
   installContextMenu,
   uninstallContextMenu,
 } = require('../../bin/lib/contextMenu');
+const {
+  WINDOWS_CMD_MAX_LENGTH,
+  batchSendPaths,
+  chunkPathsForCommandLine,
+  getBatchSpoolPaths,
+} = require('../../bin/lib/contextMenuBatch');
 const {
   ensureServerRunning,
   findRuntimeTokenMetadata,
@@ -527,10 +533,28 @@ describe('Native OS shell handlers & CLI toggle', () => {
       'HKCU\\Software\\Classes\\*\\shell\\SendWithAirBridge',
       'HKCU\\Software\\Classes\\Directory\\shell\\SendWithAirBridge',
     ]);
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 6);
     assert.ok(calls.every((c) => c.cmd === 'reg.exe' && c.args[0] === 'add'));
     assert.ok(calls.every((c) => c.args[1].startsWith('HKCU\\')));
     assert.ok(calls.every((c) => !c.args[1].startsWith('HKLM\\')));
+
+    const multiSelectCalls = calls.filter(
+      (c) =>
+        c.args.includes('/v') &&
+        c.args.includes('MultiSelectModel') &&
+        c.args.includes('/t') &&
+        c.args.includes('REG_SZ') &&
+        c.args.includes('/d') &&
+        c.args.includes('Player'),
+    );
+    assert.equal(multiSelectCalls.length, 2);
+
+    const commandCalls = calls.filter((c) => c.args[1].endsWith('\\command'));
+    assert.equal(commandCalls.length, 2);
+    for (const cmdCall of commandCalls) {
+      const cmdValue = cmdCall.args[cmdCall.args.indexOf('/d') + 1];
+      assert.ok(cmdValue.includes('--batch "%1"'));
+    }
 
     calls.length = 0;
     const removed = await uninstallContextMenu({
@@ -791,7 +815,7 @@ describe('Native OS shell handlers & CLI toggle', () => {
     assert.equal(installed.installed, true);
     assert.equal(installed.path, expectedLauncher);
     assert.equal(installed.registryApplied, true);
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 6);
     assert.ok(calls.every((c) => c.cmd === 'reg.exe' && c.args[0] === 'add'));
 
     calls.length = 0;
@@ -809,6 +833,288 @@ describe('Native OS shell handlers & CLI toggle', () => {
     assert.equal(calls.length, 2);
     assert.ok(
       calls.every((c) => c.cmd === 'reg.exe' && c.args[0] === 'delete'),
+    );
+  });
+
+  it('coalesces concurrent Windows spool batch invocations into one send --notify call and preserves spaces, quotes, and Unicode paths', async () => {
+    const spoolDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'win-spool-'));
+    const dispatchedCalls = [];
+    const samplePaths = [
+      'C:\\Users\\Demo\\My Files\\quarterly report.pdf',
+      'C:\\Users\\Demo\\Notes\\quote "hello" file.txt',
+      'C:\\Users\\Demo\\日本語\\café 🚀.png',
+      'C:\\Users\\Demo\\folder with spaces\\sub\\data.csv',
+    ];
+
+    const results = await Promise.all(
+      samplePaths.map((filePath) =>
+        batchSendPaths([filePath], {
+          spoolDir,
+          username: 'batch-test-user',
+          nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+          cliPath: 'C:\\Users\\demo\\airbridge\\bin\\airbridge.js',
+          quietWindowMs: 80,
+          pollIntervalMs: 15,
+          dispatchImpl: async (chunk, cmdArgs) => {
+            dispatchedCalls.push({ chunk, cmdArgs });
+          },
+        }),
+      ),
+    );
+
+    const leaders = results.filter((r) => r.leader);
+    assert.equal(leaders.length, 1);
+    assert.equal(dispatchedCalls.length, 1);
+    assert.deepEqual(
+      [...dispatchedCalls[0].chunk].sort(),
+      [...samplePaths].sort(),
+    );
+    assert.equal(dispatchedCalls[0].cmdArgs[1], 'send');
+    assert.equal(dispatchedCalls[0].cmdArgs[2], '--notify');
+    assert.equal(dispatchedCalls[0].cmdArgs[3], '--');
+
+    const { spoolPath, lockPath } = getBatchSpoolPaths({
+      spoolDir,
+      username: 'batch-test-user',
+    });
+    assert.equal(fs.existsSync(spoolPath), false);
+    assert.equal(fs.existsSync(lockPath), false);
+  });
+
+  it('recovers from stale lock and stale spool files left by a crashed launcher', async () => {
+    const spoolDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'win-stale-'));
+    const { spoolPath, lockPath } = getBatchSpoolPaths({
+      spoolDir,
+      username: 'stale-test-user',
+    });
+
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 999999, createdAt: 0 }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      spoolPath,
+      `${JSON.stringify('C:\\stale\\abandoned.txt')}\n`,
+      'utf8',
+    );
+    const oldDate = new Date(Date.now() - 60000);
+    fs.utimesSync(lockPath, oldDate, oldDate);
+    fs.utimesSync(spoolPath, oldDate, oldDate);
+
+    const dispatchedCalls = [];
+    const freshPath = 'C:\\fresh\\new file.txt';
+    const result = await batchSendPaths([freshPath], {
+      spoolDir,
+      username: 'stale-test-user',
+      quietWindowMs: 25,
+      pollIntervalMs: 10,
+      staleLockMs: 500,
+      staleSpoolMs: 500,
+      dispatchImpl: async (chunk, cmdArgs) => {
+        dispatchedCalls.push({ chunk, cmdArgs });
+      },
+    });
+
+    assert.equal(result.leader, true);
+    assert.equal(dispatchedCalls.length, 1);
+    assert.deepEqual(dispatchedCalls[0].chunk, [freshPath]);
+    assert.equal(fs.existsSync(lockPath), false);
+    assert.equal(fs.existsSync(spoolPath), false);
+  });
+
+  it('chunks large batches to respect the Windows 8191-character command-line limit', async () => {
+    const spoolDir = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'win-chunk-'));
+    const manyPaths = Array.from(
+      { length: 120 },
+      (_, idx) =>
+        `C:\\Users\\Demo\\Documents\\Project Archive ${String(idx).padStart(3, '0')}\\very-long-filename-segment-${String(idx).padStart(3, '0')}-payload.bin`,
+    );
+
+    const directChunks = chunkPathsForCommandLine(manyPaths, {
+      nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+      cliPath: 'C:\\Users\\demo\\airbridge\\bin\\airbridge.js',
+      hostAlias: 'office-mac',
+      maxLength: WINDOWS_CMD_MAX_LENGTH,
+    });
+    assert.ok(directChunks.length > 1);
+    assert.deepEqual(directChunks.flat(), manyPaths);
+
+    const dispatchedCalls = [];
+    const result = await batchSendPaths(manyPaths, {
+      spoolDir,
+      username: 'chunk-test-user',
+      hostAlias: 'office-mac',
+      nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+      cliPath: 'C:\\Users\\demo\\airbridge\\bin\\airbridge.js',
+      quietWindowMs: 20,
+      pollIntervalMs: 10,
+      maxCommandLength: WINDOWS_CMD_MAX_LENGTH,
+      dispatchImpl: async (chunk, cmdArgs) => {
+        dispatchedCalls.push({ chunk, cmdArgs });
+      },
+    });
+
+    assert.equal(result.leader, true);
+    assert.equal(dispatchedCalls.length, directChunks.length);
+    assert.deepEqual(
+      dispatchedCalls.flatMap((call) => call.chunk),
+      manyPaths,
+    );
+    for (const call of dispatchedCalls) {
+      assert.equal(call.cmdArgs[1], 'send');
+      assert.equal(call.cmdArgs[2], '--notify');
+      assert.equal(call.cmdArgs[3], '--host-alias');
+      assert.equal(call.cmdArgs[4], 'office-mac');
+      assert.equal(call.cmdArgs[5], '--');
+    }
+  });
+
+  it('renders --host-alias across macOS, Windows, and Linux context-menu launchers and rejects invalid aliases', async () => {
+    const macHome = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'mac-host-'));
+    const macInstalled = await installContextMenu({
+      platform: 'darwin',
+      homeDir: macHome,
+      nodePath: '/opt/homebrew/bin/node',
+      cliPath: '/Users/demo/airbridge/bin/airbridge.js',
+      hostAlias: 'office-mac',
+    });
+    assert.equal(macInstalled.hostAlias, 'office-mac');
+    const wflow = fs.readFileSync(
+      path.join(macInstalled.path, 'Contents', 'document.wflow'),
+      'utf8',
+    );
+    assert.ok(
+      wflow.includes('send --notify --host-alias office-mac -- &quot;$@&quot;'),
+    );
+
+    const winAppData = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'win-host-'));
+    const winInstalled = await installContextMenu({
+      platform: 'win32',
+      appDataDir: winAppData,
+      nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+      cliPath: 'C:\\Users\\demo\\airbridge\\bin\\airbridge.js',
+      hostAlias: 'office-mac',
+    });
+    assert.equal(winInstalled.hostAlias, 'office-mac');
+    const vbs = fs.readFileSync(winInstalled.path, 'utf8');
+    assert.ok(vbs.includes('send --notify --host-alias office-mac --'));
+    assert.ok(vbs.includes('contextMenuBatch.js'));
+    assert.ok(vbs.includes('--host-alias office-mac --'));
+
+    const linuxHome = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'linux-host-'));
+    const linuxInstalled = await installContextMenu({
+      platform: 'linux',
+      homeDir: linuxHome,
+      nodePath: '/usr/bin/node',
+      cliPath: '/home/demo/airbridge/bin/airbridge.js',
+      hostAlias: 'office-mac',
+    });
+    assert.equal(linuxInstalled.hostAlias, 'office-mac');
+
+    const nautilus = fs.readFileSync(linuxInstalled.path, 'utf8');
+    assert.ok(
+      nautilus.includes('send --notify --host-alias office-mac -- "$@"'),
+    );
+
+    const desktop = fs.readFileSync(
+      path.join(
+        linuxHome,
+        '.local',
+        'share',
+        'applications',
+        'airbridge-send.desktop',
+      ),
+      'utf8',
+    );
+    assert.ok(desktop.includes('send --notify --host-alias office-mac -- %F'));
+
+    const dolphin = fs.readFileSync(
+      path.join(
+        linuxHome,
+        '.local',
+        'share',
+        'kio',
+        'servicemenus',
+        'airbridge-send.desktop',
+      ),
+      'utf8',
+    );
+    assert.ok(dolphin.includes('send --notify --host-alias office-mac -- %F'));
+
+    const thunar = fs.readFileSync(
+      path.join(linuxHome, '.config', 'Thunar', 'uca.xml'),
+      'utf8',
+    );
+    assert.ok(thunar.includes('send --notify --host-alias office-mac -- %F'));
+
+    await assert.rejects(
+      () =>
+        installContextMenu({
+          platform: 'linux',
+          homeDir: linuxHome,
+          hostAlias: 'bad alias!',
+        }),
+      /Invalid host alias/,
+    );
+  });
+
+  it('forwards --host-alias and --host on context-menu install CLI commands and documents them in help text', async () => {
+    const helpText = getHelpText();
+    assert.ok(
+      helpText.includes(
+        'airbridge context-menu <on|off|status> [--host-alias <name>|--host <name>]',
+      ),
+    );
+    assert.ok(
+      helpText.includes(
+        'airbridge install-context-menu [--host-alias <name>|--host <name>]',
+      ),
+    );
+
+    const fakeHome = fs.mkdtempSync(path.join(TEST_ROOT_DIR, 'cli-host-menu-'));
+    const runMenu = async (args) => {
+      const out = createCaptureStream();
+      const err = createCaptureStream();
+      const code = await runCli(args, {
+        stdout: out,
+        stderr: err,
+        homeDir: fakeHome,
+      });
+      return { code, out: out.getText(), err: err.getText() };
+    };
+
+    const byHostAlias = await runMenu([
+      'context-menu',
+      'on',
+      '--platform',
+      'linux',
+      '--host-alias',
+      'studio-pc',
+      '--json',
+    ]);
+    assert.equal(byHostAlias.code, 0, byHostAlias.err);
+    const aliasPayload = JSON.parse(byHostAlias.out);
+    assert.equal(aliasPayload.hostAlias, 'studio-pc');
+    assert.ok(
+      fs
+        .readFileSync(aliasPayload.path, 'utf8')
+        .includes('send --notify --host-alias studio-pc -- "$@"'),
+    );
+
+    const byHostFlag = await runMenu([
+      'install-context-menu',
+      '--platform',
+      'linux',
+      '--host',
+      'lab-mac',
+    ]);
+    assert.equal(byHostFlag.code, 0, byHostFlag.err);
+    assert.ok(byHostFlag.out.includes('Host Alias: lab-mac'));
+    assert.ok(
+      fs
+        .readFileSync(aliasPayload.path, 'utf8')
+        .includes('send --notify --host-alias lab-mac -- "$@"'),
     );
   });
 });
