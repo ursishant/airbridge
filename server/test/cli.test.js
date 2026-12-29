@@ -888,15 +888,14 @@ describe('Native OS shell handlers & CLI toggle', () => {
       username: 'stale-test-user',
     });
 
-    fs.writeFileSync(
-      lockPath,
-      JSON.stringify({ pid: 999999, createdAt: 0 }),
-      'utf8',
-    );
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999, createdAt: 0 }), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
     fs.writeFileSync(
       spoolPath,
       `${JSON.stringify('C:\\stale\\abandoned.txt')}\n`,
-      'utf8',
+      { encoding: 'utf8', mode: 0o600 },
     );
     const oldDate = new Date(Date.now() - 60000);
     fs.utimesSync(lockPath, oldDate, oldDate);

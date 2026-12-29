@@ -175,10 +175,13 @@ function cleanupStaleSpoolIfIdle(
 async function appendSpoolPaths(spoolPath, paths) {
   const payload =
     paths.map((item) => JSON.stringify(String(item))).join('\n') + '\n';
-  await fs.promises.mkdir(path.dirname(spoolPath), { recursive: true });
+  await fs.promises.mkdir(path.dirname(spoolPath), {
+    recursive: true,
+    mode: 0o700,
+  });
   for (let attempt = 0; attempt < 6; attempt += 1) {
     try {
-      fs.appendFileSync(spoolPath, payload, 'utf8');
+      fs.appendFileSync(spoolPath, payload, { encoding: 'utf8', mode: 0o600 });
       return;
     } catch (err) {
       if (err && RETRYABLE_FS_CODES.has(err.code) && attempt < 5) {
@@ -193,7 +196,7 @@ async function appendSpoolPaths(spoolPath, paths) {
 function tryAcquireLock(lockPath, staleLockMs) {
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
-      const fd = fs.openSync(lockPath, 'wx');
+      const fd = fs.openSync(lockPath, 'wx', 0o600);
       try {
         fs.writeFileSync(
           fd,
@@ -393,8 +396,7 @@ async function batchSendPaths(paths, options = {}) {
   const dispatchImpl =
     typeof options.dispatchImpl === 'function'
       ? options.dispatchImpl
-      : (chunk, cmdArgs) =>
-          defaultDispatchChunk(nodePath, cliPath, hostAlias, chunk, cmdArgs);
+      : (chunk) => defaultDispatchChunk(nodePath, cliPath, hostAlias, chunk);
 
   let becameLeader = false;
   const dispatched = [];
