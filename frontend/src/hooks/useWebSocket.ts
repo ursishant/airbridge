@@ -3522,7 +3522,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }, [showToast]);
 
   // Kick/Disconnect participant from room (Host-only)
-  const kickDevice = useCallback(async (deviceId: string): Promise<boolean> => {
+  const kickDevice = useCallback(async (
+    deviceId: string,
+    options?: { silent?: boolean }
+  ): Promise<boolean> => {
+    const silent = Boolean(options?.silent);
     try {
       const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(serverUrl('/api/office/kick-device'), {
@@ -3531,18 +3535,31 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         body: JSON.stringify({ deviceId }),
       });
       if (res.ok) {
-        showToast(translate(getActiveLocale(), 'ws.participantRemoved'), 'info');
+        setServerInfo((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            approvedDevices: (prev.approvedDevices || []).filter((id) => id !== deviceId),
+          };
+        });
+        if (!silent) {
+          showToast(translate(getActiveLocale(), 'ws.participantRemoved'), 'info');
+        }
         return true;
       }
       const data = await res.json().catch(() => ({}));
-      const toast = buildServerErrorToast({
-        data,
-        fallbackKey: 'ws.participantRemoveFailed',
-      });
-      showToast(toast.message, toast.type, toast.options);
+      if (!silent) {
+        const toast = buildServerErrorToast({
+          data,
+          fallbackKey: 'ws.participantRemoveFailed',
+        });
+        showToast(toast.message, toast.type, toast.options);
+      }
       return false;
     } catch {
-      showToast(translate(getActiveLocale(), 'ws.participantRemoveFailed'), 'error');
+      if (!silent) {
+        showToast(translate(getActiveLocale(), 'ws.participantRemoveFailed'), 'error');
+      }
       return false;
     }
   }, [showToast]);

@@ -2607,11 +2607,14 @@ const RoomDashboardContent: React.FC = () => {
             serverUrl={serverInfo?.url}
             serverInfo={serverInfo}
             roomSettings={roomSettings}
+            devices={devices}
+            roomDirectory={roomDirectory}
             onUpdateRoomSettings={updateRoomSettings}
             onUpdateVaultDestination={updateVaultDestination}
             onPickVaultFolder={pickVaultFolder}
             onConfigureSecurity={configureOfficeSecurity}
             onApproveDevice={handleApproveDevice}
+            onKickDevice={kickDevice}
             onServerStopped={() => markServerStopped()}
             showToast={showToast}
           />

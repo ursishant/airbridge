@@ -6,7 +6,13 @@ import { copyToClipboard } from '../utils/clipboard';
 import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
 import { formatApiError, isCapabilitySupported } from '../utils/serverCapabilities';
-import type { PickVaultFolderResult, RoomSettings } from '../hooks/useWebSocket';
+import type { ConnectedDevice, PickVaultFolderResult, RoomSettings } from '../hooks/useWebSocket';
+import type { RoomDirectoryEntry } from '../utils/roomDirectory';
+import {
+  resolveApprovedDevices,
+  revokeOfflineApprovedDevices,
+  type ResolvedApprovedDevice,
+} from '../utils/approvedDevices';
 import { AccessibleModal } from './AccessibleModal';
 import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
@@ -75,11 +81,14 @@ interface OfficeSecuritySettingsModalProps {
   serverUrl?: string;
   serverInfo?: any;
   roomSettings?: RoomSettings;
+  devices?: ConnectedDevice[];
+  roomDirectory?: RoomDirectoryEntry[];
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
   onPickVaultFolder?: (initialPath?: string) => Promise<PickVaultFolderResult>;
   onConfigureSecurity: (enabled: boolean, pin?: string, requireApproval?: boolean) => Promise<boolean>;
   onApproveDevice?: (deviceId: string, approved: boolean) => Promise<boolean>;
+  onKickDevice?: (deviceId: string, options?: { silent?: boolean }) => Promise<boolean>;
   onServerStopped?: () => void;
   showToast: (msg: string) => void;
 }
@@ -92,11 +101,14 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   serverUrl = '',
   serverInfo,
   roomSettings,
+  devices,
+  roomDirectory,
   onUpdateRoomSettings,
   onUpdateVaultDestination,
   onPickVaultFolder,
   onConfigureSecurity,
   onApproveDevice,
+  onKickDevice,
   onServerStopped,
   showToast,
 }) => {
@@ -109,6 +121,21 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const copiedFingerprintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const auditAbortRef = useRef<AbortController | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [revokingDeviceIds, setRevokingDeviceIds] = useState<Set<string>>(() => new Set());
+  const revokingDeviceIdsRef = useRef<Set<string>>(new Set());
+  const [confirmRevokeOfflineOpen, setConfirmRevokeOfflineOpen] = useState(false);
+  const [isBulkRevokingOffline, setIsBulkRevokingOffline] = useState(false);
+  const isBulkRevokingOfflineRef = useRef(false);
+  const [revokeError, setRevokeError] = useState('');
+  const [prevModalOpenForRevoke, setPrevModalOpenForRevoke] = useState(isOpen);
+
+  if (isOpen !== prevModalOpenForRevoke) {
+    setPrevModalOpenForRevoke(isOpen);
+    if (!isOpen) {
+      setConfirmRevokeOfflineOpen(false);
+      setRevokeError('');
+    }
+  }
   const [isGeneratingPin, setIsGeneratingPin] = useState(false);
   const [customPin, setCustomPin] = useState(officePin || '');
   const [customLimit, setCustomLimit] = useState<string>(String(roomSettings?.maxParticipants || 0));
@@ -1505,6 +1532,87 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   };
 
+  const resolvedApprovedDevices = useMemo(
+    () => resolveApprovedDevices(serverInfo?.approvedDevices, devices, roomDirectory),
+    [serverInfo?.approvedDevices, devices, roomDirectory]
+  );
+
+  const offlineApprovedDevices = useMemo(
+    () => resolvedApprovedDevices.filter((device) => !device.isOnline),
+    [resolvedApprovedDevices]
+  );
+
+  const handleUnpairDevice = async (device: ResolvedApprovedDevice) => {
+    if (!isHost || !onKickDevice) return;
+    if (isBulkRevokingOfflineRef.current || revokingDeviceIdsRef.current.has(device.deviceId)) {
+      return;
+    }
+    revokingDeviceIdsRef.current.add(device.deviceId);
+    setRevokingDeviceIds(new Set(revokingDeviceIdsRef.current));
+    setRevokeError('');
+    try {
+      const ok = await onKickDevice(device.deviceId);
+      if (!ok) {
+        setRevokeError(t('officeSecurity.unpairFailed', { name: device.displayName }));
+      }
+    } catch {
+      setRevokeError(t('officeSecurity.unpairFailed', { name: device.displayName }));
+    } finally {
+      revokingDeviceIdsRef.current.delete(device.deviceId);
+      setRevokingDeviceIds(new Set(revokingDeviceIdsRef.current));
+    }
+  };
+
+  const handleConfirmRevokeAllOffline = async (): Promise<boolean> => {
+    if (!isHost || !onKickDevice) return true;
+    if (isBulkRevokingOfflineRef.current) return true;
+
+    const targetOfflineIds = offlineApprovedDevices.map((device) => device.deviceId);
+    if (targetOfflineIds.length === 0) {
+      return true;
+    }
+
+    isBulkRevokingOfflineRef.current = true;
+    setIsBulkRevokingOffline(true);
+    setRevokeError('');
+    for (const id of targetOfflineIds) {
+      revokingDeviceIdsRef.current.add(id);
+    }
+    setRevokingDeviceIds(new Set(revokingDeviceIdsRef.current));
+
+    try {
+      const { revokedIds, failedIds } = await revokeOfflineApprovedDevices(
+        targetOfflineIds,
+        (deviceId) => onKickDevice(deviceId, { silent: true })
+      );
+
+      if (failedIds.length > 0) {
+        const failedList = failedIds.join(', ');
+        if (revokedIds.length > 0) {
+          setRevokeError(
+            t('officeSecurity.revokeAllOfflinePartialFailure', {
+              revoked: revokedIds.length,
+              failed: failedIds.length,
+              ids: failedList,
+            })
+          );
+        } else {
+          setRevokeError(t('officeSecurity.revokeAllOfflineFailed', { ids: failedList }));
+        }
+      } else if (revokedIds.length > 0) {
+        showToast(t('officeSecurity.revokeAllOfflineSuccess', { count: revokedIds.length }));
+      }
+      return true;
+    } finally {
+      for (const id of targetOfflineIds) {
+        revokingDeviceIdsRef.current.delete(id);
+      }
+      setRevokingDeviceIds(new Set(revokingDeviceIdsRef.current));
+      isBulkRevokingOfflineRef.current = false;
+      setIsBulkRevokingOffline(false);
+    }
+  };
+
   return (
     <>
       <AccessibleModal
@@ -1700,6 +1808,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               defaultFolderError={defaultFolderError}
               customLimit={customLimit}
               approvingId={approvingId}
+              approvedDevicesList={resolvedApprovedDevices}
+              revokingDeviceIds={revokingDeviceIds}
+              isBulkRevokingOffline={isBulkRevokingOffline}
+              revokeError={revokeError}
               isGeneratingPin={isGeneratingPin}
               copiedPin={copiedPin}
               copiedLink={copiedLink}
@@ -1712,6 +1824,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               hasPickVaultFolder={Boolean(onPickVaultFolder) && canPickVaultFolder}
               hasUpdateRoomSettings={Boolean(onUpdateRoomSettings) && canUpdateRoomSettings}
               hasApproveDevice={Boolean(onApproveDevice)}
+              hasKickDevice={Boolean(onKickDevice)}
               onToggleProtection={() => void handleToggle()}
               onDefaultFolderInputChange={(value) => {
                 setDefaultFolderInput(value);
@@ -1736,6 +1849,8 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               }}
               onToggleRequireApproval={() => void handleToggleRequireApproval()}
               onApproveDeviceDecision={handleApproveDeviceDecision}
+              onUnpairDevice={(device) => void handleUnpairDevice(device)}
+              onRequestRevokeAllOffline={() => setConfirmRevokeOfflineOpen(true)}
               onGenerateNewPin={() => void handleGenerateNewPin()}
               onCopyPin={() => void handleCopyPin()}
               onCopyLink={() => void handleCopyLink()}
@@ -1788,6 +1903,19 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
         isDestructive={false}
         onConfirm={handleConfirmDiscard}
         onClose={() => setPendingDiscardAction(null)}
+      />
+
+      <ConfirmModal
+        isOpen={confirmRevokeOfflineOpen}
+        title={t('officeSecurity.revokeAllOfflineConfirmTitle')}
+        message={t('officeSecurity.revokeAllOfflineConfirmMessage', {
+          count: offlineApprovedDevices.length,
+        })}
+        confirmLabel={t('officeSecurity.revokeAllOfflineConfirmAction')}
+        pendingLabel={t('officeSecurity.revokingOffline')}
+        isDestructive={true}
+        onConfirm={handleConfirmRevokeAllOffline}
+        onClose={() => setConfirmRevokeOfflineOpen(false)}
       />
     </>
   );

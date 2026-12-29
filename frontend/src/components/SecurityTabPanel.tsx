@@ -7,6 +7,7 @@ import {
   ShieldAlert,
   UserCheck,
   UserX,
+  UserMinus,
   Users,
   Activity,
   FolderOpen,
@@ -22,6 +23,11 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import type { SecurityAuditState, AuditLogViewState } from '../utils/securityAuditHelpers';
+import { formatLastSeen } from '../utils/roomDirectory';
+import {
+  resolveApprovedDevices,
+  type ResolvedApprovedDevice,
+} from '../utils/approvedDevices';
 
 const DEFAULT_SAVE_FOLDER_PRESETS = [
   '~/Downloads/AirBridge',
@@ -47,6 +53,10 @@ export interface SecurityTabPanelProps {
   defaultFolderError: string;
   customLimit: string;
   approvingId: string | null;
+  approvedDevicesList?: ResolvedApprovedDevice[];
+  revokingDeviceIds?: Set<string>;
+  isBulkRevokingOffline?: boolean;
+  revokeError?: string;
   isGeneratingPin: boolean;
   copiedPin: boolean;
   copiedLink: boolean;
@@ -59,6 +69,7 @@ export interface SecurityTabPanelProps {
   hasPickVaultFolder?: boolean;
   hasUpdateRoomSettings: boolean;
   hasApproveDevice: boolean;
+  hasKickDevice?: boolean;
   onToggleProtection: () => void;
   onDefaultFolderInputChange: (value: string) => void;
   onSaveDefaultFolder: (e: React.SubmitEvent<HTMLFormElement>) => void;
@@ -70,6 +81,8 @@ export interface SecurityTabPanelProps {
   onSelectRoomLimitPreset: (val: number) => void;
   onToggleRequireApproval: () => void;
   onApproveDeviceDecision: (deviceId: string, approved: boolean) => Promise<void>;
+  onUnpairDevice?: (device: ResolvedApprovedDevice) => void;
+  onRequestRevokeAllOffline?: () => void;
   onGenerateNewPin: () => void;
   onCopyPin: () => void;
   onCopyLink: () => void;
@@ -95,6 +108,10 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   defaultFolderError,
   customLimit,
   approvingId,
+  approvedDevicesList,
+  revokingDeviceIds,
+  isBulkRevokingOffline = false,
+  revokeError = '',
   isGeneratingPin,
   copiedPin,
   copiedLink,
@@ -107,6 +124,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   hasPickVaultFolder = false,
   hasUpdateRoomSettings,
   hasApproveDevice,
+  hasKickDevice = false,
   onToggleProtection,
   onDefaultFolderInputChange,
   onSaveDefaultFolder,
@@ -118,6 +136,8 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   onSelectRoomLimitPreset,
   onToggleRequireApproval,
   onApproveDeviceDecision,
+  onUnpairDevice,
+  onRequestRevokeAllOffline,
   onGenerateNewPin,
   onCopyPin,
   onCopyLink,
@@ -128,7 +148,10 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   const { t, locale } = useTranslation();
   const defaultFolderErrorId = useId();
   const pendingRequests = serverInfo?.pendingApprovalRequests || [];
-  const approvedDevices = serverInfo?.approvedDevices || [];
+  const resolvedApprovedDevices =
+    approvedDevicesList ?? resolveApprovedDevices(serverInfo?.approvedDevices);
+  const offlineApprovedCount = resolvedApprovedDevices.filter((dev) => !dev.isOnline).length;
+  const canRevokeDevices = Boolean(isHost && hasKickDevice && onUnpairDevice);
 
   return (
     <m.div
@@ -434,22 +457,165 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Approved Devices Count */}
-      <AnimatePresence>
+      {/* Approved Devices Manager */}
+      <AnimatePresence initial={false}>
         {localEnabled && localRequireApproval && (
           <m.div
-            key="approved-devices-count"
-            initial={{ opacity: 0, height: 0 }}
+            key="approved-devices-manager"
+            initial={shouldReduceMotion ? false : { opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.2 }}
+            exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+            transition={{ duration: shouldReduceMotion ? 0 : 0.2 }}
             className="overflow-hidden mb-3"
           >
-            <div className="px-3 py-2 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] text-[11px] text-[var(--text-tertiary)] dark:text-[#94A3B8] flex items-center justify-between">
-              <span>{t('officeSecurity.approvedDevices')}:</span>
-              <span className="font-bold text-[#0F1115] dark:text-white">
-                {approvedDevices.length} {t('common.devices')}
-              </span>
+            <div
+              data-testid="approved-devices-card"
+              className="ab-card rounded-2xl p-4 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h4 className="font-display text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#CBD5E1]">
+                    {t('officeSecurity.approvedDevices')}
+                  </h4>
+                  <span
+                    data-testid="approved-devices-count"
+                    className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-black/[0.05] dark:bg-white/[0.08] text-[#0F1115] dark:text-white"
+                  >
+                    {resolvedApprovedDevices.length} {t('common.devices')}
+                  </span>
+                </div>
+                {canRevokeDevices && offlineApprovedCount > 0 && onRequestRevokeAllOffline && (
+                  <button
+                    type="button"
+                    data-testid="revoke-all-offline-btn"
+                    onClick={onRequestRevokeAllOffline}
+                    disabled={isBulkRevokingOffline}
+                    className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[28px] rounded-xl text-[11px] font-semibold bg-red-500/10 hover:bg-red-500/20 text-red-700 dark:text-red-300 border border-red-500/25 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/60"
+                  >
+                    {isBulkRevokingOffline ? (
+                      <RefreshCw className="w-3 h-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <UserMinus className="w-3 h-3" aria-hidden="true" />
+                    )}
+                    <span>
+                      {isBulkRevokingOffline
+                        ? t('officeSecurity.revokingOffline')
+                        : t('officeSecurity.revokeAllOffline')}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <LiveStatusRegion
+                politeness="assertive"
+                active={Boolean(revokeError)}
+                data-testid="approved-devices-revoke-error"
+              >
+                {revokeError && (
+                  <div className="flex items-start gap-1.5 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/30 text-[11px] text-red-700 dark:text-red-300">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span className="leading-snug break-words">{revokeError}</span>
+                  </div>
+                )}
+              </LiveStatusRegion>
+
+              {resolvedApprovedDevices.length === 0 ? (
+                <p
+                  data-testid="approved-devices-empty"
+                  className="text-[11px] text-[#475569] dark:text-[#94A3B8] py-2 px-3 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04]"
+                >
+                  {t('officeSecurity.noApprovedDevices')}
+                </p>
+              ) : (
+                <ScrollableRegion
+                  role="region"
+                  aria-label={t('officeSecurity.approvedDevicesListAria')}
+                  className="max-h-56 overflow-y-auto space-y-1.5 pe-1"
+                >
+                  {resolvedApprovedDevices.map((device) => {
+                    const isRevoking = Boolean(revokingDeviceIds?.has(device.deviceId));
+                    const lastSeenText =
+                      device.lastSeenAt !== null
+                        ? t('officeSecurity.lastSeenLabel', {
+                            time: formatLastSeen(device.lastSeenAt, undefined, locale),
+                          })
+                        : t('officeSecurity.lastSeenUnknown');
+                    const metaText = device.os
+                      ? `${device.os} · ${lastSeenText}`
+                      : lastSeenText;
+                    return (
+                      <div
+                        key={device.deviceId}
+                        data-testid={`approved-device-row-${device.deviceId}`}
+                        className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-[#F8FAFC] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              title={device.isFallbackId ? device.deviceId : device.displayName}
+                              className={`text-xs font-semibold text-[#0F1115] dark:text-white truncate ${
+                                device.isFallbackId ? 'font-mono' : ''
+                              }`}
+                            >
+                              {device.displayName}
+                            </span>
+                            <span
+                              data-testid={`approved-device-status-${device.deviceId}`}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
+                                device.isOnline
+                                  ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/25'
+                                  : 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border border-slate-500/20'
+                              }`}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  device.isOnline
+                                    ? 'bg-emerald-600 dark:bg-emerald-400'
+                                    : 'bg-slate-500 dark:bg-slate-400'
+                                }`}
+                              />
+                              <span>
+                                {device.isOnline
+                                  ? t('officeSecurity.deviceOnline')
+                                  : t('officeSecurity.deviceOffline')}
+                              </span>
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#475569] dark:text-[#94A3B8] truncate mt-0.5">
+                            {metaText}
+                          </p>
+                        </div>
+
+                        {canRevokeDevices && (
+                          <button
+                            type="button"
+                            data-testid={`unpair-device-btn-${device.deviceId}`}
+                            onClick={() => onUnpairDevice?.(device)}
+                            disabled={isRevoking || isBulkRevokingOffline}
+                            aria-busy={isRevoking}
+                            aria-label={t('officeSecurity.unpairDeviceAria', {
+                              name: device.displayName,
+                            })}
+                            className="apple-press inline-flex items-center gap-1 px-2.5 py-1 min-h-[28px] rounded-xl text-[11px] font-semibold bg-white dark:bg-white/[0.06] hover:bg-red-500/10 dark:hover:bg-red-500/15 text-red-700 dark:text-red-300 border border-black/[0.1] dark:border-white/[0.12] hover:border-red-500/30 transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/60"
+                          >
+                            {isRevoking ? (
+                              <RefreshCw className="w-3 h-3 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <UserMinus className="w-3 h-3" aria-hidden="true" />
+                            )}
+                            <span>
+                              {isRevoking
+                                ? t('officeSecurity.unpairing')
+                                : t('officeSecurity.unpair')}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </ScrollableRegion>
+              )}
             </div>
           </m.div>
         )}

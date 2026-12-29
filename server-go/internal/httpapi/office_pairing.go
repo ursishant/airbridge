@@ -259,6 +259,10 @@ func (s *Server) handleOfficeKickDevice(w http.ResponseWriter, r *http.Request) 
 	s.sec.LogAudit("device_kicked", clientIP(r), devID)
 	s.saveConfigState()
 	s.hub.KickDevice(devID)
+	s.hub.Broadcast(map[string]any{
+		"type":     "device_revoked",
+		"deviceId": devID,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "deviceId": devID})
 }
 
