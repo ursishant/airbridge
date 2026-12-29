@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"crypto/tls"
+	"errors"
 	"net"
+	"sync/atomic"
 	"testing"
 
+	"github.com/ursishant/airbridge/server-go/internal/autostart"
 	"github.com/ursishant/airbridge/server-go/internal/config"
 	"github.com/ursishant/airbridge/server-go/internal/installer"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
@@ -126,5 +129,33 @@ func TestRunCLIDispatch(t *testing.T) {
 	}
 	if stdout.Len() == 0 {
 		t.Fatalf("expected autostart status output")
+	}
+}
+
+func TestRefreshAutostartStatusUpdatesAndGuardsErrors(t *testing.T) {
+	var cached atomic.Bool
+
+	// Successful query updates cached value to true.
+	got := refreshAutostartStatus(&cached, func(autostart.Options) (autostart.Status, error) {
+		return autostart.Status{Enabled: true}, nil
+	})
+	if !got || !cached.Load() {
+		t.Fatalf("expected autostart enabled=true after successful query, got=%v cached=%v", got, cached.Load())
+	}
+
+	// Transient query error preserves last known boolean (true) instead of flickering to false.
+	gotErr := refreshAutostartStatus(&cached, func(autostart.Options) (autostart.Status, error) {
+		return autostart.Status{Enabled: false}, errors.New("temporary os query error")
+	})
+	if !gotErr || !cached.Load() {
+		t.Fatalf("expected cached autostart=true to be preserved on error, got=%v cached=%v", gotErr, cached.Load())
+	}
+
+	// Subsequent successful query reflecting Web UI disable updates cached value to false.
+	gotDisabled := refreshAutostartStatus(&cached, func(autostart.Options) (autostart.Status, error) {
+		return autostart.Status{Enabled: false}, nil
+	})
+	if gotDisabled || cached.Load() {
+		t.Fatalf("expected autostart enabled=false after external disable, got=%v cached=%v", gotDisabled, cached.Load())
 	}
 }

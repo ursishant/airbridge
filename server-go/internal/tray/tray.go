@@ -16,7 +16,10 @@ import (
 	"time"
 )
 
-const defaultPollInterval = 5 * time.Second
+const (
+	defaultPollInterval     = 5 * time.Second
+	defaultFeedbackDuration = 6 * time.Second
+)
 
 // MenuItem mirrors tools/tray-helper/common/tray_protocol.h.
 type MenuItem struct {
@@ -55,30 +58,37 @@ type Snapshot struct {
 
 // Config configures the optional native tray helper manager.
 type Config struct {
-	HelperPath   string
-	PollInterval time.Duration
-	Snapshot     func() Snapshot
-	OnAction     func(actionID string)
+	HelperPath       string
+	PollInterval     time.Duration
+	FeedbackDuration time.Duration
+	Snapshot         func() Snapshot
+	OnAction         func(actionID string)
 }
 
 // Manager supervises the native airbridge-tray helper over NDJSON stdio.
 type Manager struct {
 	cfg Config
 
-	mu          sync.Mutex
-	cmd         *exec.Cmd
-	stdin       io.WriteCloser
-	lastPayload string
-	stopped     bool
-	started     bool
-	cancel      context.CancelFunc
-	wg          sync.WaitGroup
+	mu            sync.Mutex
+	cmd           *exec.Cmd
+	stdin         io.WriteCloser
+	lastPayload   string
+	feedback      string
+	feedbackTimer *time.Timer
+	feedbackSeq   uint64
+	stopped       bool
+	started       bool
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
 }
 
 // New creates a Manager for the native tray helper.
 func New(cfg Config) *Manager {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = defaultPollInterval
+	}
+	if cfg.FeedbackDuration <= 0 {
+		cfg.FeedbackDuration = defaultFeedbackDuration
 	}
 	return &Manager{cfg: cfg}
 }
@@ -120,10 +130,12 @@ func FindHelper(goos string, getenv func(string) string, exePath string) string 
 		binName = "airbridge-tray.exe"
 	}
 
-	candidates := make([]string, 0, 4)
+	candidates := make([]string, 0, 5)
 	if getenv != nil {
-		if explicit := strings.TrimSpace(getenv("AIRBRIDGE_TRAY_PATH")); explicit != "" {
-			candidates = append(candidates, explicit)
+		for _, envKey := range []string{"AIRBRIDGE_TRAY_HELPER_PATH", "AIRBRIDGE_TRAY_PATH"} {
+			if explicit := strings.TrimSpace(getenv(envKey)); explicit != "" {
+				candidates = append(candidates, explicit)
+			}
 		}
 	}
 	if exePath != "" {
@@ -173,6 +185,9 @@ func BuildMenu(s Snapshot) UpdateCommand {
 		MenuItem{Type: "item", ID: "peers_info", Label: fmt.Sprintf("Connected Peers: %d", s.ConnectedPeers), Enabled: false},
 	)
 	if fb := strings.TrimSpace(s.Feedback); fb != "" {
+		if pin := strings.TrimSpace(s.OfficePIN); pin != "" {
+			fb = strings.ReplaceAll(fb, pin, "[redacted]")
+		}
 		items = append(items, MenuItem{Type: "item", ID: "feedback_info", Label: fb, Enabled: false})
 	}
 
@@ -327,12 +342,91 @@ func (m *Manager) readLoop(stdout io.ReadCloser) {
 	}
 }
 
+// SetFeedback displays a transient feedback message in the tray menu and
+// automatically clears it after FeedbackDuration (default 6 seconds).
+func (m *Manager) SetFeedback(msg string) {
+	if m == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		m.ClearFeedback()
+		return
+	}
+
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return
+	}
+	if m.feedbackTimer != nil {
+		m.feedbackTimer.Stop()
+		m.feedbackTimer = nil
+	}
+	m.feedbackSeq++
+	seq := m.feedbackSeq
+	m.feedback = trimmed
+	duration := m.cfg.FeedbackDuration
+	if duration <= 0 {
+		duration = defaultFeedbackDuration
+	}
+	m.feedbackTimer = time.AfterFunc(duration, func() {
+		m.mu.Lock()
+		if m.stopped || m.feedbackSeq != seq {
+			m.mu.Unlock()
+			return
+		}
+		m.feedback = ""
+		m.feedbackTimer = nil
+		m.feedbackSeq++
+		m.mu.Unlock()
+		m.Refresh()
+	})
+	m.mu.Unlock()
+
+	m.Refresh()
+}
+
+// ClearFeedback removes any active transient feedback message and refreshes
+// the tray menu if a message was visible.
+func (m *Manager) ClearFeedback() {
+	if m == nil {
+		return
+	}
+
+	m.mu.Lock()
+	if m.feedbackTimer != nil {
+		m.feedbackTimer.Stop()
+		m.feedbackTimer = nil
+	}
+	changed := m.feedback != ""
+	if changed {
+		m.feedback = ""
+		m.feedbackSeq++
+	}
+	stopped := m.stopped
+	m.mu.Unlock()
+
+	if changed && !stopped {
+		m.Refresh()
+	}
+}
+
 // Refresh rebuilds the menu from Snapshot and writes an update if changed.
 func (m *Manager) Refresh() {
 	if m == nil || m.cfg.Snapshot == nil {
 		return
 	}
-	update := BuildMenu(m.cfg.Snapshot())
+	m.mu.Lock()
+	fb := m.feedback
+	seq := m.feedbackSeq
+	m.mu.Unlock()
+
+	snap := m.cfg.Snapshot()
+	if strings.TrimSpace(snap.Feedback) == "" {
+		snap.Feedback = fb
+	}
+	update := BuildMenu(snap)
 	data, err := json.Marshal(update)
 	if err != nil {
 		return
@@ -340,7 +434,7 @@ func (m *Manager) Refresh() {
 	serialized := string(data)
 
 	m.mu.Lock()
-	if m.stopped || m.stdin == nil || serialized == m.lastPayload {
+	if m.stopped || m.stdin == nil || m.feedbackSeq != seq || serialized == m.lastPayload {
 		m.mu.Unlock()
 		return
 	}
@@ -367,6 +461,10 @@ func (m *Manager) Stop() {
 		return
 	}
 	m.stopped = true
+	if m.feedbackTimer != nil {
+		m.feedbackTimer.Stop()
+		m.feedbackTimer = nil
+	}
 	cancel := m.cancel
 	stdin := m.stdin
 	cmd := m.cmd
