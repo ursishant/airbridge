@@ -186,7 +186,7 @@ describe('CLI clipboard library helpers', () => {
 
   it('downloads clipboard image bytes with PIN header via fetchClipboardImage', async () => {
     const pngBytes = Buffer.from([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
     ]);
     let seenUrl = '';
     let seenHeaders = null;
@@ -276,6 +276,12 @@ describe('CLI clipboard library helpers', () => {
   });
 
   it('cleans up temporary image files after writeLocalOsClipboardImage succeeds or fails', async () => {
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+    const validJpeg = Buffer.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+    ]);
     let seenPath = '';
     const okStub = createReadyOsClipboardStub({
       writeOsClipboardImage: async (filePath, mimeType) => {
@@ -286,7 +292,7 @@ describe('CLI clipboard library helpers', () => {
       },
     });
 
-    await writeLocalOsClipboardImage(Buffer.from([1, 2, 3, 4]), 'image/png', {
+    await writeLocalOsClipboardImage(validPng, 'image/png', {
       osClipboard: okStub,
     });
     assert.ok(seenPath, 'Expected temp file path to be passed to writer');
@@ -294,8 +300,9 @@ describe('CLI clipboard library helpers', () => {
 
     let failedPath = '';
     const failStub = createReadyOsClipboardStub({
-      writeOsClipboardImage: async (filePath) => {
+      writeOsClipboardImage: async (filePath, mimeType) => {
         failedPath = filePath;
+        assert.equal(mimeType, 'image/jpeg');
         assert.equal(fs.existsSync(filePath), true);
         return false;
       },
@@ -303,13 +310,34 @@ describe('CLI clipboard library helpers', () => {
 
     await assert.rejects(
       () =>
-        writeLocalOsClipboardImage(Buffer.from([5, 6, 7, 8]), 'image/jpeg', {
+        writeLocalOsClipboardImage(validJpeg, 'image/jpeg', {
           osClipboard: failStub,
         }),
       /Failed to write image to the local OS clipboard/,
     );
     assert.ok(failedPath);
     assert.equal(fs.existsSync(failedPath), false);
+  });
+
+  it('rejects non-image payloads before writing a temporary file', async () => {
+    let writeCalls = 0;
+    const stub = createReadyOsClipboardStub({
+      writeOsClipboardImage: async () => {
+        writeCalls += 1;
+        return true;
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        writeLocalOsClipboardImage(
+          Buffer.from('not a real image payload'),
+          'image/png',
+          { osClipboard: stub },
+        ),
+      /not a supported image format/i,
+    );
+    assert.equal(writeCalls, 0);
   });
 });
 
@@ -502,7 +530,7 @@ describe('CLI clipboard runCli native OS sync flows', () => {
       timestamp: 400,
     };
     const pngBytes = Buffer.from([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
     ]);
 
     const fetchImpl = async (url) => {

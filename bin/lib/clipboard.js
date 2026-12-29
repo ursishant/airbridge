@@ -10,6 +10,7 @@ const {
 } = require('./httpHelpers');
 
 const MAX_CLIPBOARD_BYTES = 256 * 1024;
+const MAX_CLIPBOARD_IMAGE_BYTES = 10 * 1024 * 1024;
 const IMAGE_MIME_EXTENSIONS = Object.freeze({
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -18,6 +19,79 @@ const IMAGE_MIME_EXTENSIONS = Object.freeze({
 });
 
 let cachedOsClipboard = null;
+let cachedClipboardImages = null;
+
+function getClipboardImageHelpers() {
+  if (!cachedClipboardImages) {
+    const {
+      detectImageFormat,
+      MAX_CLIPBOARD_IMAGE_BYTES: serverMaxBytes,
+    } = require('../../server/lib/clipboardImages');
+    cachedClipboardImages = {
+      detectImageFormat,
+      maxImageBytes:
+        Number.isFinite(serverMaxBytes) && serverMaxBytes > 0
+          ? serverMaxBytes
+          : MAX_CLIPBOARD_IMAGE_BYTES,
+    };
+  }
+  return cachedClipboardImages;
+}
+
+function validateClipboardImageBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new Error('Clipboard image data is empty.');
+  }
+  const { detectImageFormat, maxImageBytes } = getClipboardImageHelpers();
+  if (buffer.length > maxImageBytes) {
+    throw new Error('Clipboard image exceeds the maximum allowed size.');
+  }
+  const detected = detectImageFormat(buffer);
+  if (!detected || !Object.hasOwn(IMAGE_MIME_EXTENSIONS, detected.mimeType)) {
+    throw new Error(
+      'Clipboard image data is not a supported image format (PNG, JPEG, WebP, or GIF).',
+    );
+  }
+  return {
+    mimeType: detected.mimeType,
+    ext: IMAGE_MIME_EXTENSIONS[detected.mimeType],
+  };
+}
+
+function writeBufferToStream(destinationStream, buffer) {
+  return new Promise((resolve, reject) => {
+    const onError = (err) => {
+      cleanup();
+      reject(err);
+    };
+    const onFinish = () => {
+      cleanup();
+      resolve();
+    };
+    const cleanup = () => {
+      destinationStream.off('error', onError);
+      destinationStream.off('finish', onFinish);
+    };
+    destinationStream.once('error', onError);
+    destinationStream.once('finish', onFinish);
+    destinationStream.end(buffer);
+  });
+}
+
+async function writePrivateTempFile(filePath, buffer) {
+  const fileStream = fs.createWriteStream(filePath, {
+    flags: 'wx',
+    mode: 0o600,
+  });
+  try {
+    await writeBufferToStream(fileStream, buffer);
+  } catch (err) {
+    if (!fileStream.destroyed) {
+      fileStream.destroy();
+    }
+    throw err;
+  }
+}
 
 function getOsClipboardHelpers(override = null) {
   if (override && typeof override === 'object') {
@@ -69,17 +143,6 @@ function buildClipboardUnavailableMessage(
     return `${base} Pass -t "<text>" or pipe stdin with -t -.`;
   }
   return base;
-}
-
-function normalizeImageMimeType(rawContentType) {
-  const cleaned = String(rawContentType || '')
-    .split(';')[0]
-    .trim()
-    .toLowerCase();
-  if (Object.hasOwn(IMAGE_MIME_EXTENSIONS, cleaned)) {
-    return cleaned;
-  }
-  return 'image/png';
 }
 
 async function readStdinText(stdin = process.stdin) {
@@ -181,8 +244,7 @@ async function writeLocalOsClipboardImage(
     throw new Error(buildClipboardUnavailableMessage(caps));
   }
 
-  const normalizedMime = normalizeImageMimeType(mimeType);
-  const ext = IMAGE_MIME_EXTENSIONS[normalizedMime] || 'png';
+  const { mimeType: validatedMime, ext } = validateClipboardImageBuffer(buffer);
   let tmpDir = null;
 
   try {
@@ -191,13 +253,12 @@ async function writeLocalOsClipboardImage(
     );
     await fs.promises.chmod(tmpDir, 0o700).catch(() => {});
     const tmpFilePath = path.join(tmpDir, `clip.${ext}`);
-    await fs.promises.writeFile(tmpFilePath, buffer);
+    await writePrivateTempFile(tmpFilePath, buffer);
 
-    const ok = await helpers.writeOsClipboardImage(
-      tmpFilePath,
-      normalizedMime,
-      { platform, env },
-    );
+    const ok = await helpers.writeOsClipboardImage(tmpFilePath, validatedMime, {
+      platform,
+      env,
+    });
     if (!ok) {
       const hint =
         caps && typeof caps.hint === 'string' && caps.hint.trim()
@@ -303,12 +364,6 @@ async function fetchClipboardImage(options) {
     throw await parseErrorResponse(response, 'Clipboard image fetch failed');
   }
 
-  const contentType =
-    response.headers && typeof response.headers.get === 'function'
-      ? response.headers.get('content-type')
-      : '';
-  const mimeType = normalizeImageMimeType(contentType);
-
   let buffer;
   if (typeof response.arrayBuffer === 'function') {
     buffer = Buffer.from(await response.arrayBuffer());
@@ -321,6 +376,8 @@ async function fetchClipboardImage(options) {
   if (buffer.length === 0) {
     throw new Error('Clipboard image response was empty.');
   }
+
+  const { mimeType } = validateClipboardImageBuffer(buffer);
 
   return {
     buffer,
