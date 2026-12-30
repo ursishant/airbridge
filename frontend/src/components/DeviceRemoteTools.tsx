@@ -192,7 +192,6 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const triggerPingMac = () => {
     if (!isConnected) return;
     onPingMac();
-    showToast(t('tools.chimePlayedOnHost', { host: hostLabel }), 'info');
   };
   const triggerRingPhone = () => {
     if (!isConnected || !hasMobilePeers || isRingingLocal) return;
@@ -373,7 +372,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                     : 'ab-btn ab-btn-primary h-9 px-4 text-xs'
                 }`}
               >
-                {t('tools.ringDevice')}
+                {isRingingLocal ? t('tools.ringingDevice') : t('tools.ringDevice')}
               </button>
             </div>
           </div>

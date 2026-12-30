@@ -1564,8 +1564,9 @@ async function testDeviceRemoteToolsRingFocus(browser, baseUrl, screenshotDir) {
     const page = await context.newPage();
     await page.goto(`${baseUrl}/__focus-handoff-harness?view=remote-tools`, { waitUntil: 'networkidle' });
 
-    const ringBtn = page.getByRole('button', { name: 'Ring Device', exact: true });
+    const ringBtn = page.getByRole('button', { name: /^(Ring Device|Ringing\.\.\.)$/ });
     await ringBtn.waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(await ringBtn.textContent(), 'Ring Device', 'Initial button label should be Ring Device');
     await ringBtn.focus();
     await page.keyboard.press('Enter');
     await waitForRafs(page, 4);
@@ -1580,7 +1581,7 @@ async function testDeviceRemoteToolsRingFocus(browser, baseUrl, screenshotDir) {
 
     const active = await getActiveSummary(page);
     assert.equal(active?.isBody, false, 'Ring Device activation must not drop focus to document.body');
-    assert.equal(active?.text, 'Ring Device', 'Ring Device button must keep focus during 5000 ms cooldown');
+    assert.equal(active?.text, 'Ringing...', 'Ring Device button must keep focus during 5000 ms cooldown');
 
     if (screenshotDir) {
       fs.mkdirSync(screenshotDir, { recursive: true });
