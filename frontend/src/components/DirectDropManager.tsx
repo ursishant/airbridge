@@ -374,6 +374,24 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     return next;
   }, []);
 
+  const finalizeZipWithToast = useCallback(
+    (saver: DirectDropBatchSaver): boolean => {
+      const res = saver.finalize();
+      if (res.downloadedZip && res.archiveName) {
+        showToast(
+          t('directDrop.savedAsZipToast', {
+            count: res.entryCount,
+            filename: res.archiveName,
+          }),
+          'success'
+        );
+        return true;
+      }
+      return false;
+    },
+    [showToast, t]
+  );
+
   const finalizeBatchReceiveIfComplete = useCallback(
     (
       nextRows: DirectBatchRow[],
@@ -387,15 +405,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       const saver = batchReceiveSaverRef.current;
       if (saver && prog.failedCount === 0) {
         if (saver.currentMode === 'zip') {
-          const res = saver.finalize();
-          if (res.downloadedZip && res.archiveName) {
-            showToast(
-              t('directDrop.savedAsZipToast', {
-                count: res.entryCount,
-                filename: res.archiveName,
-              }),
-              'success'
-            );
+          if (finalizeZipWithToast(saver)) {
             return;
           }
         } else if (saver.currentMode === 'directory') {
@@ -425,7 +435,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         );
       }
     },
-    [showToast, t]
+    [finalizeZipWithToast, showToast, t]
   );
 
   useEffect(() => {
@@ -2049,6 +2059,25 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                   curBatchForP2p.phase === 'transferring'
               );
 
+              const completeP2pReceive = (showSingleFileToast: boolean) => {
+                dispatch({
+                  type: 'COMPLETE',
+                  transferId,
+                  transferred: meta.size,
+                  total: meta.size,
+                  speedBps,
+                });
+                if (finishedFileId && batchStateRef.current.phase === 'transferring') {
+                  const next = dispatchBatch({ type: 'COMPLETE_ROW', fileId: finishedFileId });
+                  if (next.phase !== 'idle') {
+                    finalizeBatchReceiveIfComplete(next.rows, 'p2p', meta.name);
+                  }
+                } else if (showSingleFileToast) {
+                  showToast(t('directDrop.receivedFileP2p', { filename: meta.name }), 'success');
+                }
+                registry.teardown(transferId);
+              };
+
               if (useStructuredSave && activeSaver) {
                 const matchingRow =
                   finishedFileId && curBatchForP2p.phase !== 'idle'
@@ -2061,20 +2090,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                 void activeSaver
                   .saveChunks(resolvedRelPath, chunks, meta.mime)
                   .then(() => {
-                    dispatch({
-                      type: 'COMPLETE',
-                      transferId,
-                      transferred: meta.size,
-                      total: meta.size,
-                      speedBps,
-                    });
-                    if (finishedFileId && batchStateRef.current.phase === 'transferring') {
-                      const next = dispatchBatch({ type: 'COMPLETE_ROW', fileId: finishedFileId });
-                      if (next.phase !== 'idle') {
-                        finalizeBatchReceiveIfComplete(next.rows, 'p2p', meta.name);
-                      }
-                    }
-                    registry.teardown(transferId);
+                    completeP2pReceive(false);
                   })
                   .catch((err) => {
                     const rawErr =
@@ -2102,22 +2118,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
 
               const blob = new Blob(chunks, { type: meta.mime });
               triggerDownload(blob, meta.name);
-              dispatch({
-                type: 'COMPLETE',
-                transferId,
-                transferred: meta.size,
-                total: meta.size,
-                speedBps,
-              });
-              if (finishedFileId && batchStateRef.current.phase === 'transferring') {
-                const next = dispatchBatch({ type: 'COMPLETE_ROW', fileId: finishedFileId });
-                if (next.phase !== 'idle') {
-                  finalizeBatchReceiveIfComplete(next.rows, 'p2p', meta.name);
-                }
-              } else {
-                showToast(t('directDrop.receivedFileP2p', { filename: meta.name }), 'success');
-              }
-              registry.teardown(transferId);
+              completeP2pReceive(true);
             },
             onTransportError: (error) => {
               const errorLang = getDeferredEnglishLang(locale);
@@ -2375,16 +2376,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         return;
       }
       if (curBatch.role === 'receiving' && batchReceiveSaverRef.current?.hasPendingZipEntries()) {
-        const res = batchReceiveSaverRef.current.finalize();
-        if (res.downloadedZip && res.archiveName) {
-          showToast(
-            t('directDrop.savedAsZipToast', {
-              count: res.entryCount,
-              filename: res.archiveName,
-            }),
-            'success'
-          );
-        }
+        finalizeZipWithToast(batchReceiveSaverRef.current);
       }
       if (isBatchCancellablePhase(curBatch.phase)) {
         if (curBatch.peerId) {
@@ -2432,13 +2424,12 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     clearBatchAcceptTimer,
     clearBatchAckTimer,
     clearQueueTimer,
+    finalizeZipWithToast,
     getTransportRegistry,
     handleDeclineIncoming,
     resetAll,
     sendDirectSignal,
-    showToast,
     state,
-    t,
   ]);
 
   const handleDisableTrust = useCallback(() => {

@@ -209,4 +209,97 @@ describe('DirectDropBatchSaver', () => {
     assert.equal(formatArchiveFilename(null, 3), 'AirBridge-3-files.zip');
     assert.equal(formatArchiveFilename('../evil/folder', 2), 'folder.zip');
   });
+
+  it('aborts writable without incrementing savedFileCount when saveChunks write fails in directory mode', async () => {
+    const events: string[] = [];
+    const root: DirectoryHandleLike = {
+      name: 'Downloads',
+      getDirectoryHandle: async () => root,
+      getFileHandle: async (name, options) => {
+        if (!options?.create) {
+          const err = new Error('Not found');
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        return {
+          name,
+          createWritable: async () => ({
+            write: async () => {
+              events.push('write');
+              throw new Error('disk full');
+            },
+            close: async () => {
+              events.push('close');
+            },
+            abort: async () => {
+              events.push('abort');
+            },
+          }),
+        };
+      },
+    };
+
+    const saver = new DirectDropBatchSaver({
+      mode: 'directory',
+      rootDir: root,
+      triggerDownload: () => {},
+    });
+
+    await assert.rejects(
+      () => saver.saveChunks('broken.bin', [new Uint8Array([1, 2, 3])]),
+      /disk full/
+    );
+    assert.deepEqual(events, ['write', 'abort']);
+    assert.equal(saver.savedFileCount, 0);
+  });
+
+  it('cancels stream reader before aborting writable and releases lock on directory-mode saveStream failure', async () => {
+    const events: string[] = [];
+    const root: DirectoryHandleLike = {
+      name: 'Downloads',
+      getDirectoryHandle: async () => root,
+      getFileHandle: async (name, options) => {
+        if (!options?.create) {
+          const err = new Error('Not found');
+          err.name = 'NotFoundError';
+          throw err;
+        }
+        return {
+          name,
+          createWritable: async () => ({
+            write: async () => {
+              events.push('writable.write');
+              throw new Error('write failed');
+            },
+            close: async () => {
+              events.push('writable.close');
+            },
+            abort: async () => {
+              events.push('writable.abort');
+            },
+          }),
+        };
+      },
+    };
+
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+      },
+      cancel() {
+        events.push('reader.cancel');
+      },
+    });
+
+    const saver = new DirectDropBatchSaver({
+      mode: 'directory',
+      rootDir: root,
+      triggerDownload: () => {},
+    });
+
+    await assert.rejects(() => saver.saveStream('folder/stream.bin', stream), /write failed/);
+    assert.deepEqual(events, ['writable.write', 'reader.cancel', 'writable.abort']);
+    assert.equal(stream.locked, false);
+    assert.equal(saver.savedFileCount, 0);
+  });
 });
