@@ -1564,6 +1564,8 @@
   "troubleshooter.hostClipboardDisplay": "डिस्प्ले: {displayServer}",
   "troubleshooter.hostClipboardTools": "टूल: {tools}",
   "directDrop.saveAsZip": "ZIP के रूप में सहेजें",
+  "directDrop.chooseFolderSelected": "फ़ोल्डर चुनें ({count} · {size})",
+  "directDrop.saveReceivedFilesZip": "प्राप्त फ़ाइलें सहेजें (.zip)",
   "directDrop.savedToFolderToast": "{count} फ़ाइलें {folder} में सहेजी गईं",
   "directDrop.savedAsZipToast": "{count} फ़ाइलें {filename} के रूप में सहेजी गईं",
   "directDrop.zipMemoryFallbackToast": "बैच ब्राउज़र ZIP मेमोरी सीमा से अधिक है: शेष फ़ाइलें अलग-अलग सहेजी जा रही हैं",

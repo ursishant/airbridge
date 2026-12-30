@@ -1564,6 +1564,8 @@
   "troubleshooter.hostClipboardDisplay": "Display: {displayServer}",
   "troubleshooter.hostClipboardTools": "Tools: {tools}",
   "directDrop.saveAsZip": "Save as ZIP",
+  "directDrop.chooseFolderSelected": "Choose folder ({count} · {size})",
+  "directDrop.saveReceivedFilesZip": "Save received files (.zip)",
   "directDrop.savedToFolderToast": "Saved {count} files to {folder}",
   "directDrop.savedAsZipToast": "Saved {count} files as {filename}",
   "directDrop.zipMemoryFallbackToast": "Batch exceeds browser ZIP memory limit: saving remaining files individually",

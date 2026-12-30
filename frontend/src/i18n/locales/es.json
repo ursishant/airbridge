@@ -1564,6 +1564,8 @@
   "troubleshooter.hostClipboardDisplay": "Pantalla: {displayServer}",
   "troubleshooter.hostClipboardTools": "Herramientas: {tools}",
   "directDrop.saveAsZip": "Guardar como ZIP",
+  "directDrop.chooseFolderSelected": "Elegir carpeta ({count} · {size})",
+  "directDrop.saveReceivedFilesZip": "Guardar archivos recibidos (.zip)",
   "directDrop.savedToFolderToast": "Se guardaron {count} archivos en {folder}",
   "directDrop.savedAsZipToast": "Se guardaron {count} archivos como {filename}",
   "directDrop.zipMemoryFallbackToast": "El lote supera el límite de memoria ZIP del navegador; se guardarán los archivos restantes individualmente",

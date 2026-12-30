@@ -248,7 +248,10 @@ async function testIncomingSelectiveAccept(browser, baseUrl, theme) {
 
     const acceptBtn = dialog.locator('[data-testid="batch-accept-btn"]');
     const acceptLabel = await acceptBtn.textContent();
-    assert.ok(acceptLabel?.includes('Accept selected (3'), `Expected Accept selected (3 ...), got: ${acceptLabel}`);
+    assert.ok(
+      acceptLabel?.includes('Choose folder (3'),
+      `Expected Choose folder (3 ...), got: ${acceptLabel}`
+    );
 
     await assertZeroAxeViolations(page, `batch-incoming-${theme}`);
     await maybeScreenshot(page, `direct-drop-batch-incoming-${theme}.png`);
@@ -768,6 +771,11 @@ async function testFolderReceiveDirectoryPickerAndZipFallback(browser, baseUrl) 
     await dialog.waitFor({ state: 'visible', timeout: 5000 });
     // Without showDirectoryPicker, Save as ZIP button is hidden (Accept directly uses ZIP fallback)
     assert.equal(await dialog.locator('[data-testid="batch-accept-zip-btn"]').count(), 0);
+    const zipFallbackAcceptLabel = await dialog.locator('[data-testid="batch-accept-btn"]').textContent();
+    assert.ok(
+      zipFallbackAcceptLabel?.includes('Accept selected (2'),
+      `Expected Accept selected (2 ...) when showDirectoryPicker is unavailable, got: ${zipFallbackAcceptLabel}`
+    );
     await dialog.locator('[data-testid="batch-accept-btn"]').click();
 
     await page.waitForFunction(
@@ -1255,6 +1263,489 @@ async function testResetAllClearsAcceptedBatchIdRef(browser, baseUrl) {
   }
 }
 
+async function testZipPreservedOnCancelPartialFailureAndNewOffer(browser, baseUrl) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+    acceptDownloads: true,
+  });
+  try {
+    const page = await context.newPage();
+    let downloadCount = 0;
+    page.on('download', () => {
+      downloadCount += 1;
+    });
+
+    await page.route('**/api/direct-pipe/*/download**', async (route) => {
+      const url = route.request().url();
+      if (url.includes('pipe_cancel_1')) {
+        await route.fulfill({
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain',
+            'X-AirBridge-Relative-Path': 'cancel-kit/a.txt',
+          },
+          body: 'file-a-before-cancel',
+        });
+        return;
+      }
+      if (url.includes('pipe_pf_1')) {
+        await route.fulfill({
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain',
+            'X-AirBridge-Relative-Path': 'notes/ok.txt',
+          },
+          body: 'file-ok-partial',
+        });
+        return;
+      }
+      if (url.includes('pipe_pf_2')) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Relay dropped' }),
+        });
+        return;
+      }
+      if (url.includes('pipe_rep_1')) {
+        await route.fulfill({
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain',
+            'X-AirBridge-Relative-Path': 'prev/one.txt',
+          },
+          body: 'file-one-before-new-offer',
+        });
+        return;
+      }
+      if (url.includes('pipe_rep_2')) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Second file failed' }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 404, body: 'not found' });
+    });
+
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+
+    await page.evaluate(() => {
+      localStorage.clear();
+      Object.defineProperty(window, 'showDirectoryPicker', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+
+    // 1. Sender cancels mid-batch -> buffered ZIP file is downloaded before teardown
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__toasts = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-mac',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_zip_cancel',
+          sessionId: 'sess_zip_cancel',
+          folderName: 'cancel-kit',
+          totalSize: 40,
+          files: [
+            { fileId: 'c1', name: 'a.txt', relativePath: 'cancel-kit/a.txt', size: 20, mime: 'text/plain' },
+            { fileId: 'c2', name: 'b.txt', relativePath: 'cancel-kit/b.txt', size: 20, mime: 'text/plain' },
+          ],
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="batch-accept-btn"]').click();
+    await page.waitForFunction(
+      () => window.__sentSignals.some((s) => s.signal.kind === 'batch_accept'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        downloadToken: 'tok_c1',
+        offer: {
+          pipeId: 'pipe_cancel_1',
+          senderId: 'peer-mac',
+          senderName: 'MacBook Pro',
+          targetId: 'self',
+          filename: 'a.txt',
+          relativePath: 'cancel-kit/a.txt',
+          size: 20,
+          contentType: 'text/plain',
+          batchId: 'batch_zip_cancel',
+          fileId: 'c1',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="batch-row-c1"]')?.textContent?.includes('Done'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    const cancelDownloadPromise = page.waitForEvent('download', { timeout: 10000 });
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-mac',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_cancel',
+          batchId: 'batch_zip_cancel',
+          sessionId: 'sess_zip_cancel',
+        },
+      });
+    });
+    const cancelDl = await cancelDownloadPromise;
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    const cancelZipPath = await cancelDl.path();
+    assert.ok(cancelZipPath, 'Expected ZIP download path on sender batch_cancel');
+    const cancelZipText = fs.readFileSync(cancelZipPath).toString('utf8');
+    assert.ok(
+      cancelZipText.includes('cancel-kit/a.txt'),
+      'Expected buffered file cancel-kit/a.txt inside ZIP downloaded on batch_cancel'
+    );
+    const cancelToasts = await page.evaluate(() => window.__toasts);
+    assert.ok(
+      cancelToasts.some((t) => t.msg.includes('Saved 1 files as')),
+      `Expected savedAsZipToast on batch_cancel, got: ${JSON.stringify(cancelToasts)}`
+    );
+    assert.ok(
+      cancelToasts.some((t) => t.msg.includes('Transfer interrupted')),
+      `Expected transferInterrupted toast on batch_cancel, got: ${JSON.stringify(cancelToasts)}`
+    );
+
+    // 2. Partial failure surfaces explicit Save received files (.zip) CTA and is idempotent on Done
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__toasts = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-mac',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_zip_pf',
+          sessionId: 'sess_zip_pf',
+          folderName: 'notes',
+          totalSize: 30,
+          files: [
+            { fileId: 'p1', name: 'ok.txt', relativePath: 'notes/ok.txt', size: 15, mime: 'text/plain' },
+            { fileId: 'p2', name: 'bad.txt', relativePath: 'notes/bad.txt', size: 15, mime: 'text/plain' },
+          ],
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="batch-accept-btn"]').click();
+    await page.waitForFunction(
+      () => window.__sentSignals.some((s) => s.signal.kind === 'batch_accept'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        downloadToken: 'tok_p1',
+        offer: {
+          pipeId: 'pipe_pf_1',
+          senderId: 'peer-mac',
+          senderName: 'MacBook Pro',
+          targetId: 'self',
+          filename: 'ok.txt',
+          relativePath: 'notes/ok.txt',
+          size: 15,
+          contentType: 'text/plain',
+          batchId: 'batch_zip_pf',
+          fileId: 'p1',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="batch-row-p1"]')?.textContent?.includes('Done'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        downloadToken: 'tok_p2',
+        offer: {
+          pipeId: 'pipe_pf_2',
+          senderId: 'peer-mac',
+          senderName: 'MacBook Pro',
+          targetId: 'self',
+          filename: 'bad.txt',
+          relativePath: 'notes/bad.txt',
+          size: 15,
+          contentType: 'text/plain',
+          batchId: 'batch_zip_pf',
+          fileId: 'p2',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    const savePartialBtn = dialog.locator('[data-testid="batch-save-partial-zip-btn"]');
+    await savePartialBtn.waitFor({ state: 'visible', timeout: 5000 });
+    assert.ok(
+      (await savePartialBtn.textContent())?.includes('Save received files (.zip)'),
+      'Expected Save received files (.zip) button label'
+    );
+    await assertZeroAxeViolations(page, 'batch-partial-failure-zip-save-light');
+    await maybeScreenshot(page, 'direct-drop-batch-partial-zip-save-light.png');
+
+    const countBeforeManualSave = downloadCount;
+    const pfDownloadPromise = page.waitForEvent('download', { timeout: 10000 });
+    await savePartialBtn.click();
+    const pfDl = await pfDownloadPromise;
+    await savePartialBtn.waitFor({ state: 'hidden', timeout: 5000 });
+    const pfZipPath = await pfDl.path();
+    assert.ok(pfZipPath, 'Expected ZIP download path on manual partial-failure save');
+    assert.ok(
+      fs.readFileSync(pfZipPath).toString('utf8').includes('notes/ok.txt'),
+      'Expected notes/ok.txt inside partial-failure ZIP'
+    );
+    assert.equal(downloadCount, countBeforeManualSave + 1);
+
+    // Clicking Done after explicit save must NOT trigger a duplicate ZIP download
+    await dialog.locator('[data-testid="batch-cancel-or-done-btn"]').click();
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(
+      downloadCount,
+      countBeforeManualSave + 1,
+      'Expected no duplicate ZIP download when clicking Done after explicit save'
+    );
+
+    // 3. Incoming batch_offer replaces a partial_failure batch and flushes its buffered ZIP first
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__toasts = [];
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-mac',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_zip_rep_1',
+          sessionId: 'sess_zip_rep_1',
+          folderName: 'prev',
+          totalSize: 50,
+          files: [
+            { fileId: 'r1', name: 'one.txt', relativePath: 'prev/one.txt', size: 25, mime: 'text/plain' },
+            { fileId: 'r2', name: 'two.txt', relativePath: 'prev/two.txt', size: 25, mime: 'text/plain' },
+          ],
+        },
+      });
+    });
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="batch-accept-btn"]').click();
+    await page.waitForFunction(
+      () => window.__sentSignals.some((s) => s.signal.kind === 'batch_accept'),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        downloadToken: 'tok_r1',
+        offer: {
+          pipeId: 'pipe_rep_1',
+          senderId: 'peer-mac',
+          senderName: 'MacBook Pro',
+          targetId: 'self',
+          filename: 'one.txt',
+          relativePath: 'prev/one.txt',
+          size: 25,
+          contentType: 'text/plain',
+          batchId: 'batch_zip_rep_1',
+          fileId: 'r1',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="batch-row-r1"]')?.textContent?.includes('Done'),
+      undefined,
+      { timeout: 5000 }
+    );
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        downloadToken: 'tok_r2',
+        offer: {
+          pipeId: 'pipe_rep_2',
+          senderId: 'peer-mac',
+          senderName: 'MacBook Pro',
+          targetId: 'self',
+          filename: 'two.txt',
+          relativePath: 'prev/two.txt',
+          size: 25,
+          contentType: 'text/plain',
+          batchId: 'batch_zip_rep_1',
+          fileId: 'r2',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await savePartialBtn.waitFor({ state: 'visible', timeout: 5000 });
+
+    const replaceDownloadPromise = page.waitForEvent('download', { timeout: 10000 });
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-mac',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_zip_rep_2',
+          sessionId: 'sess_zip_rep_2',
+          folderName: 'fresh-batch',
+          totalSize: 12,
+          files: [
+            { fileId: 'n1', name: 'new.txt', relativePath: 'fresh-batch/new.txt', size: 12, mime: 'text/plain' },
+          ],
+        },
+      });
+    });
+    const repDl = await replaceDownloadPromise;
+    const repZipPath = await repDl.path();
+    assert.ok(repZipPath, 'Expected ZIP download path when new batch_offer replaces prior partial batch');
+    assert.ok(
+      fs.readFileSync(repZipPath).toString('utf8').includes('prev/one.txt'),
+      'Expected prev/one.txt inside ZIP flushed on incoming batch_offer'
+    );
+    await dialog.locator('[data-testid="batch-row-n1"]').waitFor({ state: 'visible', timeout: 5000 });
+  } finally {
+    await context.close();
+  }
+}
+
+async function testFolderPickerDoubleClickGuardAndAbortRecovery(browser, baseUrl) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/direct-drop-batch.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+
+    await page.evaluate(() => {
+      localStorage.clear();
+      window.__sentSignals = [];
+      window.__pickerCalls = 0;
+      window.__pendingPickerResolvers = [];
+      window.showDirectoryPicker = () => {
+        window.__pickerCalls += 1;
+        return new Promise((resolve, reject) => {
+          window.__pendingPickerResolvers.push({ resolve, reject });
+        });
+      };
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-macbook',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_guard_1',
+          sessionId: 'sess_guard_1',
+          folderName: 'design-kit',
+          totalSize: 2048,
+          files: [
+            { fileId: 'g1', name: 'a.png', relativePath: 'design-kit/a.png', size: 1024, mime: 'image/png' },
+            { fileId: 'g2', name: 'b.png', relativePath: 'design-kit/b.png', size: 1024, mime: 'image/png' },
+          ],
+        },
+      });
+    });
+
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+
+    const acceptBtn = dialog.locator('[data-testid="batch-accept-btn"]');
+    const zipBtn = dialog.locator('[data-testid="batch-accept-zip-btn"]');
+    assert.ok((await acceptBtn.textContent())?.includes('Choose folder (2'));
+
+    // First click opens picker and disables both buttons while in flight
+    await acceptBtn.click();
+    await page.waitForFunction(() => window.__pickerCalls === 1, undefined, { timeout: 5000 });
+    assert.equal(await acceptBtn.isDisabled(), true, 'Expected batch-accept-btn disabled while picker is open');
+    assert.equal(await zipBtn.isDisabled(), true, 'Expected batch-accept-zip-btn disabled while picker is open');
+
+    // Attempt forced rapid re-clicks while picker is still pending
+    await acceptBtn.click({ force: true });
+    await zipBtn.click({ force: true });
+    assert.equal(
+      await page.evaluate(() => window.__pickerCalls),
+      1,
+      'Expected double-click guard to prevent a second showDirectoryPicker call'
+    );
+
+    // Simulate OS picker cancel (AbortError) -> modal stays open and buttons re-enable
+    await page.evaluate(() => {
+      const pending = window.__pendingPickerResolvers.shift();
+      const abortErr = new DOMException('The user aborted a request.', 'AbortError');
+      pending.reject(abortErr);
+    });
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="batch-accept-btn"]')?.hasAttribute('disabled'),
+      undefined,
+      { timeout: 5000 }
+    );
+    assert.equal(await zipBtn.isDisabled(), false, 'Expected batch-accept-zip-btn re-enabled after AbortError');
+    assert.equal(
+      await page.evaluate(() => window.__sentSignals.filter((s) => s.signal.kind === 'batch_accept').length),
+      0,
+      'Expected zero batch_accept signals after picker AbortError'
+    );
+
+    // Second click after AbortError succeeds cleanly
+    await acceptBtn.click();
+    await page.waitForFunction(() => window.__pickerCalls === 2, undefined, { timeout: 5000 });
+    await page.evaluate(() => {
+      const pending = window.__pendingPickerResolvers.shift();
+      pending.resolve({
+        name: 'PickedFolder',
+        getDirectoryHandle: async () => ({}),
+        getFileHandle: async () => ({}),
+      });
+    });
+    await page.waitForFunction(
+      () => window.__sentSignals.some((s) => s.signal.kind === 'batch_accept'),
+      undefined,
+      { timeout: 5000 }
+    );
+    assert.equal(
+      await page.evaluate(() => window.__sentSignals.filter((s) => s.signal.kind === 'batch_accept').length),
+      1,
+      'Expected exactly one batch_accept signal after picker resolves'
+    );
+  } finally {
+    await context.close();
+  }
+}
+
 async function run() {
   const { server, baseUrl } = await startServer();
   const browser = await chromium.launch({
@@ -1273,6 +1764,8 @@ async function run() {
     await testDeclineHidesPerRowRetryAndReoffers(browser, baseUrl, 'dark');
     await testCancelEmitsBatchCancelAndClosesReceiver(browser, baseUrl);
     await testResetAllClearsAcceptedBatchIdRef(browser, baseUrl);
+    await testZipPreservedOnCancelPartialFailureAndNewOffer(browser, baseUrl);
+    await testFolderPickerDoubleClickGuardAndAbortRecovery(browser, baseUrl);
     console.log('directDropBatchSession.test.mjs: all assertions passed!');
   } finally {
     await browser.close();

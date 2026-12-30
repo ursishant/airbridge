@@ -1564,6 +1564,8 @@
   "troubleshooter.hostClipboardDisplay": "العرض: {displayServer}",
   "troubleshooter.hostClipboardTools": "الأدوات: {tools}",
   "directDrop.saveAsZip": "حفظ كـ ZIP",
+  "directDrop.chooseFolderSelected": "اختيار مجلد ({count} · {size})",
+  "directDrop.saveReceivedFilesZip": "حفظ الملفات المستلمة (.zip)",
   "directDrop.savedToFolderToast": "تم حفظ {count} ملفات في {folder}",
   "directDrop.savedAsZipToast": "تم حفظ {count} ملفات باسم {filename}",
   "directDrop.zipMemoryFallbackToast": "تتجاوز الدفعة حد ذاكرة ZIP في المتصفح: يتم حفظ الملفات المتبقية بشكل فردي",

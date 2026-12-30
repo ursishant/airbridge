@@ -937,6 +937,8 @@ describe('i18n core locale resolution & typed catalogs', () => {
       'directDrop.batchSubtitleWaitingMany',
       'directDrop.batchSubtitleConnecting',
       'directDrop.acceptSelected',
+      'directDrop.chooseFolderSelected',
+      'directDrop.saveReceivedFilesZip',
       'directDrop.retryFailed',
       'troubleshooter.hostClipboardLabel',
       'troubleshooter.hostClipboardReady',
@@ -1006,6 +1008,16 @@ describe('i18n core locale resolution & typed catalogs', () => {
           `${locale}: directDrop.acceptSelected must be localized`
         );
         assert.notEqual(
+          translate(locale, 'directDrop.chooseFolderSelected', sampleParams),
+          translate('en', 'directDrop.chooseFolderSelected', sampleParams),
+          `${locale}: directDrop.chooseFolderSelected must be localized`
+        );
+        assert.notEqual(
+          translate(locale, 'directDrop.saveReceivedFilesZip'),
+          translate('en', 'directDrop.saveReceivedFilesZip'),
+          `${locale}: directDrop.saveReceivedFilesZip must be localized`
+        );
+        assert.notEqual(
           translate(locale, 'troubleshooter.hostClipboardLabel'),
           translate('en', 'troubleshooter.hostClipboardLabel'),
           `${locale}: troubleshooter.hostClipboardLabel must be localized`
@@ -1054,6 +1066,8 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(directDropSrc.includes("t('directDrop.composerHeading'"));
     assert.ok(directDropSrc.includes("t('directDrop.statusReady')"));
     assert.ok(directDropSrc.includes("t('directDrop.acceptSelected'"));
+    assert.ok(directDropSrc.includes("t('directDrop.chooseFolderSelected'"));
+    assert.ok(directDropSrc.includes("t('directDrop.saveReceivedFilesZip')"));
     assert.ok(directDropSrc.includes("t('directDrop.retryFailed'"));
     assert.ok(directDropSrc.includes('getDeferredEnglishLang(locale)'));
     assert.ok(directDropSrc.includes('lang={state.errorLang}'));

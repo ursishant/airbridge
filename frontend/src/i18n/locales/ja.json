@@ -1564,6 +1564,8 @@
   "troubleshooter.hostClipboardDisplay": "ディスプレイ: {displayServer}",
   "troubleshooter.hostClipboardTools": "ツール: {tools}",
   "directDrop.saveAsZip": "ZIPとして保存",
+  "directDrop.chooseFolderSelected": "フォルダを選択 ({count} · {size})",
+  "directDrop.saveReceivedFilesZip": "受信済みファイルを保存 (.zip)",
   "directDrop.savedToFolderToast": "{count} 件のファイルを {folder} に保存しました",
   "directDrop.savedAsZipToast": "{count} 件のファイルを {filename} として保存しました",
   "directDrop.zipMemoryFallbackToast": "バッチがブラウザのZIPメモリ上限を超えたため、残りのファイルは個別に保存します",

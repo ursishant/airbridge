@@ -1564,6 +1564,8 @@
   "troubleshooter.hostClipboardDisplay": "显示服务器：{displayServer}",
   "troubleshooter.hostClipboardTools": "工具：{tools}",
   "directDrop.saveAsZip": "保存为 ZIP",
+  "directDrop.chooseFolderSelected": "选择文件夹 ({count} · {size})",
+  "directDrop.saveReceivedFilesZip": "保存已接收的文件 (.zip)",
   "directDrop.savedToFolderToast": "已将 {count} 个文件保存到 {folder}",
   "directDrop.savedAsZipToast": "已将 {count} 个文件保存为 {filename}",
   "directDrop.zipMemoryFallbackToast": "批量文件超出浏览器 ZIP 内存限制，其余文件将单独保存",
