@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { promisify } = require('util');
+const { sanitizePosixMode } = require('./fileMetadata');
 
 const deflateRawAsync = promisify(zlib.deflateRaw);
 const HAS_NATIVE_CRC32 = typeof zlib.crc32 === 'function';
@@ -185,6 +186,7 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
                   archiveName: archiveName.replace(/^\/+/, ''),
                   size: st.size,
                   mtimeMs: st.mtimeMs,
+                  mode: sanitizePosixMode(st.mode) ?? 0o644,
                 });
               }
             }),
@@ -227,6 +229,7 @@ function buildStoredZipPlan(entries) {
     plan.push({
       fullPath: e.fullPath,
       mtimeMs: e.mtimeMs || 0,
+      mode: sanitizePosixMode(e.mode) ?? 0o644,
       nameBuf,
       sizeNum,
       size,
@@ -540,7 +543,8 @@ function buildCentralDirectoryBuffer(plan) {
     cd.writeUInt16LE(0, 32);
     cd.writeUInt16LE(0, 34);
     cd.writeUInt16LE(0, 36);
-    cd.writeUInt32LE((0o100644 << 16) >>> 0, 38);
+    const posixMode = sanitizePosixMode(item.mode) ?? 0o644;
+    cd.writeUInt32LE(((0o100000 | posixMode) << 16) >>> 0, 38);
     cd.writeUInt32LE(needCdOff64 ? 0xffffffff : Number(item.offset), 42);
     item.nameBuf.copy(cd, 46);
 
@@ -1378,6 +1382,7 @@ async function preparePrefetchEntry(entry, offsetGuess = 0n, signal = null) {
     fullPath: entry.fullPath,
     nameBuf,
     dos,
+    mode: sanitizePosixMode(entry.mode) ?? 0o644,
     sizeNum,
     size: BigInt(sizeNum),
     compSizeNum: payload.length,
@@ -1531,6 +1536,7 @@ async function streamCompressedZipResponse(entries, req, res, options = {}) {
           fullPath: entry.fullPath,
           nameBuf,
           dos,
+          mode: sanitizePosixMode(entry.mode) ?? 0o644,
           sizeNum: 0,
           size: 0n,
           compSizeNum: 0,
@@ -1555,6 +1561,7 @@ async function streamCompressedZipResponse(entries, req, res, options = {}) {
         fullPath: entry.fullPath,
         nameBuf,
         dos,
+        mode: sanitizePosixMode(entry.mode) ?? 0o644,
         sizeNum,
         size,
         compSizeNum: 0,

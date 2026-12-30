@@ -11,6 +11,10 @@ const {
   createConcurrencyLimiter,
   mapWithConcurrency,
 } = require('../../server/lib/concurrency');
+const {
+  formatPosixModeOctal,
+  sanitizeMtimeMs,
+} = require('../../server/lib/fileMetadata');
 const { buildAuthHeaders, parseJsonResponse } = require('./httpHelpers');
 const { createAbortError } = require('./transferHelpers');
 const {
@@ -359,6 +363,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
             filename,
             size: stat.size,
             mtimeMs: stat.mtimeMs,
+            mode: stat.mode,
           });
         }
         notifyCapacity();
@@ -521,6 +526,7 @@ async function* walkUploadItems(inputPaths, cwd = process.cwd(), options = {}) {
             filename: target.baseName,
             size: target.stat.size,
             mtimeMs: target.stat.mtimeMs,
+            mode: target.stat.mode,
           });
         }
       }
@@ -805,6 +811,7 @@ async function uploadFileParallel(options) {
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
     resume = false,
+    preserveMeta = true,
     maxChunkRetries = DEFAULT_CHUNK_MAX_RETRIES,
     retryBaseDelayMs = DEFAULT_CHUNK_RETRY_BASE_MS,
     retryMaxDelayMs = DEFAULT_CHUNK_RETRY_MAX_MS,
@@ -911,14 +918,31 @@ async function uploadFileParallel(options) {
     fh = await fs.promises.open(item.fullPath, 'r');
 
     let resolvedMtimeMs = item.mtimeMs;
+    let resolvedMode = item.mode;
     if (
       resolvedMtimeMs === undefined ||
       resolvedMtimeMs === null ||
-      !Number.isFinite(Number(resolvedMtimeMs))
+      !Number.isFinite(Number(resolvedMtimeMs)) ||
+      (preserveMeta && (resolvedMode === undefined || resolvedMode === null))
     ) {
       const st = await fh.stat();
-      resolvedMtimeMs = st.mtimeMs;
+      if (
+        resolvedMtimeMs === undefined ||
+        resolvedMtimeMs === null ||
+        !Number.isFinite(Number(resolvedMtimeMs))
+      ) {
+        resolvedMtimeMs = st.mtimeMs;
+      }
+      if (resolvedMode === undefined || resolvedMode === null) {
+        resolvedMode = st.mode;
+      }
     }
+    const uploadMtimeMs = preserveMeta
+      ? sanitizeMtimeMs(resolvedMtimeMs)
+      : null;
+    const uploadModeOctal = preserveMeta
+      ? formatPosixModeOctal(resolvedMode)
+      : null;
 
     if (resume) {
       fileId = generateTransferFileId({
@@ -1084,6 +1108,12 @@ async function uploadFileParallel(options) {
           if (recipientsJson) {
             form.append('recipients', recipientsJson);
           }
+          if (uploadMtimeMs !== null) {
+            form.append('mtimeMs', String(uploadMtimeMs));
+          }
+          if (uploadModeOctal !== null) {
+            form.append('mode', uploadModeOctal);
+          }
           form.append('chunk', new Blob([chunkBuf]), uploadFilename);
 
           anyChunkSent = true;
@@ -1227,6 +1257,7 @@ async function uploadSmallBatch(options) {
     encrypt = false,
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
+    preserveMeta = true,
   } = options;
 
   const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
@@ -1246,6 +1277,33 @@ async function uploadSmallBatch(options) {
       if (signal && signal.aborted) {
         throw createAbortError('Upload cancelled.');
       }
+      let itemMtimeMs = item.mtimeMs;
+      let itemMode = item.mode;
+      if (
+        preserveMeta &&
+        item.fullPath &&
+        (itemMtimeMs === undefined ||
+          itemMtimeMs === null ||
+          itemMode === undefined ||
+          itemMode === null)
+      ) {
+        try {
+          const st = await fs.promises.stat(item.fullPath);
+          if (itemMtimeMs === undefined || itemMtimeMs === null) {
+            itemMtimeMs = st.mtimeMs;
+          }
+          if (itemMode === undefined || itemMode === null) {
+            itemMode = st.mode;
+          }
+        } catch {
+          // Ignore stat failures when falling back to defaults
+        }
+      }
+      const safeMtimeMs = preserveMeta ? sanitizeMtimeMs(itemMtimeMs) : null;
+      const safeModeOctal = preserveMeta
+        ? formatPosixModeOctal(itemMode)
+        : null;
+
       const shouldEncrypt = Boolean(
         encrypt &&
         !item.alreadyEncrypted &&
@@ -1263,6 +1321,8 @@ async function uploadSmallBatch(options) {
             filename: enc.encryptedName,
             relativePath: appendEncryptedExtension(item.relativePath),
             size: enc.bytes.length,
+            mtimeMs: safeMtimeMs,
+            modeOctal: safeModeOctal,
           };
         }
         const encFile = await encryptFileToBlob(item.fullPath, {
@@ -1277,6 +1337,8 @@ async function uploadSmallBatch(options) {
           filename: encFile.filename,
           relativePath: appendEncryptedExtension(item.relativePath),
           size: encFile.size,
+          mtimeMs: safeMtimeMs,
+          modeOctal: safeModeOctal,
         };
       }
       return {
@@ -1287,6 +1349,8 @@ async function uploadSmallBatch(options) {
         filename: item.filename,
         relativePath: item.relativePath,
         size: Number(item.size) || 0,
+        mtimeMs: safeMtimeMs,
+        modeOctal: safeModeOctal,
       };
     },
     { abortOnError: true },
@@ -1305,6 +1369,17 @@ async function uploadSmallBatch(options) {
 
   if (Array.isArray(recipients) && recipients.length > 0) {
     form.append('recipients', JSON.stringify(recipients));
+  }
+
+  if (preserveMeta) {
+    const mtimes = preparedItems.map((item) => item.mtimeMs);
+    if (mtimes.some((v) => v !== null)) {
+      form.append('mtimes', JSON.stringify(mtimes));
+    }
+    const modes = preparedItems.map((item) => item.modeOctal);
+    if (modes.some((v) => v !== null)) {
+      form.append('modes', JSON.stringify(modes));
+    }
   }
 
   let batchBytes = 0;
@@ -1446,6 +1521,7 @@ async function uploadItems(options) {
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
     resume = false,
+    preserveMeta = true,
     maxChunkRetries,
     retryBaseDelayMs,
     retryMaxDelayMs,
@@ -1513,6 +1589,7 @@ async function uploadItems(options) {
           passphrase,
           abencChunkSize,
           resume,
+          preserveMeta,
           ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
           ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
           ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
@@ -1589,6 +1666,7 @@ async function uploadItems(options) {
           encrypt,
           passphrase,
           abencChunkSize,
+          preserveMeta,
         });
         lastPayload = batchRes;
         if (Array.isArray(batchRes && batchRes.files)) {
@@ -1850,6 +1928,7 @@ async function uploadPathsStreaming(options) {
     passphrase = null,
     abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
     resume = false,
+    preserveMeta = true,
     maxChunkRetries,
     retryBaseDelayMs,
     retryMaxDelayMs,
@@ -1956,6 +2035,7 @@ async function uploadPathsStreaming(options) {
           encrypt,
           passphrase,
           abencChunkSize,
+          preserveMeta,
         });
         lastPayload = batchRes;
         if (Array.isArray(batchRes && batchRes.files)) {
@@ -2070,6 +2150,7 @@ async function uploadPathsStreaming(options) {
             passphrase,
             abencChunkSize,
             resume,
+            preserveMeta,
             ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
             ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
             ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),

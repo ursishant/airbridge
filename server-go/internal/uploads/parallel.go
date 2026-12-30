@@ -110,6 +110,7 @@ type transfer struct {
 	stageCleaned   bool
 	savedName      string
 	savedSize      int64
+	fileMeta       vault.FileMetadata
 	updatedAt      time.Time
 
 	dirOnce sync.Once
@@ -191,6 +192,10 @@ func (m *Manager) removeStageDir(stageDir string) {
 }
 
 func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolicy string, chunkIndex, totalChunks int, r io.Reader, store *vault.Store, canOverwrite func(normRel string) bool) (Status, bool, error) {
+	return m.WriteChunkWithPolicyAndMeta(fileID, ownerID, filename, collisionPolicy, chunkIndex, totalChunks, r, store, canOverwrite, vault.FileMetadata{})
+}
+
+func (m *Manager) WriteChunkWithPolicyAndMeta(fileID, ownerID, filename, collisionPolicy string, chunkIndex, totalChunks int, r io.Reader, store *vault.Store, canOverwrite func(normRel string) bool, fileMeta vault.FileMetadata) (Status, bool, error) {
 	if !reFileID.MatchString(fileID) {
 		return Status{}, false, ErrInvalidFileID
 	}
@@ -212,6 +217,7 @@ func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolic
 			filename:    filename,
 			totalChunks: totalChunks,
 			received:    make(map[int]struct{}),
+			fileMeta:    fileMeta,
 			updatedAt:   time.Now(),
 		}
 		m.transfers[fileID] = tr
@@ -235,6 +241,12 @@ func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolic
 		}
 	}
 	tr.paused = false
+	if tr.fileMeta.MtimeMs == nil && fileMeta.MtimeMs != nil {
+		tr.fileMeta.MtimeMs = fileMeta.MtimeMs
+	}
+	if tr.fileMeta.Mode == nil && fileMeta.Mode != nil {
+		tr.fileMeta.Mode = fileMeta.Mode
+	}
 	tr.updatedAt = time.Now()
 	tr.activeWrites++
 	m.nextSeq++
@@ -335,6 +347,7 @@ func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolic
 	completeNow := len(tr.received) == tr.totalChunks
 	finalName := tr.filename
 	total := tr.totalChunks
+	finalMeta := tr.fileMeta
 	if !completeNow {
 		st := tr.progress()
 		m.mu.Unlock()
@@ -366,8 +379,11 @@ func (m *Manager) WriteChunkWithPolicy(fileID, ownerID, filename, collisionPolic
 		stageDir: stageDir,
 		total:    total,
 	}
-	savedName, savedSize, _, saveErr := store.SaveStreamRel(finalName, collisionPolicy, seq)
+	savedName, savedSize, wasSkipped, saveErr := store.SaveStreamRel(finalName, collisionPolicy, seq)
 	_ = seq.Close()
+	if saveErr == nil && !wasSkipped && finalMeta.HasAny() {
+		store.ApplyFileMetadata(savedName, finalMeta)
+	}
 	if saveErr != nil {
 		m.mu.Lock()
 		tr.merging = false

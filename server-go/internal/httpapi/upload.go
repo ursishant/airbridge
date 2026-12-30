@@ -171,6 +171,8 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 	saved := make([]uploadedItem, 0)
 	skipped := make([]skippedItem, 0)
 	var pathsList []string
+	var mtimesList []any
+	var modesList []any
 	var requestedPolicy string
 	if cfg.parseFormFields {
 		requestedPolicy = strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
@@ -194,6 +196,10 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 				switch part.FormName() {
 				case "paths":
 					_ = json.Unmarshal(val, &pathsList)
+				case "mtimes":
+					_ = json.Unmarshal(val, &mtimesList)
+				case "modes":
+					_ = json.Unmarshal(val, &modesList)
 				case "collisionPolicy":
 					if p := strings.TrimSpace(string(val)); p != "" {
 						requestedPolicy = p
@@ -250,6 +256,23 @@ func (s *Server) executeMultipartUpload(w http.ResponseWriter, r *http.Request, 
 			}
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": cfg.saveErrorMessage})
 			return
+		}
+		if cfg.parseFormFields && !wasSkipped {
+			metaIdx := fileIdx - 1
+			var meta vault.FileMetadata
+			if metaIdx >= 0 && metaIdx < len(mtimesList) {
+				if ms, ok := vault.ParseMtimeMs(mtimesList[metaIdx]); ok {
+					meta.MtimeMs = &ms
+				}
+			}
+			if metaIdx >= 0 && metaIdx < len(modesList) {
+				if mode, ok := vault.ParsePosixMode(modesList[metaIdx]); ok {
+					meta.Mode = &mode
+				}
+			}
+			if meta.HasAny() {
+				store.ApplyFileMetadata(savedRel, meta)
+			}
 		}
 		if reservation != nil {
 			if pfErr := s.preflight.CompleteUploadSlot(reservation, written); pfErr != nil {

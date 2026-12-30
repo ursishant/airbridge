@@ -1028,6 +1028,7 @@ func (s *Server) handleSharePreview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("Content-Disposition", `inline; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
+	applyFileMetadataHeaders(w, info)
 	http.ServeContent(w, r, baseName, info.ModTime(), f)
 }
 
@@ -1109,6 +1110,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	if r.Method == http.MethodHead {
 		w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
+		applyFileMetadataHeaders(w, info)
 		http.ServeContent(w, r, baseName, info.ModTime(), f)
 		return
 	}
@@ -1117,6 +1119,7 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
 	w.Header().Set("Cache-Control", "no-store")
+	applyFileMetadataHeaders(w, info)
 	http.ServeContent(w, r, baseName, info.ModTime(), f)
 }
 

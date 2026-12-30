@@ -77,6 +77,12 @@ const {
   getAllowedDestinationRoots,
   sanitizeDisplayPath,
 } = require('../lib/storageManager');
+const {
+  sanitizePosixMode,
+  formatPosixModeOctal,
+  sanitizeMtimeMs,
+  applyFileMetadata,
+} = require('../lib/fileMetadata');
 
 const MIN_FREE_DISK_BYTES = 256 * 1024 * 1024; // 256MB safety margin
 const DISK_SPACE_CACHE_TTL_MS = 1000; // 1s TTL cache for async statfs checks
@@ -907,6 +913,7 @@ function createFilesRouter(options) {
       archiveName: `${prefixDir}/${e.archiveName}`,
       size: e.size,
       mtimeMs: e.mtimeMs,
+      mode: e.mode,
     }));
   }
 
@@ -982,6 +989,7 @@ function createFilesRouter(options) {
           filename: path.basename(entry.fullPath),
           size: entry.size,
           mtimeMs: entry.mtimeMs,
+          mode: entry.mode,
           access,
         });
       } else {
@@ -1536,6 +1544,21 @@ function createFilesRouter(options) {
         }
       }
 
+      const parseOptionalJsonArray = (raw) => {
+        if (raw === undefined || raw === null || raw === '') return null;
+        if (Array.isArray(raw)) return raw;
+        if (typeof raw !== 'string') return null;
+        try {
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : null;
+        } catch {
+          return null;
+        }
+      };
+      const uploadedMtimes = parseOptionalJsonArray(req.body?.mtimes);
+      const uploadedModes = parseOptionalJsonArray(req.body?.modes);
+      const fileIndexMap = new Map(req.files.map((f, idx) => [f, idx]));
+
       const targetedMeta = parseTargetedOptions(req.body);
       const uploadedFiles = [];
       const skippedFiles = [];
@@ -1587,6 +1610,25 @@ function createFilesRouter(options) {
           const fileUploadsRoot = path.resolve(
             fileMeta?.uploadsRoot || activeUploadsDir,
           );
+          const fileIdx = fileIndexMap.get(file);
+          const rawMtime =
+            uploadedMtimes &&
+            fileIdx !== undefined &&
+            fileIdx < uploadedMtimes.length
+              ? uploadedMtimes[fileIdx]
+              : null;
+          const rawMode =
+            uploadedModes &&
+            fileIdx !== undefined &&
+            fileIdx < uploadedModes.length
+              ? uploadedModes[fileIdx]
+              : null;
+          if (rawMtime !== null || rawMode !== null) {
+            await applyFileMetadata(resolvedFilePath, {
+              mtimeMs: rawMtime,
+              mode: rawMode,
+            });
+          }
           const isActiveVault = fileUploadsRoot === activeUploadsDir;
           const rootCtx = getRootContext(fileUploadsRoot);
           const realRoot = await rootCtx.realRootPromise;
@@ -2038,6 +2080,8 @@ function createFilesRouter(options) {
       sender,
       fileSize,
       expectedSha256,
+      mtimeMs,
+      mode,
     } = body || {};
 
     if (
@@ -2116,6 +2160,8 @@ function createFilesRouter(options) {
       sender: sender || 'Unknown Device',
       declaredSize,
       expectedSha256: expectedSha256 ? String(expectedSha256).trim() : null,
+      clientMtimeMs: sanitizeMtimeMs(mtimeMs),
+      clientMode: sanitizePosixMode(mode),
       position,
       expectedChunkSize,
       isLegacyFinalChunk,
@@ -2150,6 +2196,8 @@ function createFilesRouter(options) {
       sender,
       declaredSize,
       expectedSha256,
+      clientMtimeMs,
+      clientMode,
     } = meta;
 
     if (isAbortedForRequest(safeFileId, req)) {
@@ -2169,6 +2217,12 @@ function createFilesRouter(options) {
       if (!transfer.expectedSha256 && expectedSha256) {
         transfer.expectedSha256 = expectedSha256;
       }
+      if (transfer.clientMtimeMs === null && clientMtimeMs !== null) {
+        transfer.clientMtimeMs = clientMtimeMs;
+      }
+      if (transfer.clientMode === null && clientMode !== null) {
+        transfer.clientMode = clientMode;
+      }
       return { transfer, completed: null };
     }
 
@@ -2185,6 +2239,12 @@ function createFilesRouter(options) {
       }
       if (!transfer.expectedSha256 && expectedSha256) {
         transfer.expectedSha256 = expectedSha256;
+      }
+      if (transfer.clientMtimeMs === null && clientMtimeMs !== null) {
+        transfer.clientMtimeMs = clientMtimeMs;
+      }
+      if (transfer.clientMode === null && clientMode !== null) {
+        transfer.clientMode = clientMode;
       }
       return { transfer, completed: null };
     }
@@ -2425,6 +2485,8 @@ function createFilesRouter(options) {
           fileSize: declaredSize,
           expectedSize: declaredSize,
           expectedSha256,
+          clientMtimeMs: clientMtimeMs ?? null,
+          clientMode: clientMode ?? null,
           preflightCollisionPolicy,
           preflightReservation,
           preflightApprovedSize,
@@ -3070,6 +3132,20 @@ function createFilesRouter(options) {
           if (!transfer.expectedSha256 && req.body && req.body.expectedSha256) {
             transfer.expectedSha256 = String(req.body.expectedSha256).trim();
           }
+          if (
+            transfer.clientMtimeMs === null &&
+            req.body &&
+            req.body.mtimeMs !== undefined
+          ) {
+            transfer.clientMtimeMs = sanitizeMtimeMs(req.body.mtimeMs);
+          }
+          if (
+            transfer.clientMode === null &&
+            req.body &&
+            req.body.mode !== undefined
+          ) {
+            transfer.clientMode = sanitizePosixMode(req.body.mode);
+          }
           if (!transfer.senderDeviceId) {
             transfer.senderDeviceId = getClientDeviceId(req);
           }
@@ -3308,6 +3384,13 @@ function createFilesRouter(options) {
               completed: true,
               skipped: true,
               file: skippedFileInfo,
+            });
+          }
+
+          if (transfer.clientMtimeMs !== null || transfer.clientMode !== null) {
+            await applyFileMetadata(finalDest, {
+              mtimeMs: transfer.clientMtimeMs,
+              mode: transfer.clientMode,
             });
           }
 
@@ -4358,6 +4441,15 @@ function createFilesRouter(options) {
         'Cache-Control',
         cacheControl || 'private, max-age=86400, no-transform',
       );
+      const safeStatMtimeMs = sanitizeMtimeMs(stat.mtimeMs);
+      if (safeStatMtimeMs !== null) {
+        res.setHeader('Last-Modified', new Date(safeStatMtimeMs).toUTCString());
+        res.setHeader('X-AirBridge-Mtime-Ms', String(safeStatMtimeMs));
+      }
+      const safeStatModeOctal = formatPosixModeOctal(stat.mode);
+      if (safeStatModeOctal !== null) {
+        res.setHeader('X-AirBridge-Mode', safeStatModeOctal);
+      }
 
       if (inlineSafe) {
         const ext = path.extname(filename).toLowerCase();
@@ -5008,6 +5100,7 @@ function createFilesRouter(options) {
                 : entry.archiveName,
               size: entry.size,
               mtimeMs: entry.mtimeMs,
+              mode: entry.mode,
             });
           }
           const useCompression =
@@ -5037,6 +5130,8 @@ function createFilesRouter(options) {
               permHash.update(String(e.size));
               permHash.update(':');
               permHash.update(String(e.mtimeMs || 0));
+              permHash.update(':');
+              permHash.update(String(e.mode || 0));
             }
             const permissionScope = `peer:${permHash.digest('hex')}`;
             const { zipPlan } = await getOrBuildStoredZipPlan({
@@ -5077,6 +5172,7 @@ function createFilesRouter(options) {
               archiveName: item.nameBuf.toString('utf8'),
               size: item.sizeNum,
               mtimeMs: item.mtimeMs,
+              mode: item.mode,
             }));
             await streamCompressedZipResponse(zipEntries, req, res, {
               bandwidthLimiter,
@@ -5305,6 +5401,7 @@ function createFilesRouter(options) {
               filename: path.basename(canonicalPath),
               size: st.size,
               mtimeMs: st.mtimeMs,
+              mode: sanitizePosixMode(st.mode) ?? 0o644,
               access,
             },
           };

@@ -258,7 +258,11 @@ func (s *Store) writePlannedZipEntry(zw *zip.Writer, entry StoreZipEntry) error 
 		Method:   zip.Store,
 		Modified: entry.ModTime,
 	}
-	hdr.SetMode(entry.Mode)
+	mode := fs.FileMode(0o644)
+	if safeMode, ok := SanitizePosixMode(entry.Mode); ok {
+		mode = safeMode
+	}
+	hdr.SetMode(mode)
 	ew, err := zw.CreateHeader(hdr)
 	if err != nil {
 		return err

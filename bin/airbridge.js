@@ -1429,6 +1429,7 @@ async function runCli(argv, io = {}) {
           concurrency: parsed.concurrency,
           throttleBytesPerSec: parsed.throttleBytesPerSec,
           archiveStream: parsed.archiveStream,
+          preserveMeta: parsed.preserveMeta,
           pin: target.pin,
           sender: parsed.sender,
           decrypt: parsed.decrypt,
@@ -1604,6 +1605,7 @@ async function runCli(argv, io = {}) {
           outDir,
           overwrite: parsed.overwrite,
           rename: parsed.rename,
+          preserveMeta: parsed.preserveMeta,
           concurrency: parsed.concurrency,
           pin: target.pin,
           name: parsed.sender || 'AirBridge CLI',
@@ -2085,6 +2087,7 @@ async function runCli(argv, io = {}) {
             );
             const hostToken =
               !io.disableLocalStage &&
+              parsed.preserveMeta &&
               !parsed.encrypt &&
               !parsed.throttleBytesPerSec &&
               !parsed.resume &&
@@ -2152,6 +2155,7 @@ async function runCli(argv, io = {}) {
                   ? { abencChunkSize: io.abencChunkSize }
                   : {}),
                 resume: parsed.resume,
+                preserveMeta: parsed.preserveMeta,
                 ...(io.maxChunkRetries !== undefined
                   ? { maxChunkRetries: io.maxChunkRetries }
                   : {}),

@@ -836,6 +836,21 @@ func applyVaultFileHeaders(w http.ResponseWriter, r *http.Request, prefix, baseN
 	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", baseName))
 }
 
+func applyFileMetadataHeaders(w http.ResponseWriter, info os.FileInfo) {
+	if info == nil {
+		return
+	}
+	if modTime := info.ModTime().UTC(); !modTime.IsZero() {
+		w.Header().Set("Last-Modified", modTime.Format(http.TimeFormat))
+		if ms, ok := vault.SanitizeMtimeMs(modTime.UnixMilli()); ok {
+			w.Header().Set("X-AirBridge-Mtime-Ms", strconv.FormatInt(ms, 10))
+		}
+	}
+	if octal, ok := vault.FormatPosixModeOctal(info.Mode()); ok {
+		w.Header().Set("X-AirBridge-Mode", octal)
+	}
+}
+
 func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		rawRel, err := decodeRequestSubpath(r, prefix)
@@ -880,6 +895,7 @@ func (s *Server) handleServeFile(prefix string) http.HandlerFunc {
 		}
 
 		applyVaultFileHeaders(w, r, prefix, baseName)
+		applyFileMetadataHeaders(w, info)
 		if s.rateLimiter != nil && s.rateLimiter.Rate() > 0 && r.Method == http.MethodGet {
 			if serveFilePaced(w, r, f, baseName, info, s.rateLimiter) {
 				return

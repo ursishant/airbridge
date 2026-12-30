@@ -4,6 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const zlib = require('node:zlib');
+const {
+  sanitizePosixMode,
+  sanitizeMtimeMs,
+  applyFileMetadata,
+} = require('../../server/lib/fileMetadata');
+
+const EXTENDED_TIMESTAMP_EXTRA_ID = 0x5455;
 
 const SIG_LOCAL_FILE_HEADER = 0x04034b50;
 const SIG_DATA_DESCRIPTOR = 0x08074b50;
@@ -759,7 +766,46 @@ async function extractDeflateEntry(reader, fileStream, options) {
   }
 }
 
-async function validateCentralDirectoryAndDrain(reader, extractedByPath) {
+function parseExtendedTimestampExtra(extraBuf) {
+  if (!extraBuf || extraBuf.length < 4) return null;
+  let offset = 0;
+  while (offset + 4 <= extraBuf.length) {
+    const headerId = extraBuf.readUInt16LE(offset);
+    const dataSize = extraBuf.readUInt16LE(offset + 2);
+    offset += 4;
+    if (offset + dataSize > extraBuf.length) break;
+    if (headerId === EXTENDED_TIMESTAMP_EXTRA_ID && dataSize >= 5) {
+      const flags = extraBuf.readUInt8(offset);
+      if ((flags & 0x01) !== 0) {
+        const unixSec = extraBuf.readInt32LE(offset + 1);
+        const ms = sanitizeMtimeMs(unixSec * 1000);
+        if (ms !== null) return ms;
+      }
+    }
+    offset += dataSize;
+  }
+  return null;
+}
+
+function fromDosTimeDate(dosTime, dosDate) {
+  if (!dosTime && !dosDate) return null;
+  const year = 1980 + ((dosDate >> 9) & 0x7f);
+  const month = (dosDate >> 5) & 0x0f;
+  const day = dosDate & 0x1f;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const hours = (dosTime >> 11) & 0x1f;
+  const minutes = (dosTime >> 5) & 0x3f;
+  const seconds = (dosTime & 0x1f) * 2;
+  if (hours > 23 || minutes > 59 || seconds > 59) return null;
+  const ms = new Date(year, month - 1, day, hours, minutes, seconds).getTime();
+  return sanitizeMtimeMs(ms);
+}
+
+async function validateCentralDirectoryAndDrain(
+  reader,
+  extractedByPath,
+  { preserveMeta = true } = {},
+) {
   while (true) {
     const sigPeek = await reader.peekExact(4);
     if (!sigPeek) {
@@ -770,13 +816,17 @@ async function validateCentralDirectoryAndDrain(reader, extractedByPath) {
       const cdh = await reader.readExact(46);
       const versionMadeBy = cdh.readUInt16LE(4);
       const hostOS = versionMadeBy >> 8;
+      const cdDosTime = cdh.readUInt16LE(12);
+      const cdDosDate = cdh.readUInt16LE(14);
       const nameLen = cdh.readUInt16LE(28);
       const extraLen = cdh.readUInt16LE(30);
       const commentLen = cdh.readUInt16LE(32);
       const externalAttrs = cdh.readUInt32LE(38);
       const nameBuf = await reader.readExact(nameLen);
-      if (extraLen + commentLen > 0) {
-        await reader.skip(extraLen + commentLen);
+      const extraBuf =
+        extraLen > 0 ? await reader.readExact(extraLen) : Buffer.alloc(0);
+      if (commentLen > 0) {
+        await reader.skip(commentLen);
       }
 
       const unixMode = (externalAttrs >>> 16) & 0o170000;
@@ -793,6 +843,30 @@ async function validateCentralDirectoryAndDrain(reader, extractedByPath) {
         throw new Error(
           `Unsafe symlink entry rejected in ZIP archive: ${rawName}`,
         );
+      }
+
+      if (preserveMeta) {
+        const rawName = nameBuf.toString('utf8');
+        const extracted = extractedByPath.get(rawName);
+        if (extracted && extracted.localPath) {
+          let safeMode = null;
+          if (hostOS === 3 || hostOS === 19) {
+            const rawUnixPerm = (externalAttrs >>> 16) & 0o7777;
+            if (rawUnixPerm !== 0) {
+              safeMode = sanitizePosixMode(rawUnixPerm);
+            }
+          }
+          const mtimeMs =
+            parseExtendedTimestampExtra(extraBuf) ??
+            extracted.mtimeMs ??
+            fromDosTimeDate(cdDosTime, cdDosDate);
+          if (safeMode !== null || mtimeMs !== null) {
+            await applyFileMetadata(extracted.localPath, {
+              mtimeMs,
+              mode: safeMode,
+            });
+          }
+        }
       }
       continue;
     }
@@ -818,6 +892,7 @@ async function extractZipStream(options) {
     outDir,
     overwrite = false,
     rename = false,
+    preserveMeta = true,
     ensureDir,
     normalizeSafeRelativePath,
     resolveSafeOutputPath,
@@ -849,7 +924,9 @@ async function extractZipStream(options) {
         sig === SIG_EOCD ||
         sig === SIG_ZIP64_EOCD
       ) {
-        await validateCentralDirectoryAndDrain(reader, extractedByPath);
+        await validateCentralDirectoryAndDrain(reader, extractedByPath, {
+          preserveMeta,
+        });
         break;
       }
 
@@ -862,6 +939,8 @@ async function extractZipStream(options) {
       const lfh = await reader.readExact(30);
       const flags = lfh.readUInt16LE(6);
       const method = lfh.readUInt16LE(8);
+      const lfhDosTime = lfh.readUInt16LE(10);
+      const lfhDosDate = lfh.readUInt16LE(12);
       const lfhCrc = lfh.readUInt32LE(14);
       const rawCompSize = lfh.readUInt32LE(18);
       const rawUncompSize = lfh.readUInt32LE(22);
@@ -882,6 +961,9 @@ async function extractZipStream(options) {
 
       const { hasZip64, uncompressedSize, compressedSize } =
         parseZip64ExtraField(extraBuf, rawUncompSize, rawCompSize);
+      const lfhMtimeMs =
+        parseExtendedTimestampExtra(extraBuf) ??
+        fromDosTimeDate(lfhDosTime, lfhDosDate);
       const hasDataDescriptor = (flags & FLAG_DATA_DESCRIPTOR) !== 0;
 
       // Directory entry (trailing slash)
@@ -994,7 +1076,11 @@ async function extractZipStream(options) {
         size: Number(entryResult.uncompSize),
       };
       downloaded.push(record);
-      extractedByPath.set(rawName, { localPath, createdFile });
+      extractedByPath.set(rawName, {
+        localPath,
+        createdFile,
+        mtimeMs: lfhMtimeMs,
+      });
       if (typeof onEntry === 'function') {
         await onEntry({ ...record, count: downloaded.length });
       }

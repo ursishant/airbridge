@@ -555,6 +555,15 @@ const CLI_SPEC = Object.freeze({
       description: 'Disable streaming ZIP extraction for folder/--all pulls',
     }),
     Object.freeze({
+      flags: Object.freeze(['--no-preserve-meta']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Transfer & Speed',
+      commands: Object.freeze(['send', 'get', 'watch']),
+      description:
+        'Do not send or restore file modification times and POSIX permissions',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--encrypt']),
       valueType: 'boolean',
       repeatable: false,
@@ -2136,6 +2145,7 @@ function parseArgs(argv, env = process.env) {
     overwrite: false,
     rename: false,
     resume: false,
+    preserveMeta: true,
     concurrency: DEFAULT_CONCURRENCY,
     throttleBytesPerSec: 0,
     archiveStream: true,
@@ -2281,6 +2291,12 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--no-archive-stream') {
       parsed.archiveStream = false;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--no-preserve-meta') {
+      parsed.preserveMeta = false;
       explicitFlags.push(arg);
       continue;
     }

@@ -11,6 +11,11 @@ const {
   createConcurrencyLimiter,
 } = require('../../server/lib/concurrency');
 const {
+  sanitizePosixMode,
+  parseMtimeFromHeaders,
+  applyFileMetadata,
+} = require('../../server/lib/fileMetadata');
+const {
   DEFAULT_MAX_RENAME_ATTEMPTS,
   buildRenamedCandidatePath,
   writeChunkWithBackpressure,
@@ -829,6 +834,7 @@ async function downloadUrlToFile(options) {
     overwrite = false,
     rename = false,
     resume = false,
+    preserveMeta = true,
     pin = null,
     extraHeaders: callerExtraHeaders = {},
     resumeToken = null,
@@ -904,6 +910,11 @@ async function downloadUrlToFile(options) {
       : null;
 
   const serverSha256 = normalizeSha256Header(getHeader('x-content-sha256'));
+  const responseMtimeMs = parseMtimeFromHeaders(
+    getHeader('x-airbridge-mtime-ms'),
+    getHeader('last-modified'),
+  );
+  const responseMode = sanitizePosixMode(getHeader('x-airbridge-mode'));
   const rawResponseResumeToken = getHeader('x-airbridge-resume-token');
   const responseResumeToken =
     typeof rawResponseResumeToken === 'string' && rawResponseResumeToken.trim()
@@ -1148,6 +1159,13 @@ async function downloadUrlToFile(options) {
       await removeSha256Checkpoint(destPath);
     }
 
+    if (preserveMeta && (responseMtimeMs !== null || responseMode !== null)) {
+      await applyFileMetadata(localPath, {
+        mtimeMs: responseMtimeMs,
+        mode: responseMode,
+      });
+    }
+
     if (progress) {
       progress.incrementFiles(label);
     }
@@ -1201,6 +1219,7 @@ async function downloadArchiveToDir(options) {
     outDir,
     overwrite = false,
     rename = false,
+    preserveMeta = true,
     pin = null,
     extraHeaders = {},
     createdDirs = null,
@@ -1371,6 +1390,7 @@ async function downloadArchiveToDir(options) {
         outDir,
         overwrite,
         rename,
+        preserveMeta,
         ensureDir: (dirPath) =>
           ensureDirCached(dirPath, createdDirs, inFlightDirs),
         normalizeSafeRelativePath,
@@ -1414,6 +1434,7 @@ async function downloadArchiveToDir(options) {
       outDir,
       overwrite,
       rename,
+      preserveMeta,
       ensureDir: (dirPath) =>
         ensureDirCached(dirPath, createdDirs, inFlightDirs),
       normalizeSafeRelativePath,
@@ -1559,6 +1580,7 @@ async function downloadFolderViaManifest(options) {
     getPassphrase = null,
     eagerPassphrase = false,
     decryptConcurrency = null,
+    preserveMeta = true,
   } = options;
 
   const manifest = await fetchFolderManifest({
@@ -1654,6 +1676,7 @@ async function downloadFolderViaManifest(options) {
             overwrite,
             rename,
             resume,
+            preserveMeta,
             pin,
             createdDirs,
             inFlightDirs,
@@ -1746,6 +1769,7 @@ async function downloadFolder(options) {
     overwrite = false,
     rename = false,
     resume = false,
+    preserveMeta = true,
     concurrency = DEFAULT_CONCURRENCY,
     archiveStream = true,
     pin = null,
@@ -1771,6 +1795,7 @@ async function downloadFolder(options) {
         outDir,
         overwrite,
         rename,
+        preserveMeta,
         pin,
         createdDirs,
         inFlightDirs,
@@ -1799,6 +1824,7 @@ async function downloadFolder(options) {
     overwrite,
     rename,
     resume,
+    preserveMeta,
     concurrency,
     pin,
     createdDirs,
@@ -1980,6 +2006,7 @@ async function downloadAndMaybeDecryptFile(options) {
     overwrite = false,
     rename = false,
     resume = false,
+    preserveMeta = true,
     pin = null,
     extraHeaders = {},
     decrypt = false,
@@ -2007,6 +2034,7 @@ async function downloadAndMaybeDecryptFile(options) {
       overwrite,
       rename,
       resume,
+      preserveMeta,
       pin,
       extraHeaders,
       createdDirs,
@@ -2339,6 +2367,7 @@ async function downloadShareLink(options) {
     overwrite = false,
     rename = false,
     resume = false,
+    preserveMeta = true,
     pin = null,
     sender = null,
     decrypt = false,
@@ -2513,6 +2542,7 @@ async function downloadShareLink(options) {
       outDir,
       overwrite,
       rename,
+      preserveMeta,
       extraHeaders: shareHeaders,
       createdDirs,
       inFlightDirs,
@@ -2590,6 +2620,7 @@ async function downloadShareLink(options) {
     overwrite,
     rename,
     resume,
+    preserveMeta,
     extraHeaders: shareHeaders,
     decrypt,
     keepEncrypted,
@@ -2641,6 +2672,7 @@ async function downloadTargets(options) {
     progress = null,
     throttleBytesPerSec = 0,
     bandwidthLimiter = null,
+    preserveMeta = true,
     signal = null,
   } = options;
 
@@ -2787,6 +2819,7 @@ async function downloadTargets(options) {
       overwrite,
       rename,
       resume,
+      preserveMeta,
       concurrency,
       archiveStream: useArchiveStream,
       pin,
@@ -2854,6 +2887,7 @@ async function downloadTargets(options) {
           overwrite,
           rename,
           resume,
+          preserveMeta,
           pin,
           sender,
           decrypt,
@@ -2955,6 +2989,7 @@ async function downloadTargets(options) {
             outDir,
             overwrite,
             rename,
+            preserveMeta,
             pin,
             createdDirs,
             inFlightDirs,
@@ -3004,6 +3039,7 @@ async function downloadTargets(options) {
             overwrite,
             rename,
             resume,
+            preserveMeta,
             pin,
             decrypt,
             keepEncrypted,
@@ -3214,6 +3250,7 @@ async function downloadTargets(options) {
             overwrite,
             rename,
             resume,
+            preserveMeta,
             pin,
             decrypt,
             keepEncrypted,
