@@ -204,33 +204,47 @@ func (m *Manager) buildTLSConfig(cert tls.Certificate) *tls.Config {
 	}
 }
 
-func (m *Manager) bindTarget(target netinfo.NetworkSettings) (
-	httpSrv *http.Server,
-	httpLn net.Listener,
-	boundHTTPPort int,
-	httpsSrv *http.Server,
-	httpsLn net.Listener,
-	boundHTTPSPort int,
-	bundle *tlscert.Bundle,
-	errCode string,
-	statusCode int,
-	errMsg string,
-) {
+type boundListeners struct {
+	httpSrv   *http.Server
+	httpLn    net.Listener
+	httpPort  int
+	httpsSrv  *http.Server
+	httpsLn   net.Listener
+	httpsPort int
+	bundle    *tlscert.Bundle
+}
+
+type bindError struct {
+	code       string
+	statusCode int
+	message    string
+}
+
+func bindErrorStatusCode(code string) int {
+	if code == "EADDRINUSE" {
+		return http.StatusConflict
+	}
+	return http.StatusInternalServerError
+}
+
+func (m *Manager) bindTarget(target netinfo.NetworkSettings) (boundListeners, *bindError) {
 	rawHTTP, err := net.Listen("tcp", fmt.Sprintf("%s:%d", m.cfg.Host, target.HTTPPort))
 	if err != nil {
 		code, msg := formatBindError(err, target.HTTPPort, "HTTP")
-		st := http.StatusInternalServerError
-		if code == "EADDRINUSE" {
-			st = http.StatusConflict
+		return boundListeners{}, &bindError{
+			code:       code,
+			statusCode: bindErrorStatusCode(code),
+			message:    msg,
 		}
-		return nil, nil, 0, nil, nil, 0, nil, code, st, msg
 	}
-	httpLn = m.wrapListener(rawHTTP)
-	boundHTTPPort = target.HTTPPort
+	bound := boundListeners{
+		httpSrv:  m.newHTTPServer(),
+		httpLn:   m.wrapListener(rawHTTP),
+		httpPort: target.HTTPPort,
+	}
 	if tcp, ok := rawHTTP.Addr().(*net.TCPAddr); ok {
-		boundHTTPPort = tcp.Port
+		bound.httpPort = tcp.Port
 	}
-	httpSrv = m.newHTTPServer()
 
 	if target.HTTPSEnabled {
 		hostname := "airbridge-host"
@@ -243,29 +257,79 @@ func (m *Manager) bindTarget(target netinfo.NetworkSettings) (
 		}
 		b, tlsErr := tlscert.LoadOrCreate(m.cfg.DataDir, hostname, ips)
 		if tlsErr != nil {
-			_ = httpLn.Close()
-			return nil, nil, 0, nil, nil, 0, nil, "TLS_ERROR", http.StatusInternalServerError, fmt.Sprintf("Failed to prepare TLS certificate: %v", tlsErr)
+			_ = bound.httpLn.Close()
+			return boundListeners{}, &bindError{
+				code:       "TLS_ERROR",
+				statusCode: http.StatusInternalServerError,
+				message:    fmt.Sprintf("Failed to prepare TLS certificate: %v", tlsErr),
+			}
 		}
 		rawHTTPS, lnErr := net.Listen("tcp", fmt.Sprintf("%s:%d", m.cfg.Host, target.HTTPSPort))
 		if lnErr != nil {
-			_ = httpLn.Close()
+			_ = bound.httpLn.Close()
 			code, msg := formatBindError(lnErr, target.HTTPSPort, "HTTPS")
-			st := http.StatusInternalServerError
-			if code == "EADDRINUSE" {
-				st = http.StatusConflict
+			return boundListeners{}, &bindError{
+				code:       code,
+				statusCode: bindErrorStatusCode(code),
+				message:    msg,
 			}
-			return nil, nil, 0, nil, nil, 0, nil, code, st, msg
 		}
-		boundHTTPSPort = target.HTTPSPort
+		bound.httpsPort = target.HTTPSPort
 		if tcp, ok := rawHTTPS.Addr().(*net.TCPAddr); ok {
-			boundHTTPSPort = tcp.Port
+			bound.httpsPort = tcp.Port
 		}
-		httpsLn = tls.NewListener(m.wrapListener(rawHTTPS), m.buildTLSConfig(b.Cert))
-		httpsSrv = m.newHTTPSServer()
-		bundle = b
+		bound.httpsLn = tls.NewListener(m.wrapListener(rawHTTPS), m.buildTLSConfig(b.Cert))
+		bound.httpsSrv = m.newHTTPSServer()
+		bound.bundle = b
 	}
 
-	return httpSrv, httpLn, boundHTTPPort, httpsSrv, httpsLn, boundHTTPSPort, bundle, "", http.StatusOK, ""
+	return bound, nil
+}
+
+func (m *Manager) drainAndShutdownPrevious(prev boundListeners, activeRuntime *netinfo.RuntimePorts) {
+	if m.cfg.OnDrainWS != nil {
+		payload := map[string]any{
+			"type": "server_restarting",
+		}
+		if activeRuntime != nil {
+			payload["activeRuntime"] = *activeRuntime
+		}
+		m.cfg.OnDrainWS(payload, WSCloseServerRestarting, "Server restarting")
+	}
+	shutdownServer(prev.httpsSrv, prev.httpsLn)
+	shutdownServer(prev.httpSrv, prev.httpLn)
+}
+
+func (m *Manager) rollbackPrevious(prev boundListeners, prevTokenPort int, bindErr *bindError) RebindResult {
+	prevSettings := netinfo.NetworkSettings{
+		HTTPPort:     prev.httpPort,
+		HTTPSEnabled: prev.httpsPort > 0,
+		HTTPSPort:    prev.httpsPort,
+	}
+	if prevSettings.HTTPSPort <= 0 {
+		prevSettings.HTTPSPort = netinfo.DefaultHTTPSPort
+	}
+	rbBound, rbErr := m.bindTarget(prevSettings)
+	if rbErr == nil {
+		cur := m.activateListeners("rollback", rbBound, prev.bundle, prevTokenPort)
+		return RebindResult{
+			OK:            false,
+			StatusCode:    bindErr.statusCode,
+			Code:          bindErr.code,
+			Error:         bindErr.message,
+			RolledBack:    true,
+			ActiveRuntime: cur,
+		}
+	}
+	m.cleanupRuntimeToken(prevTokenPort)
+	return RebindResult{
+		OK:            false,
+		StatusCode:    bindErr.statusCode,
+		Code:          bindErr.code,
+		Error:         bindErr.message,
+		RolledBack:    false,
+		ActiveRuntime: m.ActiveRuntime(),
+	}
 }
 
 // Rebind switches active HTTP/HTTPS listeners to target ports, rolling back on bind failure.
@@ -285,165 +349,73 @@ func (m *Manager) Rebind(target netinfo.NetworkSettings, deferTeardown bool) Reb
 		}
 	}
 	m.rebinding = true
-	prevHTTPSrv := m.httpSrv
-	prevHTTPLn := m.httpLn
-	prevHTTPPort := m.httpPort
+	prev := boundListeners{
+		httpSrv:   m.httpSrv,
+		httpLn:    m.httpLn,
+		httpPort:  m.httpPort,
+		httpsSrv:  m.httpsSrv,
+		httpsLn:   m.httpsLn,
+		httpsPort: m.httpsPort,
+		bundle:    m.tlsBundle,
+	}
 	prevTokenPort := m.writtenTokenPort
 	if prevTokenPort <= 0 {
-		prevTokenPort = prevHTTPPort
+		prevTokenPort = prev.httpPort
 	}
-	prevHTTPSSrv := m.httpsSrv
-	prevHTTPSLn := m.httpsLn
-	prevHTTPSPort := m.httpsPort
-	prevBundle := m.tlsBundle
 	canStage := m.canStageLocked(norm)
 	m.mu.Unlock()
 
-	if canStage {
-		nextHTTPSrv, nextHTTPLn, boundHTTP, nextHTTPSSrv, nextHTTPSLn, boundHTTPS, bundle, code, stCode, errMsg := m.bindTarget(norm)
-		if errMsg != "" {
-			m.mu.Lock()
-			m.rebinding = false
-			cur := m.activeRuntimeLocked()
-			m.mu.Unlock()
-			return RebindResult{
-				OK:            false,
-				StatusCode:    stCode,
-				Code:          code,
-				Error:         errMsg,
-				RolledBack:    true,
-				ActiveRuntime: cur,
-			}
-		}
-
-		// Start serving on the new listeners immediately.
-		newRuntime := m.activateListeners(
-			"rebound",
-			nextHTTPSrv,
-			nextHTTPLn,
-			boundHTTP,
-			nextHTTPSSrv,
-			nextHTTPSLn,
-			boundHTTPS,
-			bundle,
-			nil,
-			prevTokenPort,
-		)
-
-		teardown := func() {
-			defer func() {
-				m.mu.Lock()
-				m.rebinding = false
-				m.mu.Unlock()
-			}()
-			if m.cfg.OnDrainWS != nil {
-				m.cfg.OnDrainWS(map[string]any{
-					"type":          "server_restarting",
-					"activeRuntime": newRuntime,
-				}, WSCloseServerRestarting, "Server restarting")
-			}
-			shutdownServer(prevHTTPSSrv, prevHTTPSLn)
-			shutdownServer(prevHTTPSrv, prevHTTPLn)
-		}
-
-		if !deferTeardown {
-			teardown()
-			return RebindResult{
-				OK:            true,
-				StatusCode:    http.StatusOK,
-				ActiveRuntime: newRuntime,
-			}
-		}
-
-		return RebindResult{
-			OK:            true,
-			StatusCode:    http.StatusOK,
-			ActiveRuntime: newRuntime,
-			Teardown:      teardown,
-		}
-	}
-
-	// Non-staged rebind (ports overlap with current listeners): close old, bind new, rollback on failure.
-	defer func() {
+	clearRebinding := func() {
 		m.mu.Lock()
 		m.rebinding = false
 		m.mu.Unlock()
+	}
+	clearOnReturn := true
+	defer func() {
+		if clearOnReturn {
+			clearRebinding()
+		}
 	}()
 
-	if m.cfg.OnDrainWS != nil {
-		m.cfg.OnDrainWS(map[string]any{
-			"type": "server_restarting",
-		}, WSCloseServerRestarting, "Server restarting")
+	if !canStage {
+		m.drainAndShutdownPrevious(prev, nil)
 	}
-	shutdownServer(prevHTTPSSrv, prevHTTPSLn)
-	shutdownServer(prevHTTPSrv, prevHTTPLn)
 
-	nextHTTPSrv, nextHTTPLn, boundHTTP, nextHTTPSSrv, nextHTTPSLn, boundHTTPS, bundle, code, stCode, errMsg := m.bindTarget(norm)
-	if errMsg != "" {
-		// Roll back to previous ports.
-		prevSettings := netinfo.NetworkSettings{
-			HTTPPort:     prevHTTPPort,
-			HTTPSEnabled: prevHTTPSPort > 0,
-			HTTPSPort:    prevHTTPSPort,
+	bound, bindErr := m.bindTarget(norm)
+	if bindErr != nil {
+		if !canStage {
+			return m.rollbackPrevious(prev, prevTokenPort, bindErr)
 		}
-		if prevSettings.HTTPSPort <= 0 {
-			prevSettings.HTTPSPort = netinfo.DefaultHTTPSPort
-		}
-		rbHTTPSrv, rbHTTPLn, rbHTTPPort, rbHTTPSSrv, rbHTTPSLn, rbHTTPSPort, rbBundle, _, _, rbErr := m.bindTarget(prevSettings)
-		rolledBack := false
-		if rbErr == "" {
-			rolledBack = true
-			cur := m.activateListeners(
-				"rollback",
-				rbHTTPSrv,
-				rbHTTPLn,
-				rbHTTPPort,
-				rbHTTPSSrv,
-				rbHTTPSLn,
-				rbHTTPSPort,
-				rbBundle,
-				prevBundle,
-				prevTokenPort,
-			)
-			return RebindResult{
-				OK:            false,
-				StatusCode:    stCode,
-				Code:          code,
-				Error:         errMsg,
-				RolledBack:    rolledBack,
-				ActiveRuntime: cur,
-			}
-		}
-		m.cleanupRuntimeToken(prevTokenPort)
-		m.mu.Lock()
-		cur := m.activeRuntimeLocked()
-		m.mu.Unlock()
 		return RebindResult{
 			OK:            false,
-			StatusCode:    stCode,
-			Code:          code,
-			Error:         errMsg,
-			RolledBack:    false,
-			ActiveRuntime: cur,
+			StatusCode:    bindErr.statusCode,
+			Code:          bindErr.code,
+			Error:         bindErr.message,
+			RolledBack:    true,
+			ActiveRuntime: m.ActiveRuntime(),
 		}
 	}
 
-	newRuntime := m.activateListeners(
-		"rebound",
-		nextHTTPSrv,
-		nextHTTPLn,
-		boundHTTP,
-		nextHTTPSSrv,
-		nextHTTPSLn,
-		boundHTTPS,
-		bundle,
-		nil,
-		prevTokenPort,
-	)
+	newRuntime := m.activateListeners("rebound", bound, nil, prevTokenPort)
+
+	var teardown func()
+	if canStage {
+		if deferTeardown {
+			clearOnReturn = false
+			teardown = func() {
+				defer clearRebinding()
+				m.drainAndShutdownPrevious(prev, &newRuntime)
+			}
+		} else {
+			m.drainAndShutdownPrevious(prev, &newRuntime)
+		}
+	}
+
 	return RebindResult{
 		OK:            true,
 		StatusCode:    http.StatusOK,
 		ActiveRuntime: newRuntime,
+		Teardown:      teardown,
 	}
 }
 
@@ -484,46 +456,40 @@ func (m *Manager) Stop() error {
 
 func (m *Manager) activateListeners(
 	label string,
-	httpSrv *http.Server,
-	httpLn net.Listener,
-	httpPort int,
-	httpsSrv *http.Server,
-	httpsLn net.Listener,
-	httpsPort int,
-	bundle *tlscert.Bundle,
+	bound boundListeners,
 	fallbackBundle *tlscert.Bundle,
 	prevTokenPort int,
 ) netinfo.RuntimePorts {
 	go func() {
-		if err := httpSrv.Serve(httpLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := bound.httpSrv.Serve(bound.httpLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("%s HTTP server error: %v", label, err)
 		}
 	}()
-	if httpsSrv != nil && httpsLn != nil {
+	if bound.httpsSrv != nil && bound.httpsLn != nil {
 		go func() {
-			if err := httpsSrv.Serve(httpsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := bound.httpsSrv.Serve(bound.httpsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Printf("%s HTTPS server error: %v", label, err)
 			}
 		}()
 	}
 
 	m.mu.Lock()
-	m.httpSrv = httpSrv
-	m.httpLn = httpLn
-	m.httpPort = httpPort
-	m.httpsSrv = httpsSrv
-	m.httpsLn = httpsLn
-	m.httpsPort = httpsPort
-	if bundle != nil {
-		m.tlsBundle = bundle
+	m.httpSrv = bound.httpSrv
+	m.httpLn = bound.httpLn
+	m.httpPort = bound.httpPort
+	m.httpsSrv = bound.httpsSrv
+	m.httpsLn = bound.httpsLn
+	m.httpsPort = bound.httpsPort
+	if bound.bundle != nil {
+		m.tlsBundle = bound.bundle
 	} else {
 		m.tlsBundle = fallbackBundle
 	}
 	rt := m.activeRuntimeLocked()
 	m.mu.Unlock()
 
-	m.rotateRuntimeToken(prevTokenPort, httpPort)
-	m.notifyRuntimeUpdated(httpPort, httpsPort, bundle)
+	m.rotateRuntimeToken(prevTokenPort, bound.httpPort)
+	m.notifyRuntimeUpdated(bound.httpPort, bound.httpsPort, bound.bundle)
 	return rt
 }
 

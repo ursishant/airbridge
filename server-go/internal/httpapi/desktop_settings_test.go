@@ -1278,3 +1278,51 @@ func TestPostAutostartInvokesOnAutostartChangeCallback(t *testing.T) {
 		t.Fatalf("expected OnAutostartChange calls [true, false], got %v", observed)
 	}
 }
+
+func TestNetworkSettingsRestartStagedFailure(t *testing.T) {
+	p5443 := 5443
+	currentRT := netinfo.RuntimePorts{HTTPPort: 5050, HTTPSPort: &p5443, HTTPSEnabled: true}
+	mockLC := &mockLifecycle{
+		runtime:  currentRT,
+		canStage: true,
+		rebindRes: lifecycle.RebindResult{
+			OK:            false,
+			Code:          "EADDRINUSE",
+			Error:         "HTTP port 5060 is already in use by another application.",
+			RolledBack:    true,
+			ActiveRuntime: currentRT,
+		},
+	}
+
+	env := newDesktopTestEnv(t, func(o *Options) {
+		o.Lifecycle = mockLC
+	})
+
+	// 1. Staged EADDRINUSE with zero StatusCode maps to HTTP 409 and logs server_restart_failed.
+	res, body := doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusConflict || body["code"] != "EADDRINUSE" || body["rolledBack"] != true || body["activeRuntime"] == nil {
+		t.Fatalf("expected 409 staged EADDRINUSE response, got %d: %v", res.StatusCode, body)
+	}
+
+	foundConflictAudit := false
+	for _, ev := range env.sec.AuditLog() {
+		if ev.Action == "server_restart_failed" && strings.Contains(ev.Detail, "EADDRINUSE: HTTP port 5060 is already in use") {
+			foundConflictAudit = true
+			break
+		}
+	}
+	if !foundConflictAudit {
+		t.Fatalf("expected server_restart_failed audit entry for staged EADDRINUSE, got %+v", env.sec.AuditLog())
+	}
+
+	// 2. Staged failure with empty fields falls back to 500, BIND_FAILED, and default message.
+	mockLC.rebindRes = lifecycle.RebindResult{
+		OK:            false,
+		RolledBack:    false,
+		ActiveRuntime: currentRT,
+	}
+	res, body = doDesktopHostJSON(t, http.MethodPost, env.srv.URL+"/api/network-settings/restart", env.hostToken, nil, nil)
+	if res.StatusCode != http.StatusInternalServerError || body["code"] != "BIND_FAILED" || body["error"] != "Failed to restart server on updated ports" || body["rolledBack"] != false {
+		t.Fatalf("expected 500 BIND_FAILED fallback response, got %d: %v", res.StatusCode, body)
+	}
+}

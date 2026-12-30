@@ -375,3 +375,111 @@ func TestNonStagedRebindAndRollback(t *testing.T) {
 		t.Fatalf("unexpected non-staged success callbacks: %+v", updates)
 	}
 }
+
+func TestRebindDrainPayloadAndRebindingFlag(t *testing.T) {
+	dataDir := t.TempDir()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	p1 := reserveFreePort(t)
+	ln1, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv1 := &http.Server{Handler: handler}
+	go func() { _ = srv1.Serve(ln1) }()
+
+	type drainEvent struct {
+		payload   map[string]any
+		closeCode uint16
+		reason    string
+	}
+	var mu sync.Mutex
+	var drains []drainEvent
+
+	mgr := New(Config{
+		Host:    "127.0.0.1",
+		DataDir: dataDir,
+		Handler: handler,
+		OnDrainWS: func(payload map[string]any, closeCode uint16, reason string) {
+			mu.Lock()
+			drains = append(drains, drainEvent{
+				payload:   payload,
+				closeCode: closeCode,
+				reason:    reason,
+			})
+			mu.Unlock()
+		},
+	})
+	mgr.AttachInitial(srv1, ln1, p1, nil, nil, 0, nil)
+	t.Cleanup(func() { _ = mgr.Stop() })
+
+	// 1. Staged conflict clears rebinding flag without draining WS.
+	conflictLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conflictLn.Close()
+	conflictPort := conflictLn.Addr().(*net.TCPAddr).Port
+
+	res := mgr.Rebind(netinfo.NetworkSettings{HTTPPort: conflictPort, HTTPSEnabled: false, HTTPSPort: 5443}, true)
+	if res.OK || res.Code != "EADDRINUSE" || !res.RolledBack {
+		t.Fatalf("expected staged conflict rollback, got %+v", res)
+	}
+	if mgr.IsRebinding() {
+		t.Fatal("expected IsRebinding=false after staged conflict")
+	}
+
+	// 2. Staged deferred rebind keeps IsRebinding=true until Teardown() runs, and includes activeRuntime in OnDrainWS.
+	p2 := reserveFreePort(t)
+	res = mgr.Rebind(netinfo.NetworkSettings{HTTPPort: p2, HTTPSEnabled: false, HTTPSPort: 5443}, true)
+	if !res.OK || res.Teardown == nil {
+		t.Fatalf("expected staged deferred rebind success with teardown, got %+v", res)
+	}
+	if !mgr.IsRebinding() {
+		t.Fatal("expected IsRebinding=true while staged teardown is deferred")
+	}
+	res.Teardown()
+	if mgr.IsRebinding() {
+		t.Fatal("expected IsRebinding=false after staged teardown completes")
+	}
+
+	mu.Lock()
+	if len(drains) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 1 drain event after staged teardown, got %d", len(drains))
+	}
+	stagedDrain := drains[0]
+	mu.Unlock()
+	if stagedDrain.closeCode != WSCloseServerRestarting || stagedDrain.payload["type"] != "server_restarting" {
+		t.Fatalf("unexpected staged drain event: %+v", stagedDrain)
+	}
+	rt, hasRuntime := stagedDrain.payload["activeRuntime"].(netinfo.RuntimePorts)
+	if !hasRuntime || rt.HTTPPort != p2 {
+		t.Fatalf("expected staged drain payload to include activeRuntime with HTTPPort %d, got %+v", p2, stagedDrain.payload)
+	}
+
+	// 3. Non-staged rollback omits activeRuntime in OnDrainWS and clears IsRebinding.
+	rbRes := mgr.Rebind(netinfo.NetworkSettings{HTTPPort: p2, HTTPSEnabled: true, HTTPSPort: conflictPort}, false)
+	if rbRes.OK || !rbRes.RolledBack {
+		t.Fatalf("expected non-staged rollback, got %+v", rbRes)
+	}
+	if mgr.IsRebinding() {
+		t.Fatal("expected IsRebinding=false after non-staged rollback")
+	}
+
+	mu.Lock()
+	if len(drains) != 2 {
+		mu.Unlock()
+		t.Fatalf("expected 2 drain events after non-staged rollback, got %d", len(drains))
+	}
+	nonStagedDrain := drains[1]
+	mu.Unlock()
+	if nonStagedDrain.closeCode != WSCloseServerRestarting || nonStagedDrain.payload["type"] != "server_restarting" {
+		t.Fatalf("unexpected non-staged drain event: %+v", nonStagedDrain)
+	}
+	if _, hasRuntime := nonStagedDrain.payload["activeRuntime"]; hasRuntime {
+		t.Fatalf("expected non-staged drain payload to omit activeRuntime, got %+v", nonStagedDrain.payload)
+	}
+}
