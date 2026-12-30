@@ -1615,5 +1615,6 @@
   "ws.urlErrorTooLong": "网址过长，无法发送",
   "ws.urlErrorRateLimited": "发送链接过于频繁，请稍候再试。",
   "ws.urlErrorInvalidTarget": "请先选择目标设备",
-  "ws.urlOpenFailed": "无法打开链接"
+  "ws.urlOpenFailed": "无法打开链接",
+  "ws.openInBrowser": "在浏览器中打开"
 }

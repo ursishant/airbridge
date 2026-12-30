@@ -16,7 +16,7 @@ import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
 import { getFallbackLang, useTranslation } from '../i18n';
-import type { PeerPreference } from '../utils/peerPreferences';
+import { resolvePeerLabel, type PeerPreference } from '../utils/peerPreferences';
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 
 interface DeviceRemoteToolsProps {
@@ -27,7 +27,11 @@ interface DeviceRemoteToolsProps {
   serverInfo?: ServerInfo | null;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onPingMac: () => void;
-  onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
+  onSendUrlToDevice?: (
+    targetDeviceId: string,
+    url: string,
+    targetLabel?: string
+  ) => Promise<boolean> | boolean;
   onUpdateRoomDirectoryEntry?: (
     deviceId: string,
     updates: { roomAlias?: string | null; isPinned?: boolean }
@@ -122,6 +126,19 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     Boolean(effectiveUrlTargetId) &&
     (isLocalHostTarget ? canOpenUrlOnHost : Boolean(onSendUrlToDevice));
 
+  const resolveUrlTargetLabel = (device: ConnectedDevice) => {
+    const dirEntry = roomDirectory.find((entry) => entry?.deviceId === device.id);
+    return resolvePeerLabel(
+      {
+        id: device.id,
+        name: device.name,
+        roomAlias: device.roomAlias ?? dirEntry?.roomAlias ?? null,
+        lastKnownName: dirEntry?.lastKnownName ?? null,
+      },
+      peerPreferences[device.id]
+    ).displayName;
+  };
+
   const handleOpenRemoteUrl = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!isConnected || !remoteUrl.trim()) return;
@@ -137,10 +154,8 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         showToast(t('ws.urlErrorInvalidTarget'), 'error');
         return;
       }
-      const targetLabel =
-        (selectedPeer?.roomAlias && selectedPeer.roomAlias.trim()) ||
-        selectedPeer?.name;
-      const sent = onSendUrlToDevice(effectiveUrlTargetId, formattedUrl, targetLabel);
+      const targetLabel = selectedPeer ? resolveUrlTargetLabel(selectedPeer) : undefined;
+      const sent = await onSendUrlToDevice(effectiveUrlTargetId, formattedUrl, targetLabel);
       if (sent) {
         setRemoteUrl('');
       }
@@ -415,8 +430,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                     className="ab-input text-xs h-9 px-3 sm:w-52 shrink-0 disabled:opacity-50"
                   >
                     {otherDevices.map((dev) => {
-                      const label =
-                        (dev.roomAlias && dev.roomAlias.trim()) || dev.name;
+                      const label = resolveUrlTargetLabel(dev);
                       return (
                         <option key={dev.id} value={dev.id}>
                           {label} ({dev.os})

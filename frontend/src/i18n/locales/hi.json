@@ -1615,5 +1615,6 @@
   "ws.urlErrorTooLong": "URL भेजने के लिए बहुत लंबा है",
   "ws.urlErrorRateLimited": "बहुत अधिक लिंक भेजे गए। कृपया थोड़ी देर प्रतीक्षा करें।",
   "ws.urlErrorInvalidTarget": "पहले एक लक्ष्य डिवाइस चुनें",
-  "ws.urlOpenFailed": "लिंक खोला नहीं जा सका"
+  "ws.urlOpenFailed": "लिंक खोला नहीं जा सका",
+  "ws.openInBrowser": "ब्राउज़र में खोलें"
 }

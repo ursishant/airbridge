@@ -550,6 +550,7 @@ export interface UseWebSocketOptions {
   onToast?: (toast: ToastInfo) => void;
   onChatMessage?: (message: ChatMessage) => void;
   onRoomDirectoryEntryRemoved?: (deviceId: string) => void;
+  getPeerPreferences?: () => Record<string, PeerPreference>;
   desktopNotificationsEnabled?: boolean;
 }
 
@@ -566,6 +567,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   useEffect(() => {
     onRoomDirectoryEntryRemovedRef.current = options?.onRoomDirectoryEntryRemoved;
   }, [options?.onRoomDirectoryEntryRemoved]);
+  const getPeerPreferencesRef = useRef(options?.getPeerPreferences);
+  useEffect(() => {
+    getPeerPreferencesRef.current = options?.getPeerPreferences;
+  }, [options?.getPeerPreferences]);
   const desktopNotificationsEnabledRef = useRef(Boolean(options?.desktopNotificationsEnabled));
   useEffect(() => {
     desktopNotificationsEnabledRef.current = Boolean(options?.desktopNotificationsEnabled);
@@ -1882,6 +1887,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   data,
                   myDeviceId: myDeviceIdRef.current,
                   devices: devicesRef.current,
+                  peerPreferences: getPeerPreferencesRef.current?.(),
+                  roomDirectory: roomDirectoryRef.current,
                   getActiveLocale,
                   getServerInfo: () => serverInfoRef.current,
                   showToast,
@@ -1897,7 +1904,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   pendingUrlTargetsRef.current,
                   devicesRef.current,
                   getActiveLocale(),
-                  showToast
+                  showToast,
+                  getPeerPreferencesRef.current?.(),
+                  roomDirectoryRef.current
                 );
               });
               break;
@@ -3123,7 +3132,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }, [showToast]);
 
   const sendUrlToDevice = useCallback(
-    (targetDeviceId: string, rawUrl: string, targetLabel?: string): boolean => {
+    async (targetDeviceId: string, rawUrl: string, targetLabel?: string): Promise<boolean> => {
       const activeLocale = getActiveLocale();
       if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
         showToast(translate(activeLocale, 'ws.notConnectedToRoom'), 'error');
@@ -3139,19 +3148,20 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         showToast(translate(activeLocale, 'ws.urlErrorInvalidUrl'), 'error');
         return false;
       }
-      void import('../utils/urlHandoff').then(({ prepareOutboundUrlHandoff }) => {
-        const prepared = prepareOutboundUrlHandoff(cleanTargetId, trimmedUrl);
-        if (!prepared.ok) {
-          showToast(translate(getActiveLocale(), prepared.errorKey), 'error');
-          return;
-        }
-        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-          showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
-          return;
-        }
-        if (targetLabel && targetLabel.trim()) {
-          pendingUrlTargetsRef.current.set(prepared.targetDeviceId, targetLabel.trim());
-        }
+      const { prepareOutboundUrlHandoff } = await import('../utils/urlHandoff');
+      const prepared = prepareOutboundUrlHandoff(cleanTargetId, trimmedUrl);
+      if (!prepared.ok) {
+        showToast(translate(getActiveLocale(), prepared.errorKey), 'error');
+        return false;
+      }
+      if (isOfficeLockedRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+        return false;
+      }
+      if (targetLabel && targetLabel.trim()) {
+        pendingUrlTargetsRef.current.set(prepared.targetDeviceId, targetLabel.trim());
+      }
+      try {
         wsRef.current.send(
           JSON.stringify({
             type: 'open_url_request',
@@ -3159,8 +3169,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             url: prepared.url,
           })
         );
-      });
-      return true;
+        return true;
+      } catch {
+        pendingUrlTargetsRef.current.delete(prepared.targetDeviceId);
+        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+        return false;
+      }
     },
     [isOfficeLocked, showToast]
   );

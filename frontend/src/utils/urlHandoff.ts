@@ -1,10 +1,16 @@
 import { copyToClipboard } from './clipboard';
 import { requestHostAction } from './hostActions';
+import { resolvePeerLabel, type PeerPreference } from './peerPreferences';
 import { isCapabilitySupported, type ServerCapabilities } from './serverCapabilities';
 import { formatUrlPreview, normalizeHandoffUrl, validateStrictHandoffUrl } from './urlLinks';
 import { translate } from '../i18n/locale';
 import type { SupportedLocale } from '../i18n/types';
-import type { ConnectedDevice, ShowToastOptions } from '../hooks/useWebSocket';
+import type {
+  ConnectedDevice,
+  RoomDirectoryEntry,
+  ShowToastOptions,
+  ToastAction,
+} from '../hooks/useWebSocket';
 
 type ShowToastFn = (
   msg: string,
@@ -12,17 +18,53 @@ type ShowToastFn = (
   options?: ShowToastOptions
 ) => void;
 
+type RoomDirectoryLabelEntry = Pick<RoomDirectoryEntry, 'deviceId' | 'roomAlias' | 'lastKnownName'>;
+
 export interface IncomingOpenUrlContext {
   data: Record<string, unknown>;
   myDeviceId: string;
   devices: ConnectedDevice[];
+  peerPreferences?: Record<string, PeerPreference>;
+  roomDirectory?: readonly RoomDirectoryLabelEntry[];
   getActiveLocale: () => SupportedLocale;
   getServerInfo: () => { isHost?: boolean; capabilities?: ServerCapabilities } | null;
   showToast: ShowToastFn;
 }
 
+function createCopyUrlAction(
+  validUrl: string,
+  locale: SupportedLocale,
+  getActiveLocale: () => SupportedLocale,
+  showToast: ShowToastFn,
+  testId: string
+): ToastAction {
+  return {
+    label: translate(locale, 'common.copy'),
+    variant: 'secondary',
+    testId,
+    onClick: () => {
+      void copyToClipboard(validUrl).then((ok) => {
+        if (ok) {
+          showToast(translate(getActiveLocale(), 'clipboard.copied'), 'success');
+        } else {
+          showToast(translate(getActiveLocale(), 'pairing.linkCopyFailed'), 'error');
+        }
+      });
+    },
+  };
+}
+
 export function handleIncomingOpenUrlRequest(ctx: IncomingOpenUrlContext): void {
-  const { data, myDeviceId, devices, getActiveLocale, getServerInfo, showToast } = ctx;
+  const {
+    data,
+    myDeviceId,
+    devices,
+    peerPreferences,
+    roomDirectory,
+    getActiveLocale,
+    getServerInfo,
+    showToast,
+  } = ctx;
   const targetId = typeof data.targetDeviceId === 'string' ? data.targetDeviceId.trim() : '';
   if (targetId && myDeviceId && targetId !== myDeviceId) {
     return;
@@ -34,11 +76,34 @@ export function handleIncomingOpenUrlRequest(ctx: IncomingOpenUrlContext): void 
   const activeLocale = getActiveLocale();
   const senderId = typeof data.fromId === 'string' ? data.fromId.trim() : '';
   const matchedSender = senderId ? devices.find((d) => d.id === senderId) : undefined;
-  const senderName =
+  const matchedDirEntry = senderId
+    ? roomDirectory?.find((entry) => entry?.deviceId === senderId)
+    : undefined;
+  const senderPref = senderId ? peerPreferences?.[senderId] : undefined;
+  const fallbackName =
     (typeof data.fromName === 'string' && data.fromName.trim()) ||
     (typeof data.from === 'string' && data.from.trim()) ||
     matchedSender?.name ||
-    translate(activeLocale, 'common.unknownDevice');
+    matchedDirEntry?.lastKnownName ||
+    '';
+  const hasSenderIdentity = Boolean(
+    senderPref?.nickname ||
+      matchedSender?.roomAlias?.trim() ||
+      matchedDirEntry?.roomAlias?.trim() ||
+      fallbackName ||
+      senderPref?.lastKnownName?.trim()
+  );
+  const senderName = hasSenderIdentity
+    ? resolvePeerLabel(
+        {
+          id: senderId || matchedSender?.id,
+          name: fallbackName || undefined,
+          roomAlias: matchedSender?.roomAlias ?? matchedDirEntry?.roomAlias ?? null,
+          lastKnownName: matchedDirEntry?.lastKnownName ?? null,
+        },
+        senderPref
+      ).displayName
+    : translate(activeLocale, 'common.unknownDevice');
 
   showToast(translate(activeLocale, 'ws.urlReceivedFrom', { sender: senderName }), 'info', {
     detail: formatUrlPreview(validUrl),
@@ -67,10 +132,41 @@ export function handleIncomingOpenUrlRequest(ctx: IncomingOpenUrlContext): void 
               }
             ).then((res) => {
               if (!res.ok) {
-                const opened = window.open(validUrl, '_blank', 'noopener,noreferrer');
-                if (!opened) {
-                  showToast(translate(getActiveLocale(), 'ws.urlOpenFailed'), 'error');
+                const fallbackLocale = getActiveLocale();
+                const safeFallbackUrl = validateStrictHandoffUrl(validUrl);
+                if (!safeFallbackUrl) {
+                  showToast(translate(fallbackLocale, 'ws.urlOpenFailed'), 'error');
+                  return;
                 }
+                showToast(translate(fallbackLocale, 'ws.urlOpenFailed'), 'error', {
+                  detail: formatUrlPreview(safeFallbackUrl),
+                  detailTitle: safeFallbackUrl,
+                  durationMs: 15000,
+                  actions: [
+                    {
+                      label: translate(fallbackLocale, 'ws.openInBrowser'),
+                      variant: 'primary',
+                      testId: 'url-handoff-fallback-open-btn',
+                      onClick: () => {
+                        const opened = window.open(
+                          safeFallbackUrl,
+                          '_blank',
+                          'noopener,noreferrer'
+                        );
+                        if (!opened) {
+                          showToast(translate(getActiveLocale(), 'ws.urlOpenFailed'), 'error');
+                        }
+                      },
+                    },
+                    createCopyUrlAction(
+                      safeFallbackUrl,
+                      fallbackLocale,
+                      getActiveLocale,
+                      showToast,
+                      'url-handoff-fallback-copy-btn'
+                    ),
+                  ],
+                });
               }
             });
             return;
@@ -81,20 +177,13 @@ export function handleIncomingOpenUrlRequest(ctx: IncomingOpenUrlContext): void 
           }
         },
       },
-      {
-        label: translate(activeLocale, 'common.copy'),
-        variant: 'secondary',
-        testId: 'url-handoff-copy-btn',
-        onClick: () => {
-          void copyToClipboard(validUrl).then((ok) => {
-            if (ok) {
-              showToast(translate(getActiveLocale(), 'clipboard.copied'), 'success');
-            } else {
-              showToast(translate(getActiveLocale(), 'pairing.linkCopyFailed'), 'error');
-            }
-          });
-        },
-      },
+      createCopyUrlAction(
+        validUrl,
+        activeLocale,
+        getActiveLocale,
+        showToast,
+        'url-handoff-copy-btn'
+      ),
     ],
   });
 }
@@ -104,7 +193,9 @@ export function handleOpenUrlSent(
   pendingTargets: Map<string, string>,
   devices: ConnectedDevice[],
   activeLocale: SupportedLocale,
-  showToast: ShowToastFn
+  showToast: ShowToastFn,
+  peerPreferences?: Record<string, PeerPreference>,
+  roomDirectory?: readonly RoomDirectoryLabelEntry[]
 ): void {
   const targetId = typeof data.targetDeviceId === 'string' ? data.targetDeviceId.trim() : '';
   const rememberedLabel = targetId ? pendingTargets.get(targetId) : undefined;
@@ -112,10 +203,32 @@ export function handleOpenUrlSent(
     pendingTargets.delete(targetId);
   }
   const matchedTarget = targetId ? devices.find((d) => d.id === targetId) : undefined;
+  const matchedDirEntry = targetId
+    ? roomDirectory?.find((entry) => entry?.deviceId === targetId)
+    : undefined;
+  const targetPref = targetId ? peerPreferences?.[targetId] : undefined;
+  const hasResolvedTarget = Boolean(
+    targetPref?.nickname ||
+      matchedTarget?.roomAlias?.trim() ||
+      matchedDirEntry?.roomAlias?.trim() ||
+      matchedTarget?.name?.trim() ||
+      matchedDirEntry?.lastKnownName?.trim() ||
+      targetPref?.lastKnownName?.trim()
+  );
+  const resolvedTargetName = hasResolvedTarget
+    ? resolvePeerLabel(
+        {
+          id: targetId || matchedTarget?.id,
+          name: matchedTarget?.name,
+          roomAlias: matchedTarget?.roomAlias ?? matchedDirEntry?.roomAlias ?? null,
+          lastKnownName: matchedDirEntry?.lastKnownName ?? null,
+        },
+        targetPref
+      ).displayName
+    : '';
   const targetName =
+    resolvedTargetName ||
     rememberedLabel ||
-    matchedTarget?.roomAlias ||
-    matchedTarget?.name ||
     translate(activeLocale, 'common.unknownDevice');
   showToast(translate(activeLocale, 'ws.urlSentToDevice', { device: targetName }), 'success');
 }

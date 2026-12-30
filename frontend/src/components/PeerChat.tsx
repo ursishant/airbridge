@@ -182,7 +182,11 @@ interface PeerChatProps {
   isOfficeLocked?: boolean;
   isConnected?: boolean;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
-  onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
+  onSendUrlToDevice?: (
+    targetDeviceId: string,
+    url: string,
+    targetLabel?: string
+  ) => Promise<boolean> | boolean;
   onOpenPairing?: () => void;
   onClearChat?: () => Promise<boolean> | void;
   isHost?: boolean;
@@ -2127,6 +2131,8 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                               <SendUrlToDeviceButton
                                 url={detectedUrl.href}
                                 devices={devices}
+                                roomDirectory={roomDirectory}
+                                peerPreferences={peerPreferences}
                                 myDeviceId={myDeviceId}
                                 isConnected={isConnected}
                                 onSendUrlToDevice={onSendUrlToDevice}

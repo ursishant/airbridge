@@ -29,6 +29,7 @@ test('discoverUnregisteredBrowserSuites selects the unwired suites and excludes 
     'test/docs-landing-demo.test.mjs',
     'test/saveFolderPicker.test.mjs',
     'test/systemAboutManualRestart.test.mjs',
+    'test/urlHandoffFlows.test.mjs',
   ]);
 
   assert.equal(allSuites.includes('test/liveRegionHelpers.mjs'), false);

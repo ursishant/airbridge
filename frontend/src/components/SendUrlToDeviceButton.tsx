@@ -1,14 +1,21 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Send } from 'lucide-react';
-import type { ConnectedDevice } from '../hooks/useWebSocket';
+import type { ConnectedDevice, RoomDirectoryEntry } from '../hooks/useWebSocket';
+import { resolvePeerLabel, type PeerPreference } from '../utils/peerPreferences';
 import { useTranslation } from '../i18n';
 
 export interface SendUrlToDeviceButtonProps {
   url: string;
   devices: ConnectedDevice[];
+  roomDirectory?: RoomDirectoryEntry[];
+  peerPreferences?: Record<string, PeerPreference>;
   myDeviceId?: string;
   isConnected?: boolean;
-  onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
+  onSendUrlToDevice?: (
+    targetDeviceId: string,
+    url: string,
+    targetLabel?: string
+  ) => Promise<boolean> | boolean;
   compact?: boolean;
   className?: string;
 }
@@ -16,6 +23,8 @@ export interface SendUrlToDeviceButtonProps {
 export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
   url,
   devices,
+  roomDirectory = [],
+  peerPreferences = {},
   myDeviceId,
   isConnected = true,
   onSendUrlToDevice,
@@ -56,28 +65,47 @@ export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
     return null;
   }
 
-  const getLabel = (device: ConnectedDevice) =>
-    (device.roomAlias && device.roomAlias.trim()) || device.name;
+  const getLabel = (device: ConnectedDevice) => {
+    const dirEntry = roomDirectory.find((entry) => entry?.deviceId === device.id);
+    return resolvePeerLabel(
+      {
+        id: device.id,
+        name: device.name,
+        roomAlias: device.roomAlias ?? dirEntry?.roomAlias ?? null,
+        lastKnownName: dirEntry?.lastKnownName ?? null,
+      },
+      peerPreferences[device.id]
+    ).displayName;
+  };
 
   if (otherDevices.length === 1) {
     const target = otherDevices[0];
     const targetLabel = getLabel(target);
+    const sendLabel = t('tools.sendToNamedDevice', { device: targetLabel });
     return (
       <button
         type="button"
         data-testid="send-url-to-device-btn"
-        onClick={() => onSendUrlToDevice(target.id, url, targetLabel)}
-        title={t('tools.sendToNamedDevice', { device: targetLabel })}
+        onClick={() => {
+          void onSendUrlToDevice(target.id, url, targetLabel);
+        }}
+        title={sendLabel}
         className={
           className ||
           (compact
-            ? 'apple-press ab-target-min px-2.5 py-1 rounded text-[11px] font-semibold bg-black/15 dark:bg-white/15 inline-flex items-center gap-1'
-            : 'ab-btn ab-btn-ghost h-8 px-3 text-xs')
+            ? 'apple-press ab-target-min px-2.5 py-1 rounded text-[11px] font-semibold bg-black/15 dark:bg-white/15 inline-flex items-center gap-1 max-w-full'
+            : 'ab-btn ab-btn-ghost h-8 px-3 text-xs max-w-full')
         }
       >
         <Send className={compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0'} aria-hidden="true" />
-        <span className="truncate max-w-[140px]">
-          {t('tools.sendToDevice')}
+        <span
+          className={
+            compact
+              ? 'truncate max-w-[130px] sm:max-w-[160px]'
+              : 'truncate max-w-[160px] sm:max-w-[200px]'
+          }
+        >
+          {sendLabel}
         </span>
       </button>
     );
@@ -125,7 +153,7 @@ export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
                 role="menuitem"
                 data-testid={`send-url-target-${device.id}`}
                 onClick={() => {
-                  onSendUrlToDevice(device.id, url, label);
+                  void onSendUrlToDevice(device.id, url, label);
                   setIsOpen(false);
                 }}
                 className="w-full text-start px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors hover:bg-black/5 dark:hover:bg-white/10"

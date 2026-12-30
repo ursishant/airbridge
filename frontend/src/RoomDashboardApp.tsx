@@ -88,7 +88,7 @@ import type { ChatAttachmentUploadOptions } from './utils/chatAttachments';
 import { serverUrl } from './utils/serverUrl';
 import { getAuthHeaders } from './utils/device';
 import { usePeerPreferences } from './hooks/usePeerPreferences';
-import { getOfflineFavorites, resolvePeerLabel } from './utils/peerPreferences';
+import { getOfflineFavorites, resolvePeerLabel, type PeerPreference } from './utils/peerPreferences';
 import { ROOM_BROADCAST_CHANNEL, getMessageChannelId, getOfflineDmActivityIds } from './utils/chatChannels';
 import { useVaultFiles, type VaultFileItem } from './hooks/useVaultFiles';
 import { getConnectedMobilePeers } from './utils/ringDevice';
@@ -349,6 +349,7 @@ const RoomDashboardContent: React.FC = () => {
   const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
   const myDeviceIdRef = useRef<string>('');
   const clearFavoritePeerRef = useRef<((deviceId: string) => Promise<void>) | null>(null);
+  const peerPreferencesRef = useRef<Record<string, PeerPreference>>({});
 
   const {
     isConnected,
@@ -443,6 +444,7 @@ const RoomDashboardContent: React.FC = () => {
     onRoomDirectoryEntryRemoved: (deviceId) => {
       void clearFavoritePeerRef.current?.(deviceId);
     },
+    getPeerPreferences: () => peerPreferencesRef.current,
     desktopNotificationsEnabled: uiPrefs.desktopNotificationsEnabled,
   });
 
@@ -1508,6 +1510,9 @@ const RoomDashboardContent: React.FC = () => {
   useEffect(() => {
     clearFavoritePeerRef.current = clearFavoritePeer;
   }, [clearFavoritePeer]);
+  useEffect(() => {
+    peerPreferencesRef.current = peerPreferences;
+  }, [peerPreferences]);
   const remoteDevices = cleanDevices.filter((d) => d.id !== myDeviceId);
   const offlineFavorites = getOfflineFavorites(
     new Set([

@@ -1615,5 +1615,6 @@
   "ws.urlErrorTooLong": "الرابط طويل جدًا للإرسال",
   "ws.urlErrorRateLimited": "تم إرسال روابط كثيرة جدًا. يرجى الانتظار قليلاً.",
   "ws.urlErrorInvalidTarget": "اختر جهازًا مستهدفًا أولاً",
-  "ws.urlOpenFailed": "تعذر فتح الرابط"
+  "ws.urlOpenFailed": "تعذر فتح الرابط",
+  "ws.openInBrowser": "فتح في المتصفح"
 }

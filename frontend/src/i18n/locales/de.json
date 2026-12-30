@@ -1615,5 +1615,6 @@
   "ws.urlErrorTooLong": "Die URL ist zum Senden zu lang",
   "ws.urlErrorRateLimited": "Zu viele Links gesendet. Bitte warte einen Moment.",
   "ws.urlErrorInvalidTarget": "Wähle zuerst ein Zielgerät aus",
-  "ws.urlOpenFailed": "Link konnte nicht geöffnet werden"
+  "ws.urlOpenFailed": "Link konnte nicht geöffnet werden",
+  "ws.openInBrowser": "Im Browser öffnen"
 }

@@ -276,9 +276,15 @@ interface ClipboardHistoryCardProps {
   onPreviewImage: (item: ClipboardItem) => void;
   onOpenRemoteMacUrl: (url: string) => void;
   devices: ConnectedDevice[];
+  roomDirectory?: RoomDirectoryEntry[];
+  peerPreferences?: Record<string, PeerPreference>;
   myDeviceId?: string;
   isConnected?: boolean;
-  onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
+  onSendUrlToDevice?: (
+    targetDeviceId: string,
+    url: string,
+    targetLabel?: string
+  ) => Promise<boolean> | boolean;
 }
 
 const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
@@ -299,6 +305,8 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
   onPreviewImage,
   onOpenRemoteMacUrl,
   devices,
+  roomDirectory = [],
+  peerPreferences = {},
   myDeviceId,
   isConnected,
   onSendUrlToDevice,
@@ -441,6 +449,8 @@ const ClipboardHistoryCard: React.FC<ClipboardHistoryCardProps> = React.memo(({
               <SendUrlToDeviceButton
                 url={primaryUrl.href}
                 devices={devices}
+                roomDirectory={roomDirectory}
+                peerPreferences={peerPreferences}
                 myDeviceId={myDeviceId}
                 isConnected={isConnected}
                 onSendUrlToDevice={onSendUrlToDevice}
@@ -524,7 +534,11 @@ interface UniversalClipboardProps {
   items: ClipboardItem[];
   devices?: ConnectedDevice[];
   isConnected?: boolean;
-  onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
+  onSendUrlToDevice?: (
+    targetDeviceId: string,
+    url: string,
+    targetLabel?: string
+  ) => Promise<boolean> | boolean;
   roomDirectory?: RoomDirectoryEntry[];
   peerPreferences?: Record<string, PeerPreference>;
   onSendClipboard: (text: string) => boolean;
@@ -913,6 +927,8 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   onPreviewImage={setPreviewItem}
                   onOpenRemoteMacUrl={handleOpenRemoteMacUrl}
                   devices={devices}
+                  roomDirectory={roomDirectory}
+                  peerPreferences={peerPreferences}
                   myDeviceId={myDeviceId}
                   isConnected={isConnected}
                   onSendUrlToDevice={onSendUrlToDevice}
@@ -1057,6 +1073,8 @@ export const UniversalClipboard: React.FC<UniversalClipboardProps> = ({
                   onPreviewImage={setPreviewItem}
                   onOpenRemoteMacUrl={handleOpenRemoteMacUrl}
                   devices={devices}
+                  roomDirectory={roomDirectory}
+                  peerPreferences={peerPreferences}
                   myDeviceId={myDeviceId}
                   isConnected={isConnected}
                   onSendUrlToDevice={onSendUrlToDevice}
