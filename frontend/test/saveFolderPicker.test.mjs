@@ -29,8 +29,10 @@ import '/src/index.css';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
 import { VaultFolderModal } from '/src/components/VaultFolderModal.tsx';
+import { I18nProvider } from '/src/i18n/index.ts';
+import { loadLocaleCatalog } from '/src/i18n/locale.ts';
 
-function SecurityFolderHarness({ folderPickerEnabled, pickMode, expandSavedPath }) {
+function SecurityFolderHarness({ folderPickerEnabled, pickMode, expandSavedPath, pickDelayMs }) {
   const [savedFolders, setSavedFolders] = useState([]);
   const [pickCalls, setPickCalls] = useState([]);
   const [downloadsDir, setDownloadsDir] = useState(
@@ -38,6 +40,9 @@ function SecurityFolderHarness({ folderPickerEnabled, pickMode, expandSavedPath 
   );
 
   const handleUpdateVaultDestination = async (destination) => {
+    if (destination.includes('invalid')) {
+      return { ok: false, error: 'Directory does not exist or is not writable' };
+    }
     setSavedFolders((prev) => [...prev, destination]);
     const resolved = expandSavedPath && destination.startsWith('~/')
       ? '/Users/alex/' + destination.slice(2)
@@ -48,8 +53,14 @@ function SecurityFolderHarness({ folderPickerEnabled, pickMode, expandSavedPath 
 
   const handlePickVaultFolder = async (initialPath) => {
     setPickCalls((prev) => [...prev, initialPath ?? '']);
+    if (pickDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, pickDelayMs));
+    }
     if (pickMode === 'cancel') {
       return { ok: true, cancelled: true };
+    }
+    if (pickMode === 'error') {
+      return { ok: false, error: 'Native folder picker timed out' };
     }
     return { ok: true, cancelled: false, path: '~/Documents/ClientDrop' };
   };
@@ -200,6 +211,7 @@ function App() {
   const view = params.get('view') || 'security';
   const folderPickerEnabled = params.get('folderPicker') !== 'false';
   const pickMode = params.get('pickMode') || 'select';
+  const pickDelayMs = Number(params.get('pickDelayMs') || '0');
   const expandSavedPath = params.get('expandSavedPath') === 'true';
   const initialFolder = params.get('initialFolder') || undefined;
   const theme = params.get('theme');
@@ -213,12 +225,30 @@ function App() {
   if (view === 'vault') {
     return React.createElement(VaultFolderHarness, { folderPickerEnabled, pickMode, initialFolder });
   }
-  return React.createElement(SecurityFolderHarness, { folderPickerEnabled, pickMode, expandSavedPath });
+  return React.createElement(SecurityFolderHarness, {
+    folderPickerEnabled,
+    pickMode,
+    expandSavedPath,
+    pickDelayMs,
+  });
 }
 
-createRoot(document.getElementById('root')).render(
-  React.createElement(LazyMotion, { features: domAnimation, strict: true }, React.createElement(App))
-);
+const initialLocale = new URLSearchParams(window.location.search).get('locale') || 'en';
+if (initialLocale !== 'en') {
+  window.localStorage.setItem('airbridge_ui_prefs', JSON.stringify({ language: initialLocale }));
+} else {
+  window.localStorage.removeItem('airbridge_ui_prefs');
+}
+
+loadLocaleCatalog(initialLocale).then(() => {
+  createRoot(document.getElementById('root')).render(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(LazyMotion, { features: domAnimation, strict: true }, React.createElement(App))
+    )
+  );
+});
 `;
 
 function createHarnessPlugin() {
@@ -572,6 +602,45 @@ async function run() {
 
       await page.close();
       console.log('PASS: VaultFolderModal hides Browse when folderPicker is false');
+    }
+
+    // 11. SecurityTabPanel: shows Loader2 spinner while picking and sets lang="en" on fallback errors in non-English locale
+    {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await page.route('**/api/**', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ events: [] }) })
+      );
+      await page.goto(
+        `${baseUrl}/__save_folder_picker_harness?view=security&folderPicker=true&pickMode=error&pickDelayMs=300&locale=es`,
+        { waitUntil: 'domcontentloaded' }
+      );
+
+      const browseBtn = page.getByRole('button', { name: 'Explorar carpeta de guardado' });
+      await browseBtn.waitFor({ state: 'visible' });
+      assert.equal(await browseBtn.locator('svg.animate-spin').count(), 0);
+
+      await browseBtn.click();
+      await browseBtn.locator('svg.animate-spin').waitFor({ state: 'visible' });
+
+      const errRegion = page.getByTestId('default-folder-error');
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="default-folder-error"]')?.textContent || '').includes('Native folder picker timed out')
+      );
+      assert.equal(await browseBtn.locator('svg.animate-spin').count(), 0);
+      assert.equal(await errRegion.getAttribute('lang'), 'en');
+
+      // Clearing input and submitting produces a localized validation error without lang="en"
+      const folderInput = page.locator('input[placeholder="~/Downloads/AirBridge"]');
+      await folderInput.fill('   ');
+      await folderInput.press('Enter');
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-testid="default-folder-error"]');
+        return Boolean(el && el.textContent && !el.textContent.includes('Native folder picker timed out'));
+      });
+      assert.equal(await errRegion.getAttribute('lang'), null);
+
+      await page.close();
+      console.log('PASS: SecurityTabPanel shows picking spinner and forwards fallback error lang');
     }
   } finally {
     await browser.close();

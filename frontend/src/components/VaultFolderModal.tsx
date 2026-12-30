@@ -1,13 +1,10 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Check, Folder, FolderOpen, Loader2, X } from 'lucide-react';
 import type { PickVaultFolderResult } from '../hooks/useWebSocket';
+import { useSaveFolderControls } from '../hooks/useSaveFolderControls';
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { useTranslation } from '../i18n';
-import {
-  DEFAULT_SAVE_FOLDER_PRESETS,
-  matchesSaveFolderPreset,
-} from '../utils/saveFolderPresets';
 
 export interface VaultFolderModalProps {
   initialFolder: string;
@@ -26,77 +23,39 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
   onSaved,
   onClose,
 }) => {
-  const { t, locale } = useTranslation();
-  const [folderInput, setFolderInput] = useState(initialFolder);
-  const [folderError, setFolderError] = useState('');
-  const [folderErrorIsFallback, setFolderErrorIsFallback] = useState(false);
-  const [isSavingFolder, setIsSavingFolder] = useState(false);
-  const [isPickingFolder, setIsPickingFolder] = useState(false);
-
-  const isBusy = isSavingFolder || isPickingFolder;
-  const showBrowseButton = Boolean(canPickFolder && onPickVaultFolder);
+  const { t } = useTranslation();
+  const {
+    folderInput,
+    error: folderError,
+    isSaving: isSavingFolder,
+    isPicking: isPickingFolder,
+    isBusy,
+    canBrowse: showBrowseButton,
+    presets,
+    isPresetActive,
+    inputA11yProps,
+    errorRegionProps,
+    handleInputChange,
+    handleBrowse: handleBrowseFolder,
+    handleSelectPreset,
+    handleSubmit: handleSaveVaultFolder,
+    clearError,
+  } = useSaveFolderControls({
+    initialFolder,
+    canPickFolder,
+    saveMode: 'staged',
+    emptyPathError: t('vaultFolder.emptyPathError'),
+    updateFailedError: t('vaultFolder.updateFailed'),
+    errorId: 'vault-folder-error',
+    onPickVaultFolder,
+    onUpdateVaultDestination,
+    onSaved,
+  });
 
   const handleClose = () => {
     if (!isBusy) {
-      setFolderError('');
-      setFolderErrorIsFallback(false);
+      clearError();
       onClose();
-    }
-  };
-
-  const handleBrowseFolder = async () => {
-    if (!onPickVaultFolder || isBusy) return;
-    setIsPickingFolder(true);
-    setFolderError('');
-    setFolderErrorIsFallback(false);
-    try {
-      const initialPath = folderInput.trim() || initialFolder.trim();
-      const result = await onPickVaultFolder(initialPath || undefined);
-      if (result.ok && !result.cancelled && result.path) {
-        setFolderInput(result.path);
-      } else if (!result.ok && result.error && result.error.trim()) {
-        setFolderError(result.error);
-        setFolderErrorIsFallback(!result.unavailable);
-      }
-    } finally {
-      setIsPickingFolder(false);
-    }
-  };
-
-  const handleSelectPreset = (presetPath: string) => {
-    if (isBusy) return;
-    setFolderInput(presetPath);
-    if (folderError) {
-      setFolderError('');
-      setFolderErrorIsFallback(false);
-    }
-  };
-
-  const handleSaveVaultFolder = async (e: React.SubmitEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!onUpdateVaultDestination || isBusy) return;
-    const trimmed = folderInput.trim();
-    if (!trimmed) {
-      setFolderError(t('vaultFolder.emptyPathError'));
-      setFolderErrorIsFallback(false);
-      return;
-    }
-    setIsSavingFolder(true);
-    setFolderError('');
-    setFolderErrorIsFallback(false);
-    try {
-      const result = await onUpdateVaultDestination(trimmed);
-      if (result.ok) {
-        onSaved(result.downloadsDir || trimmed);
-      } else if (result.error && result.error.trim()) {
-        setFolderError(result.error);
-        setFolderErrorIsFallback(true);
-      } else {
-        setFolderError(t('vaultFolder.updateFailed'));
-        setFolderErrorIsFallback(false);
-      }
-    } finally {
-      setIsSavingFolder(false);
     }
   };
 
@@ -146,24 +105,17 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
                 type="text"
                 dir="ltr"
                 value={folderInput}
-                onChange={(e) => {
-                  setFolderInput(e.target.value);
-                  if (folderError) {
-                    setFolderError('');
-                    setFolderErrorIsFallback(false);
-                  }
-                }}
+                onChange={(e) => handleInputChange(e.target.value)}
                 placeholder="~/Downloads/AirBridge"
                 autoFocus
                 disabled={isBusy}
-                aria-invalid={Boolean(folderError)}
-                aria-describedby={folderError ? 'vault-folder-error' : undefined}
+                {...inputA11yProps}
                 className="ab-input h-9 text-xs font-mono flex-1 min-w-0 text-start"
               />
               {showBrowseButton && (
                 <button
                   type="button"
-                  onClick={handleBrowseFolder}
+                  onClick={() => void handleBrowseFolder()}
                   disabled={isBusy}
                   data-testid="vault-folder-browse"
                   aria-label={t('officeSecurity.browseFolderAria')}
@@ -189,8 +141,8 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
               data-testid="vault-folder-presets"
               className="flex flex-wrap items-center gap-1.5 mt-2.5"
             >
-              {DEFAULT_SAVE_FOLDER_PRESETS.map((presetPath) => {
-                const active = matchesSaveFolderPreset(folderInput, presetPath);
+              {presets.map((presetPath) => {
+                const active = isPresetActive(presetPath);
                 return (
                   <button
                     key={presetPath}
@@ -198,7 +150,7 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
                     dir="ltr"
                     aria-pressed={active}
                     disabled={isBusy}
-                    onClick={() => handleSelectPreset(presetPath)}
+                    onClick={() => void handleSelectPreset(presetPath)}
                     className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-mono border transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
                       active
                         ? 'bg-[#111827] text-white dark:bg-[#FAFAFA] dark:text-[#111113] border-transparent font-semibold'
@@ -213,10 +165,7 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
           </div>
 
           <LiveStatusRegion
-            id="vault-folder-error"
-            politeness="assertive"
-            active={Boolean(folderError)}
-            lang={folderErrorIsFallback && locale !== 'en' ? 'en' : undefined}
+            {...errorRegionProps}
             data-testid="vault-folder-error"
             className="text-xs text-ab-statusDanger font-medium"
           >

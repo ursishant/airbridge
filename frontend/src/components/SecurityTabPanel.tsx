@@ -11,6 +11,7 @@ import {
   Activity,
   FolderOpen,
   Inbox,
+  Loader2,
   AlertCircle,
   ChevronDown,
   ChevronUp,
@@ -50,6 +51,8 @@ export interface SecurityTabPanelProps {
   isSavingDefaultFolder: boolean;
   isPickingDefaultFolder?: boolean;
   defaultFolderError: string;
+  defaultFolderErrorLang?: string;
+  defaultFolderErrorId?: string;
   customLimit: string;
   approvingId: string | null;
   isGeneratingPin: boolean;
@@ -103,6 +106,8 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   isSavingDefaultFolder,
   isPickingDefaultFolder = false,
   defaultFolderError,
+  defaultFolderErrorLang,
+  defaultFolderErrorId: providedDefaultFolderErrorId,
   customLimit,
   approvingId,
   isGeneratingPin,
@@ -139,7 +144,8 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   onToggleExpandedAuditId,
 }) => {
   const { t, locale } = useTranslation();
-  const defaultFolderErrorId = useId();
+  const generatedDefaultFolderErrorId = useId();
+  const defaultFolderErrorId = providedDefaultFolderErrorId ?? generatedDefaultFolderErrorId;
   const pendingRequests = serverInfo?.pendingApprovalRequests || [];
   const approvedDevices = serverInfo?.approvedDevices || [];
   const hostClipboard: HostClipboardStatus | null = serverInfo?.hostClipboard ?? null;
@@ -262,7 +268,11 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                     aria-label={t('officeSecurity.browseFolderAria')}
                     className="ab-btn ab-btn-ghost px-2.5 py-1.5 rounded-xl text-xs shrink-0 inline-flex items-center gap-1.5 border border-black/[0.1] dark:border-white/[0.12] disabled:opacity-60 cursor-pointer"
                   >
-                    <FolderOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    {isPickingDefaultFolder ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                    ) : (
+                      <FolderOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    )}
                     <span>
                       {isPickingDefaultFolder
                         ? t('officeSecurity.browsingFolder')
@@ -314,6 +324,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                 id={defaultFolderErrorId}
                 politeness="assertive"
                 active={Boolean(defaultFolderError)}
+                lang={defaultFolderErrorLang}
                 data-testid="default-folder-error"
               >
                 {defaultFolderError && (
