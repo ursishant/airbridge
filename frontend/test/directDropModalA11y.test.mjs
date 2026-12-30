@@ -887,14 +887,72 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     acceptDownloads: false,
   });
 
+  const pendingPipeRoutes = new Map();
+  const resolvePendingPipeRoute = async (pipeId, body = 'x'.repeat(1000)) => {
+    const entry = pendingPipeRoutes.get(pipeId);
+    if (!entry) return;
+    pendingPipeRoutes.delete(pipeId);
+    entry.resolve({ status: 200, contentType: 'application/octet-stream', body });
+    await entry.done;
+  };
+  const abortAllPendingPipeRoutes = async () => {
+    const entries = Array.from(pendingPipeRoutes.values());
+    pendingPipeRoutes.clear();
+    for (const entry of entries) {
+      entry.resolve(null);
+    }
+    await Promise.allSettled(entries.map((entry) => entry.done));
+  };
+
   try {
     const page = await context.newPage();
     await page.route('**/api/direct-pipe/**', async (route) => {
-      await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
+      const segments = new URL(route.request().url()).pathname.split('/').filter(Boolean);
+      const pipeIdx = segments.indexOf('direct-pipe');
+      const pipeId = pipeIdx >= 0 && segments[pipeIdx + 1] ? decodeURIComponent(segments[pipeIdx + 1]) : '';
+      let resolveGate;
+      const gate = new Promise((resolve) => {
+        resolveGate = resolve;
+      });
+      let markDone;
+      const done = new Promise((resolve) => {
+        markDone = resolve;
+      });
+      if (pipeId) {
+        pendingPipeRoutes.set(pipeId, { resolve: resolveGate, done });
+      }
+      try {
+        const fulfillment = pipeId ? await gate : { status: 200, contentType: 'application/octet-stream', body: '' };
+        if (fulfillment) {
+          await route.fulfill(fulfillment);
+        } else {
+          await route.abort();
+        }
+      } catch {
+        // Ignore route errors if page/context closed while pending
+      } finally {
+        markDone();
+      }
     });
 
     await page.goto(`${baseUrl}/direct-drop-a11y.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+
+    // Stub showDirectoryPicker so incoming folder batch acceptance does not block on a native picker
+    await page.evaluate(() => {
+      const makeDir = (name) => ({
+        name,
+        getDirectoryHandle: async (child) => makeDir(child),
+        getFileHandle: async () => ({
+          createWritable: async () => ({
+            write: async () => {},
+            close: async () => {},
+            abort: async () => {},
+          }),
+        }),
+      });
+      window.showDirectoryPicker = async () => makeDir('Downloads');
+    });
 
     // Observe all non-empty live-announcer-polite and live-announcer-assertive mutations
     await page.evaluate(() => {
@@ -1024,7 +1082,8 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       }
     }
 
-    // Complete transfer
+    // Complete transfer (release held structured-pipe download and emit direct_pipe_done)
+    await resolvePendingPipeRoute('pipe_milestone_f1');
     await page.evaluate(() => {
       window.__dispatchDirectEvent({
         type: 'direct_pipe_done',
@@ -1174,6 +1233,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     assert.equal(failLogs.assertive.length, 1, 'Failure must emit one assertive announcement');
     assert.match(failLogs.assertive[0], /Download failed: Peer disconnected/);
   } finally {
+    await abortAllPendingPipeRoutes();
     await context.close();
   }
 }
