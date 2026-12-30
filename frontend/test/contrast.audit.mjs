@@ -329,6 +329,67 @@ function ContrastHarness() {
     );
   }
 
+  if (mode === 'ab-inputs') {
+    return React.createElement(
+      'main',
+      { className: 'min-h-screen p-6 space-y-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } },
+      React.createElement(
+        'section',
+        { className: 'max-w-xl mx-auto space-y-4' },
+        React.createElement('h1', { className: 'text-base font-semibold' }, 'Shared .ab-input Surface Modes'),
+        React.createElement(
+          'div',
+          { className: 'space-y-1.5' },
+          React.createElement('label', { htmlFor: 'audit-input-filled', className: 'block text-xs font-medium', style: { color: 'var(--text-secondary)' } }, 'Device name'),
+          React.createElement('input', {
+            id: 'audit-input-filled',
+            type: 'text',
+            className: 'ab-input',
+            defaultValue: 'MacBook Pro',
+          })
+        ),
+        React.createElement(
+          'div',
+          { className: 'space-y-1.5' },
+          React.createElement('label', { htmlFor: 'audit-input-placeholder', className: 'block text-xs font-medium', style: { color: 'var(--text-secondary)' } }, 'Search files'),
+          React.createElement('input', {
+            id: 'audit-input-placeholder',
+            type: 'text',
+            className: 'ab-input',
+            placeholder: 'Search files, folders, or devices...',
+          })
+        ),
+        React.createElement(
+          'div',
+          { className: 'ab-card p-4 space-y-3' },
+          React.createElement(
+            'div',
+            { className: 'space-y-1.5' },
+            React.createElement('label', { htmlFor: 'audit-textarea-card', className: 'block text-xs font-medium', style: { color: 'var(--text-secondary)' } }, 'Clipboard note'),
+            React.createElement('textarea', {
+              id: 'audit-textarea-card',
+              rows: 2,
+              className: 'ab-input resize-none',
+              placeholder: 'Paste text or links to share...',
+            })
+          ),
+          React.createElement(
+            'div',
+            { className: 'space-y-1.5' },
+            React.createElement('label', { htmlFor: 'audit-input-disabled', className: 'block text-xs font-medium', style: { color: 'var(--text-secondary)' } }, 'Read-only endpoint'),
+            React.createElement('input', {
+              id: 'audit-input-disabled',
+              type: 'text',
+              className: 'ab-input',
+              defaultValue: '192.168.1.42:5050',
+              disabled: true,
+            })
+          )
+        )
+      )
+    );
+  }
+
   return React.createElement(
     'main',
     { className: 'min-h-screen p-6', style: { background: 'var(--surface)', color: 'var(--text-primary)' } }
@@ -1119,7 +1180,30 @@ async function auditTheme(browser, baseUrl, theme, failures) {
 
     await page.goto(`${baseUrl}/join`, { waitUntil: 'networkidle' });
     await page.waitForSelector('h1:has-text("Enter 6-digit pairing code")', { timeout: 10000 });
-    await runContrastCheck(page, `${theme}: JoinRoomPage (/join default)`, failures);
+    for (const surfaceStyle of ['default', 'soft', 'crisp']) {
+      await page.evaluate((styleName) => {
+        if (styleName === 'default') {
+          document.documentElement.removeAttribute('data-surface-style');
+        } else {
+          document.documentElement.setAttribute('data-surface-style', styleName);
+        }
+        getComputedStyle(document.documentElement).getPropertyValue('--ab-input-border');
+      }, surfaceStyle);
+      await runControlBorderContrastCheck(
+        page,
+        `${theme}/${surfaceStyle}: JoinRoomPage (.ab-input SC 1.4.11 border contrast)`,
+        '.ab-input:not(:disabled)',
+        failures,
+        { minRatio: 3.0, minCount: 1 }
+      );
+      await runContrastCheck(page, `${theme}/${surfaceStyle}: JoinRoomPage (/join)`, failures);
+    }
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute('data-surface-style');
+    });
+    if (process.env.CONTRAST_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `join-${theme}.png`) });
+    }
 
     await page.locator('.digit-input').first().focus();
     await page.keyboard.type('123456');
@@ -1339,6 +1423,43 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     if (process.env.CONTRAST_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `vault-inline-rename-${theme}.png`) });
     }
+
+    // Shared .ab-input across all three surface styles (default, soft, crisp) for resting, hover, and text/placeholder contrast
+    await page.goto(`${baseUrl}/contrast-harness.html?mode=ab-inputs`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('#audit-input-filled', { timeout: 5000 });
+    for (const surfaceStyle of ['default', 'soft', 'crisp']) {
+      await page.evaluate((styleName) => {
+        if (styleName === 'default') {
+          document.documentElement.removeAttribute('data-surface-style');
+        } else {
+          document.documentElement.setAttribute('data-surface-style', styleName);
+        }
+        getComputedStyle(document.documentElement).getPropertyValue('--ab-input-border');
+      }, surfaceStyle);
+      await runControlBorderContrastCheck(
+        page,
+        `${theme}/${surfaceStyle}: .ab-input (SC 1.4.11 resting border contrast)`,
+        '.ab-input:not(:disabled)',
+        failures,
+        { minRatio: 3.0, minCount: 3 }
+      );
+      await runContrastCheck(page, `${theme}/${surfaceStyle}: .ab-input (SC 1.4.3 text & placeholder contrast)`, failures);
+      await page.locator('#audit-input-filled').hover();
+      await runControlBorderContrastCheck(
+        page,
+        `${theme}/${surfaceStyle}: .ab-input (SC 1.4.11 hover border contrast)`,
+        '#audit-input-filled',
+        failures,
+        { minRatio: 3.0, minCount: 1 }
+      );
+      await page.mouse.move(0, 0);
+      if (process.env.CONTRAST_SCREENSHOT_DIR) {
+        await page.screenshot({ path: path.join(process.env.CONTRAST_SCREENSHOT_DIR, `ab-inputs-${theme}-${surfaceStyle}.png`) });
+      }
+    }
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute('data-surface-style');
+    });
   } finally {
     await harnessContext.close();
   }

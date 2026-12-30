@@ -10,6 +10,9 @@
   --border: #E5E7EB;
   --border-hover: #D1D5DB;
   --input-border: #6B7280;
+  --ab-input-border: #767D8A;
+  --ab-input-border-hover: #59606D;
+  --ab-input-surface: #F8F9FA;
   --text-primary: #111827;
   --text-secondary: #4B5563;
   --text-tertiary: #59606D;
@@ -64,6 +67,9 @@ html[data-surface-style="soft"] {
   --surface-alt: #ECECEF;
   --border: #DFDFE4;
   --border-hover: #C8C8D0;
+  --ab-input-border: #737682;
+  --ab-input-border-hover: #565864;
+  --ab-input-surface: #F1F1F4;
 }
 
 html[data-surface-style="crisp"] {
@@ -72,6 +78,9 @@ html[data-surface-style="crisp"] {
   --surface-alt: #F1F5F9;
   --border: #CBD5E1;
   --border-hover: #94A3B8;
+  --ab-input-border: #64748B;
+  --ab-input-border-hover: #475569;
+  --ab-input-surface: #F8FAFC;
 }
 
 html.dark[data-surface-style="soft"] {
@@ -80,6 +89,9 @@ html.dark[data-surface-style="soft"] {
   --surface-alt: #1E1E24;
   --border: rgba(255, 255, 255, 0.1);
   --border-hover: rgba(255, 255, 255, 0.17);
+  --ab-input-border: #70707C;
+  --ab-input-border-hover: #90909E;
+  --ab-input-surface: #1B1B21;
 }
 
 html.dark[data-surface-style="crisp"] {
@@ -88,6 +100,9 @@ html.dark[data-surface-style="crisp"] {
   --surface-alt: #111114;
   --border: rgba(255, 255, 255, 0.14);
   --border-hover: rgba(255, 255, 255, 0.24);
+  --ab-input-border: #787886;
+  --ab-input-border-hover: #9B9BAA;
+  --ab-input-surface: #0D0D10;
 }
 
 html[data-radius="sharp"] {
@@ -125,6 +140,9 @@ html[data-layout-width="wide"] .ab-main-container {
   --border: rgba(255, 255, 255, 0.08);
   --border-hover: rgba(255, 255, 255, 0.14);
   --input-border: #71717A;
+  --ab-input-border: #6B6B74;
+  --ab-input-border-hover: #8A8A96;
+  --ab-input-surface: #161619;
   --text-primary: #FAFAFA;
   --text-secondary: #A1A1AA;
   --text-tertiary: #8E8E98;
@@ -355,13 +373,16 @@ button, [role="button"], a {
   /* ── Inputs (inside @layer components so Tailwind pl-9/pl-10/px-* utilities override cleanly) ── */
   .ab-input {
     @apply w-full text-sm transition-colors duration-150 px-3.5 py-2;
-    background: var(--surface-alt);
-    border: 1px solid var(--border);
+    background: var(--ab-input-surface);
+    border: 1px solid var(--ab-input-border);
     border-radius: var(--ab-radius-input);
     color: var(--text-primary);
   }
   .ab-input::placeholder {
     color: var(--text-tertiary);
+  }
+  .ab-input:hover:not(:disabled):not(:focus) {
+    border-color: var(--ab-input-border-hover);
   }
   .ab-input:focus {
     outline: 2px solid transparent;
@@ -374,6 +395,10 @@ button, [role="button"], a {
     outline-offset: 2px;
     border-color: var(--focus-ring);
     box-shadow: 0 0 0 2px var(--focus-ring-offset);
+  }
+  .ab-input:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   .digit-input {

@@ -15,6 +15,8 @@ export default {
           border: 'var(--border)',
           borderHover: 'var(--border-hover)',
           inputBorder: 'var(--input-border)',
+          abInputBorder: 'var(--ab-input-border)',
+          abInputSurface: 'var(--ab-input-surface)',
           textPrimary: 'var(--text-primary)',
           textSecondary: 'var(--text-secondary)',
           textTertiary: 'var(--text-tertiary)',
