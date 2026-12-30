@@ -166,22 +166,26 @@ const CLI_SPEC = Object.freeze({
       subactions: Object.freeze([
         Object.freeze({
           name: 'list',
+          aliases: Object.freeze(['ls']),
           usage: 'airbridge hosts list [--json]',
           description: 'List saved host profiles',
         }),
         Object.freeze({
           name: 'add',
+          aliases: Object.freeze([]),
           usage:
             'airbridge hosts add <alias> <url|--url <url>> [--pin <pin>] [--hostname <name>] [--default] [--json]',
           description: 'Save or update a host profile',
         }),
         Object.freeze({
           name: 'remove',
+          aliases: Object.freeze(['rm', 'delete']),
           usage: 'airbridge hosts remove <alias> [--json]',
           description: 'Remove a saved host profile',
         }),
         Object.freeze({
           name: 'default',
+          aliases: Object.freeze([]),
           usage: 'airbridge hosts default [<alias>|--clear] [--json]',
           description: 'Show, set, or clear the default host profile',
         }),
@@ -336,16 +340,19 @@ const CLI_SPEC = Object.freeze({
       subactions: Object.freeze([
         Object.freeze({
           name: 'on',
+          aliases: Object.freeze(['enable', 'install']),
           usage: 'airbridge autostart on [--platform <os>] [--json]',
           description: 'Enable launching AirBridge at system startup',
         }),
         Object.freeze({
           name: 'off',
+          aliases: Object.freeze(['disable', 'uninstall']),
           usage: 'airbridge autostart off [--platform <os>] [--json]',
           description: 'Disable launching AirBridge at system startup',
         }),
         Object.freeze({
           name: 'status',
+          aliases: Object.freeze([]),
           usage: 'airbridge autostart status [--platform <os>] [--json]',
           description: 'Show current launch-at-startup status',
         }),
@@ -370,16 +377,19 @@ const CLI_SPEC = Object.freeze({
       subactions: Object.freeze([
         Object.freeze({
           name: 'on',
+          aliases: Object.freeze(['enable', 'install']),
           usage: 'airbridge context-menu on [--platform <os>] [--json]',
           description: 'Enable OS file manager context menu integration',
         }),
         Object.freeze({
           name: 'off',
+          aliases: Object.freeze(['disable', 'uninstall']),
           usage: 'airbridge context-menu off [--platform <os>] [--json]',
           description: 'Disable OS file manager context menu integration',
         }),
         Object.freeze({
           name: 'status',
+          aliases: Object.freeze([]),
           usage: 'airbridge context-menu status [--platform <os>] [--json]',
           description: 'Show OS file manager context menu status',
         }),
@@ -773,6 +783,9 @@ const CLI_SPEC = Object.freeze({
       repeatable: false,
       group: 'Discovery & Hosts',
       commands: Object.freeze(['hosts']),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
       description: 'Optional mDNS/LAN hostname when saving a host profile',
     }),
     Object.freeze({
@@ -781,6 +794,9 @@ const CLI_SPEC = Object.freeze({
       repeatable: false,
       group: 'Discovery & Hosts',
       commands: Object.freeze(['hosts']),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
       description: 'Mark a saved host as the default target (with "hosts add")',
     }),
     Object.freeze({
@@ -789,6 +805,9 @@ const CLI_SPEC = Object.freeze({
       repeatable: false,
       group: 'Discovery & Hosts',
       commands: Object.freeze(['hosts']),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['default']),
+      }),
       description: 'Clear the default saved host (with "hosts default")',
     }),
     Object.freeze({
@@ -811,6 +830,9 @@ const CLI_SPEC = Object.freeze({
         'restart',
         'status',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
       description:
         'AirBridge server host (default: AIRBRIDGE_HOST or 127.0.0.1)',
     }),
@@ -835,6 +857,10 @@ const CLI_SPEC = Object.freeze({
         'status',
         'service',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+        service: Object.freeze(['install', 'uninstall', 'port']),
+      }),
       description:
         'AirBridge server port (default: AIRBRIDGE_PORT, PORT, or 5050)',
     }),
@@ -858,6 +884,9 @@ const CLI_SPEC = Object.freeze({
         'restart',
         'status',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
       description: 'Full AirBridge server base URL (overrides --host/--port)',
     }),
     Object.freeze({
@@ -877,6 +906,9 @@ const CLI_SPEC = Object.freeze({
         'clipboard',
         'paste',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
       description:
         'Office Security Room PIN (prefer AIRBRIDGE_PIN env for safety)',
     }),
@@ -900,6 +932,9 @@ const CLI_SPEC = Object.freeze({
         'restart',
         'status',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
       description: 'Custom CA or server PEM certificate file for HTTPS hosts',
     }),
     Object.freeze({
@@ -922,6 +957,9 @@ const CLI_SPEC = Object.freeze({
         'restart',
         'status',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
       description:
         'Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
     }),
@@ -944,6 +982,9 @@ const CLI_SPEC = Object.freeze({
         'restart',
         'status',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
       description: 'Skip TLS certificate verification for HTTPS hosts (unsafe)',
     }),
     Object.freeze({
@@ -985,6 +1026,9 @@ const CLI_SPEC = Object.freeze({
       repeatable: false,
       group: 'System & Output',
       commands: Object.freeze(['service']),
+      subactions: Object.freeze({
+        service: Object.freeze(['install', 'uninstall']),
+      }),
       description:
         'Skip installing or removing OS context menu integration (with "service")',
     }),
@@ -1064,6 +1108,9 @@ const CLI_SPEC = Object.freeze({
         'paste',
         'status',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
     }),
     Object.freeze({
       name: 'AIRBRIDGE_HOST',
@@ -1082,6 +1129,9 @@ const CLI_SPEC = Object.freeze({
         'restart',
         'status',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
     }),
     Object.freeze({
       name: 'AIRBRIDGE_PORT',
@@ -1101,6 +1151,10 @@ const CLI_SPEC = Object.freeze({
         'status',
         'service',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+        service: Object.freeze(['install', 'uninstall', 'port']),
+      }),
     }),
     Object.freeze({
       name: 'AIRBRIDGE_PIN',
@@ -1116,6 +1170,9 @@ const CLI_SPEC = Object.freeze({
         'clipboard',
         'paste',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
     }),
     Object.freeze({
       name: 'AIRBRIDGE_HOST_ALIAS',
@@ -1146,6 +1203,9 @@ const CLI_SPEC = Object.freeze({
         'paste',
         'status',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
     }),
     Object.freeze({
       name: 'AIRBRIDGE_TLS_FINGERPRINT',
@@ -1162,6 +1222,9 @@ const CLI_SPEC = Object.freeze({
         'paste',
         'status',
       ]),
+      subactions: Object.freeze({
+        hosts: Object.freeze(['add']),
+      }),
     }),
   ]),
   notes: Object.freeze([
@@ -1248,20 +1311,117 @@ function formatUnexpectedPositionalsError(commandName, extras) {
   return `Unexpected positional argument(s) for "${commandName}": ${joined}.`;
 }
 
-function formatUnsupportedFlagError(flag, commandName, optionSpec) {
+function resolveSubactionName(commandName, rawAction) {
+  if (typeof rawAction !== 'string') return null;
+  const normalized = rawAction.trim().toLowerCase();
+  if (!normalized) return null;
+  const cmdSpec = COMMAND_BY_NAME.get(commandName);
+  if (!cmdSpec || !Array.isArray(cmdSpec.subactions)) {
+    return normalized;
+  }
+  for (const sub of cmdSpec.subactions) {
+    if (
+      sub.name === normalized ||
+      (Array.isArray(sub.aliases) && sub.aliases.includes(normalized))
+    ) {
+      return sub.name;
+    }
+  }
+  return null;
+}
+
+function isEntryAllowedForTarget(entry, commandName, subaction = null) {
+  if (!entry || !Array.isArray(entry.commands)) return false;
+  if (entry.commands.includes('*')) return true;
+  if (!entry.commands.includes(commandName)) return false;
+  if (
+    subaction &&
+    entry.subactions &&
+    Object.hasOwn(entry.subactions, commandName)
+  ) {
+    const allowedSubactions = entry.subactions[commandName];
+    return (
+      Array.isArray(allowedSubactions) && allowedSubactions.includes(subaction)
+    );
+  }
+  return true;
+}
+
+function getActiveSubaction(parsed, activeCommand) {
+  if (activeCommand === 'hosts') {
+    return resolveSubactionName('hosts', parsed.hostsAction || 'list');
+  }
+  if (activeCommand === 'service') {
+    return resolveSubactionName('service', parsed.serviceAction);
+  }
+  if (activeCommand === 'autostart') {
+    return resolveSubactionName('autostart', parsed.autostartAction);
+  }
+  if (activeCommand === 'context-menu') {
+    return resolveSubactionName('context-menu', parsed.contextMenuAction);
+  }
+  if (activeCommand === 'completions') {
+    return resolveSubactionName('completions', parsed.completionShell);
+  }
+  return null;
+}
+
+function getExplicitSubaction(parsed, activeCommand) {
+  if (activeCommand === 'hosts') {
+    return resolveSubactionName('hosts', parsed.hostsAction);
+  }
+  if (activeCommand === 'service') {
+    return resolveSubactionName('service', parsed.serviceAction);
+  }
+  if (activeCommand === 'autostart') {
+    return resolveSubactionName('autostart', parsed.autostartAction);
+  }
+  if (activeCommand === 'context-menu') {
+    return resolveSubactionName('context-menu', parsed.contextMenuAction);
+  }
+  if (activeCommand === 'completions') {
+    return resolveSubactionName('completions', parsed.completionShell);
+  }
+  return null;
+}
+
+function formatUnsupportedFlagError(
+  flag,
+  commandName,
+  optionSpec,
+  subaction = null,
+) {
   if (commandName === 'watch' && flag === '--throttle') {
     return 'Cannot use --throttle with "watch". Use "airbridge get --throttle <rate>" for rate-limited downloads.';
   }
-  const supported = Array.isArray(optionSpec.commands)
+  const allowedCommands = Array.isArray(optionSpec.commands)
     ? optionSpec.commands.filter((cmd) => cmd !== '*')
     : [];
-  if (supported.length === 1) {
-    return `Cannot use ${flag} with "${commandName}". ${flag} is only supported with "${supported[0]}".`;
+  const targetLabel =
+    subaction && allowedCommands.includes(commandName)
+      ? `${commandName} ${subaction}`
+      : commandName;
+  const supportedTargets = [];
+  for (const cmd of allowedCommands) {
+    if (
+      optionSpec.subactions &&
+      Object.hasOwn(optionSpec.subactions, cmd) &&
+      Array.isArray(optionSpec.subactions[cmd])
+    ) {
+      for (const sub of optionSpec.subactions[cmd]) {
+        supportedTargets.push(`${cmd} ${sub}`);
+      }
+    } else {
+      supportedTargets.push(cmd);
+    }
   }
-  if (supported.length > 1) {
-    return `Cannot use ${flag} with "${commandName}". ${flag} is only supported with: ${supported.join(', ')}.`;
+  if (supportedTargets.length === 1) {
+    return `Cannot use ${flag} with "${targetLabel}". ${flag} is only supported with "${supportedTargets[0]}".`;
   }
-  return `Cannot use ${flag} with "${commandName}".`;
+  if (supportedTargets.length > 1) {
+    return `Cannot use ${flag} with "${targetLabel}". ${flag} is only supported with: ${supportedTargets.join(', ')}.`;
+  }
+  return `Cannot use ${flag} with "${targetLabel}".`;
 }
 
 function validateCommandPositionals(parsed, activeCommand) {
@@ -1367,21 +1527,23 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
 
   const commandSpec = COMMAND_BY_NAME.get(activeCommand);
   if (commandSpec) {
+    const activeSubaction = getActiveSubaction(parsed, activeCommand);
     const seenFlags = new Set();
     for (const flag of explicitFlags) {
       if (seenFlags.has(flag)) continue;
       seenFlags.add(flag);
       const optionSpec = FLAG_TO_OPTION.get(flag);
       if (!optionSpec) continue;
-      const allowedCommands = Array.isArray(optionSpec.commands)
-        ? optionSpec.commands
-        : [];
       if (
-        !allowedCommands.includes('*') &&
-        !allowedCommands.includes(activeCommand)
+        !isEntryAllowedForTarget(optionSpec, activeCommand, activeSubaction)
       ) {
         throw new Error(
-          formatUnsupportedFlagError(flag, activeCommand, optionSpec),
+          formatUnsupportedFlagError(
+            flag,
+            activeCommand,
+            optionSpec,
+            activeSubaction,
+          ),
         );
       }
     }
@@ -1876,17 +2038,6 @@ function formatEnvLine(envEntry) {
   return `${prefix.padEnd(HELP_OPTION_COL_WIDTH)}${envEntry.description}`;
 }
 
-function normalizeHelpAction(action) {
-  if (typeof action !== 'string') return null;
-  const normalized = action.trim().toLowerCase();
-  if (!normalized) return null;
-  if (normalized === 'enable' || normalized === 'install') return 'on';
-  if (normalized === 'disable' || normalized === 'uninstall') return 'off';
-  if (normalized === 'ls') return 'list';
-  if (normalized === 'rm' || normalized === 'delete') return 'remove';
-  return normalized;
-}
-
 function resolveCommandSpec(commandName) {
   if (typeof commandName !== 'string') return null;
   const trimmed = commandName.trim().toLowerCase();
@@ -1896,11 +2047,22 @@ function resolveCommandSpec(commandName) {
   return COMMAND_BY_NAME.get(canonical) || null;
 }
 
-function getOptionsForCommand(commandName) {
-  return CLI_SPEC.options.filter((opt) => {
-    if (!Array.isArray(opt.commands)) return false;
-    return opt.commands.includes('*') || opt.commands.includes(commandName);
-  });
+function getOptionsForCommand(commandName, subaction = null) {
+  const normalizedSubaction = subaction
+    ? resolveSubactionName(commandName, subaction)
+    : null;
+  return CLI_SPEC.options.filter((opt) =>
+    isEntryAllowedForTarget(opt, commandName, normalizedSubaction),
+  );
+}
+
+function getEnvironmentForCommand(commandName, subaction = null) {
+  const normalizedSubaction = subaction
+    ? resolveSubactionName(commandName, subaction)
+    : null;
+  return CLI_SPEC.environment.filter((entry) =>
+    isEntryAllowedForTarget(entry, commandName, normalizedSubaction),
+  );
 }
 
 function renderGroupedOptions(options) {
@@ -1983,13 +2145,12 @@ function renderCommandHelp(cmd, rawAction = null) {
     `${CLI_SPEC.program} ${cmd.name}${aliasSuffix} - ${cmd.description}`,
   );
 
+  const normalizedAction = rawAction
+    ? resolveSubactionName(cmd.name, rawAction)
+    : null;
   const matchedSubaction =
-    Array.isArray(cmd.subactions) && rawAction
-      ? cmd.subactions.find(
-          (sub) =>
-            sub.name === rawAction ||
-            sub.name === normalizeHelpAction(rawAction),
-        )
+    Array.isArray(cmd.subactions) && normalizedAction
+      ? cmd.subactions.find((sub) => sub.name === normalizedAction)
       : null;
 
   lines.push('', 'Usage:');
@@ -2012,7 +2173,8 @@ function renderCommandHelp(cmd, rawAction = null) {
     }
   }
 
-  const commandOptions = getOptionsForCommand(cmd.name);
+  const subactionName = matchedSubaction ? matchedSubaction.name : null;
+  const commandOptions = getOptionsForCommand(cmd.name, subactionName);
   if (commandOptions.length > 0) {
     lines.push('', 'Options:');
     if (commandOptions.length > 10) {
@@ -2024,10 +2186,7 @@ function renderCommandHelp(cmd, rawAction = null) {
     }
   }
 
-  const envEntries = CLI_SPEC.environment.filter(
-    (entry) =>
-      Array.isArray(entry.commands) && entry.commands.includes(cmd.name),
-  );
+  const envEntries = getEnvironmentForCommand(cmd.name, subactionName);
   if (envEntries.length > 0) {
     lines.push('', 'Environment:');
     for (const envEntry of envEntries) {
@@ -2036,9 +2195,17 @@ function renderCommandHelp(cmd, rawAction = null) {
   }
 
   if (Array.isArray(cmd.examples) && cmd.examples.length > 0) {
-    lines.push('', 'Examples:');
-    for (const example of cmd.examples) {
-      lines.push(`  ${example}`);
+    const subactionPrefix = matchedSubaction
+      ? `${CLI_SPEC.program} ${cmd.name} ${matchedSubaction.name}`
+      : null;
+    const examplesToShow = subactionPrefix
+      ? cmd.examples.filter((example) => example.includes(subactionPrefix))
+      : cmd.examples;
+    if (examplesToShow.length > 0) {
+      lines.push('', 'Examples:');
+      for (const example of examplesToShow) {
+        lines.push(`  ${example}`);
+      }
     }
   }
 
@@ -2187,375 +2354,386 @@ function parseArgs(argv, env = process.env) {
   let invokedCommand = null;
   const explicitFlags = [];
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
+  try {
+    for (let i = 0; i < argv.length; i += 1) {
+      const arg = argv[i];
 
-    if (positionalOnly) {
-      parsed.paths.push(arg);
-      continue;
-    }
+      if (positionalOnly) {
+        parsed.paths.push(arg);
+        continue;
+      }
 
-    if (arg === '--') {
-      positionalOnly = true;
-      continue;
-    }
+      if (arg === '--') {
+        positionalOnly = true;
+        continue;
+      }
 
-    if (arg === '-h' || arg === '--help') {
-      parsed.help = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '-h' || arg === '--help') {
+        parsed.help = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '-v' || arg === '--version') {
-      parsed.version = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '-v' || arg === '--version') {
+        parsed.version = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--notify') {
-      parsed.notify = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--notify') {
+        parsed.notify = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--no-autostart') {
-      parsed.autoStart = false;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--no-autostart') {
+        parsed.autoStart = false;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--no-context-menu') {
-      parsed.contextMenu = false;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--no-context-menu') {
+        parsed.contextMenu = false;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--json') {
-      parsed.json = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--json') {
+        parsed.json = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--get') {
-      parsed.get = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--get') {
+        parsed.get = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--stdout') {
-      parsed.stdout = true;
-      parsed.out = null;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--stdout') {
+        parsed.stdout = true;
+        parsed.out = null;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--zip') {
-      parsed.zip = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--zip') {
+        parsed.zip = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--all') {
-      parsed.all = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--all') {
+        parsed.all = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--overwrite') {
-      parsed.overwrite = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--overwrite') {
+        parsed.overwrite = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--rename') {
-      parsed.rename = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--rename') {
+        parsed.rename = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--resume') {
-      parsed.resume = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--resume') {
+        parsed.resume = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--no-archive-stream') {
-      parsed.archiveStream = false;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--no-archive-stream') {
+        parsed.archiveStream = false;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--encrypt') {
-      parsed.encrypt = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--encrypt') {
+        parsed.encrypt = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--decrypt') {
-      parsed.decrypt = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--decrypt') {
+        parsed.decrypt = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--keep-encrypted') {
-      parsed.keepEncrypted = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--keep-encrypted') {
+        parsed.keepEncrypted = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--no-progress') {
-      parsed.progress = false;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--no-progress') {
+        parsed.progress = false;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--qr') {
-      parsed.qr = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--qr') {
+        parsed.qr = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--qr-single-use') {
-      parsed.qrSingleUse = true;
-      parsed.qr = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--qr-single-use') {
+        parsed.qrSingleUse = true;
+        parsed.qr = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--insecure') {
-      cliFlags.insecure = true;
-      parsed.insecure = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--insecure') {
+        cliFlags.insecure = true;
+        parsed.insecure = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--default') {
-      parsed.setDefault = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--default') {
+        parsed.setDefault = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '--clear') {
-      parsed.clearDefault = true;
-      explicitFlags.push(arg);
-      continue;
-    }
+      if (arg === '--clear') {
+        parsed.clearDefault = true;
+        explicitFlags.push(arg);
+        continue;
+      }
 
-    if (arg === '-t' || arg === '--text') {
-      explicitFlags.push(arg);
-      const next = argv[i + 1];
-      if (next === undefined) {
-        parsed.readStdin = true;
+      if (arg === '-t' || arg === '--text') {
+        explicitFlags.push(arg);
+        const next = argv[i + 1];
+        if (next === undefined) {
+          parsed.readStdin = true;
+          parsed.command = parsed.command || 'clipboard';
+          continue;
+        }
+        i += 1;
+        if (next === '-') {
+          parsed.readStdin = true;
+        } else {
+          parsed.text = next;
+        }
         parsed.command = parsed.command || 'clipboard';
         continue;
       }
-      i += 1;
-      if (next === '-') {
-        parsed.readStdin = true;
-      } else {
-        parsed.text = next;
-      }
-      parsed.command = parsed.command || 'clipboard';
-      continue;
-    }
 
-    if (arg.startsWith('--text=')) {
-      explicitFlags.push('--text');
-      const val = arg.slice('--text='.length);
-      if (val === '-') {
-        parsed.readStdin = true;
-      } else {
-        parsed.text = val;
+      if (arg.startsWith('--text=')) {
+        explicitFlags.push('--text');
+        const val = arg.slice('--text='.length);
+        if (val === '-') {
+          parsed.readStdin = true;
+        } else {
+          parsed.text = val;
+        }
+        parsed.command = parsed.command || 'clipboard';
+        continue;
       }
-      parsed.command = parsed.command || 'clipboard';
-      continue;
-    }
 
-    if (arg === '--remember') {
-      explicitFlags.push('--remember');
-      const next = argv[i + 1];
+      if (arg === '--remember') {
+        explicitFlags.push('--remember');
+        const next = argv[i + 1];
+        if (
+          allowSpaceRememberAlias &&
+          parsed.command !== null &&
+          next !== undefined &&
+          !next.startsWith('-') &&
+          !COMMANDS.has(next) &&
+          ALIAS_REGEX.test(next)
+        ) {
+          parsed.remember = normalizeHostAlias(argv[++i]);
+        } else {
+          parsed.remember = true;
+        }
+        continue;
+      }
+
+      if (arg.startsWith('--remember=')) {
+        explicitFlags.push('--remember');
+        const aliasVal = arg.slice('--remember='.length).trim();
+        if (!aliasVal) {
+          throw new Error('Missing value for --remember');
+        }
+        parsed.remember = normalizeHostAlias(aliasVal);
+        continue;
+      }
+
+      const valueOption = tryParseValueOption(argv, i, parsed, cliFlags);
+      if (valueOption.matched) {
+        explicitFlags.push(valueOption.flagName);
+        i = valueOption.nextIndex;
+        continue;
+      }
+
+      if (arg.startsWith('-') && arg !== '-') {
+        throw new Error(`Unknown option: ${arg}`);
+      }
+
+      if (!parsed.command && parsed.paths.length === 0 && COMMANDS.has(arg)) {
+        const normalizedCommand = COMMAND_ALIASES.get(arg);
+        invokedCommand = normalizedCommand;
+        allowSpaceRememberAlias =
+          NO_POSITIONAL_REMEMBER_COMMANDS.has(normalizedCommand);
+        parsed.invokedCommand = normalizedCommand;
+        if (normalizedCommand === 'paste') {
+          parsed.command = 'clipboard';
+          parsed.get = true;
+        } else {
+          parsed.command = normalizedCommand;
+        }
+        continue;
+      }
+
+      if (parsed.command === 'service' && parsed.serviceAction === null) {
+        const normalized = String(arg).trim().toLowerCase();
+        if (!['install', 'uninstall', 'port'].includes(normalized)) {
+          throw new Error(
+            `Invalid service action "${arg}". Expected one of: install, uninstall, port.`,
+          );
+        }
+        parsed.serviceAction = normalized;
+        continue;
+      }
+
       if (
-        allowSpaceRememberAlias &&
-        parsed.command !== null &&
-        next !== undefined &&
-        !next.startsWith('-') &&
-        !COMMANDS.has(next) &&
-        ALIAS_REGEX.test(next)
+        parsed.command === 'context-menu' &&
+        parsed.contextMenuAction === null
       ) {
-        parsed.remember = normalizeHostAlias(argv[++i]);
-      } else {
-        parsed.remember = true;
+        parsed.contextMenuAction = parseToggleAction(arg, 'context-menu');
+        continue;
       }
-      continue;
-    }
 
-    if (arg.startsWith('--remember=')) {
-      explicitFlags.push('--remember');
-      const aliasVal = arg.slice('--remember='.length).trim();
-      if (!aliasVal) {
-        throw new Error('Missing value for --remember');
+      if (parsed.command === 'autostart' && parsed.autostartAction === null) {
+        parsed.autostartAction = parseToggleAction(arg, 'autostart');
+        continue;
       }
-      parsed.remember = normalizeHostAlias(aliasVal);
-      continue;
+
+      if (parsed.command === 'completions' && parsed.completionShell === null) {
+        const normalized = String(arg).trim().toLowerCase();
+        if (!VALID_COMPLETION_SHELLS.has(normalized)) {
+          throw new Error(
+            `Unsupported shell "${arg}" for completions. Expected one of: ${SUPPORTED_COMPLETION_SHELLS.join(', ')}.`,
+          );
+        }
+        parsed.completionShell = normalized;
+        continue;
+      }
+
+      if (parsed.command === 'hosts' && parsed.hostsAction === null) {
+        const normalized = String(arg).trim().toLowerCase();
+        const actionMap = {
+          list: 'list',
+          ls: 'list',
+          add: 'add',
+          remove: 'remove',
+          rm: 'remove',
+          delete: 'remove',
+          default: 'default',
+        };
+        if (!Object.hasOwn(actionMap, normalized)) {
+          throw new Error(
+            `Invalid hosts action "${arg}". Expected one of: list, add, remove, default.`,
+          );
+        }
+        parsed.hostsAction = actionMap[normalized];
+        continue;
+      }
+
+      if (
+        parsed.command === 'clipboard' &&
+        !parsed.get &&
+        parsed.text === null &&
+        !parsed.readStdin
+      ) {
+        if (arg === '-') {
+          parsed.readStdin = true;
+        } else {
+          parsed.text = arg;
+        }
+        continue;
+      }
+
+      parsed.paths.push(arg);
     }
 
-    const valueOption = tryParseValueOption(argv, i, parsed, cliFlags);
-    if (valueOption.matched) {
-      explicitFlags.push(valueOption.flagName);
-      i = valueOption.nextIndex;
-      continue;
-    }
-
-    if (arg.startsWith('-') && arg !== '-') {
-      throw new Error(`Unknown option: ${arg}`);
-    }
-
-    if (!parsed.command && parsed.paths.length === 0 && COMMANDS.has(arg)) {
-      const normalizedCommand = COMMAND_ALIASES.get(arg);
-      invokedCommand = normalizedCommand;
-      allowSpaceRememberAlias =
-        NO_POSITIONAL_REMEMBER_COMMANDS.has(normalizedCommand);
-      parsed.invokedCommand = normalizedCommand;
-      if (normalizedCommand === 'paste') {
+    if (!parsed.command) {
+      if (parsed.text !== null || parsed.readStdin) {
         parsed.command = 'clipboard';
-        parsed.get = true;
-      } else {
-        parsed.command = normalizedCommand;
+      } else if (parsed.get && parsed.paths.length === 0) {
+        parsed.command = 'clipboard';
+      } else if (parsed.paths.length > 0 || parsed.name !== null) {
+        parsed.command = 'send';
       }
-      continue;
-    }
-
-    if (parsed.command === 'service' && parsed.serviceAction === null) {
-      const normalized = String(arg).trim().toLowerCase();
-      if (!['install', 'uninstall', 'port'].includes(normalized)) {
-        throw new Error(
-          `Invalid service action "${arg}". Expected one of: install, uninstall, port.`,
-        );
-      }
-      parsed.serviceAction = normalized;
-      continue;
-    }
-
-    if (
-      parsed.command === 'context-menu' &&
-      parsed.contextMenuAction === null
-    ) {
-      parsed.contextMenuAction = parseToggleAction(arg, 'context-menu');
-      continue;
-    }
-
-    if (parsed.command === 'autostart' && parsed.autostartAction === null) {
-      parsed.autostartAction = parseToggleAction(arg, 'autostart');
-      continue;
-    }
-
-    if (parsed.command === 'completions' && parsed.completionShell === null) {
-      const normalized = String(arg).trim().toLowerCase();
-      if (!VALID_COMPLETION_SHELLS.has(normalized)) {
-        throw new Error(
-          `Unsupported shell "${arg}" for completions. Expected one of: ${SUPPORTED_COMPLETION_SHELLS.join(', ')}.`,
-        );
-      }
-      parsed.completionShell = normalized;
-      continue;
-    }
-
-    if (parsed.command === 'hosts' && parsed.hostsAction === null) {
-      const normalized = String(arg).trim().toLowerCase();
-      const actionMap = {
-        list: 'list',
-        ls: 'list',
-        add: 'add',
-        remove: 'remove',
-        rm: 'remove',
-        delete: 'remove',
-        default: 'default',
-      };
-      if (!Object.hasOwn(actionMap, normalized)) {
-        throw new Error(
-          `Invalid hosts action "${arg}". Expected one of: list, add, remove, default.`,
-        );
-      }
-      parsed.hostsAction = actionMap[normalized];
-      continue;
     }
 
     if (
       parsed.command === 'clipboard' &&
       !parsed.get &&
       parsed.text === null &&
-      !parsed.readStdin
+      !parsed.readStdin &&
+      parsed.paths.length === 0
     ) {
-      if (arg === '-') {
-        parsed.readStdin = true;
-      } else {
-        parsed.text = arg;
+      parsed.get = true;
+    }
+
+    if (parsed.command && !parsed.help && !parsed.version) {
+      validateParsedCommand(parsed, { invokedCommand, explicitFlags });
+    }
+
+    // Explicit CLI --host or --port overrides AIRBRIDGE_URL from env unless --url was also passed on CLI.
+    if (!cliFlags.url && (cliFlags.host !== null || cliFlags.port !== null)) {
+      parsed.url = null;
+    }
+
+    if (parsed.url) {
+      let urlObj;
+      const sourceLabel = cliFlags.url ? '--url' : 'AIRBRIDGE_URL';
+      try {
+        urlObj = new URL(parsed.url);
+      } catch {
+        throw new Error(`Invalid URL for ${sourceLabel}: ${parsed.url}`);
       }
-      continue;
+      if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
+        throw new Error(
+          `Unsupported protocol for ${sourceLabel}: ${urlObj.protocol}`,
+        );
+      }
+      parsed.host = urlObj.hostname;
+      parsed.port = urlObj.port
+        ? parsePort(urlObj.port, sourceLabel)
+        : urlObj.protocol === 'https:'
+          ? 443
+          : 80;
+      parsed.baseUrl = urlObj.origin;
+      parsed.portExplicit = true;
+    } else {
+      const formattedHost =
+        parsed.host.includes(':') && !parsed.host.startsWith('[')
+          ? `[${parsed.host}]`
+          : parsed.host;
+      parsed.baseUrl = `http://${formattedHost}:${parsed.port}`;
     }
 
-    parsed.paths.push(arg);
-  }
-
-  if (!parsed.command) {
-    if (parsed.text !== null || parsed.readStdin) {
-      parsed.command = 'clipboard';
-    } else if (parsed.get && parsed.paths.length === 0) {
-      parsed.command = 'clipboard';
-    } else if (parsed.paths.length > 0 || parsed.name !== null) {
-      parsed.command = 'send';
+    return parsed;
+  } catch (err) {
+    if (err && typeof err === 'object') {
+      const detectedCommand = parsed.invokedCommand || parsed.command || null;
+      err.cliCommand = detectedCommand;
+      err.cliSubaction = detectedCommand
+        ? getExplicitSubaction(parsed, detectedCommand)
+        : null;
     }
+    throw err;
   }
-
-  if (
-    parsed.command === 'clipboard' &&
-    !parsed.get &&
-    parsed.text === null &&
-    !parsed.readStdin &&
-    parsed.paths.length === 0
-  ) {
-    parsed.get = true;
-  }
-
-  if (parsed.command && !parsed.help && !parsed.version) {
-    validateParsedCommand(parsed, { invokedCommand, explicitFlags });
-  }
-
-  // Explicit CLI --host or --port overrides AIRBRIDGE_URL from env unless --url was also passed on CLI.
-  if (!cliFlags.url && (cliFlags.host !== null || cliFlags.port !== null)) {
-    parsed.url = null;
-  }
-
-  if (parsed.url) {
-    let urlObj;
-    const sourceLabel = cliFlags.url ? '--url' : 'AIRBRIDGE_URL';
-    try {
-      urlObj = new URL(parsed.url);
-    } catch {
-      throw new Error(`Invalid URL for ${sourceLabel}: ${parsed.url}`);
-    }
-    if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
-      throw new Error(
-        `Unsupported protocol for ${sourceLabel}: ${urlObj.protocol}`,
-      );
-    }
-    parsed.host = urlObj.hostname;
-    parsed.port = urlObj.port
-      ? parsePort(urlObj.port, sourceLabel)
-      : urlObj.protocol === 'https:'
-        ? 443
-        : 80;
-    parsed.baseUrl = urlObj.origin;
-    parsed.portExplicit = true;
-  } else {
-    const formattedHost =
-      parsed.host.includes(':') && !parsed.host.startsWith('[')
-        ? `[${parsed.host}]`
-        : parsed.host;
-    parsed.baseUrl = `http://${formattedHost}:${parsed.port}`;
-  }
-
-  return parsed;
 }
 
 module.exports = {

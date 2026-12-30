@@ -375,6 +375,45 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
           `Unknown command "${cmdName}" on option "${opt.flags.join(', ')}"`,
         );
       }
+      if (opt.subactions) {
+        for (const [cmdName, allowedSubs] of Object.entries(opt.subactions)) {
+          assert.ok(
+            opt.commands.includes(cmdName),
+            `subactions entry "${cmdName}" missing from commands on "${opt.flags.join(', ')}"`,
+          );
+          const cmdSpec = CLI_SPEC.commands.find((c) => c.name === cmdName);
+          assert.ok(cmdSpec && Array.isArray(cmdSpec.subactions));
+          const validSubs = new Set(cmdSpec.subactions.map((s) => s.name));
+          assert.ok(Array.isArray(allowedSubs) && allowedSubs.length > 0);
+          for (const subName of allowedSubs) {
+            assert.ok(
+              validSubs.has(subName),
+              `Unknown subaction "${cmdName} ${subName}" on option "${opt.flags.join(', ')}"`,
+            );
+          }
+        }
+      }
+    }
+
+    for (const envEntry of CLI_SPEC.environment) {
+      if (!envEntry.subactions) continue;
+      for (const [cmdName, allowedSubs] of Object.entries(
+        envEntry.subactions,
+      )) {
+        assert.ok(
+          envEntry.commands.includes(cmdName),
+          `subactions entry "${cmdName}" missing from commands on env "${envEntry.name}"`,
+        );
+        const cmdSpec = CLI_SPEC.commands.find((c) => c.name === cmdName);
+        assert.ok(cmdSpec && Array.isArray(cmdSpec.subactions));
+        const validSubs = new Set(cmdSpec.subactions.map((s) => s.name));
+        for (const subName of allowedSubs) {
+          assert.ok(
+            validSubs.has(subName),
+            `Unknown subaction "${cmdName} ${subName}" on env "${envEntry.name}"`,
+          );
+        }
+      }
     }
   });
 
@@ -670,6 +709,214 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
       assert.equal(out, '');
       assert.match(err, pattern);
       assert.equal(networkTouched, false);
+    }
+  });
+
+  it('rejects flags disallowed for active subactions and allows valid subaction flags', () => {
+    assert.throws(
+      () => parseArgs(['hosts', 'list', '--default'], {}),
+      /Cannot use --default with "hosts list".*only supported with "hosts add"/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'ls', '--default'], {}),
+      /Cannot use --default with "hosts list".*only supported with "hosts add"/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', '--default'], {}),
+      /Cannot use --default with "hosts list".*only supported with "hosts add"/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'list', '--clear'], {}),
+      /Cannot use --clear with "hosts list".*only supported with "hosts default"/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'list', '--hostname', 'studio.local'], {}),
+      /Cannot use --hostname with "hosts list".*only supported with "hosts add"/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'list', '--url', 'http://127.0.0.1:5050'], {}),
+      /Cannot use --url with "hosts list".*hosts add/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'list', '--host', '127.0.0.1'], {}),
+      /Cannot use --host with "hosts list".*hosts add/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'list', '--port', '5050'], {}),
+      /Cannot use --port with "hosts list".*hosts add/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'list', '--pin', '1234'], {}),
+      /Cannot use --pin with "hosts list".*hosts add/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'list', '--ca-cert', '/tmp/ca.pem'], {}),
+      /Cannot use --ca-cert with "hosts list".*hosts add/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'list', '--fingerprint', VALID_SHA256], {}),
+      /Cannot use --fingerprint with "hosts list".*hosts add/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'list', '--insecure'], {}),
+      /Cannot use --insecure with "hosts list".*hosts add/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'remove', 'studio', '--default'], {}),
+      /Cannot use --default with "hosts remove".*only supported with "hosts add"/,
+    );
+    assert.throws(
+      () => parseArgs(['hosts', 'default', '--default'], {}),
+      /Cannot use --default with "hosts default".*only supported with "hosts add"/,
+    );
+    assert.throws(
+      () =>
+        parseArgs(
+          ['hosts', 'add', 'studio', 'http://127.0.0.1:5050', '--clear'],
+          {},
+        ),
+      /Cannot use --clear with "hosts add".*only supported with "hosts default"/,
+    );
+    assert.throws(
+      () => parseArgs(['service', 'port', '--no-context-menu'], {}),
+      /Cannot use --no-context-menu with "service port".*service install, service uninstall/,
+    );
+
+    // Valid subaction flag combinations continue to parse cleanly
+    const validHostsAdd = parseArgs(
+      [
+        'hosts',
+        'add',
+        'studio',
+        '--url',
+        'http://127.0.0.1:5050',
+        '--hostname',
+        'studio.local',
+        '--pin',
+        '1234',
+        '--default',
+        '--insecure',
+        '--json',
+      ],
+      {},
+    );
+    assert.equal(validHostsAdd.hostsAction, 'add');
+    assert.equal(validHostsAdd.setDefault, true);
+
+    const validHostsDefault = parseArgs(
+      ['hosts', 'default', '--clear', '--json'],
+      {},
+    );
+    assert.equal(validHostsDefault.hostsAction, 'default');
+    assert.equal(validHostsDefault.clearDefault, true);
+
+    const validServiceInstall = parseArgs(
+      ['service', 'install', '--no-context-menu', '--port', '5055', '--json'],
+      {},
+    );
+    assert.equal(validServiceInstall.serviceAction, 'install');
+    assert.equal(validServiceInstall.contextMenu, false);
+
+    const validServicePort = parseArgs(
+      ['service', 'port', '--port', '5055', '--platform', 'linux', '--json'],
+      {},
+    );
+    assert.equal(validServicePort.serviceAction, 'port');
+    assert.equal(validServicePort.port, 5055);
+  });
+
+  it('attaches command/subaction metadata to parseArgs errors and prints focused help hints in runCli', async () => {
+    const cases = [
+      {
+        args: ['ls', '--qr'],
+        expectedCommand: 'ls',
+        expectedSubaction: null,
+        expectedHint: 'Run "airbridge ls --help" for usage information.',
+      },
+      {
+        args: ['get', '--qr'],
+        expectedCommand: 'get',
+        expectedSubaction: null,
+        expectedHint: 'Run "airbridge get --help" for usage information.',
+      },
+      {
+        args: ['pull', '--qr'],
+        expectedCommand: 'get',
+        expectedSubaction: null,
+        expectedHint: 'Run "airbridge get --help" for usage information.',
+      },
+      {
+        args: ['hosts', 'list', '--default'],
+        expectedCommand: 'hosts',
+        expectedSubaction: 'list',
+        expectedHint:
+          'Run "airbridge hosts list --help" for usage information.',
+      },
+      {
+        args: ['hosts', 'ls', '--default'],
+        expectedCommand: 'hosts',
+        expectedSubaction: 'list',
+        expectedHint:
+          'Run "airbridge hosts list --help" for usage information.',
+      },
+      {
+        args: ['service', 'port', '--no-context-menu'],
+        expectedCommand: 'service',
+        expectedSubaction: 'port',
+        expectedHint:
+          'Run "airbridge service port --help" for usage information.',
+      },
+      {
+        args: ['autostart', 'enable', '--port', '5050'],
+        expectedCommand: 'autostart',
+        expectedSubaction: 'on',
+        expectedHint:
+          'Run "airbridge autostart on --help" for usage information.',
+      },
+      {
+        args: ['--unknown-flag'],
+        expectedCommand: null,
+        expectedSubaction: null,
+        expectedHint: 'Run "airbridge --help" for usage information.',
+      },
+    ];
+
+    for (const {
+      args,
+      expectedCommand,
+      expectedSubaction,
+      expectedHint,
+    } of cases) {
+      assert.throws(
+        () => parseArgs(args, {}),
+        (err) => {
+          assert.equal(err.cliCommand, expectedCommand);
+          assert.equal(err.cliSubaction, expectedSubaction);
+          return true;
+        },
+      );
+
+      let out = '';
+      let err = '';
+      const code = await runCli(args, {
+        stdout: {
+          write: (s) => {
+            out += String(s);
+          },
+        },
+        stderr: {
+          write: (s) => {
+            err += String(s);
+          },
+        },
+        env: {},
+      });
+      assert.equal(code, 1);
+      assert.equal(out, '');
+      assert.ok(
+        err.includes(expectedHint),
+        `Expected "${expectedHint}" in stderr for "airbridge ${args.join(' ')}", got:\n${err}`,
+      );
     }
   });
 });

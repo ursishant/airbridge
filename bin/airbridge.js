@@ -265,7 +265,16 @@ async function runCli(argv, io = {}) {
     parsed = parseArgs(argv, env);
   } catch (err) {
     stderr.write(`Error: ${err.message}\n`);
-    stderr.write('Run "airbridge --help" for usage information.\n');
+    const hintTarget =
+      err && err.cliCommand
+        ? err.cliSubaction
+          ? `${err.cliCommand} ${err.cliSubaction}`
+          : err.cliCommand
+        : null;
+    const helpHint = hintTarget
+      ? `airbridge ${hintTarget} --help`
+      : 'airbridge --help';
+    stderr.write(`Run "${helpHint}" for usage information.\n`);
     return 1;
   }
 

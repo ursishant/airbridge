@@ -194,6 +194,106 @@ describe('CLI_SPEC-driven help rendering', () => {
     assert.match(autostartIo.getOut(), /airbridge autostart on/);
   });
 
+  it('scopes options and environment variables in subaction help for hosts and service', async () => {
+    const hostsListIo = createCaptureIo();
+    assert.equal(await runCli(['hosts', 'list', '--help'], hostsListIo), 0);
+    const hostsListHelp = hostsListIo.getOut();
+    assert.ok(hostsListHelp.includes('--json'));
+    assert.ok(hostsListHelp.includes('--help'));
+    assert.ok(hostsListHelp.includes('--version'));
+    for (const excluded of [
+      '--default',
+      '--clear',
+      '--hostname',
+      '--url',
+      '--host',
+      '--port',
+      '--pin',
+      '--ca-cert',
+      '--fingerprint',
+      '--insecure',
+      'AIRBRIDGE_URL',
+      'AIRBRIDGE_HOST',
+      'AIRBRIDGE_PORT',
+      'AIRBRIDGE_PIN',
+      'AIRBRIDGE_CA_CERT',
+      'AIRBRIDGE_TLS_FINGERPRINT',
+    ]) {
+      assert.ok(
+        !hostsListHelp.includes(excluded),
+        `hosts list --help must exclude ${excluded}`,
+      );
+    }
+
+    const hostsLsIo = createCaptureIo();
+    assert.equal(await runCli(['hosts', 'ls', '--help'], hostsLsIo), 0);
+    assert.equal(hostsLsIo.getOut(), hostsListHelp);
+
+    const hostsRemoveIo = createCaptureIo();
+    assert.equal(await runCli(['hosts', 'remove', '--help'], hostsRemoveIo), 0);
+    const hostsRemoveHelp = hostsRemoveIo.getOut();
+    assert.ok(hostsRemoveHelp.includes('--json'));
+    assert.ok(!hostsRemoveHelp.includes('--default'));
+    assert.ok(!hostsRemoveHelp.includes('--clear'));
+    assert.ok(!hostsRemoveHelp.includes('--url'));
+    assert.ok(!hostsRemoveHelp.includes('AIRBRIDGE_URL'));
+
+    const hostsDefaultIo = createCaptureIo();
+    assert.equal(
+      await runCli(['hosts', 'default', '--help'], hostsDefaultIo),
+      0,
+    );
+    const hostsDefaultHelp = hostsDefaultIo.getOut();
+    assert.ok(hostsDefaultHelp.includes('--clear'));
+    assert.ok(hostsDefaultHelp.includes('--json'));
+    assert.ok(!hostsDefaultHelp.includes('--default'));
+    assert.ok(!hostsDefaultHelp.includes('--hostname'));
+    assert.ok(!hostsDefaultHelp.includes('--url'));
+    assert.ok(!hostsDefaultHelp.includes('--ca-cert'));
+    assert.ok(!hostsDefaultHelp.includes('AIRBRIDGE_URL'));
+
+    const hostsAddIo = createCaptureIo();
+    assert.equal(await runCli(['hosts', 'add', '--help'], hostsAddIo), 0);
+    const hostsAddHelp = hostsAddIo.getOut();
+    for (const included of [
+      '--default',
+      '--hostname',
+      '--url',
+      '--host',
+      '--port',
+      '--pin',
+      '--ca-cert',
+      '--fingerprint',
+      '--insecure',
+      '--json',
+      'AIRBRIDGE_URL',
+      'AIRBRIDGE_PIN',
+    ]) {
+      assert.ok(
+        hostsAddHelp.includes(included),
+        `hosts add --help missing ${included}`,
+      );
+    }
+    assert.ok(!hostsAddHelp.includes('--clear'));
+
+    const servicePortIo = createCaptureIo();
+    assert.equal(await runCli(['service', 'port', '--help'], servicePortIo), 0);
+    const servicePortHelp = servicePortIo.getOut();
+    assert.ok(!servicePortHelp.includes('--no-context-menu'));
+    assert.ok(servicePortHelp.includes('--port'));
+    assert.ok(servicePortHelp.includes('--platform'));
+    assert.ok(servicePortHelp.includes('--json'));
+    assert.ok(servicePortHelp.includes('AIRBRIDGE_PORT'));
+
+    const serviceUninstallIo = createCaptureIo();
+    assert.equal(
+      await runCli(['service', 'uninstall', '--help'], serviceUninstallIo),
+      0,
+    );
+    assert.ok(serviceUninstallIo.getOut().includes('--no-context-menu'));
+    assert.ok(serviceUninstallIo.getOut().includes('AIRBRIDGE_PORT'));
+  });
+
   it('keeps status, --concurrency, and --platform descriptions accurate and synchronized across help and completions', () => {
     const globalHelp = getHelpText();
     const statusHelp = getHelpText('status');

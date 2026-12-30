@@ -354,4 +354,469 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
     assert.match(probe.stdout, /DISC:discover/);
     assert.match(probe.stdout, /REMEMBER_HOSTS:list add remove default/);
   });
+
+  it('scopes Bash flag completions per command, alias, subaction, and implicit send, and validates every suggested flag with parseArgs', (t) => {
+    const check = spawnSync('bash', ['-n'], {
+      input: bashScript,
+      encoding: 'utf8',
+    });
+    if (check.error && check.error.code === 'ENOENT') {
+      t.skip('bash not installed in environment');
+      return;
+    }
+    assert.equal(check.status, 0);
+
+    function expectedFlagsFor(commandName, subaction = null) {
+      return CLI_SPEC.options
+        .filter((opt) => {
+          if (opt.commands.includes('*')) return true;
+          if (!opt.commands.includes(commandName)) return false;
+          if (
+            subaction &&
+            opt.subactions &&
+            Object.hasOwn(opt.subactions, commandName)
+          ) {
+            return opt.subactions[commandName].includes(subaction);
+          }
+          return true;
+        })
+        .flatMap((opt) => opt.flags)
+        .sort();
+    }
+
+    const scenarios = [
+      {
+        label: 'TOP_LEVEL',
+        words: ['airbridge', '-'],
+        expected: expectedFlagsFor('send'),
+        baseArgs: ['file.txt'],
+      },
+      {
+        label: 'IMPLICIT_SEND',
+        words: ['airbridge', 'report.pdf', '-'],
+        expected: expectedFlagsFor('send'),
+        baseArgs: ['report.pdf'],
+      },
+      {
+        label: 'LS',
+        words: ['airbridge', 'ls', '-'],
+        expected: expectedFlagsFor('ls'),
+        baseArgs: ['ls'],
+      },
+      {
+        label: 'GET',
+        words: ['airbridge', 'get', '-'],
+        expected: expectedFlagsFor('get'),
+        baseArgs: ['get', 'file.txt'],
+      },
+      {
+        label: 'PULL_ALIAS',
+        words: ['airbridge', 'pull', '-'],
+        expected: expectedFlagsFor('get'),
+        baseArgs: ['pull', 'file.txt'],
+      },
+      {
+        label: 'RECEIVE_ALIAS',
+        words: ['airbridge', 'receive', '-'],
+        expected: expectedFlagsFor('watch'),
+        baseArgs: ['receive'],
+      },
+      {
+        label: 'DEVICES_ALIAS',
+        words: ['airbridge', 'devices', '-'],
+        expected: expectedFlagsFor('peers'),
+        baseArgs: ['devices'],
+      },
+      {
+        label: 'SCAN_ALIAS',
+        words: ['airbridge', 'scan', '-'],
+        expected: expectedFlagsFor('discover'),
+        baseArgs: ['scan'],
+      },
+      {
+        label: 'PASTE',
+        words: ['airbridge', 'paste', '-'],
+        expected: expectedFlagsFor('paste'),
+        baseArgs: ['paste'],
+      },
+      {
+        label: 'HOSTS_LIST',
+        words: ['airbridge', 'hosts', 'list', '-'],
+        expected: expectedFlagsFor('hosts', 'list'),
+        baseArgs: ['hosts', 'list'],
+      },
+      {
+        label: 'HOSTS_LS_ALIAS',
+        words: ['airbridge', 'hosts', 'ls', '-'],
+        expected: expectedFlagsFor('hosts', 'list'),
+        baseArgs: ['hosts', 'ls'],
+      },
+      {
+        label: 'HOSTS_ADD',
+        words: ['airbridge', 'hosts', 'add', '-'],
+        expected: expectedFlagsFor('hosts', 'add'),
+        baseArgs: ['hosts', 'add', 'studio', 'http://127.0.0.1:5050'],
+      },
+      {
+        label: 'HOSTS_REMOVE',
+        words: ['airbridge', 'hosts', 'remove', '-'],
+        expected: expectedFlagsFor('hosts', 'remove'),
+        baseArgs: ['hosts', 'remove', 'studio'],
+      },
+      {
+        label: 'HOSTS_DEFAULT',
+        words: ['airbridge', 'hosts', 'default', '-'],
+        expected: expectedFlagsFor('hosts', 'default'),
+        baseArgs: ['hosts', 'default'],
+      },
+      {
+        label: 'SERVICE_INSTALL',
+        words: ['airbridge', 'service', 'install', '-'],
+        expected: expectedFlagsFor('service', 'install'),
+        baseArgs: ['service', 'install'],
+      },
+      {
+        label: 'SERVICE_UNINSTALL',
+        words: ['airbridge', 'service', 'uninstall', '-'],
+        expected: expectedFlagsFor('service', 'uninstall'),
+        baseArgs: ['service', 'uninstall'],
+      },
+      {
+        label: 'SERVICE_PORT',
+        words: ['airbridge', 'service', 'port', '-'],
+        expected: expectedFlagsFor('service', 'port'),
+        baseArgs: ['service', 'port'],
+      },
+      {
+        label: 'AUTOSTART_ENABLE',
+        words: ['airbridge', 'autostart', 'enable', '-'],
+        expected: expectedFlagsFor('autostart', 'on'),
+        baseArgs: ['autostart', 'enable'],
+      },
+      {
+        label: 'COMPLETIONS_BASH',
+        words: ['airbridge', 'completions', 'bash', '-'],
+        expected: expectedFlagsFor('completions', 'bash'),
+        baseArgs: ['completions', 'bash'],
+      },
+    ];
+
+    const bashLines = [bashScript];
+    for (const s of scenarios) {
+      bashLines.push(
+        `COMP_WORDS=(${s.words.map((w) => `'${w}'`).join(' ')})`,
+        `COMP_CWORD=${s.words.length - 1}`,
+        '_airbridge_completions',
+        `printf "${s.label}:%s\\n" "\${COMPREPLY[*]}"`,
+      );
+    }
+
+    const probe = spawnSync('bash', ['-c', bashLines.join('\n')], {
+      encoding: 'utf8',
+    });
+    assert.equal(probe.status, 0, probe.stderr);
+
+    const sampleValueByFlag = new Map([
+      ['-t', 'hello'],
+      ['--text', 'hello'],
+      ['-o', '/tmp'],
+      ['--out', '/tmp'],
+      ['--concurrency', '4'],
+      ['--throttle', '1m'],
+      ['--passphrase', 'secret'],
+      ['--passphrase-env', 'AB_PASS'],
+      ['--passphrase-file', '/tmp/pass.txt'],
+      ['--to', 'dev1'],
+      ['--target', 'dev1'],
+      ['--device', 'dev1'],
+      ['--name', 'stdin.txt'],
+      ['--exclude', '*.tmp'],
+      ['--exclude-file', '/tmp/.ignore'],
+      ['--qr-pin', '1234'],
+      ['--qr-expire', '1h'],
+      ['--qr-max-downloads', '5'],
+      ['--timeout', '2000'],
+      ['--host-alias', 'studio'],
+      ['--remember-as', 'studio'],
+      ['--hostname', 'studio.local'],
+      ['--host', '127.0.0.1'],
+      ['-p', '5050'],
+      ['--port', '5050'],
+      ['--url', 'http://127.0.0.1:5050'],
+      ['--pin', '1234'],
+      ['--ca-cert', '/tmp/ca.pem'],
+      ['--fingerprint', 'a'.repeat(64)],
+      ['--sender', 'Alice'],
+      ['--platform', 'linux'],
+    ]);
+
+    for (const s of scenarios) {
+      const match = probe.stdout.match(new RegExp(`^${s.label}:(.*)$`, 'm'));
+      assert.ok(match, `Missing bash probe output for ${s.label}`);
+      const actual = match[1].trim().split(/\s+/).filter(Boolean).sort();
+      assert.deepEqual(
+        actual,
+        s.expected,
+        `Bash flags mismatch for ${s.label}`,
+      );
+
+      for (const flag of actual) {
+        if (flag === '--name') continue; // --name requires '-' stdin target
+        const extra = sampleValueByFlag.has(flag)
+          ? [flag, sampleValueByFlag.get(flag)]
+          : [flag];
+        assert.doesNotThrow(
+          () => parseArgs([...s.baseArgs, ...extra], {}),
+          `Suggested flag ${flag} failed parseArgs for ${s.label}`,
+        );
+      }
+    }
+  });
+
+  it('scopes Zsh option specs per command and subaction', () => {
+    // Top-level _arguments should include send + global flags and exclude command-specific flags like --zip, --no-context-menu, --clear
+    const topLevelSection = zshScript.slice(
+      zshScript.indexOf('_arguments -s -S'),
+      zshScript.indexOf('case "$state" in'),
+    );
+    assert.ok(topLevelSection.includes('--qr['));
+    assert.ok(topLevelSection.includes('--help['));
+    assert.ok(!topLevelSection.includes('--zip['));
+    assert.ok(!topLevelSection.includes('--no-context-menu['));
+    assert.ok(!topLevelSection.includes('--clear['));
+    assert.ok(!topLevelSection.includes('--default['));
+
+    // hosts subaction blocks
+    const hostsSection = zshScript.slice(
+      zshScript.indexOf('        hosts)'),
+      zshScript.indexOf('        clipboard)'),
+    );
+    const hostsListSection = hostsSection.slice(
+      hostsSection.indexOf('                list|ls)'),
+      hostsSection.indexOf('                add)'),
+    );
+    assert.ok(hostsListSection.includes('--json['));
+    assert.ok(!hostsListSection.includes('--default['));
+    assert.ok(!hostsListSection.includes('--clear['));
+    assert.ok(!hostsListSection.includes('--url='));
+    assert.ok(!hostsListSection.includes('--ca-cert='));
+
+    const hostsAddSection = hostsSection.slice(
+      hostsSection.indexOf('                add)'),
+      hostsSection.indexOf('                remove|rm|delete)'),
+    );
+    assert.ok(hostsAddSection.includes('--default['));
+    assert.ok(hostsAddSection.includes('--hostname='));
+    assert.ok(hostsAddSection.includes('--url='));
+    assert.ok(!hostsAddSection.includes('--clear['));
+
+    // service subaction blocks
+    const serviceSection = zshScript.slice(
+      zshScript.indexOf('        service)'),
+      zshScript.indexOf('        autostart)'),
+    );
+    const servicePortSection = serviceSection.slice(
+      serviceSection.indexOf('                port)'),
+      serviceSection.indexOf('              esac'),
+    );
+    assert.ok(servicePortSection.includes('--port='));
+    assert.ok(servicePortSection.includes('--platform='));
+    assert.ok(!servicePortSection.includes('--no-context-menu['));
+
+    const serviceInstallSection = serviceSection.slice(
+      serviceSection.indexOf('                install)'),
+      serviceSection.indexOf('                uninstall)'),
+    );
+    assert.ok(serviceInstallSection.includes('--no-context-menu['));
+
+    // Alias parity in Zsh dispatch
+    assert.ok(zshScript.includes('        get|pull)'));
+    assert.ok(zshScript.includes('        watch|receive)'));
+    assert.ok(zshScript.includes('        peers|devices)'));
+    assert.ok(zshScript.includes('        discover|scan)'));
+    assert.ok(zshScript.includes('        paste)'));
+    assert.ok(zshScript.includes('                on|enable|install)'));
+  });
+
+  it('generates valid Zsh syntax when zsh is available', (t) => {
+    const zshCheck = spawnSync('zsh', ['-n'], {
+      input: zshScript,
+      encoding: 'utf8',
+    });
+    if (zshCheck.error && zshCheck.error.code === 'ENOENT') {
+      t.skip('zsh not installed in environment');
+      return;
+    }
+    assert.equal(
+      zshCheck.status,
+      0,
+      `zsh -n failed:\n${zshCheck.stderr || zshCheck.stdout}`,
+    );
+  });
+
+  it('scopes Fish option completions with __fish_seen_subcommand_from guards', () => {
+    const optionLines = fishScript
+      .split('\n')
+      .filter(
+        (line) =>
+          line.startsWith('complete -c airbridge ') &&
+          (line.includes(' -l ') || line.includes(' -s ')),
+      );
+
+    function evalFishCondition(cond, tokens) {
+      if (!cond) return true;
+      const tokenSet = new Set(tokens);
+      const clauses = cond.split(/;\s*/);
+      let acc = true;
+      for (let i = 0; i < clauses.length; i += 1) {
+        let clause = clauses[i].trim();
+        let op = null;
+        if (i > 0) {
+          if (clause.startsWith('and ')) {
+            op = 'and';
+            clause = clause.slice(4).trim();
+          } else if (clause.startsWith('or ')) {
+            op = 'or';
+            clause = clause.slice(3).trim();
+          }
+        }
+        let negated = false;
+        if (clause.startsWith('not ')) {
+          negated = true;
+          clause = clause.slice(4).trim();
+        }
+        assert.ok(
+          clause.startsWith('__fish_seen_subcommand_from '),
+          `Unexpected Fish condition clause: ${clause}`,
+        );
+        const candidates = clause
+          .slice('__fish_seen_subcommand_from '.length)
+          .trim()
+          .split(/\s+/);
+        let result = candidates.some((c) => tokenSet.has(c));
+        if (negated) result = !result;
+        if (op === 'and') {
+          acc = acc && result;
+        } else if (op === 'or') {
+          acc = acc || result;
+        } else {
+          acc = result;
+        }
+      }
+      return acc;
+    }
+
+    function fishFlagsForTokens(tokens) {
+      const flags = new Set();
+      for (const line of optionLines) {
+        const condMatch = line.match(/ -n '([^']+)'/);
+        const cond = condMatch ? condMatch[1] : null;
+        if (!evalFishCondition(cond, tokens)) continue;
+        const shortMatch = line.match(/ -s ([^\s]+)/);
+        const longMatch = line.match(/ -l ([^\s]+)/);
+        if (shortMatch) flags.add(`-${shortMatch[1]}`);
+        if (longMatch) flags.add(`--${longMatch[1]}`);
+      }
+      return [...flags].sort();
+    }
+
+    function expectedFlagsFor(commandName, subaction = null) {
+      return CLI_SPEC.options
+        .filter((opt) => {
+          if (opt.commands.includes('*')) return true;
+          if (!opt.commands.includes(commandName)) return false;
+          if (
+            subaction &&
+            opt.subactions &&
+            Object.hasOwn(opt.subactions, commandName)
+          ) {
+            return opt.subactions[commandName].includes(subaction);
+          }
+          return true;
+        })
+        .flatMap((opt) => opt.flags)
+        .sort();
+    }
+
+    const fishScenarios = [
+      { tokens: [], expected: expectedFlagsFor('send') },
+      { tokens: ['report.pdf'], expected: expectedFlagsFor('send') },
+      { tokens: ['ls'], expected: expectedFlagsFor('ls') },
+      { tokens: ['get'], expected: expectedFlagsFor('get') },
+      { tokens: ['pull'], expected: expectedFlagsFor('get') },
+      { tokens: ['watch'], expected: expectedFlagsFor('watch') },
+      { tokens: ['receive'], expected: expectedFlagsFor('watch') },
+      { tokens: ['peers'], expected: expectedFlagsFor('peers') },
+      { tokens: ['devices'], expected: expectedFlagsFor('peers') },
+      { tokens: ['discover'], expected: expectedFlagsFor('discover') },
+      { tokens: ['scan'], expected: expectedFlagsFor('discover') },
+      { tokens: ['paste'], expected: expectedFlagsFor('paste') },
+      {
+        tokens: ['hosts', 'list'],
+        expected: expectedFlagsFor('hosts', 'list'),
+      },
+      { tokens: ['hosts', 'ls'], expected: expectedFlagsFor('hosts', 'list') },
+      { tokens: ['hosts', 'add'], expected: expectedFlagsFor('hosts', 'add') },
+      {
+        tokens: ['hosts', 'remove'],
+        expected: expectedFlagsFor('hosts', 'remove'),
+      },
+      {
+        tokens: ['hosts', 'default'],
+        expected: expectedFlagsFor('hosts', 'default'),
+      },
+      {
+        tokens: ['service', 'install'],
+        expected: expectedFlagsFor('service', 'install'),
+      },
+      {
+        tokens: ['service', 'uninstall'],
+        expected: expectedFlagsFor('service', 'uninstall'),
+      },
+      {
+        tokens: ['service', 'port'],
+        expected: expectedFlagsFor('service', 'port'),
+      },
+      {
+        tokens: ['autostart', 'enable'],
+        expected: expectedFlagsFor('autostart', 'on'),
+      },
+      {
+        tokens: ['autostart', 'status'],
+        expected: expectedFlagsFor('autostart', 'status'),
+      },
+      {
+        tokens: ['context-menu', 'status'],
+        expected: expectedFlagsFor('context-menu', 'status'),
+      },
+      {
+        tokens: ['completions', 'fish'],
+        expected: expectedFlagsFor('completions', 'fish'),
+      },
+    ];
+
+    for (const { tokens, expected } of fishScenarios) {
+      assert.deepEqual(
+        fishFlagsForTokens(tokens),
+        expected,
+        `Fish flags mismatch for: airbridge ${tokens.join(' ')}`,
+      );
+    }
+  });
+
+  it('generates valid Fish syntax when fish is available', (t) => {
+    const fishCheck = spawnSync('fish', ['-n'], {
+      input: fishScript,
+      encoding: 'utf8',
+    });
+    if (fishCheck.error && fishCheck.error.code === 'ENOENT') {
+      t.skip('fish not installed in environment');
+      return;
+    }
+    assert.equal(
+      fishCheck.status,
+      0,
+      `fish -n failed:\n${fishCheck.stderr || fishCheck.stdout}`,
+    );
+  });
 });
