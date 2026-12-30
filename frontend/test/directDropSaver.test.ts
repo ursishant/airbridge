@@ -4,6 +4,7 @@ import {
   decodeRelativePathHeader,
   DirectDropBatchSaver,
   formatArchiveFilename,
+  resolveDirectPipeRelativePath,
   type DirectoryHandleLike,
   type FileHandleLike,
 } from '../src/utils/directDropSaver.ts';
@@ -204,9 +205,117 @@ describe('DirectDropBatchSaver', () => {
       decodeRelativePathHeader('project/%E6%97%A5%E6%9C%AC%E8%AA%9E.txt'),
       'project/日本語.txt'
     );
+    assert.equal(
+      decodeRelativePathHeader('caf%C3%A9/r%C3%A9sum%C3%A9.pdf'),
+      'café/résumé.pdf'
+    );
+    assert.equal(
+      decodeRelativePathHeader('photos%20%F0%9F%9A%80/vacation%20%F0%9F%8C%B4.png'),
+      'photos 🚀/vacation 🌴.png'
+    );
     assert.equal(decodeRelativePathHeader('%E0%A4%A'), '%E0%A4%A');
     assert.equal(formatArchiveFilename('design-kit', 4), 'design-kit.zip');
     assert.equal(formatArchiveFilename(null, 3), 'AirBridge-3-files.zip');
     assert.equal(formatArchiveFilename('../evil/folder', 2), 'folder.zip');
+  });
+
+  it('recovers raw UTF-8 bytes decoded as Latin-1 and rejects malformed Latin-1 header values', () => {
+    const toLatin1Header = (utf8Path: string): string =>
+      Array.from(new TextEncoder().encode(utf8Path), (b) => String.fromCharCode(b)).join('');
+
+    assert.equal(decodeRelativePathHeader(toLatin1Header('café/résumé.pdf')), 'café/résumé.pdf');
+    assert.equal(
+      decodeRelativePathHeader(toLatin1Header('日本語/サブ/レポート.txt')),
+      '日本語/サブ/レポート.txt'
+    );
+    assert.equal(
+      decodeRelativePathHeader(toLatin1Header('проекты/отчёт.docx')),
+      'проекты/отчёт.docx'
+    );
+    assert.equal(
+      decodeRelativePathHeader(toLatin1Header('photos 🚀/vacation 🌴.png')),
+      'photos 🚀/vacation 🌴.png'
+    );
+
+    // Malformed / truncated non-UTF-8 Latin-1 bytes must not corrupt the path.
+    assert.equal(decodeRelativePathHeader('\u00e6\u0097/broken.txt'), '');
+    assert.equal(decodeRelativePathHeader('\u00ff\u00fe/bad.bin'), '');
+  });
+
+  it('prefers WebSocket offer and batch row relative paths over HTTP header values', async () => {
+    const mojibakeHeader = Array.from(
+      new TextEncoder().encode('café/wrong-header.pdf'),
+      (b) => String.fromCharCode(b)
+    ).join('');
+
+    // 1. WebSocket offer relativePath wins over header and batch row.
+    assert.equal(
+      resolveDirectPipeRelativePath({
+        offerRelativePath: 'café/résumé.pdf',
+        rowRelativePath: 'café/row-fallback.pdf',
+        headerRelativePath: mojibakeHeader,
+        filename: 'résumé.pdf',
+      }),
+      'café/résumé.pdf'
+    );
+
+    // 2. Batch row relativePath wins over header when offer relativePath is absent.
+    assert.equal(
+      resolveDirectPipeRelativePath({
+        offerRelativePath: '',
+        rowRelativePath: '日本語/レポート.txt',
+        headerRelativePath: '\u00ff\u00fe/corrupt.txt',
+        filename: 'レポート.txt',
+      }),
+      '日本語/レポート.txt'
+    );
+
+    // 3. Falls back to percent-encoded header when both WebSocket paths are missing.
+    assert.equal(
+      resolveDirectPipeRelativePath({
+        offerRelativePath: undefined,
+        rowRelativePath: undefined,
+        headerRelativePath: 'photos%20%F0%9F%9A%80/vacation%20%F0%9F%8C%B4.png',
+        filename: 'vacation 🌴.png',
+      }),
+      'photos 🚀/vacation 🌴.png'
+    );
+
+    // 4. Falls back to filename when WebSocket paths are absent and header is malformed Latin-1.
+    assert.equal(
+      resolveDirectPipeRelativePath({
+        offerRelativePath: '../',
+        rowRelativePath: undefined,
+        headerRelativePath: '\u00e6\u0097/broken.txt',
+        filename: 'отчёт.docx',
+      }),
+      'отчёт.docx'
+    );
+
+    // 5. Verify international folder trees save cleanly via DirectDropBatchSaver.
+    const root = new MemoryDirectoryHandle('Downloads');
+    const saver = new DirectDropBatchSaver({
+      mode: 'directory',
+      rootDir: root,
+      folderName: '日本語',
+      expectedFileCount: 2,
+      triggerDownload: () => {},
+    });
+    const rel1 = resolveDirectPipeRelativePath({
+      offerRelativePath: '日本語/café/résumé.pdf',
+      headerRelativePath: '\u00ff\u00fe/corrupt.pdf',
+      filename: 'résumé.pdf',
+    });
+    const rel2 = resolveDirectPipeRelativePath({
+      offerRelativePath: '日本語/photos 🚀/отчёт.txt',
+      headerRelativePath: '日本語/photos 🚀/отчёт.txt',
+      filename: 'отчёт.txt',
+    });
+    await saver.saveStream(rel1, makeStream(['pdf-data']));
+    await saver.saveStream(rel2, makeStream(['txt-data']));
+    assert.deepEqual(root.collectPaths(), {
+      '日本語/café/résumé.pdf': 'pdf-data',
+      '日本語/photos 🚀/отчёт.txt': 'txt-data',
+    });
   });
 });

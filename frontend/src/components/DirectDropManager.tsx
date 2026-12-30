@@ -74,7 +74,7 @@ import {
   type DirectDeliveryMode,
 } from '../utils/directBatch';
 import {
-  decodeRelativePathHeader,
+  resolveDirectPipeRelativePath,
   DirectDropBatchSaver,
   getZipMemoryLimitBytes,
   supportsDirectoryPicker,
@@ -1490,21 +1490,17 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                     t('directDrop.relayStreamFailed', { status: resp.status })
                   );
                 }
-                const headerRelPath = decodeRelativePathHeader(
-                  resp.headers.get('X-AirBridge-Relative-Path')
-                );
                 const curBatchForRow = batchStateRef.current;
                 const matchingRow =
                   curBatchForRow.phase !== 'idle'
                     ? curBatchForRow.rows.find((r) => r.fileId === targetFileId)
                     : undefined;
-                const resolvedRelPath = sanitizeRelativeDisplayPath(
-                  headerRelPath ||
-                    localizedOffer.relativePath ||
-                    matchingRow?.relativePath ||
-                    localizedOffer.filename,
-                  localizedOffer.filename
-                );
+                const resolvedRelPath = resolveDirectPipeRelativePath({
+                  offerRelativePath: localizedOffer.relativePath,
+                  rowRelativePath: matchingRow?.relativePath,
+                  headerRelativePath: resp.headers.get('X-AirBridge-Relative-Path'),
+                  filename: localizedOffer.filename,
+                });
                 let savedBytes = 0;
                 if (resp.body) {
                   const res = await activeSaver.saveStream(resolvedRelPath, resp.body, {

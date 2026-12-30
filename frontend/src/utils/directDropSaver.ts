@@ -36,10 +36,45 @@ export function getZipMemoryLimitBytes(mobile: boolean = isMobileDevice()): numb
   return mobile ? ZIP_MEMORY_LIMIT_MOBILE_BYTES : ZIP_MEMORY_LIMIT_DESKTOP_BYTES;
 }
 
+function tryDecodeLatin1Utf8(value: string): string | null {
+  const bytes = new Uint8Array(value.length);
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code > 0xff) {
+      return null;
+    }
+    bytes[i] = code;
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 export function decodeRelativePathHeader(raw: string | null | undefined): string {
   if (!raw) return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
+
+  let hasHighLatin1 = false;
+  let hasAboveLatin1 = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code > 0xff) {
+      hasAboveLatin1 = true;
+      break;
+    }
+    if (code >= 0x80) {
+      hasHighLatin1 = true;
+    }
+  }
+
+  if (hasHighLatin1 && !hasAboveLatin1) {
+    const recovered = tryDecodeLatin1Utf8(trimmed);
+    return recovered ?? '';
+  }
+
   if (trimmed.includes('%')) {
     try {
       return decodeURIComponent(trimmed);
@@ -48,6 +83,24 @@ export function decodeRelativePathHeader(raw: string | null | undefined): string
     }
   }
   return trimmed;
+}
+
+export function resolveDirectPipeRelativePath(params: {
+  offerRelativePath?: string | null;
+  rowRelativePath?: string | null;
+  headerRelativePath?: string | null;
+  filename: string;
+}): string {
+  const offerPath = sanitizeRelativeDisplayPath(params.offerRelativePath, '');
+  if (offerPath) return offerPath;
+  const rowPath = sanitizeRelativeDisplayPath(params.rowRelativePath, '');
+  if (rowPath) return rowPath;
+  const headerPath = sanitizeRelativeDisplayPath(
+    decodeRelativePathHeader(params.headerRelativePath),
+    ''
+  );
+  if (headerPath) return headerPath;
+  return sanitizeRelativeDisplayPath(params.filename, params.filename);
 }
 
 export function formatArchiveFilename(folderName: string | null | undefined, fileCount: number): string {

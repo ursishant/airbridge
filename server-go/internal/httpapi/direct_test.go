@@ -8,12 +8,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
@@ -911,5 +913,217 @@ func TestSanitizeRelativeDisplayPathStripsDriveAndTraversal(t *testing.T) {
 		if got := sanitizeRelativeDisplayPath(tc.in); got != tc.want {
 			t.Errorf("sanitizeRelativeDisplayPath(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestFormatHeaderSafePath(t *testing.T) {
+	asciiCases := []string{
+		"design-kit/sub/item-00.txt",
+		"folder with spaces/100% ok.txt",
+		"a-b_c.d/e(1).png",
+	}
+	for _, in := range asciiCases {
+		if got := formatHeaderSafePath(in); got != in {
+			t.Errorf("formatHeaderSafePath(%q) = %q, want unchanged ASCII %q", in, got, in)
+		}
+	}
+
+	nonASCIICases := []string{
+		"café/résumé.pdf",
+		"日本語/レポート.txt",
+		"проекты/отчёт.docx",
+		"photos 🚀/vacation 🌴.png",
+		"100% 日本語/a b.txt",
+	}
+	for _, in := range nonASCIICases {
+		got := formatHeaderSafePath(in)
+		for i := 0; i < len(got); i++ {
+			if got[i] < 0x20 || got[i] > 0x7e {
+				t.Fatalf("formatHeaderSafePath(%q) produced non-ASCII byte 0x%02x in %q", in, got[i], got)
+			}
+		}
+		if strings.Count(got, "/") != strings.Count(in, "/") {
+			t.Errorf("formatHeaderSafePath(%q) = %q, expected '/' separators preserved", in, got)
+		}
+		unescaped, err := url.PathUnescape(got)
+		if err != nil {
+			t.Fatalf("url.PathUnescape(%q) failed: %v", got, err)
+		}
+		if unescaped != in {
+			t.Errorf("round-trip formatHeaderSafePath(%q) -> %q -> %q", in, got, unescaped)
+		}
+	}
+}
+
+func TestSanitizeUTF8RuneTruncation(t *testing.T) {
+	cjkLong := strings.Repeat("日", 150)
+	gotToken := sanitizeDirectToken(cjkLong, 128)
+	if !utf8.ValidString(gotToken) {
+		t.Fatalf("sanitizeDirectToken returned invalid UTF-8")
+	}
+	if utf8.RuneCountInString(gotToken) != 128 {
+		t.Fatalf("sanitizeDirectToken rune count = %d, want 128", utf8.RuneCountInString(gotToken))
+	}
+
+	emojiLong := strings.Repeat("🚀", 150)
+	gotEmojiToken := sanitizeDirectToken("\x00"+emojiLong+"\x1f", 128)
+	if !utf8.ValidString(gotEmojiToken) {
+		t.Fatalf("sanitizeDirectToken(emoji) returned invalid UTF-8")
+	}
+	if utf8.RuneCountInString(gotEmojiToken) != 128 {
+		t.Fatalf("sanitizeDirectToken(emoji) rune count = %d, want 128", utf8.RuneCountInString(gotEmojiToken))
+	}
+
+	// Build a deeply nested non-ASCII path > 512 runes (5 segments * 120 runes + 4 slashes = 604 runes).
+	segA := strings.Repeat("é", 120)
+	segB := strings.Repeat("語", 120)
+	segC := strings.Repeat("Ж", 120)
+	segD := strings.Repeat("🌟", 120)
+	segE := strings.Repeat("あ", 120)
+	rawPath := "../" + strings.Join([]string{segA, segB, segC, segD, segE}, "/")
+	gotPath := sanitizeRelativeDisplayPath(rawPath)
+	if !utf8.ValidString(gotPath) {
+		t.Fatalf("sanitizeRelativeDisplayPath returned invalid UTF-8")
+	}
+	if utf8.RuneCountInString(gotPath) != 512 {
+		t.Fatalf("sanitizeRelativeDisplayPath rune count = %d, want 512", utf8.RuneCountInString(gotPath))
+	}
+	if strings.HasPrefix(gotPath, "..") {
+		t.Fatalf("expected traversal prefix stripped, got %q", gotPath[:16])
+	}
+}
+
+func TestDirectPipeDownloadEncodesNonASCIIHeaders(t *testing.T) {
+	srv, _, sec := newDirectTestServerWithSec(t)
+	bob := dialTestWS(t, srv.URL, "?name=Bob")
+	initB := bob.waitForType(t, "init")
+	bobID, _ := initB["clientId"].(string)
+
+	cases := []struct {
+		name         string
+		filename     string
+		relativePath string
+		wantASCIIHdr bool
+	}{
+		{
+			name:         "accented",
+			filename:     "résumé.pdf",
+			relativePath: "café/résumé.pdf",
+			wantASCIIHdr: false,
+		},
+		{
+			name:         "cjk",
+			filename:     "レポート.txt",
+			relativePath: "日本語/サブ/レポート.txt",
+			wantASCIIHdr: false,
+		},
+		{
+			name:         "cyrillic",
+			filename:     "отчёт.docx",
+			relativePath: "проекты/отчёт.docx",
+			wantASCIIHdr: false,
+		},
+		{
+			name:         "emoji",
+			filename:     "vacation 🌴.png",
+			relativePath: "photos 🚀/vacation 🌴.png",
+			wantASCIIHdr: false,
+		},
+		{
+			name:         "ascii",
+			filename:     "plain.txt",
+			relativePath: "docs/sub/plain.txt",
+			wantASCIIHdr: true,
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := []byte("payload-" + tc.name)
+			extra := fmt.Sprintf(
+				`,"batchId":"batch-i18n","fileId":"f-%d","relativePath":%q,"batchIndex":%d,"batchTotal":%d`,
+				i, tc.relativePath, i+1, len(cases),
+			)
+			status, offer := postDirectOffer(t, sec, srv.URL, "alice", bobID, tc.filename, len(payload), false, extra)
+			if status != http.StatusCreated || offer.PipeID == "" {
+				t.Fatalf("expected 201 offer, got %d", status)
+			}
+			if offer.RelativePath != tc.relativePath {
+				t.Fatalf("offer.RelativePath = %q, want %q", offer.RelativePath, tc.relativePath)
+			}
+
+			var wg sync.WaitGroup
+			var gotRelHdr, gotCD string
+			var gotBody []byte
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				uReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/"+offer.PipeID+"/upload", bytes.NewReader(payload))
+				uReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken("alice")})
+				uRes, err := http.DefaultClient.Do(uReq)
+				if err == nil {
+					uRes.Body.Close()
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				time.Sleep(15 * time.Millisecond)
+				dReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/direct-pipe/"+offer.PipeID+"/download", nil)
+				dReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(bobID)})
+				dRes, err := http.DefaultClient.Do(dReq)
+				if err == nil {
+					defer dRes.Body.Close()
+					gotRelHdr = dRes.Header.Get("X-AirBridge-Relative-Path")
+					gotCD = dRes.Header.Get("Content-Disposition")
+					gotBody, _ = io.ReadAll(dRes.Body)
+				}
+			}()
+			wg.Wait()
+
+			if !bytes.Equal(gotBody, payload) {
+				t.Fatalf("body mismatch: got %q, want %q", string(gotBody), string(payload))
+			}
+
+			// X-AirBridge-Relative-Path must be strictly printable ASCII.
+			for j := 0; j < len(gotRelHdr); j++ {
+				if gotRelHdr[j] < 0x20 || gotRelHdr[j] > 0x7e {
+					t.Fatalf("X-AirBridge-Relative-Path contains non-ASCII byte 0x%02x: %q", gotRelHdr[j], gotRelHdr)
+				}
+			}
+			if tc.wantASCIIHdr {
+				if gotRelHdr != tc.relativePath {
+					t.Fatalf("expected unencoded ASCII header %q, got %q", tc.relativePath, gotRelHdr)
+				}
+			} else {
+				if gotRelHdr == tc.relativePath {
+					t.Fatalf("expected percent-encoded header for %q, got raw value", tc.relativePath)
+				}
+				decodedRel, err := url.PathUnescape(gotRelHdr)
+				if err != nil {
+					t.Fatalf("url.PathUnescape(%q) failed: %v", gotRelHdr, err)
+				}
+				if decodedRel != tc.relativePath {
+					t.Fatalf("decoded X-AirBridge-Relative-Path = %q, want %q", decodedRel, tc.relativePath)
+				}
+			}
+
+			// Content-Disposition must be ASCII-only RFC 5987 format via formatContentDisposition.
+			for j := 0; j < len(gotCD); j++ {
+				if gotCD[j] < 0x20 || gotCD[j] > 0x7e {
+					t.Fatalf("Content-Disposition contains non-ASCII byte 0x%02x: %q", gotCD[j], gotCD)
+				}
+			}
+			if !strings.HasPrefix(gotCD, `attachment; filename="`) || !strings.Contains(gotCD, `; filename*=UTF-8''`) {
+				t.Fatalf("expected RFC 5987 Content-Disposition, got %q", gotCD)
+			}
+			parts := strings.SplitN(gotCD, `; filename*=UTF-8''`, 2)
+			decodedName, err := url.PathUnescape(parts[1])
+			if err != nil {
+				t.Fatalf("url.PathUnescape(filename*=%q) failed: %v", parts[1], err)
+			}
+			if decodedName != tc.filename {
+				t.Fatalf("decoded Content-Disposition filename* = %q, want %q", decodedName, tc.filename)
+			}
+		})
 	}
 }
