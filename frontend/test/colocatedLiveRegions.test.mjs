@@ -986,15 +986,20 @@ function resolveChromiumExecutable() {
 }
 
 async function waitForStatusText(page, selector, expectedSubstring, timeout = 5000) {
-  await page.waitForFunction(
+  const handle = await page.waitForFunction(
     ([sel, expected]) => {
       const el = document.querySelector(sel);
-      return Boolean(el && el.textContent && el.textContent.includes(expected));
+      const text = el?.textContent || '';
+      return text && text.includes(expected) ? text : false;
     },
     [selector, expectedSubstring],
     { timeout }
   );
-  return (await page.locator(selector).first().textContent()) || '';
+  try {
+    return (await handle.jsonValue()) || '';
+  } finally {
+    await handle.dispose();
+  }
 }
 
 async function runAxeAudit(page, label) {
@@ -3555,9 +3560,42 @@ async function testLiveAnnouncerMigratedFlows(browser, baseUrl) {
     await runAxeAudit(previewPage, 'MediaPreviewSurface (code loading)');
 
     await previewPage.getByRole('button', { name: 'Finish Code Load' }).click();
+    await previewOverlay.waitFor({ state: 'hidden' });
+
+    // Observe a fresh clear-and-reinsert cycle on the polite announcer so we do
+    // not match stale text left after Finish Code Load resets lastAnnouncedRef.
+    await previewPage.evaluate((sel) => {
+      window.__imageLoadPoliteState = { sawEmpty: false, mutations: 0 };
+      const target = document.querySelector(sel);
+      if (!target) return;
+      const observer = new MutationObserver(() => {
+        const text = (target.textContent || '').trim();
+        window.__imageLoadPoliteState.mutations += 1;
+        if (!text) {
+          window.__imageLoadPoliteState.sawEmpty = true;
+        }
+      });
+      observer.observe(target, { childList: true, characterData: true, subtree: true });
+    }, politeSel);
+
     await previewPage.getByRole('button', { name: 'Switch To Image' }).click();
     await previewOverlay.waitFor({ state: 'visible' });
     assert.equal(await previewOverlay.getAttribute('role'), null, 'Image loading overlay must not have role="status"');
+    await previewPage.waitForFunction(
+      (sel) => {
+        const state = window.__imageLoadPoliteState;
+        const el = document.querySelector(sel);
+        const text = (el?.textContent || '').trim();
+        return Boolean(
+          state &&
+          state.sawEmpty &&
+          state.mutations >= 2 &&
+          text.includes('Loading preview...')
+        );
+      },
+      politeSel,
+      { timeout: 5000 }
+    );
     const imageLoadAnnouncement = await waitForStatusText(previewPage, politeSel, 'Loading preview...');
     assert.equal(imageLoadAnnouncement.trim(), 'Loading preview...');
     await runAxeAudit(previewPage, 'MediaPreviewSurface (image loading)');

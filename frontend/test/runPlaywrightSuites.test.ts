@@ -36,10 +36,20 @@ interface SharedRunnerModule {
 }
 
 interface A11yRunnerModule {
+  A11Y_FLOW_SHARDS: Record<string, string[]>;
+  A11Y_FLOW_SHARD_1_SUITES: string[];
+  A11Y_FLOW_SHARD_2_SUITES: string[];
   A11Y_FLOW_SUITES: string[];
+  LIVE_REGION_SUITES: string[];
   DEFAULT_CONCURRENCY: number;
   formatDuration: (durationMs: number) => string;
   parseConcurrency: (rawValue: unknown, suiteCount?: number, envVarName?: string) => number;
+  resolveA11yFlowShard: (argv?: string[]) => {
+    shard: string;
+    suites: string[];
+    label: string;
+    summaryTitle: string;
+  };
   runSuite: (suite: string, options?: Record<string, unknown>) => Promise<SuiteResult>;
   runSuites: (suites?: string[], options?: Record<string, unknown>) => Promise<RunSuitesSummary>;
 }
@@ -58,10 +68,15 @@ const {
 } = (await import(pathToFileURL(RUNNER_PATH).href)) as SharedRunnerModule;
 
 const {
+  A11Y_FLOW_SHARDS,
+  A11Y_FLOW_SHARD_1_SUITES,
+  A11Y_FLOW_SHARD_2_SUITES,
   A11Y_FLOW_SUITES,
+  LIVE_REGION_SUITES,
   DEFAULT_CONCURRENCY: A11Y_DEFAULT_CONCURRENCY,
   formatDuration: a11yFormatDuration,
   parseConcurrency: a11yParseConcurrency,
+  resolveA11yFlowShard,
   runSuite: a11yRunSuite,
   runSuites: a11yRunSuites,
 } = (await import(pathToFileURL(A11Y_RUNNER_PATH).href)) as A11yRunnerModule;
@@ -273,6 +288,30 @@ process.kill(process.pid, 'SIGTERM');
     assert.equal(DEFAULT_CONCURRENCY, 2);
     assert.equal(A11Y_DEFAULT_CONCURRENCY, 2);
     assert.equal(A11Y_FLOW_SUITES.length, 15);
+    assert.deepEqual(LIVE_REGION_SUITES, ['test/colocatedLiveRegions.test.mjs']);
+    assert.equal(A11Y_FLOW_SHARD_1_SUITES.length, 7);
+    assert.equal(A11Y_FLOW_SHARD_2_SUITES.length, 7);
+
+    const combinedShards = [
+      ...LIVE_REGION_SUITES,
+      ...A11Y_FLOW_SHARD_1_SUITES,
+      ...A11Y_FLOW_SHARD_2_SUITES,
+    ];
+    assert.deepEqual(combinedShards, A11Y_FLOW_SUITES);
+    assert.equal(new Set(combinedShards).size, 15, 'shard exports must be pairwise disjoint');
+    assert.deepEqual(A11Y_FLOW_SHARDS.all, A11Y_FLOW_SUITES);
+    assert.deepEqual(A11Y_FLOW_SHARDS['live-regions'], LIVE_REGION_SUITES);
+    assert.deepEqual(A11Y_FLOW_SHARDS['1'], A11Y_FLOW_SHARD_1_SUITES);
+    assert.deepEqual(A11Y_FLOW_SHARDS['2'], A11Y_FLOW_SHARD_2_SUITES);
+
+    assert.deepEqual(resolveA11yFlowShard([]).suites, A11Y_FLOW_SUITES);
+    assert.deepEqual(resolveA11yFlowShard(['--shard=1']).suites, A11Y_FLOW_SHARD_1_SUITES);
+    assert.deepEqual(resolveA11yFlowShard(['--shard', '2']).suites, A11Y_FLOW_SHARD_2_SUITES);
+    assert.deepEqual(resolveA11yFlowShard(['--shard=live-regions']).suites, LIVE_REGION_SUITES);
+    assert.throws(() => resolveA11yFlowShard(['--shard=3']), /Invalid --shard="3"/);
+    assert.throws(() => resolveA11yFlowShard(['--shard']), /Missing value for --shard/);
+    assert.throws(() => resolveA11yFlowShard(['--unknown']), /Unknown option "--unknown"/);
+
     assert.equal(typeof a11yParseConcurrency, 'function');
     assert.equal(typeof a11yFormatDuration, 'function');
     assert.equal(typeof a11yRunSuite, 'function');

@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { A11Y_FLOW_SUITES } from './run-a11y-flows.mjs';
+import {
+  A11Y_FLOW_SHARD_1_SUITES,
+  A11Y_FLOW_SHARD_2_SUITES,
+  A11Y_FLOW_SUITES,
+  LIVE_REGION_SUITES,
+} from './run-a11y-flows.mjs';
 import {
   discoverUnregisteredBrowserSuites,
   extractWiredSuitesFromPackageJson,
@@ -34,6 +39,19 @@ test('discoverUnregisteredBrowserSuites selects the unwired suites and excludes 
   assert.equal(allSuites.includes('test/liveRegionHelpers.mjs'), false);
   assert.equal(allSuites.includes('test/run-a11y-flows.mjs'), false);
   assert.equal(allSuites.includes('test/run-browser-suites.mjs'), false);
+
+  for (const suite of [
+    ...LIVE_REGION_SUITES,
+    ...A11Y_FLOW_SHARD_1_SUITES,
+    ...A11Y_FLOW_SHARD_2_SUITES,
+  ]) {
+    assert.equal(wiredSuites.has(suite), true, `expected sharded suite ${suite} to be in wiredSuites`);
+    assert.equal(
+      unregisteredSuites.includes(suite),
+      false,
+      `expected sharded suite ${suite} not to be re-run in unregisteredSuites`,
+    );
+  }
 
   for (const suite of A11Y_FLOW_SUITES) {
     assert.equal(wiredSuites.has(suite), true, `expected ${suite} to be in wiredSuites`);
