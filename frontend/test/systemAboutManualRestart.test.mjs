@@ -199,6 +199,8 @@ async function run() {
           currentVersion: '1.2.0',
           latestVersion: '1.3.0',
           downloadedVersion: '1.3.0',
+          checkedAt: new Date().toISOString(),
+          releaseUrl: 'https://github.com/ursishant/airbridge/releases/tag/v1.3.0',
         },
       });
 
@@ -207,6 +209,11 @@ async function run() {
       const noteText = (await manualNote.textContent())?.trim() ?? '';
       assert.match(noteText, /Automatic restart is unavailable in this build/i);
       assert.equal(await page.getByTestId('about-updates-restart-btn').count(), 0);
+      assert.equal(await page.getByTestId('about-updates-check-btn').isDisabled(), true);
+      assert.equal(
+        await page.getByTestId('about-updates-release-notes').getAttribute('href'),
+        'https://github.com/ursishant/airbridge/releases/tag/v1.3.0'
+      );
 
       if (captureScreenshots) {
         await page.waitForTimeout(250);
@@ -256,6 +263,7 @@ async function run() {
       const restartBtn = page.getByTestId('about-updates-restart-btn');
       await restartBtn.waitFor({ state: 'visible' });
       assert.equal(await page.getByTestId('about-updates-manual-restart-note').count(), 0);
+      assert.equal(await page.getByTestId('about-updates-check-btn').isDisabled(), true);
 
       if (captureScreenshots) {
         await page.waitForTimeout(250);

@@ -45,6 +45,8 @@ type Status struct {
 	CurrentVersion    string `json:"currentVersion"`
 	LatestVersion     string `json:"latestVersion,omitempty"`
 	DownloadedVersion string `json:"downloadedVersion,omitempty"`
+	CheckedAt         string `json:"checkedAt,omitempty"`
+	ReleaseURL        string `json:"releaseUrl,omitempty"`
 	Error             string `json:"error,omitempty"`
 }
 
@@ -83,6 +85,40 @@ func IsAllowedURL(raw string) bool {
 	}
 	_, ok := allowedHosts[strings.ToLower(u.Hostname())]
 	return ok
+}
+
+func isAllowedReleaseNotesURL(raw, repo string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	safeRepo := strings.TrimSpace(repo)
+	if safeRepo == "" {
+		safeRepo = DefaultRepo
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme != "https" || u.User != nil || strings.ToLower(u.Host) != "github.com" {
+		return false
+	}
+	expectedBase := "/" + safeRepo + "/releases"
+	cleanPath := path.Clean(u.Path)
+	return cleanPath == expectedBase || strings.HasPrefix(cleanPath, expectedBase+"/")
+}
+
+func resolveReleaseNotesURL(raw, version, repo string) string {
+	safeRepo := strings.TrimSpace(repo)
+	if safeRepo == "" {
+		safeRepo = DefaultRepo
+	}
+	if isAllowedReleaseNotesURL(raw, safeRepo) {
+		return strings.TrimSpace(raw)
+	}
+	baseURL := fmt.Sprintf("https://github.com/%s/releases", safeRepo)
+	if _, ok := parseSemver(version); ok {
+		cleanVer := strings.TrimPrefix(strings.TrimSpace(version), "v")
+		return fmt.Sprintf("%s/tag/v%s", baseURL, cleanVer)
+	}
+	return baseURL
 }
 
 func CompareSemver(a, b string) int {
@@ -218,7 +254,7 @@ func (u *Updater) Status() Status {
 
 func (u *Updater) CheckAndUpdate() Status {
 	u.mu.Lock()
-	if !u.enabled || u.status.Status == "checking" || u.status.Status == "downloading" {
+	if !u.enabled || u.status.Status == "checking" || u.status.Status == "downloading" || u.status.Status == "ready" {
 		st := u.status
 		u.mu.Unlock()
 		return st
@@ -234,6 +270,7 @@ func (u *Updater) CheckAndUpdate() Status {
 	}
 	var release struct {
 		TagName string `json:"tag_name"`
+		HTMLURL string `json:"html_url"`
 		Assets  []struct {
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
@@ -243,8 +280,12 @@ func (u *Updater) CheckAndUpdate() Status {
 		return u.fail(err)
 	}
 	latestVer := strings.TrimPrefix(strings.TrimSpace(release.TagName), "v")
+	checkedAt := time.Now().UTC().Format(time.RFC3339)
+	releaseURL := resolveReleaseNotesURL(release.HTMLURL, latestVer, u.repo)
 	u.mu.Lock()
 	u.status.LatestVersion = latestVer
+	u.status.CheckedAt = checkedAt
+	u.status.ReleaseURL = releaseURL
 	u.mu.Unlock()
 
 	if CompareSemver(latestVer, u.currentVer) <= 0 {
@@ -308,8 +349,8 @@ func (u *Updater) CheckAndUpdate() Status {
 	if err := os.WriteFile(staged, binBytes, 0o755); err != nil {
 		return u.fail(err)
 	}
+	old := u.execPath + ".old"
 	if runtime.GOOS == "windows" {
-		old := u.execPath + ".old"
 		_ = os.Remove(old)
 		if err := os.Rename(u.execPath, old); err != nil {
 			_ = os.Remove(staged)
@@ -318,6 +359,9 @@ func (u *Updater) CheckAndUpdate() Status {
 	}
 	if err := os.Rename(staged, u.execPath); err != nil {
 		_ = os.Remove(staged)
+		if runtime.GOOS == "windows" {
+			_ = os.Rename(old, u.execPath)
+		}
 		return u.fail(err)
 	}
 

@@ -232,7 +232,12 @@ export const SystemAboutTabPanel: React.FC<SystemAboutTabPanelProps> = ({
             type="button"
             data-testid="about-updates-check-btn"
             onClick={onCheckForUpdates}
-            disabled={updateStatusBusy || updateCooldownSeconds > 0 || isApplyingUpdateRestart}
+            disabled={
+              updateStatusBusy ||
+              updateCooldownSeconds > 0 ||
+              isApplyingUpdateRestart ||
+              isUpdateReady
+            }
             className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[32px] rounded-full border border-black/[0.12] dark:border-white/[0.14] bg-black/[0.03] hover:bg-black/[0.07] dark:bg-white/[0.06] dark:hover:bg-white/[0.12] text-[#0F1115] dark:text-white text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             <RefreshCw
