@@ -49,6 +49,8 @@ func runCLI(args []string, opts installer.Options) (bool, error) {
 		return true, installer.RunUninstall(args[1:], opts)
 	case "autostart":
 		return true, installer.RunAutostart(args[1:], opts)
+	case "launch":
+		return true, installer.RunLaunch(args[1:], opts)
 	default:
 		return false, nil
 	}

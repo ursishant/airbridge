@@ -2,6 +2,7 @@ package installer
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -24,6 +25,9 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/state"
 )
 
+//go:embed icon-512.png
+var defaultLinuxIconPNG []byte
+
 // Options configures dependency-injectable OS interactions for install,
 // uninstall, and autostart CLI subcommands.
 type Options struct {
@@ -32,6 +36,7 @@ type Options struct {
 	LocalAppData  string
 	AppData       string
 	XDGConfigHome string
+	XDGDataHome   string
 	PathEnv       string
 	ExecPath      string
 	RunCmd        autostart.RunCmdFunc
@@ -91,6 +96,13 @@ func resolveDefaults(opts Options) Options {
 		opts.AppData = strings.TrimSpace(os.Getenv("APPDATA"))
 		if opts.AppData == "" && opts.HomeDir != "" {
 			opts.AppData = filepath.Join(opts.HomeDir, "AppData", "Roaming")
+		}
+	}
+	if strings.TrimSpace(opts.XDGDataHome) == "" {
+		if envXDG := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); envXDG != "" {
+			opts.XDGDataHome = envXDG
+		} else if opts.HomeDir != "" {
+			opts.XDGDataHome = filepath.Join(opts.HomeDir, ".local", "share")
 		}
 	}
 	if strings.TrimSpace(opts.PathEnv) == "" {
@@ -393,6 +405,118 @@ func windowsShortcutPaths(opts Options) (startMenu, desktop string) {
 	return startMenu, desktop
 }
 
+func linuxDesktopEntryPaths(opts Options) (desktopPath, iconPath, appsDir string) {
+	dataHome := strings.TrimSpace(opts.XDGDataHome)
+	if dataHome == "" {
+		if opts.HomeDir != "" {
+			dataHome = filepath.Join(opts.HomeDir, ".local", "share")
+		} else {
+			dataHome = filepath.Join(".local", "share")
+		}
+	}
+	appsDir = filepath.Join(dataHome, "applications")
+	desktopPath = filepath.Join(appsDir, autostart.LinuxDesktopEntryName)
+	iconPath = filepath.Join(dataHome, "icons", "hicolor", "512x512", "apps", "airbridge.png")
+	return desktopPath, iconPath, appsDir
+}
+
+func buildLinuxAppDesktopEntry(binPath, dataDir, uploadsDir string, port int) string {
+	execLine := fmt.Sprintf(
+		"%s launch --port %d --data-dir %s --uploads-dir %s",
+		autostart.EscapeDesktopExecArg(binPath),
+		port,
+		autostart.EscapeDesktopExecArg(dataDir),
+		autostart.EscapeDesktopExecArg(uploadsDir),
+	)
+	return strings.Join([]string{
+		"[Desktop Entry]",
+		"Type=Application",
+		"Version=1.0",
+		"Name=AirBridge",
+		"Comment=Local network file and clipboard transfer",
+		"Exec=" + execLine,
+		"Icon=airbridge",
+		"Terminal=false",
+		"Categories=Network;FileTransfer;",
+		"StartupNotify=true",
+		"",
+	}, "\n")
+}
+
+func refreshLinuxDesktopDatabase(opts Options, appsDir string) {
+	if opts.RunCmd != nil {
+		_, _ = opts.runCmd("update-desktop-database", appsDir)
+		return
+	}
+	if _, err := exec.LookPath("update-desktop-database"); err == nil {
+		_, _ = opts.runCmd("update-desktop-database", appsDir)
+	}
+}
+
+func createLinuxDesktopEntry(opts Options, binPath, dataDir, uploadsDir, customIconPath string, port int) (string, error) {
+	desktopPath, iconPath, appsDir := linuxDesktopEntryPaths(opts)
+	if err := os.MkdirAll(appsDir, 0o755); err != nil {
+		return "", fmt.Errorf("create Linux applications directory %q: %w", appsDir, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(iconPath), 0o755); err != nil {
+		return "", fmt.Errorf("create Linux icon directory %q: %w", filepath.Dir(iconPath), err)
+	}
+
+	iconBytes := defaultLinuxIconPNG
+	if strings.TrimSpace(customIconPath) != "" {
+		if raw, err := os.ReadFile(customIconPath); err == nil && len(raw) > 0 {
+			iconBytes = raw
+		}
+	}
+	if len(iconBytes) > 0 {
+		if err := os.WriteFile(iconPath, iconBytes, 0o644); err != nil {
+			return "", fmt.Errorf("write Linux icon %q: %w", iconPath, err)
+		}
+	}
+
+	entry := buildLinuxAppDesktopEntry(binPath, dataDir, uploadsDir, port)
+	if err := os.WriteFile(desktopPath, []byte(entry), 0o644); err != nil {
+		return "", fmt.Errorf("write Linux desktop entry %q: %w", desktopPath, err)
+	}
+
+	refreshLinuxDesktopDatabase(opts, appsDir)
+	return desktopPath, nil
+}
+
+func removeLinuxDesktopEntry(opts Options) error {
+	desktopPath, iconPath, appsDir := linuxDesktopEntryPaths(opts)
+	for _, p := range []string{desktopPath, iconPath} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove Linux launcher file %q: %w", p, err)
+		}
+	}
+	refreshLinuxDesktopDatabase(opts, appsDir)
+	return nil
+}
+
+func trayBinaryName(platform string) string {
+	if platform == "win32" {
+		return "airbridge-tray.exe"
+	}
+	return "airbridge-tray"
+}
+
+func removeSiblingTrayHelper(opts Options, binPath string) error {
+	if strings.TrimSpace(binPath) == "" {
+		return nil
+	}
+	trayPath := filepath.Join(filepath.Dir(binPath), trayBinaryName(opts.Platform))
+	if err := os.Remove(trayPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if opts.Platform == "win32" {
+			cmdLine := fmt.Sprintf(`ping -n 2 127.0.0.1 >nul & del /f /q "%s"`, trayPath)
+			_ = opts.startCmd("cmd", "/C", cmdLine)
+			return nil
+		}
+		return fmt.Errorf("remove tray helper %q: %w", trayPath, err)
+	}
+	return nil
+}
+
 func createWindowsShortcuts(opts Options, binPath string) error {
 	startMenu, desktop := windowsShortcutPaths(opts)
 	workDir := filepath.Dir(binPath)
@@ -497,6 +621,12 @@ func RunInstall(args []string, opts Options) error {
 		if err := createWindowsShortcuts(opts, *binPath); err != nil {
 			return err
 		}
+	case "linux":
+		desktopPath, err := createLinuxDesktopEntry(opts, *binPath, *dataDir, *uploadsDir, *iconPath, *port)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(opts.Stdout, "Created Linux desktop entry: %s\n", desktopPath)
 	}
 
 	serviceStarted := false
@@ -683,6 +813,14 @@ func RunUninstall(args []string, opts Options) error {
 				return fmt.Errorf("remove shortcut %q: %w", p, err)
 			}
 		}
+	case "linux":
+		if err := removeLinuxDesktopEntry(opts); err != nil {
+			return err
+		}
+	}
+
+	if err := removeSiblingTrayHelper(opts, *binPath); err != nil {
+		return err
 	}
 
 	if !*keepBinary && strings.TrimSpace(*binPath) != "" {
@@ -699,6 +837,71 @@ func RunUninstall(args []string, opts Options) error {
 
 	fmt.Fprintf(opts.Stdout, "Removed AirBridge service, shortcuts, and binary. Saved files in %s were kept.\n", *uploadsDir)
 	return nil
+}
+
+// RunLaunch ensures the AirBridge server is running and opens the dashboard URL.
+// It is invoked by desktop launchers such as the Linux XDG .desktop entry.
+func RunLaunch(args []string, opts Options) error {
+	opts = resolveDefaults(opts)
+
+	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
+	fs.SetOutput(opts.Stderr)
+
+	port := fs.Int("port", 0, "HTTP port (defaults to persisted config or 5050)")
+	dataDir := fs.String("data-dir", defaultDataDir(opts), "Data directory")
+	uploadsDir := fs.String("uploads-dir", defaultUploadsDir(opts), "Saved files directory")
+	binPath := fs.String("bin-path", opts.ExecPath, "AirBridge binary path")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+
+	targetPort := *port
+	if targetPort == 0 {
+		if snap, ok, err := persist.Load(*dataDir); err == nil && ok && snap.NetworkSettings != nil && snap.NetworkSettings.HTTPPort > 0 {
+			targetPort = snap.NetworkSettings.HTTPPort
+		} else {
+			targetPort = 5050
+		}
+	}
+	if targetPort < 1 || targetPort > 65535 {
+		return fmt.Errorf("invalid --port value %d (must be 1-65535)", targetPort)
+	}
+
+	healthURL := fmt.Sprintf("http://127.0.0.1:%d/api/health", targetPort)
+	if !opts.checkHealth(healthURL) {
+		if strings.TrimSpace(*binPath) == "" {
+			return errors.New("could not determine AirBridge binary path; pass --bin-path")
+		}
+		if opts.StartCmd != nil {
+			if err := opts.startCmd(*binPath, "--hidden"); err != nil {
+				return fmt.Errorf("start AirBridge server: %w", err)
+			}
+		} else {
+			cmd := exec.Command(*binPath, "--hidden")
+			cmd.Env = append(
+				os.Environ(),
+				"AUTO_OPEN=false",
+				"AIRBRIDGE_DATA_DIR="+*dataDir,
+				"AIRBRIDGE_UPLOADS_DIR="+*uploadsDir,
+				fmt.Sprintf("PORT=%d", targetPort),
+			)
+			if err := cmd.Start(); err != nil {
+				return fmt.Errorf("start AirBridge server: %w", err)
+			}
+		}
+		for range 24 {
+			if opts.checkHealth(healthURL) {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
+
+	return opts.openTarget(fmt.Sprintf("http://localhost:%d", targetPort))
 }
 
 // RunAutostart executes the `airbridge autostart [status|enable|disable]` CLI subcommand.

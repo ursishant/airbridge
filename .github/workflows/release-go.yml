@@ -118,18 +118,23 @@ jobs:
           - target: macos-arm64
             runner: macos-latest
             bin_name: AirBridge-macos-arm64
+            tray_bin_name: airbridge-tray
           - target: macos-x64
             runner: macos-15-intel
             bin_name: AirBridge-macos-x64
+            tray_bin_name: airbridge-tray
           - target: linux-arm64
             runner: ubuntu-24.04-arm
             bin_name: AirBridge-linux-arm64
+            tray_bin_name: airbridge-tray
           - target: linux-x64
             runner: ubuntu-latest
             bin_name: AirBridge-linux-x64
+            tray_bin_name: airbridge-tray
           - target: windows-x64
             runner: windows-latest
             bin_name: AirBridge-windows-x64.exe
+            tray_bin_name: airbridge-tray.exe
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -148,11 +153,12 @@ jobs:
           name: go-frontend-dist
           path: server/public
 
-      - name: Compile Go binary with embedded UI
+      - name: Compile Go binary and native tray helper
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
           BUILD_VERSION: ${{ needs.verify.outputs.version }}
+          TRAY_BIN_NAME: ${{ matrix.tray_bin_name }}
         run: |
           set -euo pipefail
           WORK_DIR="${PWD}/dist/go/work-${TARGET}"
@@ -162,6 +168,10 @@ jobs:
             --version "$BUILD_VERSION" \
             --public-src "${PWD}/server/public" \
             --work-dir "$WORK_DIR"
+          if [ ! -s "${WORK_DIR}/${TRAY_BIN_NAME}" ]; then
+            echo "error: expected compiled tray helper at ${WORK_DIR}/${TRAY_BIN_NAME}" >&2
+            exit 1
+          fi
 
       - name: Smoke test Go binary
         uses: ./.github/actions/smoke-test-binary # zizmor: ignore[self-repository]
@@ -176,6 +186,8 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           BUILD_VERSION: ${{ needs.verify.outputs.version }}
+          BIN_NAME: ${{ matrix.bin_name }}
+          TRAY_BIN_NAME: ${{ matrix.tray_bin_name }}
         run: |
           set -euo pipefail
           ./server-go/scripts/build-target.sh package \
@@ -184,6 +196,19 @@ jobs:
             --work-dir "${PWD}/dist/go/work-${TARGET}" \
             --out-dir "${PWD}/dist/go/out"
           ls -lh "${PWD}/dist/go/out"/AirBridge-v* "${PWD}/dist/go/out/SHA256SUMS-${TARGET}.txt"
+          ARCHIVE_TAR="${PWD}/dist/go/out/AirBridge-v${BUILD_VERSION}-${TARGET}.tar.xz"
+          ARCHIVE_ZIP="${PWD}/dist/go/out/AirBridge-v${BUILD_VERSION}-${TARGET}.zip"
+          if [ -f "$ARCHIVE_TAR" ]; then
+            LISTING="$(tar -tJf "$ARCHIVE_TAR")"
+          else
+            if command -v unzip >/dev/null 2>&1; then
+              LISTING="$(unzip -Z1 "$ARCHIVE_ZIP")"
+            else
+              LISTING="$(7z l -ba "$ARCHIVE_ZIP")"
+            fi
+          fi
+          printf '%s\n' "$LISTING" | grep -Fq "$BIN_NAME"
+          printf '%s\n' "$LISTING" | grep -Fq "$TRAY_BIN_NAME"
 
       - name: Upload Go standalone artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

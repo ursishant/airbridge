@@ -16,6 +16,7 @@ import (
 )
 
 func TestRunInstallSeedsConfigAndPreservesExistingState(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", "")
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	dataDir := filepath.Join(root, "data")
@@ -101,6 +102,7 @@ func TestRunInstallSeedsConfigAndPreservesExistingState(t *testing.T) {
 }
 
 func TestRunInstallAndUninstallLinuxSystemd(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", "")
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	dataDir := filepath.Join(root, "data")
@@ -111,6 +113,10 @@ func TestRunInstallAndUninstallLinuxSystemd(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(binPath, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	trayPath := filepath.Join(binDir, "airbridge-tray")
+	if err := os.WriteFile(trayPath, []byte("tray"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(uploadsDir, 0o755); err != nil {
@@ -156,6 +162,17 @@ func TestRunInstallAndUninstallLinuxSystemd(t *testing.T) {
 	if _, err := os.Stat(unitPath); err != nil {
 		t.Fatalf("expected systemd unit at %s: %v", unitPath, err)
 	}
+	desktopPath := filepath.Join(home, ".local", "share", "applications", autostart.LinuxDesktopEntryName)
+	iconPath := filepath.Join(home, ".local", "share", "icons", "hicolor", "512x512", "apps", "airbridge.png")
+	if _, err := os.Stat(desktopPath); err != nil {
+		t.Fatalf("expected Linux desktop entry at %s: %v", desktopPath, err)
+	}
+	if _, err := os.Stat(iconPath); err != nil {
+		t.Fatalf("expected Linux icon at %s: %v", iconPath, err)
+	}
+	if !strings.Contains(strings.Join(cmds, "\n"), "update-desktop-database "+filepath.Dir(desktopPath)) {
+		t.Fatalf("expected update-desktop-database to be invoked during install, got:\n%s", strings.Join(cmds, "\n"))
+	}
 	if !strings.Contains(stdout.String(), "Status:    Running") {
 		t.Fatalf("expected Running status, got:\n%s", stdout.String())
 	}
@@ -163,7 +180,7 @@ func TestRunInstallAndUninstallLinuxSystemd(t *testing.T) {
 		t.Fatalf("expected browser opened to http://localhost:5151, got %v", opened)
 	}
 
-	// Uninstall must stop service, remove unit & binary, and preserve uploadsDir.
+	// Uninstall must stop service, remove unit, desktop entry, icon, tray helper & binary, and preserve uploadsDir.
 	cmds = nil
 	if err := RunUninstall([]string{
 		"--bin-path", binPath,
@@ -175,6 +192,15 @@ func TestRunInstallAndUninstallLinuxSystemd(t *testing.T) {
 	if _, err := os.Stat(unitPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected systemd unit removed")
 	}
+	if _, err := os.Stat(desktopPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected Linux desktop entry removed")
+	}
+	if _, err := os.Stat(iconPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected Linux icon removed")
+	}
+	if _, err := os.Stat(trayPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected sibling airbridge-tray removed")
+	}
 	if _, err := os.Stat(binPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected binary removed")
 	}
@@ -184,6 +210,9 @@ func TestRunInstallAndUninstallLinuxSystemd(t *testing.T) {
 	joined := strings.Join(cmds, "\n")
 	if !strings.Contains(joined, "systemctl --user stop airbridge.service") {
 		t.Fatalf("expected systemctl stop during uninstall, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "update-desktop-database "+filepath.Dir(desktopPath)) {
+		t.Fatalf("expected update-desktop-database during uninstall, got:\n%s", joined)
 	}
 }
 
@@ -472,4 +501,242 @@ func TestRunInstallPortValidation(t *testing.T) {
 	if err := RunInstall([]string{"--port", "5050", "--https-port", "5050"}, opts); err == nil {
 		t.Fatalf("expected error when port == https-port")
 	}
+}
+
+func TestRunInstallAndUninstallLinuxXDGDataHomeOverride(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	customXDGData := filepath.Join(root, "xdg-data")
+	dataDir := filepath.Join(root, "data")
+	uploadsDir := filepath.Join(root, "uploads")
+	binDir := filepath.Join(root, "my bin")
+	binPath := filepath.Join(binDir, "airbridge")
+	trayPath := filepath.Join(binDir, "airbridge-tray")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(trayPath, []byte("tray"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Override XDG_DATA_HOME via environment and simulate missing/failing update-desktop-database.
+	t.Setenv("XDG_DATA_HOME", customXDGData)
+
+	var stdout bytes.Buffer
+	opts := Options{
+		Platform: "linux",
+		HomeDir:  home,
+		ExecPath: binPath,
+		Stdout:   &stdout,
+		Stderr:   &stdout,
+		RunCmd: func(name string, args ...string) (string, error) {
+			if name == "update-desktop-database" {
+				return "", errors.New("command not found")
+			}
+			return "", nil
+		},
+	}
+
+	if err := RunInstall([]string{
+		"--port", "5055",
+		"--https-port", "5445",
+		"--data-dir", dataDir,
+		"--uploads-dir", uploadsDir,
+		"--bin-path", binPath,
+		"--no-autostart",
+		"--no-open",
+	}, opts); err != nil {
+		t.Fatalf("RunInstall with XDG_DATA_HOME failed: %v", err)
+	}
+
+	desktopPath := filepath.Join(customXDGData, "applications", "airbridge.desktop")
+	iconPath := filepath.Join(customXDGData, "icons", "hicolor", "512x512", "apps", "airbridge.png")
+
+	desktopBytes, err := os.ReadFile(desktopPath)
+	if err != nil {
+		t.Fatalf("expected airbridge.desktop under XDG_DATA_HOME: %v", err)
+	}
+	desktop := string(desktopBytes)
+	for _, want := range []string{
+		"[Desktop Entry]",
+		"Type=Application",
+		"Name=AirBridge",
+		"Comment=Local network file and clipboard transfer",
+		"Categories=Network;FileTransfer;",
+		"Terminal=false",
+		"Icon=airbridge",
+		`Exec="` + binPath + `" launch --port 5055`,
+	} {
+		if !strings.Contains(desktop, want) {
+			t.Fatalf("expected desktop entry to contain %q, got:\n%s", want, desktop)
+		}
+	}
+
+	iconBytes, err := os.ReadFile(iconPath)
+	if err != nil {
+		t.Fatalf("expected airbridge.png under XDG_DATA_HOME: %v", err)
+	}
+	pngMagic := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	if len(iconBytes) < len(pngMagic) || !bytes.Equal(iconBytes[:len(pngMagic)], pngMagic) {
+		t.Fatalf("expected valid PNG icon at %s (got %d bytes)", iconPath, len(iconBytes))
+	}
+
+	// Uninstall must remove desktop entry, icon, tray helper, and binary cleanly even if update-desktop-database fails.
+	if err := RunUninstall([]string{
+		"--bin-path", binPath,
+		"--data-dir", dataDir,
+		"--uploads-dir", uploadsDir,
+	}, opts); err != nil {
+		t.Fatalf("RunUninstall with XDG_DATA_HOME failed: %v", err)
+	}
+	for _, removed := range []string{desktopPath, iconPath, trayPath, binPath} {
+		if _, err := os.Stat(removed); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s to be removed on uninstall", removed)
+		}
+	}
+}
+
+func TestRunUninstallRemovesSiblingTrayHelperOnMacOSAndWindows(t *testing.T) {
+	t.Run("darwin", func(t *testing.T) {
+		root := t.TempDir()
+		binDir := filepath.Join(root, "bin")
+		binPath := filepath.Join(binDir, "airbridge")
+		trayPath := filepath.Join(binDir, "airbridge-tray")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(binPath, []byte("bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(trayPath, []byte("tray"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		opts := Options{
+			Platform: "darwin",
+			HomeDir:  filepath.Join(root, "home"),
+			ExecPath: binPath,
+			Stdout:   &bytes.Buffer{},
+			Stderr:   &bytes.Buffer{},
+			RunCmd:   func(name string, args ...string) (string, error) { return "", nil },
+		}
+		if err := RunUninstall([]string{
+			"--bin-path", binPath,
+			"--app-dir", filepath.Join(root, "Applications"),
+			"--data-dir", filepath.Join(root, "data"),
+			"--uploads-dir", filepath.Join(root, "uploads"),
+		}, opts); err != nil {
+			t.Fatalf("RunUninstall darwin failed: %v", err)
+		}
+		if _, err := os.Stat(trayPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected macOS sibling airbridge-tray to be removed")
+		}
+	})
+
+	t.Run("win32", func(t *testing.T) {
+		root := t.TempDir()
+		binDir := filepath.Join(root, "AirBridge")
+		binPath := filepath.Join(binDir, "AirBridge.exe")
+		trayPath := filepath.Join(binDir, "airbridge-tray.exe")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(binPath, []byte("exe"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(trayPath, []byte("tray-exe"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		opts := Options{
+			Platform:     "win32",
+			HomeDir:      filepath.Join(root, "home"),
+			LocalAppData: filepath.Join(root, "LocalAppData"),
+			AppData:      filepath.Join(root, "AppData"),
+			ExecPath:     binPath,
+			Stdout:       &bytes.Buffer{},
+			Stderr:       &bytes.Buffer{},
+			RunCmd:       func(name string, args ...string) (string, error) { return "", nil },
+		}
+		if err := RunUninstall([]string{
+			"--bin-path", binPath,
+			"--data-dir", filepath.Join(root, "data"),
+			"--uploads-dir", filepath.Join(root, "uploads"),
+			"--keep-binary",
+		}, opts); err != nil {
+			t.Fatalf("RunUninstall win32 failed: %v", err)
+		}
+		if _, err := os.Stat(trayPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected Windows sibling airbridge-tray.exe to be removed")
+		}
+	})
+}
+
+func TestRunLaunchEnsuresServerAndOpensDashboard(t *testing.T) {
+	t.Run("starts server when unhealthy then opens dashboard", func(t *testing.T) {
+		checks := 0
+		var started []string
+		var opened []string
+		opts := Options{
+			Platform: "linux",
+			HomeDir:  t.TempDir(),
+			ExecPath: "/usr/local/bin/airbridge",
+			Stdout:   &bytes.Buffer{},
+			Stderr:   &bytes.Buffer{},
+			CheckHealth: func(url string) bool {
+				checks++
+				return checks >= 2
+			},
+			StartCmd: func(name string, args ...string) error {
+				started = append(started, name+" "+strings.Join(args, " "))
+				return nil
+			},
+			OpenURL: func(target string) error {
+				opened = append(opened, target)
+				return nil
+			},
+		}
+
+		if err := RunLaunch([]string{"--port", "5151"}, opts); err != nil {
+			t.Fatalf("RunLaunch failed: %v", err)
+		}
+		if len(started) != 1 || started[0] != "/usr/local/bin/airbridge --hidden" {
+			t.Fatalf("expected server started with --hidden, got %v", started)
+		}
+		if len(opened) != 1 || opened[0] != "http://localhost:5151" {
+			t.Fatalf("expected dashboard opened at http://localhost:5151, got %v", opened)
+		}
+	})
+
+	t.Run("opens dashboard directly when server already running", func(t *testing.T) {
+		started := false
+		var opened []string
+		opts := Options{
+			Platform:    "linux",
+			HomeDir:     t.TempDir(),
+			ExecPath:    "/usr/local/bin/airbridge",
+			Stdout:      &bytes.Buffer{},
+			Stderr:      &bytes.Buffer{},
+			CheckHealth: func(url string) bool { return true },
+			StartCmd: func(name string, args ...string) error {
+				started = true
+				return nil
+			},
+			OpenURL: func(target string) error {
+				opened = append(opened, target)
+				return nil
+			},
+		}
+
+		if err := RunLaunch([]string{"--port", "5050"}, opts); err != nil {
+			t.Fatalf("RunLaunch failed: %v", err)
+		}
+		if started {
+			t.Fatalf("expected server not to be started when already healthy")
+		}
+		if len(opened) != 1 || opened[0] != "http://localhost:5050" {
+			t.Fatalf("expected dashboard opened at http://localhost:5050, got %v", opened)
+		}
+	})
 }

@@ -285,3 +285,80 @@ test('tray-helper build supports linux-arm64 alongside existing targets', () => 
   assert.equal(resolveDefaultTarget('darwin', 'x64'), 'macos-x64');
   assert.equal(resolveDefaultTarget('win32', 'x64'), 'windows-x64');
 });
+
+test('server-go/scripts/build-target.sh requires and archives airbridge-tray alongside Go binary', () => {
+  const buildTargetSh = path.join(
+    REPO_ROOT,
+    'server-go',
+    'scripts',
+    'build-target.sh',
+  );
+  const root = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'airbridge-build-target-test-'),
+  );
+  try {
+    const workDir = path.join(root, 'work');
+    const outDir = path.join(root, 'out');
+    fs.mkdirSync(workDir, { recursive: true });
+    fs.mkdirSync(outDir, { recursive: true });
+
+    // Missing tray helper must fail closed during package.
+    fs.writeFileSync(path.join(workDir, 'AirBridge-linux-x64'), 'go-bin\n');
+    const missingTrayRes = spawnSync(
+      'bash',
+      [
+        buildTargetSh,
+        'package',
+        '--target',
+        'linux-x64',
+        '--version',
+        '2.0.0-test',
+        '--work-dir',
+        workDir,
+        '--out-dir',
+        outDir,
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.notEqual(missingTrayRes.status, 0);
+    assert.match(missingTrayRes.stderr, /compiled tray helper not found/i);
+
+    // Providing tray helper packages both binaries into .tar.xz with valid SHA256SUMS.
+    fs.writeFileSync(path.join(workDir, 'airbridge-tray'), 'tray-bin\n');
+    const okRes = spawnSync(
+      'bash',
+      [
+        buildTargetSh,
+        'package',
+        '--target',
+        'linux-x64',
+        '--version',
+        '2.0.0-test',
+        '--work-dir',
+        workDir,
+        '--out-dir',
+        outDir,
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(okRes.status, 0, okRes.stderr || okRes.stdout);
+    const archivePath = path.join(
+      outDir,
+      'AirBridge-v2.0.0-test-linux-x64.tar.xz',
+    );
+    assert.equal(fs.existsSync(archivePath), true);
+    const listRes = spawnSync('tar', ['-tJf', archivePath], {
+      encoding: 'utf8',
+    });
+    assert.equal(listRes.status, 0, listRes.stderr || listRes.stdout);
+    const entries = listRes.stdout.trim().split('\n');
+    assert.equal(entries.includes('AirBridge-linux-x64'), true);
+    assert.equal(entries.includes('airbridge-tray'), true);
+    assert.equal(
+      fs.existsSync(path.join(outDir, 'SHA256SUMS-linux-x64.txt')),
+      true,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

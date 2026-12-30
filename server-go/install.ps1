@@ -13,6 +13,7 @@ $ErrorActionPreference = "Stop"
 $Repo = if ($env:AIRBRIDGE_REPO) { $env:AIRBRIDGE_REPO } else { "ursishant/airbridge" }
 $InstallDir = Join-Path $env:LOCALAPPDATA "AirBridge"
 $BinPath = Join-Path $InstallDir "AirBridge.exe"
+$TrayBinPath = Join-Path $InstallDir "airbridge-tray.exe"
 $DataDir = Join-Path $env:LOCALAPPDATA "AirBridge\data"
 $UploadsDir = Join-Path $HOME "Downloads\AirBridge"
 
@@ -30,7 +31,11 @@ if (-not (Get-Command Invoke-AirBridgeCli -ErrorAction SilentlyContinue)) {
 }
 
 function Stop-AirBridgeProcess {
-  $Procs = @(Get-Process -Name "AirBridge" -ErrorAction SilentlyContinue)
+  $ProcNames = @("AirBridge", "airbridge-tray")
+  $Procs = @()
+  foreach ($ProcName in $ProcNames) {
+    $Procs += @(Get-Process -Name $ProcName -ErrorAction SilentlyContinue)
+  }
   if ($Procs.Count -eq 0) {
     return
   }
@@ -42,7 +47,10 @@ function Stop-AirBridgeProcess {
   }
   $Deadline = (Get-Date).AddSeconds(10)
   while ((Get-Date) -lt $Deadline) {
-    $Remaining = @(Get-Process -Name "AirBridge" -ErrorAction SilentlyContinue)
+    $Remaining = @()
+    foreach ($ProcName in $ProcNames) {
+      $Remaining += @(Get-Process -Name $ProcName -ErrorAction SilentlyContinue)
+    }
     if ($Remaining.Count -eq 0) {
       break
     }
@@ -65,6 +73,9 @@ if ($Uninstall) {
   } else {
     Write-Host "AirBridge binary not found at $BinPath (already uninstalled). Saved files in $UploadsDir were kept."
   }
+  if (Test-Path $TrayBinPath) {
+    Remove-Item -Force $TrayBinPath
+  }
   exit 0
 }
 
@@ -76,6 +87,10 @@ if ($From -ne "") {
   }
   Stop-AirBridgeProcess
   Copy-Item -Force $From $BinPath
+  $FromTray = Join-Path (Split-Path -Parent (Resolve-Path $From)) "airbridge-tray.exe"
+  if (Test-Path $FromTray) {
+    Copy-Item -Force $FromTray $TrayBinPath
+  }
 } else {
   $GoReleaseMarker = "airbridge-go-release.json"
   $RequireMarker = ($Tag -eq "")
@@ -168,8 +183,12 @@ if ($From -ne "") {
     if (-not $Exe) {
       throw "Archive did not contain an AirBridge executable."
     }
+    $TrayExe = Get-ChildItem -Path $TmpDir -Recurse -Filter "airbridge-tray.exe" | Select-Object -First 1
     Stop-AirBridgeProcess
     Copy-Item -Force $Exe.FullName $BinPath
+    if ($TrayExe) {
+      Copy-Item -Force $TrayExe.FullName $TrayBinPath
+    }
   } finally {
     Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
   }

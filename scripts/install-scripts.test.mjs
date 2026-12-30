@@ -80,6 +80,7 @@ function createUnixFixture(options = {}) {
     assetName = UNIX_ASSET_NAME,
     binName = UNIX_BIN_NAME,
     recordMacosTools = false,
+    includeTrayHelper = false,
   } = options;
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-install-sh-'));
@@ -106,11 +107,17 @@ function createUnixFixture(options = {}) {
 
   const dummyBinPath = path.join(stageDir, binName);
   writeExecutable(dummyBinPath, '#!/bin/sh\necho "airbridge-stub $*"\n');
+  const archiveMembers = [binName];
+  if (includeTrayHelper) {
+    const dummyTrayPath = path.join(stageDir, 'airbridge-tray');
+    writeExecutable(dummyTrayPath, '#!/bin/sh\necho "tray-stub"\n');
+    archiveMembers.push('airbridge-tray');
+  }
 
   const archivePath = path.join(fixtureDir, assetName);
   const tarResult = spawnSync(
     'tar',
-    ['-cJf', archivePath, '-C', stageDir, binName],
+    ['-cJf', archivePath, '-C', stageDir, ...archiveMembers],
     { encoding: 'utf8' },
   );
   assert.equal(
@@ -268,6 +275,7 @@ fi
     archiveDigest,
     macosLogPath,
     installedBinPath: path.join(binDir, 'airbridge'),
+    installedTrayPath: path.join(binDir, 'airbridge-tray'),
   };
 }
 
@@ -728,6 +736,7 @@ function createPsFixture(options = {}) {
     failHash = false,
     releasesBuilder = null,
     expectedApiUrl = null,
+    includeTrayHelper = false,
   } = options;
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-install-ps1-'));
@@ -751,14 +760,23 @@ function createPsFixture(options = {}) {
 
   const dummyExePath = path.join(stageDir, WIN_BIN_NAME);
   fs.writeFileSync(dummyExePath, 'dummy-windows-exe\n');
+  const archiveSources = [dummyExePath];
+  if (includeTrayHelper) {
+    const dummyTrayExePath = path.join(stageDir, 'airbridge-tray.exe');
+    fs.writeFileSync(dummyTrayExePath, 'dummy-windows-tray-exe\n');
+    archiveSources.push(dummyTrayExePath);
+  }
 
   const zipPath = path.join(fixtureDir, WIN_ASSET_NAME);
+  const psArchivePaths = archiveSources
+    .map((p) => `'${p.replaceAll("'", "''")}'`)
+    .join(', ');
   const zipResult = spawnSync(
     'pwsh',
     [
       '-NoProfile',
       '-Command',
-      `Compress-Archive -Path '${dummyExePath.replaceAll("'", "''")}' -DestinationPath '${zipPath.replaceAll("'", "''")}' -Force`,
+      `Compress-Archive -Path @(${psArchivePaths}) -DestinationPath '${zipPath.replaceAll("'", "''")}' -Force`,
     ],
     { encoding: 'utf8' },
   );
@@ -811,7 +829,7 @@ function Get-FileHash {
   const harnessPath = path.join(root, 'run-install.ps1');
   fs.writeFileSync(
     harnessPath,
-    `param([string]$FromPath = '', [string]$Tag = '')
+    `param([string]$FromPath = '', [string]$Tag = '', [switch]$Uninstall)
 $ErrorActionPreference = 'Stop'
 
 function Get-Process {
@@ -872,7 +890,9 @@ function Invoke-AirBridgeCli {
   Write-Host ("airbridge-cli-stub " + ($Arguments -join " "))
 }
 ${hashOverride}
-if ($FromPath -ne '') {
+if ($Uninstall) {
+  & '${psEscape(INSTALL_PS1)}' -Uninstall
+} elseif ($FromPath -ne '') {
   & '${psEscape(INSTALL_PS1)}' -From $FromPath -NoAutoStart -NoOpen
 } elseif ($Tag -ne '') {
   & '${psEscape(INSTALL_PS1)}' -Tag $Tag -NoAutoStart -NoOpen
@@ -891,11 +911,22 @@ if ($FromPath -ne '') {
     dummyExePath,
     harnessPath,
     installedBinPath: path.join(localAppData, 'AirBridge', 'AirBridge.exe'),
+    installedTrayPath: path.join(
+      localAppData,
+      'AirBridge',
+      'airbridge-tray.exe',
+    ),
   };
 }
 
-function runPsInstall(fixture, { fromPath = '', tag = '' } = {}) {
+function runPsInstall(
+  fixture,
+  { fromPath = '', tag = '', uninstall = false } = {},
+) {
   const args = ['-NoProfile', '-File', fixture.harnessPath];
+  if (uninstall) {
+    args.push('-Uninstall');
+  }
   if (fromPath) {
     args.push('-FromPath', fromPath);
   }
@@ -1435,3 +1466,78 @@ test('server-go/install.sh defaults to no-autostart and enables autostart only w
     fs.rmSync(fixture.root, { recursive: true, force: true });
   }
 });
+
+test('server-go/install.sh stages airbridge-tray beside airbridge with executable permissions on Linux', () => {
+  const fixture = createUnixFixture({ includeTrayHelper: true });
+  try {
+    const result = runUnixInstall(fixture);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(fs.existsSync(fixture.installedBinPath), true);
+    assert.equal(fs.existsSync(fixture.installedTrayPath), true);
+    const mode = fs.statSync(fixture.installedTrayPath).mode & 0o777;
+    assert.equal(mode, 0o755);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('server-go/install.sh stages airbridge-tray with quarantine removal and ad-hoc signing on macOS', () => {
+  const fixture = createUnixFixture({
+    osName: 'Darwin',
+    archName: 'arm64',
+    assetName: 'AirBridge-2.0.0-macos-arm64.tar.xz',
+    binName: 'AirBridge-2.0.0-macos-arm64',
+    includeTrayHelper: true,
+    recordMacosTools: true,
+  });
+  try {
+    const result = runUnixInstall(fixture);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.equal(fs.existsSync(fixture.installedBinPath), true);
+    assert.equal(fs.existsSync(fixture.installedTrayPath), true);
+    const macosLog = fs.readFileSync(fixture.macosLogPath, 'utf8');
+    const escapedTray = fixture.installedTrayPath.replace(
+      /[.*+?^${}()|[\]\\]/g,
+      '\\$&',
+    );
+    assert.match(
+      macosLog,
+      new RegExp(`xattr -d com\\.apple\\.quarantine ${escapedTray}`),
+    );
+    assert.match(
+      macosLog,
+      new RegExp(`codesign --force --sign - ${escapedTray}`),
+    );
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test(
+  'install.ps1 installs airbridge-tray.exe beside AirBridge.exe and deletes both on -Uninstall',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({ includeTrayHelper: true });
+    try {
+      const installRes = runPsInstall(fixture);
+      assert.equal(
+        installRes.status,
+        0,
+        installRes.stderr || installRes.stdout,
+      );
+      assert.equal(fs.existsSync(fixture.installedBinPath), true);
+      assert.equal(fs.existsSync(fixture.installedTrayPath), true);
+
+      const uninstallRes = runPsInstall(fixture, { uninstall: true });
+      assert.equal(
+        uninstallRes.status,
+        0,
+        uninstallRes.stderr || uninstallRes.stdout,
+      );
+      assert.equal(fs.existsSync(fixture.installedBinPath), false);
+      assert.equal(fs.existsSync(fixture.installedTrayPath), false);
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);

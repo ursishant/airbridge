@@ -301,9 +301,13 @@ sys.exit(1)
 
 TMP_DIR="$(mktemp -d)"
 STAGED_BIN=""
+STAGED_TRAY=""
 cleanup() {
   if [[ -n "$STAGED_BIN" && -e "$STAGED_BIN" ]]; then
     rm -f "$STAGED_BIN"
+  fi
+  if [[ -n "$STAGED_TRAY" && -e "$STAGED_TRAY" ]]; then
+    rm -f "$STAGED_TRAY"
   fi
   rm -rf "$TMP_DIR"
 }
@@ -406,6 +410,7 @@ if [[ -f "$TRAY_SRC" ]]; then
   cp "$TRAY_SRC" "$STAGED_TRAY"
   chmod 755 "$STAGED_TRAY"
   mv -f "$STAGED_TRAY" "$TRAY_DST"
+  STAGED_TRAY=""
   if [[ "$OS_LABEL" == "macos" ]]; then
     xattr -d com.apple.quarantine "$TRAY_DST" 2>/dev/null || true
     if command -v codesign >/dev/null 2>&1; then
