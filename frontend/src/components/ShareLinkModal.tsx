@@ -95,6 +95,53 @@ async function fetchShareJson<T>(
   return (await res.json()) as T;
 }
 
+interface CopyableShareUrlBoxProps {
+  shareUrl: string;
+  copied: boolean;
+  onCopy: () => void;
+  t: (key: TranslationKey, params?: TranslationParams) => string;
+}
+
+const CopyableShareUrlBox: React.FC<CopyableShareUrlBoxProps> = ({
+  shareUrl,
+  copied,
+  onCopy,
+  t,
+}) => (
+  <div
+    className="w-full flex items-center gap-2 p-1.5 rounded-xl"
+    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+  >
+    <input
+      type="text"
+      readOnly
+      value={shareUrl}
+      aria-label={t('shareLink.scopedUrlAria')}
+      onFocus={(e) => e.currentTarget.select()}
+      className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono rounded-lg ab-focus-inset truncate"
+      style={{ color: 'var(--text-primary)' }}
+    />
+    <button
+      type="button"
+      onClick={onCopy}
+      disabled={!shareUrl}
+      className="ab-btn ab-btn-primary h-8 px-3.5 rounded-lg text-xs shrink-0"
+    >
+      {copied ? (
+        <>
+          <Check className="w-3.5 h-3.5" />
+          <span>{t('common.copied')}</span>
+        </>
+      ) : (
+        <>
+          <Copy className="w-3.5 h-3.5" />
+          <span>{t('common.copy')}</span>
+        </>
+      )}
+    </button>
+  </div>
+);
+
 interface ShareLinkModalProps {
   target?: ShareLinkTarget | null;
   config?: ShareLinkModalConfig | null;
@@ -895,38 +942,12 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                   </div>
 
                   {/* Recessed Link Box */}
-                  <div
-                    className="w-full flex items-center gap-2 p-1.5 rounded-xl"
-                    style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-                  >
-                    <input
-                      type="text"
-                      readOnly
-                      value={shareUrl}
-                      aria-label={t('shareLink.scopedUrlAria')}
-                      onFocus={(e) => e.currentTarget.select()}
-                      className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono rounded-lg ab-focus-inset truncate"
-                      style={{ color: 'var(--text-primary)' }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleCopy()}
-                      disabled={!shareUrl}
-                      className="ab-btn ab-btn-primary h-8 px-3.5 rounded-lg text-xs shrink-0"
-                    >
-                      {copied ? (
-                        <>
-                          <Check className="w-3.5 h-3.5" />
-                          <span>{t('common.copied')}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>{t('common.copy')}</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
+                  <CopyableShareUrlBox
+                    shareUrl={shareUrl}
+                    copied={copied}
+                    onCopy={() => void handleCopy()}
+                    t={t}
+                  />
                 </>
               ) : (
                 <div
@@ -1542,38 +1563,12 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
           </div>
         )}
 
-        <div
-          className="w-full flex items-center gap-2 p-1.5 rounded-xl"
-          style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
-        >
-          <input
-            type="text"
-            readOnly
-            value={shareUrl}
-            aria-label={t('shareLink.scopedUrlAria')}
-            onFocus={(e) => e.currentTarget.select()}
-            className="w-full bg-transparent border-0 px-2.5 py-1 text-xs font-mono rounded-lg ab-focus-inset truncate"
-            style={{ color: 'var(--text-primary)' }}
-          />
-          <button
-            type="button"
-            onClick={() => void handleCopy()}
-            disabled={!shareUrl}
-            className="ab-btn ab-btn-primary h-8 px-3.5 rounded-lg text-xs shrink-0"
-          >
-            {copied ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                <span>{t('common.copied')}</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                <span>{t('common.copy')}</span>
-              </>
-            )}
-          </button>
-        </div>
+        <CopyableShareUrlBox
+          shareUrl={shareUrl}
+          copied={copied}
+          onCopy={() => void handleCopy()}
+          t={t}
+        />
       </div>
     </AccessibleModal>
     </>
