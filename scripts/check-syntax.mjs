@@ -12,6 +12,7 @@ const DEFAULT_TARGETS = [
   'server',
   'scripts',
   'tools/tray-helper',
+  'tools/macos-app',
   'docs',
 ];
 const JS_EXTENSIONS = new Set(['.js', '.cjs', '.mjs']);

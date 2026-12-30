@@ -34,6 +34,11 @@ function createFixture() {
     'tools/tray-helper/build.mjs',
     'export const built = true;\n',
   );
+  writeFile(
+    tmpDir,
+    'tools/macos-app/build.mjs',
+    'export const built = true;\n',
+  );
   writeFile(tmpDir, 'docs/app.js', 'const docsReady = true;\n');
   return tmpDir;
 }
@@ -54,7 +59,7 @@ test('passes on valid JS/CJS/MJS files', (t) => {
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
   const output = runCheck(tmpDir);
-  assert.match(output, /Syntax check passed: 6 JS\/CJS\/MJS file\(s\)/);
+  assert.match(output, /Syntax check passed: 7 JS\/CJS\/MJS file\(s\)/);
 });
 
 test('skips generated build outputs and node_modules', (t) => {
@@ -71,15 +76,16 @@ test('skips generated build outputs and node_modules', (t) => {
   writeFile(tmpDir, 'frontend/dist/index.js', 'const broken = ;\n');
 
   const output = runCheck(tmpDir);
-  assert.match(output, /Syntax check passed: 6 JS\/CJS\/MJS file\(s\)/);
+  assert.match(output, /Syntax check passed: 7 JS\/CJS\/MJS file\(s\)/);
 });
 
-test('fails on syntax errors in bin, server, scripts, tools/tray-helper, or docs', (t) => {
+test('fails on syntax errors in bin, server, scripts, tools/tray-helper, tools/macos-app, or docs', (t) => {
   const targets = [
     'bin/airbridge.js',
     'server/index.js',
     'scripts/helper.mjs',
     'tools/tray-helper/build.mjs',
+    'tools/macos-app/build.mjs',
     'docs/app.js',
   ];
 

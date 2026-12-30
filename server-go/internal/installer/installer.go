@@ -27,19 +27,20 @@ import (
 // Options configures dependency-injectable OS interactions for install,
 // uninstall, and autostart CLI subcommands.
 type Options struct {
-	Platform      string // "darwin", "win32", "linux" (defaults to normalized runtime.GOOS)
-	HomeDir       string
-	LocalAppData  string
-	AppData       string
-	XDGConfigHome string
-	PathEnv       string
-	ExecPath      string
-	RunCmd        autostart.RunCmdFunc
-	StartCmd      func(name string, args ...string) error
-	CheckHealth   func(url string) bool
-	OpenURL       func(target string) error
-	Stdout        io.Writer
-	Stderr        io.Writer
+	Platform          string // "darwin", "win32", "linux" (defaults to normalized runtime.GOOS)
+	HomeDir           string
+	LocalAppData      string
+	AppData           string
+	XDGConfigHome     string
+	PathEnv           string
+	ExecPath          string
+	MacAppWrapperPath string
+	RunCmd            autostart.RunCmdFunc
+	StartCmd          func(name string, args ...string) error
+	CheckHealth       func(url string) bool
+	OpenURL           func(target string) error
+	Stdout            io.Writer
+	Stderr            io.Writer
 }
 
 type unifiedConfigFile struct {
@@ -304,6 +305,47 @@ func buildMacAppInfoPlist(version string, hasIcon bool) string {
 		`    <string>12.0</string>`,
 		`    <key>NSHighResolutionCapable</key>`,
 		`    <true/>`,
+		`    <key>NSAppTransportSecurity</key>`,
+		`    <dict>`,
+		`        <key>NSAllowsLocalNetworking</key>`,
+		`        <true/>`,
+		`    </dict>`,
+		`    <key>CFBundleDocumentTypes</key>`,
+		`    <array>`,
+		`        <dict>`,
+		`            <key>CFBundleTypeName</key>`,
+		`            <string>All Files and Folders</string>`,
+		`            <key>CFBundleTypeRole</key>`,
+		`            <string>Viewer</string>`,
+		`            <key>LSHandlerRank</key>`,
+		`            <string>Alternate</string>`,
+		`            <key>LSItemContentTypes</key>`,
+		`            <array>`,
+		`                <string>public.data</string>`,
+		`                <string>public.content</string>`,
+		`                <string>public.folder</string>`,
+		`            </array>`,
+		`        </dict>`,
+		`    </array>`,
+		`    <key>NSServices</key>`,
+		`    <array>`,
+		`        <dict>`,
+		`            <key>NSMenuItem</key>`,
+		`            <dict>`,
+		`                <key>default</key>`,
+		`                <string>Send to AirBridge</string>`,
+		`            </dict>`,
+		`            <key>NSMessage</key>`,
+		`            <string>sendTextToAirBridge</string>`,
+		`            <key>NSPortName</key>`,
+		`            <string>AirBridge</string>`,
+		`            <key>NSSendTypes</key>`,
+		`            <array>`,
+		`                <string>NSStringPboardType</string>`,
+		`                <string>public.utf8-plain-text</string>`,
+		`            </array>`,
+		`        </dict>`,
+		`    </array>`,
 		`</dict>`,
 		`</plist>`,
 		``,
@@ -347,7 +389,42 @@ fi
 `, shellSingleQuote(binPath), shellSingleQuote(dataDir), shellSingleQuote(uploadsDir), port)
 }
 
-func createMacAppBundle(opts Options, appDir, appName, binPath, dataDir, uploadsDir, iconPath string, port int) (string, error) {
+type macAppLauncherConfig struct {
+	EnginePath string `json:"enginePath"`
+	DataDir    string `json:"dataDir"`
+	UploadsDir string `json:"uploadsDir"`
+	Port       int    `json:"port"`
+}
+
+func isUsableRegularFile(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && info.Size() > 0
+}
+
+func resolveMacAppWrapperPath(explicitPath, binPath string) string {
+	candidates := []string{
+		strings.TrimSpace(explicitPath),
+		strings.TrimSpace(os.Getenv("AIRBRIDGE_MACOS_APP_BIN")),
+	}
+	if strings.TrimSpace(binPath) != "" {
+		binDir := filepath.Dir(binPath)
+		candidates = append(candidates,
+			filepath.Join(binDir, "airbridge-macos-app"),
+			filepath.Join(binDir, "AirBridge-macos-app"),
+		)
+	}
+	for _, candidate := range candidates {
+		if isUsableRegularFile(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func createMacAppBundle(opts Options, appDir, appName, binPath, dataDir, uploadsDir, iconPath, wrapperPath string, port int) (string, error) {
 	appBundle := filepath.Join(appDir, appName)
 	macosDir := filepath.Join(appBundle, "Contents", "MacOS")
 	resDir := filepath.Join(appBundle, "Contents", "Resources")
@@ -375,10 +452,36 @@ func createMacAppBundle(opts Options, appDir, appName, binPath, dataDir, uploads
 		return "", fmt.Errorf("write Info.plist: %w", err)
 	}
 
-	launcher := buildMacAppLauncher(binPath, dataDir, uploadsDir, port)
 	launcherPath := filepath.Join(macosDir, "AirBridge")
-	if err := os.WriteFile(launcherPath, []byte(launcher), 0o755); err != nil {
-		return "", fmt.Errorf("write macOS app launcher: %w", err)
+	launcherConfigPath := filepath.Join(resDir, "launcher-config.json")
+	resolvedWrapper := resolveMacAppWrapperPath(wrapperPath, binPath)
+	if resolvedWrapper != "" {
+		rawWrapper, err := os.ReadFile(resolvedWrapper)
+		if err != nil {
+			return "", fmt.Errorf("read macOS app wrapper %q: %w", resolvedWrapper, err)
+		}
+		if err := os.WriteFile(launcherPath, rawWrapper, 0o755); err != nil {
+			return "", fmt.Errorf("install macOS app wrapper: %w", err)
+		}
+		cfgBytes, err := json.MarshalIndent(macAppLauncherConfig{
+			EnginePath: binPath,
+			DataDir:    dataDir,
+			UploadsDir: uploadsDir,
+			Port:       port,
+		}, "", "  ")
+		if err != nil {
+			return "", fmt.Errorf("marshal macOS launcher config: %w", err)
+		}
+		cfgBytes = append(cfgBytes, '\n')
+		if err := os.WriteFile(launcherConfigPath, cfgBytes, 0o644); err != nil {
+			return "", fmt.Errorf("write macOS launcher config: %w", err)
+		}
+	} else {
+		_ = os.Remove(launcherConfigPath)
+		launcher := buildMacAppLauncher(binPath, dataDir, uploadsDir, port)
+		if err := os.WriteFile(launcherPath, []byte(launcher), 0o755); err != nil {
+			return "", fmt.Errorf("write macOS app launcher: %w", err)
+		}
 	}
 	_ = os.Chmod(launcherPath, 0o755)
 
@@ -449,6 +552,7 @@ func RunInstall(args []string, opts Options) error {
 	appDir := fs.String("app-dir", "/Applications", "macOS .app install directory")
 	appName := fs.String("app-name", "AirBridge.app", "macOS .app bundle name")
 	iconPath := fs.String("icon", "", "Optional path to AirBridge.icns on macOS")
+	appWrapper := fs.String("app-wrapper", opts.MacAppWrapperPath, "Optional path to compiled macOS native wrapper binary")
 	noAutostart := fs.Bool("no-autostart", false, "Do not register login auto-start service")
 	noOpen := fs.Bool("no-open", false, "Do not open the browser after install")
 	uninstallCmd := fs.String("uninstall-cmd", "", "Uninstall command hint to display")
@@ -487,7 +591,7 @@ func RunInstall(args []string, opts Options) error {
 	var appBundle string
 	switch opts.Platform {
 	case "darwin":
-		bundle, err := createMacAppBundle(opts, *appDir, *appName, *binPath, *dataDir, *uploadsDir, *iconPath, *port)
+		bundle, err := createMacAppBundle(opts, *appDir, *appName, *binPath, *dataDir, *uploadsDir, *iconPath, *appWrapper, *port)
 		if err != nil {
 			return err
 		}

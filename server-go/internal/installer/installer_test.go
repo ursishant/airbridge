@@ -473,3 +473,153 @@ func TestRunInstallPortValidation(t *testing.T) {
 		t.Fatalf("expected error when port == https-port")
 	}
 }
+
+func TestMacAppBundleInfoPlistAndNativeWrapper(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	appDir := filepath.Join(root, "Applications")
+	dataDir := filepath.Join(root, "data")
+	uploadsDir := filepath.Join(root, "uploads")
+	binDir := filepath.Join(home, ".local", "bin")
+	binPath := filepath.Join(binDir, "airbridge")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte("mac-engine"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	wrapperBytes := []byte("\xcf\xfa\xed\xfefake-macho-wrapper")
+	explicitWrapper := filepath.Join(root, "airbridge-macos-app-explicit")
+	if err := os.WriteFile(explicitWrapper, wrapperBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout bytes.Buffer
+	opts := Options{
+		Platform: "darwin",
+		HomeDir:  home,
+		PathEnv:  "/usr/bin:/bin",
+		ExecPath: binPath,
+		Stdout:   &stdout,
+		Stderr:   &stdout,
+		RunCmd: func(name string, args ...string) (string, error) {
+			return "", nil
+		},
+	}
+
+	// 1. Explicit --app-wrapper installs the native binary and writes launcher-config.json.
+	if err := RunInstall([]string{
+		"--port", "5353",
+		"--https-port", "5743",
+		"--data-dir", dataDir,
+		"--uploads-dir", uploadsDir,
+		"--bin-path", binPath,
+		"--app-dir", appDir,
+		"--app-name", "AirBridge.app",
+		"--app-wrapper", explicitWrapper,
+		"--no-autostart",
+		"--no-open",
+	}, opts); err != nil {
+		t.Fatalf("RunInstall darwin with wrapper failed: %v", err)
+	}
+
+	infoPlistPath := filepath.Join(appDir, "AirBridge.app", "Contents", "Info.plist")
+	infoPlistBytes, err := os.ReadFile(infoPlistPath)
+	if err != nil {
+		t.Fatalf("read Info.plist: %v", err)
+	}
+	infoPlist := string(infoPlistBytes)
+	for _, want := range []string{
+		"<key>CFBundleDocumentTypes</key>",
+		"<string>public.data</string>",
+		"<string>public.content</string>",
+		"<string>public.folder</string>",
+		"<key>NSServices</key>",
+		"<string>Send to AirBridge</string>",
+		"<string>sendTextToAirBridge</string>",
+		"<key>NSAppTransportSecurity</key>",
+		"<key>NSAllowsLocalNetworking</key>",
+	} {
+		if !strings.Contains(infoPlist, want) {
+			t.Fatalf("expected Info.plist to contain %q, got:\n%s", want, infoPlist)
+		}
+	}
+
+	installedExec, err := os.ReadFile(filepath.Join(appDir, "AirBridge.app", "Contents", "MacOS", "AirBridge"))
+	if err != nil {
+		t.Fatalf("read installed macOS executable: %v", err)
+	}
+	if !bytes.Equal(installedExec, wrapperBytes) {
+		t.Fatalf("expected native wrapper binary installed verbatim, got %q", string(installedExec))
+	}
+
+	cfgBytes, err := os.ReadFile(filepath.Join(appDir, "AirBridge.app", "Contents", "Resources", "launcher-config.json"))
+	if err != nil {
+		t.Fatalf("expected launcher-config.json: %v", err)
+	}
+	var cfg macAppLauncherConfig
+	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
+		t.Fatalf("invalid launcher-config.json: %v", err)
+	}
+	if cfg.EnginePath != binPath || cfg.DataDir != dataDir || cfg.UploadsDir != uploadsDir || cfg.Port != 5353 {
+		t.Fatalf("unexpected launcher-config.json contents: %+v", cfg)
+	}
+
+	// 2. Sibling airbridge-macos-app next to binPath is auto-discovered without --app-wrapper.
+	siblingWrapperBytes := []byte("\xcf\xfa\xed\xfesibling-macho-wrapper")
+	siblingWrapper := filepath.Join(binDir, "airbridge-macos-app")
+	if err := os.WriteFile(siblingWrapper, siblingWrapperBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunInstall([]string{
+		"--port", "5454",
+		"--https-port", "5843",
+		"--data-dir", dataDir,
+		"--uploads-dir", uploadsDir,
+		"--bin-path", binPath,
+		"--app-dir", appDir,
+		"--app-name", "AirBridge.app",
+		"--no-autostart",
+		"--no-open",
+	}, opts); err != nil {
+		t.Fatalf("RunInstall darwin with sibling wrapper failed: %v", err)
+	}
+
+	installedExec, err = os.ReadFile(filepath.Join(appDir, "AirBridge.app", "Contents", "MacOS", "AirBridge"))
+	if err != nil {
+		t.Fatalf("read sibling-installed executable: %v", err)
+	}
+	if !bytes.Equal(installedExec, siblingWrapperBytes) {
+		t.Fatalf("expected sibling wrapper binary installed verbatim, got %q", string(installedExec))
+	}
+
+	// 3. Removing wrapper binary falls back cleanly to shell browser launcher and cleans up launcher-config.json.
+	if err := os.Remove(siblingWrapper); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunInstall([]string{
+		"--port", "5555",
+		"--https-port", "5943",
+		"--data-dir", dataDir,
+		"--uploads-dir", uploadsDir,
+		"--bin-path", binPath,
+		"--app-dir", appDir,
+		"--app-name", "AirBridge.app",
+		"--no-autostart",
+		"--no-open",
+	}, opts); err != nil {
+		t.Fatalf("RunInstall darwin fallback failed: %v", err)
+	}
+
+	fallbackExec, err := os.ReadFile(filepath.Join(appDir, "AirBridge.app", "Contents", "MacOS", "AirBridge"))
+	if err != nil {
+		t.Fatalf("read fallback launcher: %v", err)
+	}
+	if !strings.HasPrefix(string(fallbackExec), "#!/usr/bin/env bash") || !strings.Contains(string(fallbackExec), binPath) {
+		t.Fatalf("expected shell launcher fallback referencing %q, got:\n%s", binPath, string(fallbackExec))
+	}
+	if _, err := os.Stat(filepath.Join(appDir, "AirBridge.app", "Contents", "Resources", "launcher-config.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected stale launcher-config.json removed on fallback")
+	}
+}
