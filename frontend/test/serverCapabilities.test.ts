@@ -25,6 +25,7 @@ const ALL_CAPABILITY_KEYS: ServerCapabilityKey[] = [
   'openInFinder',
   'folderPicker',
   'openUrl',
+  'remoteMediaControl',
 ];
 
 describe('serverCapabilities defaults and lookup', () => {

@@ -2,8 +2,10 @@ package hub
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ursishant/airbridge/server-go/internal/mediactl"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/ws"
 )
@@ -1045,5 +1048,148 @@ func TestOpenURLRequestRoutingValidationAndRateLimit(t *testing.T) {
 	}
 	if len(hostClient.send) != 0 {
 		t.Fatalf("rate-limited request must not reach target")
+	}
+}
+
+func TestHostMediaAction(t *testing.T) {
+	st := state.New()
+	if st.RoomSettings().AllowRemoteMediaControl {
+		t.Fatalf("expected AllowRemoteMediaControl to default to false")
+	}
+
+	h := New(st, nil)
+	var execMu sync.Mutex
+	var executed []string
+	var nextErr error
+
+	h.SetMediaActionExecutor(func(_ context.Context, action string) error {
+		execMu.Lock()
+		defer execMu.Unlock()
+		executed = append(executed, action)
+		return nextErr
+	})
+
+	phoneClient := &client{
+		isHost: false,
+		info:   state.DeviceInfo{ID: "phone_media_1", Name: "Pixel 9"},
+		send:   make(chan outboundMsg, 32),
+		done:   make(chan struct{}),
+	}
+	hostClient := &client{
+		isHost: true,
+		info:   state.DeviceInfo{ID: "host_media_1", Name: "MacBook Pro"},
+		send:   make(chan outboundMsg, 32),
+		done:   make(chan struct{}),
+	}
+	bystander := &client{
+		isHost: false,
+		info:   state.DeviceInfo{ID: "bystander_media_1", Name: "iPad"},
+		send:   make(chan outboundMsg, 16),
+		done:   make(chan struct{}),
+	}
+
+	h.mu.Lock()
+	h.clients[phoneClient] = struct{}{}
+	h.clients[hostClient] = struct{}{}
+	h.clients[bystander] = struct{}{}
+	h.mu.Unlock()
+
+	drainJSON := func(c *client) map[string]any {
+		t.Helper()
+		select {
+		case msg := <-c.send:
+			var out map[string]any
+			if err := json.Unmarshal(msg.data, &out); err != nil {
+				t.Fatalf("unmarshal outbound: %v", err)
+			}
+			return out
+		case <-time.After(500 * time.Millisecond):
+			t.Fatalf("timed out waiting for message on %s", c.info.ID)
+			return nil
+		}
+	}
+
+	// 1. Default setting (false): non-host peer is rejected with forbidden.
+	h.handleMessage(phoneClient, []byte(`{"type":"host_media_action","action":"play_pause"}`))
+	res := drainJSON(phoneClient)
+	if res["type"] != "host_media_action_result" || res["ok"] != false || res["reason"] != "forbidden" {
+		t.Fatalf("expected forbidden when disabled, got %v", res)
+	}
+	execMu.Lock()
+	if len(executed) != 0 {
+		t.Fatalf("expected 0 executed commands when forbidden, got %v", executed)
+	}
+	execMu.Unlock()
+
+	// 2. Host enables AllowRemoteMediaControl: non-host can trigger all 6 actions.
+	rs := st.RoomSettings()
+	rs.AllowRemoteMediaControl = true
+	st.SetRoomSettings(rs)
+
+	actions := []string{"play_pause", "next", "previous", "volume_up", "volume_down", "volume_mute"}
+	for _, action := range actions {
+		h.handleMessage(phoneClient, []byte(fmt.Sprintf(`{"type":"host_media_action","action":%q}`, action)))
+		ack := drainJSON(phoneClient)
+		if ack["type"] != "host_media_action_result" || ack["ok"] != true || ack["action"] != action {
+			t.Fatalf("expected ok ack for %s, got %v", action, ack)
+		}
+	}
+	execMu.Lock()
+	if !reflect.DeepEqual(executed, actions) {
+		t.Fatalf("executed mismatch: got %v, want %v", executed, actions)
+	}
+	execMu.Unlock()
+	if len(bystander.send) != 0 {
+		t.Fatalf("bystander should not receive host_media_action_result")
+	}
+
+	// 3. Invalid action rejected with invalid_action.
+	h.handleMessage(hostClient, []byte(`{"type":"host_media_action","action":"reboot_host"}`))
+	inv := drainJSON(hostClient)
+	if inv["type"] != "host_media_action_result" || inv["ok"] != false || inv["reason"] != "invalid_action" {
+		t.Fatalf("expected invalid_action, got %v", inv)
+	}
+
+	// 4. OS command failure returns command_failed without crashing.
+	execMu.Lock()
+	nextErr = errors.New("pactl not found")
+	execMu.Unlock()
+	h.handleMessage(hostClient, []byte(`{"type":"host_media_action","action":"volume_up"}`))
+	failRes := drainJSON(hostClient)
+	if failRes["type"] != "host_media_action_result" || failRes["ok"] != false || failRes["reason"] != "command_failed" {
+		t.Fatalf("expected command_failed, got %v", failRes)
+	}
+
+	// 5. Unsupported platform maps to unsupported_platform.
+	execMu.Lock()
+	nextErr = mediactl.ErrUnsupportedPlatform
+	execMu.Unlock()
+	h.handleMessage(hostClient, []byte(`{"type":"host_media_action","action":"volume_mute"}`))
+	unsupRes := drainJSON(hostClient)
+	if unsupRes["type"] != "host_media_action_result" || unsupRes["ok"] != false || unsupRes["reason"] != "unsupported_platform" {
+		t.Fatalf("expected unsupported_platform, got %v", unsupRes)
+	}
+
+	// 6. Rate limiting on fresh client: mediaActionRateLimitMax allowed, next rejected with rate_limited.
+	execMu.Lock()
+	nextErr = nil
+	execMu.Unlock()
+	spammer := &client{
+		isHost: false,
+		info:   state.DeviceInfo{ID: "spammer_media_1", Name: "Spammer"},
+		send:   make(chan outboundMsg, 32),
+		done:   make(chan struct{}),
+	}
+	for i := 0; i < mediaActionRateLimitMax; i++ {
+		h.handleMessage(spammer, []byte(`{"type":"host_media_action","action":"volume_up"}`))
+		ack := drainJSON(spammer)
+		if ack["ok"] != true {
+			t.Fatalf("request %d expected ok=true, got %v", i, ack)
+		}
+	}
+	h.handleMessage(spammer, []byte(`{"type":"host_media_action","action":"volume_up"}`))
+	rl := drainJSON(spammer)
+	if rl["type"] != "host_media_action_result" || rl["ok"] != false || rl["reason"] != "rate_limited" {
+		t.Fatalf("expected rate_limited, got %v", rl)
 	}
 }

@@ -68,6 +68,10 @@ const {
 } = require('./lib/serverLifecycle');
 const { createHostBatteryProvider } = require('./lib/hostBattery');
 const {
+  createHostMediaController,
+  normalizeHostMediaAction,
+} = require('./lib/hostMediaControl');
+const {
   createTrayController,
   parseServerCliFlags,
 } = require('./lib/trayController');
@@ -991,6 +995,20 @@ const allowOpenUrlRequest = createSocketRateLimiter({
   maxMessages: 5,
   windowMs: 10000,
 });
+const allowHostMediaAction = createSocketRateLimiter({
+  maxMessages: 10,
+  windowMs: 10000,
+});
+const defaultHostMediaController = createHostMediaController();
+let hostMediaActionExecutor = (action) =>
+  defaultHostMediaController.execute(action);
+
+function setHostMediaActionExecutor(fn) {
+  hostMediaActionExecutor =
+    typeof fn === 'function'
+      ? fn
+      : (action) => defaultHostMediaController.execute(action);
+}
 const MAX_OPEN_URL_LENGTH = 2048;
 
 function validateOpenUrlPayload(rawUrl) {
@@ -2526,6 +2544,109 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             type: 'toast',
             message: `Ping received from ${initialDeviceInfo.name}`,
           });
+          break;
+        }
+
+        case 'host_media_action': {
+          const payloadSource =
+            msg.payload &&
+            typeof msg.payload === 'object' &&
+            !Array.isArray(msg.payload)
+              ? msg.payload
+              : msg;
+          const rawAction =
+            typeof msg.action === 'string'
+              ? msg.action
+              : typeof payloadSource.action === 'string'
+                ? payloadSource.action
+                : '';
+          const normalizedAction = normalizeHostMediaAction(rawAction);
+          const actionEcho = normalizedAction || rawAction.trim().slice(0, 40);
+
+          if (!allowHostMediaAction(ws)) {
+            ws.send(
+              JSON.stringify({
+                type: 'host_media_action_result',
+                action: actionEcho,
+                ok: false,
+                reason: 'rate_limited',
+                message:
+                  'Too many media control requests. Please wait a moment.',
+              }),
+            );
+            break;
+          }
+
+          if (
+            !ws.isHost &&
+            !(s.roomSettings && s.roomSettings.allowRemoteMediaControl === true)
+          ) {
+            ws.send(
+              JSON.stringify({
+                type: 'host_media_action_result',
+                action: actionEcho,
+                ok: false,
+                reason: 'forbidden',
+                message: 'Remote media control is disabled by the room host.',
+              }),
+            );
+            break;
+          }
+
+          if (!normalizedAction) {
+            ws.send(
+              JSON.stringify({
+                type: 'host_media_action_result',
+                action: actionEcho,
+                ok: false,
+                reason: 'invalid_action',
+                message: 'Unsupported media action.',
+              }),
+            );
+            break;
+          }
+
+          void Promise.resolve(hostMediaActionExecutor(normalizedAction))
+            .then((result) => {
+              if (ws.readyState !== WebSocket.OPEN) return;
+              if (result && result.ok) {
+                ws.send(
+                  JSON.stringify({
+                    type: 'host_media_action_result',
+                    action: normalizedAction,
+                    ok: true,
+                  }),
+                );
+                return;
+              }
+              ws.send(
+                JSON.stringify({
+                  type: 'host_media_action_result',
+                  action: normalizedAction,
+                  ok: false,
+                  reason:
+                    result && typeof result.reason === 'string'
+                      ? result.reason
+                      : 'command_failed',
+                  message:
+                    result && typeof result.message === 'string'
+                      ? result.message
+                      : 'Host media command failed to execute.',
+                }),
+              );
+            })
+            .catch(() => {
+              if (ws.readyState !== WebSocket.OPEN) return;
+              ws.send(
+                JSON.stringify({
+                  type: 'host_media_action_result',
+                  action: normalizedAction,
+                  ok: false,
+                  reason: 'command_failed',
+                  message: 'Host media command failed to execute.',
+                }),
+              );
+            });
           break;
         }
 
@@ -4495,4 +4616,5 @@ module.exports = {
   },
   ensureSelfSignedCert,
   createOsClipboardPoller,
+  setHostMediaActionExecutor,
 };

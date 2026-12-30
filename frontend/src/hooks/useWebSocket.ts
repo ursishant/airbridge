@@ -267,6 +267,7 @@ export interface RoomSettings {
   allowClipboard: boolean;
   collisionPolicy?: CollisionPolicy;
   requireReceiveReview?: boolean;
+  allowRemoteMediaControl?: boolean;
 }
 
 export interface HostClipboardSyncPolicy {
@@ -615,6 +616,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     allowClipboard: true,
     collisionPolicy: 'auto_suffix',
     requireReceiveReview: false,
+    allowRemoteMediaControl: false,
   };
   const [roomSettings, setRoomSettings] = useState<RoomSettings>(defaultRoomSettings);
   const confirmedRoomSettingsRef = useRef<RoomSettings>(defaultRoomSettings);
@@ -1915,6 +1917,20 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'host_media_action_result': {
+              void import('../utils/remoteMediaControl').then(
+                ({ handleHostMediaActionResult }) => {
+                  handleHostMediaActionResult(
+                    data,
+                    serverInfoRef.current,
+                    getActiveLocale(),
+                    showToast
+                  );
+                }
+              );
+              break;
+            }
+
             case 'direct_signal':
             case 'direct_signal_error':
             case 'direct_pipe_offer':
@@ -3179,6 +3195,23 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
+  const sendHostMediaAction = useCallback(
+    (action: 'play_pause' | 'next' | 'previous' | 'volume_up' | 'volume_down' | 'volume_mute'): boolean => {
+      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+        return false;
+      }
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'host_media_action',
+          action,
+        })
+      );
+      return true;
+    },
+    [isOfficeLocked, showToast]
+  );
+
   const updateDeviceName = useCallback((newName: string) => {
     setDeviceName(newName);
     localStorage.setItem('airbridge_device_name', newName);
@@ -4003,6 +4036,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     dismissRing,
     pingMac: pingHost,
     pingHost,
+    sendHostMediaAction,
     sendChatMessage,
     queueChatMessage,
     updateOutboxMessage,

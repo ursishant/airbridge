@@ -2,7 +2,9 @@ package hub
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
+	"github.com/ursishant/airbridge/server-go/internal/mediactl"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/ws"
 )
@@ -31,13 +34,15 @@ type RoomDirectoryEntry struct {
 }
 
 const (
-	defaultSendQueueSize   = 64
-	defaultPingInterval    = 25 * time.Second
-	defaultPongWait        = 60 * time.Second
-	defaultWriteTimeout    = 10 * time.Second
-	maxOpenURLLength       = 2048
-	openURLRateLimitMax    = 5
-	openURLRateLimitWindow = 10 * time.Second
+	defaultSendQueueSize       = 64
+	defaultPingInterval        = 25 * time.Second
+	defaultPongWait            = 60 * time.Second
+	defaultWriteTimeout        = 10 * time.Second
+	maxOpenURLLength           = 2048
+	openURLRateLimitMax        = 5
+	openURLRateLimitWindow     = 10 * time.Second
+	mediaActionRateLimitMax    = 10
+	mediaActionRateLimitWindow = 10 * time.Second
 )
 
 type outboundKind uint8
@@ -55,16 +60,36 @@ type outboundMsg struct {
 }
 
 type client struct {
-	initMu       sync.RWMutex
-	conn         *ws.Conn
-	isHost       bool
-	info         state.DeviceInfo
-	send         chan outboundMsg
-	done         chan struct{}
-	closeOnce    sync.Once
-	unregOnce    sync.Once
-	openURLMu    sync.Mutex
-	openURLTimes []time.Time
+	initMu           sync.RWMutex
+	conn             *ws.Conn
+	isHost           bool
+	info             state.DeviceInfo
+	send             chan outboundMsg
+	done             chan struct{}
+	closeOnce        sync.Once
+	unregOnce        sync.Once
+	openURLMu        sync.Mutex
+	openURLTimes     []time.Time
+	mediaActionMu    sync.Mutex
+	mediaActionTimes []time.Time
+}
+
+func (c *client) allowMediaActionRequest(now time.Time) bool {
+	c.mediaActionMu.Lock()
+	defer c.mediaActionMu.Unlock()
+	cutoff := now.Add(-mediaActionRateLimitWindow)
+	kept := c.mediaActionTimes[:0]
+	for _, ts := range c.mediaActionTimes {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= mediaActionRateLimitMax {
+		c.mediaActionTimes = kept
+		return false
+	}
+	c.mediaActionTimes = append(kept, now)
+	return true
 }
 
 func (c *client) allowOpenURLRequest(now time.Time) bool {
@@ -174,6 +199,14 @@ type Hub struct {
 	onPeerClipboard  func(text string)
 	onHostClipboard  func(text string)
 	onHistoryMutated func()
+	mediaActionExec  func(ctx context.Context, action string) error
+}
+
+// SetMediaActionExecutor overrides the stateless OS media command executor (primarily for tests).
+func (h *Hub) SetMediaActionExecutor(fn func(ctx context.Context, action string) error) {
+	h.mu.Lock()
+	h.mediaActionExec = fn
+	h.mu.Unlock()
 }
 
 // SetClipboardHooks attaches optional OS clipboard sync and history persistence hooks.
@@ -1435,6 +1468,98 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		for _, hc := range hosts {
 			h.sendText(hc, rawMsg)
 		}
+
+	case "host_media_action":
+		var p struct {
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if len(env.Payload) > 0 {
+			var sub struct {
+				Action string `json:"action"`
+			}
+			_ = json.Unmarshal(env.Payload, &sub)
+			if p.Action == "" {
+				p.Action = sub.Action
+			}
+		}
+		normalizedAction, validAction := mediactl.NormalizeAction(p.Action)
+		actionEcho := normalizedAction
+		if actionEcho == "" {
+			actionEcho = trimStr(strings.TrimSpace(p.Action), 40)
+		}
+
+		if !c.allowMediaActionRequest(time.Now()) {
+			h.sendJSON(c, map[string]any{
+				"type":    "host_media_action_result",
+				"action":  actionEcho,
+				"ok":      false,
+				"reason":  "rate_limited",
+				"message": "Too many media control requests. Please wait a moment.",
+			})
+			return
+		}
+
+		allowRemoteMedia := false
+		if h.state != nil {
+			allowRemoteMedia = h.state.RoomSettings().AllowRemoteMediaControl
+		}
+		if !c.isHost && !allowRemoteMedia {
+			h.sendJSON(c, map[string]any{
+				"type":    "host_media_action_result",
+				"action":  actionEcho,
+				"ok":      false,
+				"reason":  "forbidden",
+				"message": "Remote media control is disabled by the room host.",
+			})
+			return
+		}
+
+		if !validAction {
+			h.sendJSON(c, map[string]any{
+				"type":    "host_media_action_result",
+				"action":  actionEcho,
+				"ok":      false,
+				"reason":  "invalid_action",
+				"message": "Unsupported media action.",
+			})
+			return
+		}
+
+		h.mu.RLock()
+		execFn := h.mediaActionExec
+		h.mu.RUnlock()
+		if execFn == nil {
+			execFn = mediactl.Execute
+		}
+
+		go func(target *client, action string, run func(ctx context.Context, action string) error) {
+			err := run(context.Background(), action)
+			if err != nil {
+				reason := "command_failed"
+				msg := "Host media command failed to execute."
+				if errors.Is(err, mediactl.ErrUnsupportedPlatform) {
+					reason = "unsupported_platform"
+					msg = "Remote media control is not supported on this host platform."
+				} else if errors.Is(err, mediactl.ErrInvalidAction) {
+					reason = "invalid_action"
+					msg = "Unsupported media action."
+				}
+				h.sendJSON(target, map[string]any{
+					"type":    "host_media_action_result",
+					"action":  action,
+					"ok":      false,
+					"reason":  reason,
+					"message": msg,
+				})
+				return
+			}
+			h.sendJSON(target, map[string]any{
+				"type":   "host_media_action_result",
+				"action": action,
+				"ok":     true,
+			})
+		}(c, normalizedAction, execFn)
 
 	case "direct_signal":
 		var p struct {

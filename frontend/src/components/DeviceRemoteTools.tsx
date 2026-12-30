@@ -1,6 +1,25 @@
 import React, { useId, useState } from 'react';
-import { ExternalLink, Globe, QrCode, Send, WifiOff } from 'lucide-react';
-import type { ConnectedDevice, RingTarget, RoomDirectoryEntry, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
+import {
+  ExternalLink,
+  Globe,
+  Play,
+  QrCode,
+  Send,
+  SkipBack,
+  SkipForward,
+  Volume1,
+  Volume2,
+  VolumeX,
+  WifiOff,
+} from 'lucide-react';
+import type {
+  ConnectedDevice,
+  RingTarget,
+  RoomDirectoryEntry,
+  RoomSettings,
+  ServerInfo,
+  ShowToastOptions,
+} from '../hooks/useWebSocket';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { buildRingPickerPeers } from '../utils/commandPalette';
 import {
@@ -10,6 +29,10 @@ import {
   resolveSelectedRingTargetId,
 } from '../utils/targetedRing';
 import { requestHostAction } from '../utils/hostActions';
+import {
+  getHostMediaControlAvailability,
+  type HostMediaAction,
+} from '../utils/remoteMediaControl';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { normalizeHandoffUrl } from '../utils/urlLinks';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
@@ -25,8 +48,11 @@ interface DeviceRemoteToolsProps {
   roomDirectory?: RoomDirectoryEntry[];
   myDeviceId?: string;
   serverInfo?: ServerInfo | null;
+  roomSettings?: RoomSettings;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onPingMac: () => void;
+  onHostMediaAction?: (action: HostMediaAction) => boolean;
+  onUpdateRoomSettings?: (updates: Partial<RoomSettings>) => Promise<boolean>;
   onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
   onUpdateRoomDirectoryEntry?: (
     deviceId: string,
@@ -53,8 +79,11 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   roomDirectory = [],
   myDeviceId,
   serverInfo,
+  roomSettings,
   onRingDevice,
   onPingMac,
+  onHostMediaAction,
+  onUpdateRoomSettings,
   onSendUrlToDevice,
   onUpdateRoomDirectoryEntry,
   onRemoveRoomDirectoryEntry,
@@ -80,6 +109,29 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const isHost = Boolean(serverInfo?.isHost);
   const canOpenUrlOnHost =
     isHost && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
+  const mediaAvailability = getHostMediaControlAvailability({
+    isConnected,
+    allowRemoteMediaControl: roomSettings?.allowRemoteMediaControl,
+    capabilities: serverInfo?.capabilities,
+  });
+  const canUpdateRoomSettings =
+    isHost && isCapabilitySupported(serverInfo?.capabilities, 'roomSettings');
+  const [enablingMediaControl, setEnablingMediaControl] = useState(false);
+
+  const handleEnableMediaControl = async () => {
+    if (!onUpdateRoomSettings || !canUpdateRoomSettings || enablingMediaControl) return;
+    setEnablingMediaControl(true);
+    try {
+      await onUpdateRoomSettings({ allowRemoteMediaControl: true });
+    } finally {
+      setEnablingMediaControl(false);
+    }
+  };
+
+  const triggerMediaAction = (action: HostMediaAction) => {
+    if (!mediaAvailability.enabled || !onHostMediaAction) return;
+    onHostMediaAction(action);
+  };
 
   const cleanDevices = deduplicateDevices(devices);
   const otherDevices = myDeviceId
@@ -381,6 +433,123 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             >
               {t('tools.pingHost')}
             </button>
+          </div>
+
+          <div
+            className="p-4 space-y-3"
+            style={{ borderColor: 'var(--border)' }}
+            data-testid="remote-media-control-card"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-3 min-w-0">
+                <Volume2
+                  className="w-5 h-5 shrink-0"
+                  style={{
+                    color: mediaAvailability.enabled ? 'var(--accent)' : 'var(--text-tertiary)',
+                  }}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    {t('tools.mediaControlTitle')}
+                  </p>
+                  <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
+                    {t('tools.mediaControlDesc', { host: hostLabel })}
+                  </p>
+                </div>
+              </div>
+
+              {mediaAvailability.disabledReason === 'disabled_by_host' &&
+                canUpdateRoomSettings &&
+                onUpdateRoomSettings && (
+                  <button
+                    type="button"
+                    onClick={() => void handleEnableMediaControl()}
+                    disabled={enablingMediaControl}
+                    data-testid="remote-media-enable-btn"
+                    className="ab-btn ab-btn-primary h-9 px-3.5 text-xs shrink-0 self-start sm:self-auto"
+                  >
+                    {t('tools.mediaControlEnable')}
+                  </button>
+                )}
+            </div>
+
+            {mediaAvailability.disabledReason === 'disabled_by_host' && (
+              <p
+                className="text-xs"
+                style={{ color: 'var(--text-secondary)' }}
+                data-testid="remote-media-disabled-hint"
+              >
+                {isHost
+                  ? t('tools.mediaControlDisabledHost')
+                  : t('tools.mediaControlDisabledPeer', { host: hostLabel })}
+              </p>
+            )}
+
+            {mediaAvailability.disabledReason === 'unsupported' && (
+              <p
+                className="text-xs"
+                style={{ color: 'var(--text-tertiary)' }}
+                data-testid="remote-media-unsupported-hint"
+              >
+                {t('tools.mediaControlUnavailable')}
+              </p>
+            )}
+
+            <div
+              className="grid grid-cols-3 sm:grid-cols-6 gap-2"
+              role="group"
+              aria-label={t('tools.mediaControlTitle')}
+            >
+              {(
+                [
+                  {
+                    action: 'previous' as const,
+                    label: t('tools.mediaActionPrevious'),
+                    icon: <SkipBack className="w-4 h-4" aria-hidden="true" />,
+                  },
+                  {
+                    action: 'play_pause' as const,
+                    label: t('tools.mediaActionPlayPause'),
+                    icon: <Play className="w-4 h-4" aria-hidden="true" />,
+                  },
+                  {
+                    action: 'next' as const,
+                    label: t('tools.mediaActionNext'),
+                    icon: <SkipForward className="w-4 h-4" aria-hidden="true" />,
+                  },
+                  {
+                    action: 'volume_down' as const,
+                    label: t('tools.mediaActionVolumeDown'),
+                    icon: <Volume1 className="w-4 h-4" aria-hidden="true" />,
+                  },
+                  {
+                    action: 'volume_up' as const,
+                    label: t('tools.mediaActionVolumeUp'),
+                    icon: <Volume2 className="w-4 h-4" aria-hidden="true" />,
+                  },
+                  {
+                    action: 'volume_mute' as const,
+                    label: t('tools.mediaActionMute'),
+                    icon: <VolumeX className="w-4 h-4" aria-hidden="true" />,
+                  },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.action}
+                  type="button"
+                  onClick={() => triggerMediaAction(item.action)}
+                  disabled={!mediaAvailability.enabled || !onHostMediaAction}
+                  aria-label={item.label}
+                  title={item.label}
+                  data-testid={`remote-media-btn-${item.action}`}
+                  className="ab-btn ab-btn-ghost h-9 px-2.5 text-xs justify-center gap-1.5"
+                >
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
+                </button>
+              ))}
+            </div>
           </div>
 
           <div
