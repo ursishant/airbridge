@@ -337,3 +337,178 @@ func TestManagerFeedbackSetClearAndAutoExpiry(t *testing.T) {
 		t.Fatalf("expected feedback_info cleared immediately, still got %q", fb)
 	}
 }
+
+func TestBuildMenuPeerSubmenusSerializationAndOrder(t *testing.T) {
+	cmd := BuildMenu(Snapshot{
+		LANURL: "http://192.168.1.10:5050",
+		Peers: []Peer{
+			{ID: "dev_old", Name: "Work Laptop", OS: "macOS", LastSeen: 1000},
+			{ID: "dev_new", Name: "Pixel 9", OS: "Android", LastSeen: 3000},
+			{ID: "dev_mid", Name: "iPad", OS: "", LastSeen: 2000},
+		},
+	})
+
+	if cmd.Tooltip != "AirBridge (3 peers)" {
+		t.Fatalf("expected tooltip for 3 peers, got %q", cmd.Tooltip)
+	}
+
+	var submenus []MenuItem
+	for _, it := range cmd.Items {
+		if it.Type == "submenu" {
+			submenus = append(submenus, it)
+		}
+	}
+	if len(submenus) != 3 {
+		t.Fatalf("expected 3 peer submenus, got %d", len(submenus))
+	}
+
+	// Sorted by LastSeen descending.
+	wantLabels := []string{"Pixel 9 (Android)", "iPad", "Work Laptop (macOS)"}
+	wantIDs := []string{"dev_new", "dev_mid", "dev_old"}
+	for i, sub := range submenus {
+		if sub.Label != wantLabels[i] {
+			t.Fatalf("submenu %d: got label %q, want %q", i, sub.Label, wantLabels[i])
+		}
+		if !sub.Enabled {
+			t.Fatalf("submenu %d should be enabled", i)
+		}
+		if len(sub.Items) != 3 {
+			t.Fatalf("submenu %d: expected 3 child actions, got %d", i, len(sub.Items))
+		}
+		ringKind, ringPeer, ringOK := ParsePeerAction(sub.Items[0].ID)
+		if !ringOK || ringKind != "ring" || ringPeer != wantIDs[i] || sub.Items[0].Label != "Ring Device" {
+			t.Fatalf("submenu %d: unexpected ring child: %+v", i, sub.Items[0])
+		}
+		clipKind, clipPeer, clipOK := ParsePeerAction(sub.Items[1].ID)
+		if !clipOK || clipKind != "clip" || clipPeer != wantIDs[i] || sub.Items[1].Label != "Send Clipboard" {
+			t.Fatalf("submenu %d: unexpected clip child: %+v", i, sub.Items[1])
+		}
+		openKind, openPeer, openOK := ParsePeerAction(sub.Items[2].ID)
+		if !openOK || openKind != "open" || openPeer != wantIDs[i] || sub.Items[2].Label != "Open Dashboard" {
+			t.Fatalf("submenu %d: unexpected open child: %+v", i, sub.Items[2])
+		}
+		// Strictly one level of nesting.
+		for _, child := range sub.Items {
+			if len(child.Items) != 0 || child.Type == "submenu" {
+				t.Fatalf("submenu %d child must not nest submenus: %+v", i, child)
+			}
+		}
+	}
+
+	// Verify JSON round-trip includes nested items only on submenus.
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	var decoded UpdateCommand
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	foundSub := false
+	for _, it := range decoded.Items {
+		if it.Type == "submenu" {
+			foundSub = true
+			if len(it.Items) != 3 {
+				t.Fatalf("expected 3 children after JSON round-trip, got %d", len(it.Items))
+			}
+		}
+	}
+	if !foundSub {
+		t.Fatal("expected submenu after JSON round-trip")
+	}
+}
+
+func TestBuildMenuPeerTruncationAndOverflow(t *testing.T) {
+	peers := make([]Peer, 0, 10)
+	for i := 1; i <= 10; i++ {
+		peers = append(peers, Peer{
+			ID:       "dev_" + string(rune('a'+i-1)),
+			Name:     "Device " + string(rune('A'+i-1)),
+			OS:       "Android",
+			LastSeen: int64(i * 1000),
+		})
+	}
+
+	cmd := BuildMenu(Snapshot{
+		LANURL:         "http://192.168.1.10:5050",
+		ConnectedPeers: len(peers),
+		Peers:          peers,
+	})
+
+	var submenus []MenuItem
+	var overflow *MenuItem
+	for i := range cmd.Items {
+		it := cmd.Items[i]
+		if it.Type == "submenu" {
+			submenus = append(submenus, it)
+		}
+		if it.ID == "open_dashboard" && strings.Contains(it.Label, "more in Dashboard") {
+			copyItem := it
+			overflow = &copyItem
+		}
+	}
+
+	if len(submenus) != MaxPeerSubmenus {
+		t.Fatalf("expected %d peer submenus, got %d", MaxPeerSubmenus, len(submenus))
+	}
+	// Most recently active peer (Device J, LastSeen=10000) must be first.
+	if submenus[0].Label != "Device J (Android)" {
+		t.Fatalf("expected most recent peer first, got %q", submenus[0].Label)
+	}
+	// 8th most recent peer (Device C, LastSeen=3000) must be last shown.
+	if submenus[MaxPeerSubmenus-1].Label != "Device C (Android)" {
+		t.Fatalf("expected 8th most recent peer last, got %q", submenus[MaxPeerSubmenus-1].Label)
+	}
+	if overflow == nil {
+		t.Fatal("expected clickable overflow item when > 8 peers connected")
+	}
+	if overflow.Label != "Show 2 more in Dashboard..." || !overflow.Enabled {
+		t.Fatalf("unexpected overflow item: %+v", overflow)
+	}
+
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	if len(raw) >= 16384 {
+		t.Fatalf("expected NDJSON payload to fit inside 16KB helper buffer, got %d bytes", len(raw))
+	}
+}
+
+func TestBuildMenuSanitizesPeerNamesAndIDs(t *testing.T) {
+	longName := strings.Repeat("A", 400)
+	longID := strings.Repeat("z", 100)
+	cmd := BuildMenu(Snapshot{
+		Peers: []Peer{
+			{ID: "  \r\n\t ", Name: "ShouldBeSkipped", OS: "iOS", LastSeen: 5000},
+			{ID: "dev_\x00\n\t1", Name: "Phone\r\n\x07Name", OS: "iOS\n18", LastSeen: 4000},
+			{ID: longID, Name: longName, OS: "Linux", LastSeen: 3000},
+		},
+	})
+
+	var submenus []MenuItem
+	for _, it := range cmd.Items {
+		if it.Type == "submenu" {
+			submenus = append(submenus, it)
+		}
+	}
+	if len(submenus) != 2 {
+		t.Fatalf("expected 2 valid peer submenus (blank ID skipped), got %d", len(submenus))
+	}
+
+	if submenus[0].Label != "PhoneName (iOS18)" {
+		t.Fatalf("expected control chars stripped from label, got %q", submenus[0].Label)
+	}
+	if submenus[0].Items[0].ID != "peer_ring:dev_1" {
+		t.Fatalf("expected control chars stripped from action ID, got %q", submenus[0].Items[0].ID)
+	}
+
+	if len(submenus[1].Label) > maxMenuTextLen {
+		t.Fatalf("expected label <= %d bytes, got %d", maxMenuTextLen, len(submenus[1].Label))
+	}
+	for _, child := range submenus[1].Items {
+		if len(child.ID) > maxMenuIDLen {
+			t.Fatalf("expected child action ID <= %d bytes, got %d (%q)", maxMenuIDLen, len(child.ID), child.ID)
+		}
+	}
+}

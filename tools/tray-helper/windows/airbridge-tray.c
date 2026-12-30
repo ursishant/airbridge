@@ -20,6 +20,7 @@
 #define WM_TRAY_QUIT (WM_APP + 3)
 #define TRAY_ICON_UID 1001
 #define CMD_BASE_ID 2000
+#define CMD_SUBMENU_BASE_ID (CMD_BASE_ID + MAX_MENU_ITEMS)
 
 static HWND g_hwnd = NULL;
 static NOTIFYICONDATAW g_nid;
@@ -97,22 +98,46 @@ static const char *resolve_snapshot_action(const TrayState *snapshot, UINT cmd) 
   if (item_count < 0) item_count = 0;
   if (item_count > MAX_MENU_ITEMS) item_count = MAX_MENU_ITEMS;
 
-  int idx = (int)(cmd - CMD_BASE_ID);
-  if (idx < 0 || idx >= item_count) {
+  if (cmd < CMD_SUBMENU_BASE_ID) {
+    int idx = (int)(cmd - CMD_BASE_ID);
+    if (idx < 0 || idx >= item_count) {
+      return NULL;
+    }
+    const TrayItem *item = &snapshot->items[idx];
+    if (item->is_separator || item->is_submenu || !item->enabled || !item->id[0]) {
+      return NULL;
+    }
+    return item->id;
+  }
+
+  int offset = (int)(cmd - CMD_SUBMENU_BASE_ID);
+  int parent_idx = offset / MAX_SUBMENU_ITEMS;
+  int child_idx = offset % MAX_SUBMENU_ITEMS;
+  if (parent_idx < 0 || parent_idx >= item_count) {
     return NULL;
   }
-  const TrayItem *item = &snapshot->items[idx];
-  if (item->is_separator || !item->enabled || !item->id[0]) {
+  const TrayItem *parent = &snapshot->items[parent_idx];
+  if (!parent->is_submenu || !parent->enabled) {
     return NULL;
   }
-  return item->id;
+  int child_count = parent->child_count;
+  if (child_count < 0) child_count = 0;
+  if (child_count > MAX_SUBMENU_ITEMS) child_count = MAX_SUBMENU_ITEMS;
+  if (child_idx < 0 || child_idx >= child_count) {
+    return NULL;
+  }
+  const TraySubItem *child = &parent->children[child_idx];
+  if (child->is_separator || !child->enabled || !child->id[0]) {
+    return NULL;
+  }
+  return child->id;
 }
 
 static void show_context_menu(HWND hwnd) {
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
 
-  TrayState snapshot;
+  static TrayState snapshot;
   EnterCriticalSection(&g_lock);
   snapshot = g_state;
   LeaveCriticalSection(&g_lock);
@@ -129,6 +154,37 @@ static void show_context_menu(HWND hwnd) {
     }
     wchar_t wlabel[MAX_TEXT_LEN];
     utf8_to_wide(item->label, wlabel, MAX_TEXT_LEN);
+
+    if (item->is_submenu) {
+      HMENU sub_menu = CreatePopupMenu();
+      if (!sub_menu) {
+        continue;
+      }
+      int child_count = item->child_count;
+      if (child_count < 0) child_count = 0;
+      if (child_count > MAX_SUBMENU_ITEMS) child_count = MAX_SUBMENU_ITEMS;
+      for (int j = 0; j < child_count; j++) {
+        const TraySubItem *child = &item->children[j];
+        if (child->is_separator) {
+          AppendMenuW(sub_menu, MF_SEPARATOR, 0, NULL);
+          continue;
+        }
+        wchar_t wchild_label[MAX_TEXT_LEN];
+        utf8_to_wide(child->label, wchild_label, MAX_TEXT_LEN);
+        UINT child_flags = MF_STRING;
+        if (!child->enabled) child_flags |= MF_GRAYED;
+        if (child->is_checkbox && child->checked) child_flags |= MF_CHECKED;
+        UINT_PTR child_cmd = (UINT_PTR)(CMD_SUBMENU_BASE_ID + i * MAX_SUBMENU_ITEMS + j);
+        AppendMenuW(sub_menu, child_flags, child_cmd, wchild_label);
+      }
+      UINT flags = MF_POPUP;
+      if (!item->enabled) flags |= MF_GRAYED;
+      if (!AppendMenuW(menu, flags, (UINT_PTR)sub_menu, wlabel)) {
+        DestroyMenu(sub_menu);
+      }
+      continue;
+    }
+
     UINT flags = MF_STRING;
     if (!item->enabled) flags |= MF_GRAYED;
     if (item->is_checkbox && item->checked) flags |= MF_CHECKED;
@@ -195,8 +251,8 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
 static DWORD WINAPI stdin_reader_thread(LPVOID param) {
   (void)param;
   char line[16384];
+  static TrayState next;
   while (fgets(line, sizeof(line), stdin) != NULL) {
-    TrayState next;
     char cmd_type[32];
     if (!parse_command(line, &next, cmd_type, sizeof(cmd_type))) {
       continue;

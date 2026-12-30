@@ -6,6 +6,7 @@
 #include <string.h>
 
 #define MAX_MENU_ITEMS 64
+#define MAX_SUBMENU_ITEMS 8
 #define MAX_TEXT_LEN 256
 #define MAX_ID_LEN 64
 
@@ -16,6 +17,18 @@ typedef struct {
   int checked;
   char id[MAX_ID_LEN];
   char label[MAX_TEXT_LEN];
+} TraySubItem;
+
+typedef struct {
+  int is_separator;
+  int is_checkbox;
+  int is_submenu;
+  int enabled;
+  int checked;
+  char id[MAX_ID_LEN];
+  char label[MAX_TEXT_LEN];
+  int child_count;
+  TraySubItem children[MAX_SUBMENU_ITEMS];
 } TrayItem;
 
 typedef struct {
@@ -121,7 +134,7 @@ static const char *skip_json_value(const char *p) {
   return p;
 }
 
-static const char *parse_item_object(const char *p, TrayItem *item) {
+static const char *parse_subitem_object(const char *p, TraySubItem *item) {
   memset(item, 0, sizeof(*item));
   item->enabled = 1;
   if (*p != '{') return NULL;
@@ -155,6 +168,65 @@ static const char *parse_item_object(const char *p, TrayItem *item) {
     } else if (strcmp(key, "checked") == 0) {
       item->checked = (strncmp(p, "true", 4) == 0) ? 1 : 0;
       p = skip_json_value(p);
+    } else {
+      // Strictly one level of submenu nesting: ignore any nested "items" or unknown keys.
+      p = skip_json_value(p);
+    }
+    if (!p) return NULL;
+  }
+  return p;
+}
+
+static const char *parse_item_object(const char *p, TrayItem *item) {
+  memset(item, 0, sizeof(*item));
+  item->enabled = 1;
+  if (*p != '{') return NULL;
+  p++;
+  while (*p) {
+    p = skip_ws(p);
+    if (*p == '}') return p + 1;
+    if (*p == ',') { p++; continue; }
+    char key[64] = {0};
+    p = parse_json_string(p, key, sizeof(key));
+    if (!p) return NULL;
+    p = skip_ws(p);
+    if (*p != ':') return NULL;
+    p = skip_ws(p + 1);
+
+    if (strcmp(key, "type") == 0) {
+      char val[32] = {0};
+      p = parse_json_string(p, val, sizeof(val));
+      if (!p) return NULL;
+      if (strcmp(val, "separator") == 0) item->is_separator = 1;
+      else if (strcmp(val, "checkbox") == 0) item->is_checkbox = 1;
+      else if (strcmp(val, "submenu") == 0) item->is_submenu = 1;
+    } else if (strcmp(key, "id") == 0) {
+      p = parse_json_string(p, item->id, sizeof(item->id));
+      if (!p) return NULL;
+    } else if (strcmp(key, "label") == 0) {
+      p = parse_json_string(p, item->label, sizeof(item->label));
+      if (!p) return NULL;
+    } else if (strcmp(key, "enabled") == 0) {
+      item->enabled = (strncmp(p, "true", 4) == 0) ? 1 : 0;
+      p = skip_json_value(p);
+    } else if (strcmp(key, "checked") == 0) {
+      item->checked = (strncmp(p, "true", 4) == 0) ? 1 : 0;
+      p = skip_json_value(p);
+    } else if (strcmp(key, "items") == 0 && *p == '[') {
+      p++;
+      while (*p) {
+        p = skip_ws(p);
+        if (*p == ']') { p++; break; }
+        if (*p == ',') { p++; continue; }
+        if (*p == '{' && item->child_count < MAX_SUBMENU_ITEMS) {
+          p = parse_subitem_object(p, &item->children[item->child_count]);
+          if (!p) return NULL;
+          item->child_count++;
+        } else {
+          p = skip_json_value(p);
+          if (!p) return NULL;
+        }
+      }
     } else {
       p = skip_json_value(p);
     }

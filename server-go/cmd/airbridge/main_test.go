@@ -14,6 +14,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/installer"
 	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
+	"github.com/ursishant/airbridge/server-go/internal/osclip"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 )
@@ -327,5 +328,140 @@ func TestHandleTrayActionFeedbackAndRestartGuard(t *testing.T) {
 	}
 	if clearCount == 0 || refreshCount == 0 {
 		t.Fatalf("expected clearFeedback and refresh to be invoked")
+	}
+}
+
+func TestHandleTrayActionPeerRouting(t *testing.T) {
+	var (
+		feedback     string
+		openedURL    string
+		sentTargetID string
+		sentPayload  map[string]any
+		readCalled   bool
+	)
+
+	onlinePeers := map[string]state.DeviceInfo{
+		"dev_phone": {ID: "dev_phone", Name: "Pixel 9", OS: "Android"},
+	}
+
+	makeDeps := func() trayActionDeps {
+		feedback = ""
+		openedURL = ""
+		sentTargetID = ""
+		sentPayload = nil
+		readCalled = false
+		return trayActionDeps{
+			resolveURLs: func() (string, string, int) { return "http://192.168.1.10:5050", "", 5050 },
+			openBrowser: func(u string) error {
+				openedURL = u
+				return nil
+			},
+			readClipboard: func() (string, error) {
+				readCalled = true
+				return "hello from host", nil
+			},
+			allowClipboard: func() bool { return true },
+			hostName:       "Work-MacBook",
+			findPeer: func(deviceID string) (state.DeviceInfo, bool) {
+				d, ok := onlinePeers[deviceID]
+				return d, ok
+			},
+			sendToDevice: func(deviceID string, msg any) bool {
+				sentTargetID = deviceID
+				if m, ok := msg.(map[string]any); ok {
+					sentPayload = m
+				}
+				_, online := onlinePeers[deviceID]
+				return online
+			},
+			setFeedback:   func(msg string) { feedback = msg },
+			clearFeedback: func() { feedback = "" },
+			refresh:       func() {},
+		}
+	}
+
+	// 1. Ring online peer delivers ring_device and sets confirmation feedback.
+	handleTrayAction("peer_ring:dev_phone", makeDeps())
+	if sentTargetID != "dev_phone" {
+		t.Fatalf("expected ring sent to dev_phone, got %q", sentTargetID)
+	}
+	if sentPayload["type"] != "ring_device" || sentPayload["targetDeviceId"] != "dev_phone" {
+		t.Fatalf("unexpected ring payload: %+v", sentPayload)
+	}
+	if feedback != "Ringing Pixel 9" {
+		t.Fatalf("expected Ringing Pixel 9 feedback, got %q", feedback)
+	}
+
+	// 2. Ring offline peer sets offline feedback and does not send.
+	handleTrayAction("peer_ring:dev_offline", makeDeps())
+	if sentTargetID != "" {
+		t.Fatalf("did not expect sendToDevice for offline peer, got %q", sentTargetID)
+	}
+	if feedback != "Peer is offline" {
+		t.Fatalf("expected offline feedback, got %q", feedback)
+	}
+
+	// 3. Send clipboard to online peer delivers clipboard_sync and sets feedback.
+	handleTrayAction("peer_clip:dev_phone", makeDeps())
+	if !readCalled {
+		t.Fatal("expected readClipboard to be called")
+	}
+	if sentTargetID != "dev_phone" || sentPayload["type"] != "clipboard_sync" {
+		t.Fatalf("unexpected clipboard_sync delivery: target=%q payload=%+v", sentTargetID, sentPayload)
+	}
+	clipItem, ok := sentPayload["payload"].(state.ClipboardItem)
+	if !ok || clipItem.Text != "hello from host" || clipItem.From != "Work-MacBook" {
+		t.Fatalf("unexpected clipboard payload item: %+v", sentPayload["payload"])
+	}
+	if feedback != "Sent clipboard to Pixel 9" {
+		t.Fatalf("expected Sent clipboard feedback, got %q", feedback)
+	}
+
+	// 4. Send clipboard blocked when RoomSettings.AllowClipboard is false.
+	d := makeDeps()
+	d.allowClipboard = func() bool { return false }
+	handleTrayAction("peer_clip:dev_phone", d)
+	if readCalled || sentTargetID != "" {
+		t.Fatalf("expected blocked clipboard not to read or send")
+	}
+	if feedback != "Clipboard sharing is disabled" {
+		t.Fatalf("expected disabled clipboard feedback, got %q", feedback)
+	}
+
+	// 5. Send clipboard when password exclusion blocks read.
+	d = makeDeps()
+	d.readClipboard = func() (string, error) { return "", osclip.ErrClipboardPasswordExcluded }
+	handleTrayAction("peer_clip:dev_phone", d)
+	if sentTargetID != "" {
+		t.Fatalf("expected password-excluded clipboard not to send")
+	}
+	if feedback != "Clipboard blocked by password protection" {
+		t.Fatalf("expected password protection feedback, got %q", feedback)
+	}
+
+	// 6. Send clipboard when host clipboard is empty.
+	d = makeDeps()
+	d.readClipboard = func() (string, error) { return "", osclip.ErrClipboardEmpty }
+	handleTrayAction("peer_clip:dev_phone", d)
+	if sentTargetID != "" {
+		t.Fatalf("expected empty clipboard not to send")
+	}
+	if feedback != "Host clipboard is empty" {
+		t.Fatalf("expected empty clipboard feedback, got %q", feedback)
+	}
+
+	// 7. Send clipboard to offline peer.
+	handleTrayAction("peer_clip:dev_offline", makeDeps())
+	if feedback != "Peer is offline" {
+		t.Fatalf("expected offline feedback for peer_clip, got %q", feedback)
+	}
+
+	// 8. Open dashboard from peer submenu opens local web UI.
+	handleTrayAction("peer_open:dev_phone", makeDeps())
+	if openedURL != "http://localhost:5050" {
+		t.Fatalf("expected http://localhost:5050 opened, got %q", openedURL)
+	}
+	if feedback != "" {
+		t.Fatalf("expected feedback cleared on peer_open success, got %q", feedback)
 	}
 }

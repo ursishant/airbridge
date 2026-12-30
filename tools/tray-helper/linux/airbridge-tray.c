@@ -26,6 +26,7 @@ static void (*fn_gtk_main)(void) = NULL;
 static void (*fn_gtk_main_quit)(void) = NULL;
 static void *(*fn_gtk_menu_new)(void) = NULL;
 static void *(*fn_gtk_menu_item_new_with_label)(const char *label) = NULL;
+static void (*fn_gtk_menu_item_set_submenu)(void *menu_item, void *submenu) = NULL;
 static void *(*fn_gtk_check_menu_item_new_with_label)(const char *label) = NULL;
 static void (*fn_gtk_check_menu_item_set_active)(void *item, gboolean active) = NULL;
 static void *(*fn_gtk_separator_menu_item_new)(void) = NULL;
@@ -60,6 +61,7 @@ static int g_rebuilding_menu = 0;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static TrayState g_state;
 static char g_action_slots[MAX_MENU_ITEMS][MAX_ID_LEN];
+static char g_sub_action_slots[MAX_MENU_ITEMS][MAX_SUBMENU_ITEMS][MAX_ID_LEN];
 
 static void on_menu_item_activate(void *widget, gpointer user_data) {
   (void)widget;
@@ -89,18 +91,66 @@ static void on_status_icon_popup(void *status_icon, guint button, guint activate
 
 static gboolean apply_update_idle(gpointer data) {
   (void)data;
-  TrayState snapshot;
+  static TrayState snapshot;
   pthread_mutex_lock(&g_lock);
   snapshot = g_state;
   pthread_mutex_unlock(&g_lock);
 
+  int item_count = snapshot.item_count;
+  if (item_count < 0) item_count = 0;
+  if (item_count > MAX_MENU_ITEMS) item_count = MAX_MENU_ITEMS;
+
   g_rebuilding_menu = 1;
   void *next_menu = fn_gtk_menu_new();
-  for (int i = 0; i < snapshot.item_count; i++) {
+  for (int i = 0; i < item_count; i++) {
     TrayItem *item = &snapshot.items[i];
     void *widget = NULL;
     if (item->is_separator) {
       widget = fn_gtk_separator_menu_item_new();
+    } else if (item->is_submenu) {
+      widget = fn_gtk_menu_item_new_with_label(item->label);
+      if (widget) {
+        fn_gtk_widget_set_sensitive(widget, item->enabled ? 1 : 0);
+        int child_count = item->child_count;
+        if (child_count < 0) child_count = 0;
+        if (child_count > MAX_SUBMENU_ITEMS) child_count = MAX_SUBMENU_ITEMS;
+        if (fn_gtk_menu_item_set_submenu && child_count > 0) {
+          void *sub_menu = fn_gtk_menu_new();
+          if (sub_menu) {
+            for (int j = 0; j < child_count; j++) {
+              TraySubItem *child = &item->children[j];
+              void *child_widget = NULL;
+              if (child->is_separator) {
+                child_widget = fn_gtk_separator_menu_item_new();
+              } else if (child->is_checkbox) {
+                child_widget = fn_gtk_check_menu_item_new_with_label(child->label);
+                if (child_widget) {
+                  fn_gtk_check_menu_item_set_active(child_widget, child->checked ? 1 : 0);
+                }
+              } else {
+                child_widget = fn_gtk_menu_item_new_with_label(child->label);
+              }
+              if (!child_widget) continue;
+              if (!child->is_separator) {
+                fn_gtk_widget_set_sensitive(child_widget, child->enabled ? 1 : 0);
+                if (child->enabled && child->id[0]) {
+                  strncpy(g_sub_action_slots[i][j], child->id, MAX_ID_LEN - 1);
+                  g_sub_action_slots[i][j][MAX_ID_LEN - 1] = '\0';
+                  const char *sig = child->is_checkbox ? "toggled" : "activate";
+                  fn_g_signal_connect_data(
+                      child_widget, sig, (GCallback)on_menu_item_activate,
+                      (gpointer)g_sub_action_slots[i][j], NULL, 0);
+                }
+              }
+              fn_gtk_menu_shell_append(sub_menu, child_widget);
+            }
+            fn_gtk_widget_show_all(sub_menu);
+            fn_gtk_menu_item_set_submenu(widget, sub_menu);
+          }
+        }
+        fn_gtk_menu_shell_append(next_menu, widget);
+      }
+      continue;
     } else if (item->is_checkbox) {
       widget = fn_gtk_check_menu_item_new_with_label(item->label);
       if (widget) {
@@ -164,8 +214,8 @@ static gboolean quit_idle(gpointer data) {
 static void *stdin_reader_thread(void *arg) {
   (void)arg;
   char line[16384];
+  static TrayState next;
   while (fgets(line, sizeof(line), stdin) != NULL) {
-    TrayState next;
     char cmd_type[32];
     if (!parse_command(line, &next, cmd_type, sizeof(cmd_type))) {
       continue;
@@ -197,6 +247,7 @@ static int load_gtk_and_glib(void) {
   *(void **)(&fn_gtk_main_quit) = dlsym(gtk, "gtk_main_quit");
   *(void **)(&fn_gtk_menu_new) = dlsym(gtk, "gtk_menu_new");
   *(void **)(&fn_gtk_menu_item_new_with_label) = dlsym(gtk, "gtk_menu_item_new_with_label");
+  *(void **)(&fn_gtk_menu_item_set_submenu) = dlsym(gtk, "gtk_menu_item_set_submenu");
   *(void **)(&fn_gtk_check_menu_item_new_with_label) = dlsym(gtk, "gtk_check_menu_item_new_with_label");
   *(void **)(&fn_gtk_check_menu_item_set_active) = dlsym(gtk, "gtk_check_menu_item_set_active");
   *(void **)(&fn_gtk_separator_menu_item_new) = dlsym(gtk, "gtk_separator_menu_item_new");

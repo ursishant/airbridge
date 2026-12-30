@@ -2,6 +2,7 @@ package tray
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,20 +15,43 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
 	defaultPollInterval     = 5 * time.Second
 	defaultFeedbackDuration = 6 * time.Second
+
+	// MaxPeerSubmenus caps the number of per-peer submenus rendered in the tray menu
+	// so the OS menu stays compact and fits within the helper NDJSON line buffer.
+	MaxPeerSubmenus = 8
+
+	// PeerActionRingPrefix, PeerActionClipboardPrefix, and PeerActionOpenPrefix identify
+	// parameterized per-peer quick action IDs emitted by native tray helpers.
+	PeerActionRingPrefix      = "peer_ring:"
+	PeerActionClipboardPrefix = "peer_clip:"
+	PeerActionOpenPrefix      = "peer_open:"
+
+	maxMenuTextLen = 255
+	maxMenuIDLen   = 63
 )
 
 // MenuItem mirrors tools/tray-helper/common/tray_protocol.h.
 type MenuItem struct {
-	Type    string `json:"type"`
-	ID      string `json:"id,omitempty"`
-	Label   string `json:"label,omitempty"`
-	Enabled bool   `json:"enabled"`
-	Checked bool   `json:"checked,omitempty"`
+	Type    string     `json:"type"`
+	ID      string     `json:"id,omitempty"`
+	Label   string     `json:"label,omitempty"`
+	Enabled bool       `json:"enabled"`
+	Checked bool       `json:"checked,omitempty"`
+	Items   []MenuItem `json:"items,omitempty"`
+}
+
+// Peer carries live connected peer metadata rendered as a tray submenu.
+type Peer struct {
+	ID       string
+	Name     string
+	OS       string
+	LastSeen int64
 }
 
 // UpdateCommand is sent as a single NDJSON line to the native tray helper stdin.
@@ -48,6 +72,7 @@ type Snapshot struct {
 	LANURL              string
 	HTTPSURL            string
 	ConnectedPeers      int
+	Peers               []Peer
 	OfficePINEnabled    bool
 	OfficePIN           string
 	HostClipboardPaused bool
@@ -166,13 +191,95 @@ func FindHelper(goos string, getenv func(string) string, exePath string) string 
 	return ""
 }
 
+func sanitizeMenuString(raw string, maxBytes int) string {
+	if raw == "" || maxBytes <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(raw), maxBytes))
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if r == utf8.RuneError {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if len(cleaned) <= maxBytes {
+		return cleaned
+	}
+	// Truncate cleanly at a UTF-8 rune boundary.
+	cut := 0
+	for i := range cleaned {
+		if i > maxBytes {
+			break
+		}
+		cut = i
+	}
+	return strings.TrimSpace(cleaned[:cut])
+}
+
+func formatPeerLabel(name, osName string) string {
+	cleanName := sanitizeMenuString(name, maxMenuTextLen)
+	if cleanName == "" {
+		cleanName = "Connected Device"
+	}
+	cleanOS := sanitizeMenuString(osName, 64)
+	if cleanOS == "" {
+		return cleanName
+	}
+	return sanitizeMenuString(fmt.Sprintf("%s (%s)", cleanName, cleanOS), maxMenuTextLen)
+}
+
+func formatPeerActionID(prefix, peerID string) string {
+	cleanID := sanitizeMenuString(peerID, maxMenuIDLen)
+	if cleanID == "" {
+		return ""
+	}
+	return sanitizeMenuString(prefix+cleanID, maxMenuIDLen)
+}
+
+// ParsePeerAction parses a parameterized peer action ID into its action kind
+// ("ring", "clip", or "open") and target peer ID.
+func ParsePeerAction(actionID string) (kind string, peerID string, ok bool) {
+	switch {
+	case strings.HasPrefix(actionID, PeerActionRingPrefix):
+		id := strings.TrimSpace(strings.TrimPrefix(actionID, PeerActionRingPrefix))
+		if id == "" {
+			return "", "", false
+		}
+		return "ring", id, true
+	case strings.HasPrefix(actionID, PeerActionClipboardPrefix):
+		id := strings.TrimSpace(strings.TrimPrefix(actionID, PeerActionClipboardPrefix))
+		if id == "" {
+			return "", "", false
+		}
+		return "clip", id, true
+	case strings.HasPrefix(actionID, PeerActionOpenPrefix):
+		id := strings.TrimSpace(strings.TrimPrefix(actionID, PeerActionOpenPrefix))
+		if id == "" {
+			return "", "", false
+		}
+		return "open", id, true
+	default:
+		return "", "", false
+	}
+}
+
 // BuildMenu creates the NDJSON update payload consumed by airbridge-tray.
 func BuildMenu(s Snapshot) UpdateCommand {
+	connectedCount := s.ConnectedPeers
+	if connectedCount == 0 && len(s.Peers) > 0 {
+		connectedCount = len(s.Peers)
+	}
+
 	peerLabel := "peer"
-	if s.ConnectedPeers != 1 {
+	if connectedCount != 1 {
 		peerLabel = "peers"
 	}
-	tooltip := fmt.Sprintf("AirBridge (%d %s)", s.ConnectedPeers, peerLabel)
+	tooltip := fmt.Sprintf("AirBridge (%d %s)", connectedCount, peerLabel)
 	if s.Restarting {
 		tooltip = "AirBridge - Restarting..."
 	} else if s.HostClipboardPaused {
@@ -186,7 +293,7 @@ func BuildMenu(s Snapshot) UpdateCommand {
 		header = "AirBridge - " + strings.TrimSpace(s.LANURL)
 	}
 
-	fb := strings.TrimSpace(s.Feedback)
+	fb := sanitizeMenuString(s.Feedback, maxMenuTextLen)
 	if fb != "" && s.OfficePIN != "" {
 		fb = strings.ReplaceAll(fb, s.OfficePIN, "[redacted]")
 		if trimmedPIN := strings.TrimSpace(s.OfficePIN); trimmedPIN != "" && trimmedPIN != s.OfficePIN {
@@ -194,18 +301,78 @@ func BuildMenu(s Snapshot) UpdateCommand {
 		}
 	}
 
-	items := make([]MenuItem, 0, 16)
+	validPeers := make([]Peer, 0, len(s.Peers))
+	for _, p := range s.Peers {
+		cleanID := sanitizeMenuString(p.ID, maxMenuIDLen)
+		if cleanID == "" {
+			continue
+		}
+		p.ID = cleanID
+		validPeers = append(validPeers, p)
+	}
+	slices.SortFunc(validPeers, func(a, b Peer) int {
+		if c := cmp.Compare(b.LastSeen, a.LastSeen); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+
+	items := make([]MenuItem, 0, 16+min(len(validPeers), MaxPeerSubmenus)+1)
 	items = append(items,
-		MenuItem{Type: "item", ID: "status_header", Label: header, Enabled: false},
+		MenuItem{Type: "item", ID: "status_header", Label: sanitizeMenuString(header, maxMenuTextLen), Enabled: false},
 	)
 	if httpsURL := strings.TrimSpace(s.HTTPSURL); httpsURL != "" {
-		items = append(items, MenuItem{Type: "item", ID: "https_url_info", Label: "HTTPS: " + httpsURL, Enabled: false})
+		items = append(items, MenuItem{Type: "item", ID: "https_url_info", Label: sanitizeMenuString("HTTPS: "+httpsURL, maxMenuTextLen), Enabled: false})
 	}
 	items = append(items,
-		MenuItem{Type: "item", ID: "peers_info", Label: fmt.Sprintf("Connected Peers: %d", s.ConnectedPeers), Enabled: false},
+		MenuItem{Type: "item", ID: "peers_info", Label: fmt.Sprintf("Connected Peers: %d", connectedCount), Enabled: false},
 	)
 	if fb != "" {
 		items = append(items, MenuItem{Type: "item", ID: "feedback_info", Label: fb, Enabled: false})
+	}
+
+	if len(validPeers) > 0 {
+		shown := min(len(validPeers), MaxPeerSubmenus)
+		for _, peer := range validPeers[:shown] {
+			items = append(items, MenuItem{
+				Type:    "submenu",
+				ID:      formatPeerActionID("peer:", peer.ID),
+				Label:   formatPeerLabel(peer.Name, peer.OS),
+				Enabled: true,
+				Items: []MenuItem{
+					{
+						Type:    "item",
+						ID:      formatPeerActionID(PeerActionRingPrefix, peer.ID),
+						Label:   "Ring Device",
+						Enabled: true,
+					},
+					{
+						Type:    "item",
+						ID:      formatPeerActionID(PeerActionClipboardPrefix, peer.ID),
+						Label:   "Send Clipboard",
+						Enabled: true,
+					},
+					{
+						Type:    "item",
+						ID:      formatPeerActionID(PeerActionOpenPrefix, peer.ID),
+						Label:   "Open Dashboard",
+						Enabled: true,
+					},
+				},
+			})
+		}
+		if len(validPeers) > MaxPeerSubmenus {
+			remaining := len(validPeers) - MaxPeerSubmenus
+			items = append(items, MenuItem{
+				Type:    "item",
+				ID:      "open_dashboard",
+				Label:   fmt.Sprintf("Show %d more in Dashboard...", remaining),
+				Enabled: true,
+			})
+		}
 	}
 
 	items = append(items,

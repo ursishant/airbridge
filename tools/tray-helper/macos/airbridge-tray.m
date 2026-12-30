@@ -130,6 +130,64 @@ static NSImage *createAirBridgeTemplateIcon(void) {
   }
 }
 
+- (NSMenuItem *)buildMenuItem:(NSDictionary *)item allowSubmenu:(BOOL)allowSubmenu {
+  NSString *kind = item[@"type"];
+  if ([kind isKindOfClass:[NSString class]] && [kind isEqualToString:@"separator"]) {
+    return [NSMenuItem separatorItem];
+  }
+
+  NSString *label = item[@"label"];
+  if (![label isKindOfClass:[NSString class]] || label.length == 0) {
+    return nil;
+  }
+
+  BOOL enabled = item[@"enabled"] ? [item[@"enabled"] boolValue] : YES;
+
+  if (allowSubmenu && [kind isKindOfClass:[NSString class]] && [kind isEqualToString:@"submenu"]) {
+    NSMenuItem *menuItem = [[NSMenuItem alloc] initWithTitle:label
+                                                      action:NULL
+                                               keyEquivalent:@""];
+    menuItem.enabled = enabled;
+    NSArray *children = item[@"items"];
+    if ([children isKindOfClass:[NSArray class]] && children.count > 0) {
+      NSMenu *subMenu = [[NSMenu alloc] initWithTitle:label];
+      subMenu.autoenablesItems = NO;
+      for (id rawChild in children) {
+        if (![rawChild isKindOfClass:[NSDictionary class]]) {
+          continue;
+        }
+        NSMenuItem *childItem = [self buildMenuItem:(NSDictionary *)rawChild allowSubmenu:NO];
+        if (childItem) {
+          [subMenu addItem:childItem];
+        }
+      }
+      if (subMenu.numberOfItems > 0) {
+        [menuItem setSubmenu:subMenu];
+      }
+    }
+    return menuItem;
+  }
+
+  NSString *actionId = item[@"id"];
+  SEL action = (enabled && [actionId isKindOfClass:[NSString class]] && actionId.length > 0)
+                   ? @selector(handleMenuItemClick:)
+                   : NULL;
+
+  NSMenuItem *menuItem = [[NSMenuItem alloc] initWithTitle:label
+                                                    action:action
+                                             keyEquivalent:@""];
+  menuItem.target = self;
+  menuItem.enabled = enabled;
+  if ([actionId isKindOfClass:[NSString class]]) {
+    menuItem.representedObject = actionId;
+  }
+  if ([kind isKindOfClass:[NSString class]] && [kind isEqualToString:@"checkbox"]) {
+    BOOL checked = item[@"checked"] ? [item[@"checked"] boolValue] : NO;
+    menuItem.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
+  }
+  return menuItem;
+}
+
 - (void)applyUpdate:(NSDictionary *)cmd {
   NSString *tooltip = cmd[@"tooltip"];
   if ([tooltip isKindOfClass:[NSString class]]) {
@@ -148,37 +206,10 @@ static NSImage *createAirBridgeTemplateIcon(void) {
     if (![rawItem isKindOfClass:[NSDictionary class]]) {
       continue;
     }
-    NSDictionary *item = (NSDictionary *)rawItem;
-    NSString *kind = item[@"type"];
-    if ([kind isKindOfClass:[NSString class]] && [kind isEqualToString:@"separator"]) {
-      [nextMenu addItem:[NSMenuItem separatorItem]];
-      continue;
+    NSMenuItem *menuItem = [self buildMenuItem:(NSDictionary *)rawItem allowSubmenu:YES];
+    if (menuItem) {
+      [nextMenu addItem:menuItem];
     }
-
-    NSString *label = item[@"label"];
-    if (![label isKindOfClass:[NSString class]] || label.length == 0) {
-      continue;
-    }
-
-    BOOL enabled = item[@"enabled"] ? [item[@"enabled"] boolValue] : YES;
-    NSString *actionId = item[@"id"];
-    SEL action = (enabled && [actionId isKindOfClass:[NSString class]] && actionId.length > 0)
-                     ? @selector(handleMenuItemClick:)
-                     : NULL;
-
-    NSMenuItem *menuItem = [[NSMenuItem alloc] initWithTitle:label
-                                                      action:action
-                                               keyEquivalent:@""];
-    menuItem.target = self;
-    menuItem.enabled = enabled;
-    if ([actionId isKindOfClass:[NSString class]]) {
-      menuItem.representedObject = actionId;
-    }
-    if ([kind isKindOfClass:[NSString class]] && [kind isEqualToString:@"checkbox"]) {
-      BOOL checked = item[@"checked"] ? [item[@"checked"] boolValue] : NO;
-      menuItem.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    [nextMenu addItem:menuItem];
   }
 
   self.menu = nextMenu;

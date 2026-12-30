@@ -1409,3 +1409,54 @@ func TestFallbackPollingAndRecoveryCleanShutdown(t *testing.T) {
 	cancel2()
 	w2.Stop()
 }
+
+func TestWatcherReadTextAndPasswordExclusion(t *testing.T) {
+	// 1. Custom readText returns text or ErrClipboardEmpty.
+	w := New(Config{
+		Platform: "darwin",
+		readText: func() string { return "copied text" },
+	})
+	got, err := w.ReadText()
+	if err != nil || got != "copied text" {
+		t.Fatalf("expected copied text, got %q err=%v", got, err)
+	}
+
+	wEmpty := New(Config{
+		Platform: "darwin",
+		readText: func() string { return "   " },
+	})
+	if _, err := wEmpty.ReadText(); !errors.Is(err, ErrClipboardEmpty) {
+		t.Fatalf("expected ErrClipboardEmpty, got %v", err)
+	}
+
+	// 2. macOS concealed marker triggers ErrClipboardPasswordExcluded when ExcludePasswords is true.
+	wMacExcluded := New(Config{
+		Platform:         "darwin",
+		ExcludePasswords: func() bool { return true },
+		runCmd: func(_ context.Context, name string, _ []string, _ []string) ([]byte, error) {
+			if name == "osascript" {
+				return []byte("CONCEALED\n"), nil
+			}
+			return []byte("super-secret-password"), nil
+		},
+	})
+	if _, err := wMacExcluded.ReadText(); !errors.Is(err, ErrClipboardPasswordExcluded) {
+		t.Fatalf("expected ErrClipboardPasswordExcluded on concealed macOS clipboard, got %v", err)
+	}
+
+	// 3. macOS OK marker allows reading clipboard text.
+	wMacOK := New(Config{
+		Platform:         "darwin",
+		ExcludePasswords: func() bool { return true },
+		runCmd: func(_ context.Context, name string, _ []string, _ []string) ([]byte, error) {
+			if name == "osascript" {
+				return []byte("OK\n"), nil
+			}
+			return []byte("public text"), nil
+		},
+	})
+	gotMac, err := wMacOK.ReadText()
+	if err != nil || gotMac != "public text" {
+		t.Fatalf("expected public text on macOS OK clipboard, got %q err=%v", gotMac, err)
+	}
+}

@@ -39,6 +39,14 @@ const (
 // (e.g., Linux without wl-copy or xclip, or xsel-only X11 sessions).
 var ErrImageClipboardUnsupported = errors.New("host clipboard image write is unsupported")
 
+// ErrClipboardEmpty is returned by ReadText when the host clipboard has no text
+// or cannot be read.
+var ErrClipboardEmpty = errors.New("host clipboard is empty")
+
+// ErrClipboardPasswordExcluded is returned by ReadText when password exclusion is
+// enabled and the current host clipboard entry carries a concealed/password marker.
+var ErrClipboardPasswordExcluded = errors.New("host clipboard is excluded by password protection")
+
 // Capabilities describes host OS clipboard capabilities using the shared Node/Go schema.
 type Capabilities struct {
 	Platform      string `json:"platform"`
@@ -226,6 +234,17 @@ func BuildWinReadTextCommand(excludePasswords bool) string {
 	}, " ")
 }
 
+// BuildWinConcealedCheckCommand returns a PowerShell command that reports CONCEALED
+// when the current Windows clipboard carries monitor-exclusion formats.
+func BuildWinConcealedCheckCommand() string {
+	return strings.Join([]string{
+		`Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class AirBridgeClipCheck { [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern uint RegisterClipboardFormat(string lpszFormat); [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint format); }';`,
+		`$fmtExclude = [AirBridgeClipCheck]::RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");`,
+		`$fmtHistory = [AirBridgeClipCheck]::RegisterClipboardFormat("CanIncludeInClipboardHistory");`,
+		`if (($fmtExclude -ne 0 -and [AirBridgeClipCheck]::IsClipboardFormatAvailable($fmtExclude)) -or ($fmtHistory -ne 0 -and [AirBridgeClipCheck]::IsClipboardFormatAvailable($fmtHistory))) { 'CONCEALED' } else { 'OK' }`,
+	}, " ")
+}
+
 func isMacConcealedOutput(stdout string) bool {
 	trimmed := strings.TrimSpace(stdout)
 	if trimmed == "" {
@@ -277,6 +296,7 @@ type Watcher struct {
 	linuxReadTool   string
 	linuxReadPath   string
 	linuxWatchSeq   atomic.Uint64
+	customReadText  bool
 
 	activityCh chan struct{}
 	recoveryCh chan struct{}
@@ -448,6 +468,8 @@ func New(cfg Config) *Watcher {
 	}
 	if w.cfg.readText == nil {
 		w.cfg.readText = w.defaultReadText
+	} else {
+		w.customReadText = true
 	}
 	if w.cfg.readImageSig == nil {
 		w.cfg.readImageSig = w.defaultReadImageSig
@@ -1324,7 +1346,35 @@ func (w *Watcher) readLinuxImageBytes(ctx context.Context, cancel context.Cancel
 	return data, ext, true
 }
 
+// ReadText reads the current host OS clipboard text while respecting password
+// exclusion rules. It returns ErrClipboardPasswordExcluded when password protection
+// blocks reading, or ErrClipboardEmpty when no text is available.
+func (w *Watcher) ReadText() (string, error) {
+	if w == nil {
+		return "", ErrClipboardEmpty
+	}
+	if w.customReadText && w.cfg.readText != nil {
+		txt := w.cfg.readText()
+		if strings.TrimSpace(txt) == "" {
+			return "", ErrClipboardEmpty
+		}
+		if len(txt) > MaxTextBytes {
+			txt = txt[:MaxTextBytes]
+		}
+		return txt, nil
+	}
+	return w.defaultReadTextWithError()
+}
+
 func (w *Watcher) defaultReadText() string {
+	txt, err := w.defaultReadTextWithError()
+	if err != nil {
+		return ""
+	}
+	return txt
+}
+
+func (w *Watcher) defaultReadTextWithError() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
 	excludePasswords := w.excludePasswords()
@@ -1333,21 +1383,27 @@ func (w *Watcher) defaultReadText() string {
 		if excludePasswords {
 			checkOut, err := w.runExec(ctx, cancel, "osascript", []string{"-l", "JavaScript", "-e", BuildMacConcealedCheckScript()}, env, maxTargetsBytes)
 			if err != nil || isMacConcealedOutput(string(checkOut)) {
-				return ""
+				return "", ErrClipboardPasswordExcluded
 			}
 		}
 		out, err := w.runExec(ctx, cancel, "pbpaste", nil, env, MaxTextBytes)
-		if err != nil {
-			return ""
+		if err != nil || strings.TrimSpace(string(out)) == "" {
+			return "", ErrClipboardEmpty
 		}
-		return string(out)
+		return string(out), nil
 	}
 	if w.cfg.Platform == "windows" {
-		out, err := w.runExec(ctx, cancel, "powershell", []string{"-NoProfile", "-Command", BuildWinReadTextCommand(excludePasswords)}, nil, MaxTextBytes)
-		if err != nil {
-			return ""
+		if excludePasswords {
+			checkOut, err := w.runExec(ctx, cancel, "powershell", []string{"-NoProfile", "-Command", BuildWinConcealedCheckCommand()}, nil, maxTargetsBytes)
+			if err == nil && strings.TrimSpace(string(checkOut)) == "CONCEALED" {
+				return "", ErrClipboardPasswordExcluded
+			}
 		}
-		return string(out)
+		out, err := w.runExec(ctx, cancel, "powershell", []string{"-NoProfile", "-Command", BuildWinReadTextCommand(excludePasswords)}, nil, MaxTextBytes)
+		if err != nil || strings.TrimSpace(string(out)) == "" {
+			return "", ErrClipboardEmpty
+		}
+		return string(out), nil
 	}
 	if w.cfg.Platform == "linux" {
 		var cmd *exec.Cmd
@@ -1359,15 +1415,15 @@ func (w *Watcher) defaultReadText() string {
 		case "xsel":
 			cmd = exec.CommandContext(ctx, w.linuxReadPath, "--clipboard", "--output")
 		default:
-			return ""
+			return "", ErrClipboardEmpty
 		}
 		data, ok := runBoundedStdout(ctx, cancel, cmd, MaxTextBytes)
-		if !ok {
-			return ""
+		if !ok || strings.TrimSpace(string(data)) == "" {
+			return "", ErrClipboardEmpty
 		}
-		return string(data)
+		return string(data), nil
 	}
-	return ""
+	return "", ErrClipboardEmpty
 }
 
 func (w *Watcher) defaultReadImageSig() string {

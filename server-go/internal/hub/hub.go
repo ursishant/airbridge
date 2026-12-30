@@ -157,23 +157,32 @@ func (c *client) enqueue(msg outboundMsg) bool {
 }
 
 type Hub struct {
-	mu               sync.RWMutex
-	clients          map[*client]struct{}
-	roomDir          map[string]RoomDirectoryEntry
-	presenceGen      uint64
-	lastDevicesMu    sync.Mutex
-	lastDevices      string
-	lastDevicesGen   uint64
-	sendQueueSize    int
-	pingInterval     time.Duration
-	pongWait         time.Duration
-	writeTimeout     time.Duration
-	state            *state.Store
-	clips            *clipimg.Store
-	onClientsChanged func()
-	onPeerClipboard  func(text string)
-	onHostClipboard  func(text string)
-	onHistoryMutated func()
+	mu                sync.RWMutex
+	clients           map[*client]struct{}
+	roomDir           map[string]RoomDirectoryEntry
+	presenceGen       uint64
+	lastDevicesMu     sync.Mutex
+	lastDevices       string
+	lastDevicesGen    uint64
+	sendQueueSize     int
+	pingInterval      time.Duration
+	pongWait          time.Duration
+	writeTimeout      time.Duration
+	state             *state.Store
+	clips             *clipimg.Store
+	onClientsChanged  func()
+	onPresenceChanged func()
+	onPeerClipboard   func(text string)
+	onHostClipboard   func(text string)
+	onHistoryMutated  func()
+}
+
+// SetOnPresenceChanged registers a callback invoked whenever the connected device
+// list or device metadata (e.g. display name or OS) changes.
+func (h *Hub) SetOnPresenceChanged(fn func()) {
+	h.mu.Lock()
+	h.onPresenceChanged = fn
+	h.mu.Unlock()
 }
 
 // SetClipboardHooks attaches optional OS clipboard sync and history persistence hooks.
@@ -836,6 +845,13 @@ func (h *Hub) BroadcastDevices() {
 	h.lastDevices = key
 	h.lastDevicesGen = gen
 	h.lastDevicesMu.Unlock()
+
+	h.mu.RLock()
+	onPresence := h.onPresenceChanged
+	h.mu.RUnlock()
+	if onPresence != nil {
+		onPresence()
+	}
 
 	if len(targets) == 0 {
 		return

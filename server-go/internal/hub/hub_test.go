@@ -1047,3 +1047,48 @@ func TestOpenURLRequestRoutingValidationAndRateLimit(t *testing.T) {
 		t.Fatalf("rate-limited request must not reach target")
 	}
 }
+
+func TestHubOnPresenceChangedFiresOnConnectRenameAndDisconnect(t *testing.T) {
+	st := state.New()
+	h := New(st, nil)
+
+	var calls int
+	h.SetOnPresenceChanged(func() {
+		calls++
+	})
+
+	c := &client{
+		info: state.DeviceInfo{ID: "dev_1", Name: "Phone", OS: "Android", LastSeen: 1000},
+		send: make(chan outboundMsg, 16),
+		done: make(chan struct{}),
+	}
+
+	// Connect
+	h.mu.Lock()
+	h.clients[c] = struct{}{}
+	h.presenceGen++
+	h.mu.Unlock()
+	h.BroadcastDevices()
+	if calls != 1 {
+		t.Fatalf("expected 1 presence callback on connect, got %d", calls)
+	}
+
+	// Unchanged identify heartbeat should NOT trigger redundant callback
+	h.handleMessage(c, []byte(`{"type":"identify","payload":{"id":"dev_1","name":"Phone","os":"Android"}}`))
+	if calls != 1 {
+		t.Fatalf("expected unchanged identify not to fire presence callback, got %d", calls)
+	}
+
+	// Display name update via identify SHOULD trigger callback
+	h.handleMessage(c, []byte(`{"type":"identify","payload":{"id":"dev_1","name":"Pixel 9 Pro","os":"Android"}}`))
+	if calls != 2 {
+		t.Fatalf("expected 2 presence callbacks after rename, got %d", calls)
+	}
+
+	// Disconnect (even last peer with 0 remaining targets) SHOULD trigger callback
+	h.unregisterClient(c)
+	h.BroadcastDevices()
+	if calls != 3 {
+		t.Fatalf("expected 3 presence callbacks after disconnect, got %d", calls)
+	}
+}
