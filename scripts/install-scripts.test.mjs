@@ -80,6 +80,7 @@ function createUnixFixture(options = {}) {
     assetName = UNIX_ASSET_NAME,
     binName = UNIX_BIN_NAME,
     recordMacosTools = false,
+    failRawInstallerUrls = [],
   } = options;
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-install-sh-'));
@@ -91,6 +92,7 @@ function createUnixFixture(options = {}) {
   const stageDir = path.join(root, 'stage');
   const stubBinDir = path.join(root, 'stub-bin');
   const macosLogPath = path.join(root, 'macos-tools.log');
+  const curlLogPath = path.join(root, 'curl-urls.log');
 
   for (const dir of [
     homeDir,
@@ -212,6 +214,14 @@ fi
     const apiUrlPattern = expectedApiUrl
       ? `"${expectedApiUrl}"`
       : 'https://api.github.com/repos/*/releases*';
+    const failRawCases = failRawInstallerUrls
+      .map(
+        (u) => `  "${u}")
+    echo "simulated raw download failure: $url" >&2
+    exit 22
+    ;;`,
+      )
+      .join('\n');
     writeExecutable(
       path.join(stubBinDir, 'curl'),
       `#!/bin/sh
@@ -233,9 +243,14 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+printf '%s\\n' "$url" >> "${curlLogPath}"
 case "$url" in
+${failRawCases}
   ${apiUrlPattern})
     src="${releaseJsonPath}"
+    ;;
+  https://raw.githubusercontent.com/*/install.sh)
+    src="${ROOT_INSTALL_SH}"
     ;;
   "${assetUrl}")
     src="${archivePath}"
@@ -267,7 +282,9 @@ fi
     dummyBinPath,
     archiveDigest,
     macosLogPath,
+    curlLogPath,
     installedBinPath: path.join(binDir, 'airbridge'),
+    engineMarkerPath: path.join(dataDir, '.install-engine'),
   };
 }
 
@@ -294,7 +311,11 @@ function runRootUnixInstall(fixture, extraArgs = [], { piped = false } = {}) {
   });
 }
 
-function runUnixInstall(fixture, extraArgs = [], { piped = false } = {}) {
+function runUnixInstall(
+  fixture,
+  extraArgs = [],
+  { piped = false, env: extraEnv = {} } = {},
+) {
   const bashPath = findExecutable('bash');
   assert.ok(bashPath, 'Expected bash to exist on test host');
   const env = {
@@ -303,6 +324,7 @@ function runUnixInstall(fixture, extraArgs = [], { piped = false } = {}) {
     AIRBRIDGE_BIN_DIR: fixture.binDir,
     AIRBRIDGE_DATA_DIR: fixture.dataDir,
     AIRBRIDGE_UPLOADS_DIR: fixture.uploadsDir,
+    ...extraEnv,
   };
   const args = piped
     ? ['-s', '--', '--no-autostart', '--no-open', ...extraArgs]
@@ -1433,5 +1455,157 @@ test('server-go/install.sh defaults to no-autostart and enables autostart only w
     assert.doesNotMatch(optInRes.stdout, /--no-autostart/);
   } finally {
     fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('server-go/install.sh writes ENGINE_MARKER_FILE on install and removes it on --uninstall', () => {
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    const installRes = runUnixInstall(fixture, [
+      '--from',
+      fixture.dummyBinPath,
+    ]);
+    assert.equal(installRes.status, 0, installRes.stderr || installRes.stdout);
+    assert.equal(fs.existsSync(fixture.installedBinPath), true);
+    assert.equal(fs.readFileSync(fixture.engineMarkerPath, 'utf8'), 'go\n');
+
+    const uninstallRes = runUnixInstall(fixture, ['--uninstall']);
+    assert.equal(
+      uninstallRes.status,
+      0,
+      uninstallRes.stderr || uninstallRes.stdout,
+    );
+    assert.match(uninstallRes.stdout, /airbridge-stub uninstall /);
+    assert.equal(fs.existsSync(fixture.engineMarkerPath), false);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('server-go/install.sh supports piped --help without failing on BASH_SOURCE', () => {
+  const fixture = createUnixFixture();
+  try {
+    const bashPath = findExecutable('bash');
+    const result = spawnSync(bashPath, ['-s', '--', '--help'], {
+      encoding: 'utf8',
+      env: {
+        HOME: fixture.homeDir,
+        PATH: fixture.stubBinDir,
+        AIRBRIDGE_BIN_DIR: fixture.binDir,
+        AIRBRIDGE_DATA_DIR: fixture.dataDir,
+        AIRBRIDGE_UPLOADS_DIR: fixture.uploadsDir,
+      },
+      input: fs.readFileSync(INSTALL_SH, 'utf8'),
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /Usage: install\.sh \[options\]/);
+    assert.equal(result.stderr, '');
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('server-go/install.sh piped wrapper fetches root install.sh by --tag, falls back to main, and preserves AIRBRIDGE_REPO', () => {
+  const tagFixture = createUnixFixture({
+    includeGoMarker: false,
+    expectedApiUrl:
+      'https://api.github.com/repos/ursishant/airbridge/releases/tags/go-beta-1',
+    releasesBuilder: ({ assets }) => ({
+      tag_name: 'go-beta-1',
+      draft: false,
+      assets,
+    }),
+  });
+  const fallbackFixture = createUnixFixture({
+    includeGoMarker: false,
+    expectedApiUrl:
+      'https://api.github.com/repos/ursishant/airbridge/releases/tags/v1.0.0-old',
+    failRawInstallerUrls: [
+      'https://raw.githubusercontent.com/ursishant/airbridge/v1.0.0-old/install.sh',
+    ],
+    releasesBuilder: ({ assets }) => ({
+      tag_name: 'v1.0.0-old',
+      draft: false,
+      assets,
+    }),
+  });
+  const bothFailFixture = createUnixFixture({
+    failRawInstallerUrls: [
+      'https://raw.githubusercontent.com/ursishant/airbridge/v1.0.0-old/install.sh',
+      'https://raw.githubusercontent.com/ursishant/airbridge/main/install.sh',
+    ],
+  });
+  const customRepoFixture = createUnixFixture({
+    includeGoMarker: true,
+    expectedApiUrl: 'https://api.github.com/repos/fork/airbridge/releases',
+  });
+  try {
+    const tagRes = runUnixInstall(tagFixture, ['--tag', 'go-beta-1'], {
+      piped: true,
+    });
+    assert.equal(tagRes.status, 0, tagRes.stderr || tagRes.stdout);
+    const tagUrls = fs.readFileSync(tagFixture.curlLogPath, 'utf8');
+    assert.match(
+      tagUrls,
+      /^https:\/\/raw\.githubusercontent\.com\/ursishant\/airbridge\/go-beta-1\/install\.sh$/m,
+    );
+    assert.match(
+      tagRes.stdout,
+      /--uninstall-cmd curl -fsSL https:\/\/raw\.githubusercontent\.com\/ursishant\/airbridge\/go-beta-1\/install\.sh \| bash -s -- --uninstall/,
+    );
+    assert.equal(fs.readFileSync(tagFixture.engineMarkerPath, 'utf8'), 'go\n');
+
+    const fallbackRes = runUnixInstall(
+      fallbackFixture,
+      ['--tag', 'v1.0.0-old'],
+      { piped: true },
+    );
+    assert.equal(
+      fallbackRes.status,
+      0,
+      fallbackRes.stderr || fallbackRes.stdout,
+    );
+    assert.match(fallbackRes.stderr, /falling back to 'main'/i);
+    const fallbackUrls = fs.readFileSync(fallbackFixture.curlLogPath, 'utf8');
+    assert.match(
+      fallbackUrls,
+      /^https:\/\/raw\.githubusercontent\.com\/ursishant\/airbridge\/v1\.0\.0-old\/install\.sh$/m,
+    );
+    assert.match(
+      fallbackUrls,
+      /^https:\/\/raw\.githubusercontent\.com\/ursishant\/airbridge\/main\/install\.sh$/m,
+    );
+
+    const failRes = runUnixInstall(bothFailFixture, ['--tag', 'v1.0.0-old'], {
+      piped: true,
+    });
+    assert.notEqual(failRes.status, 0);
+    assert.match(failRes.stderr, /failed to download AirBridge installer/i);
+
+    const customRepoRes = runUnixInstall(customRepoFixture, [], {
+      piped: true,
+      env: { AIRBRIDGE_REPO: 'fork/airbridge' },
+    });
+    assert.equal(
+      customRepoRes.status,
+      0,
+      customRepoRes.stderr || customRepoRes.stdout,
+    );
+    const customRepoUrls = fs.readFileSync(
+      customRepoFixture.curlLogPath,
+      'utf8',
+    );
+    assert.match(
+      customRepoUrls,
+      /^https:\/\/raw\.githubusercontent\.com\/fork\/airbridge\/main\/install\.sh$/m,
+    );
+  } finally {
+    fs.rmSync(tagFixture.root, { recursive: true, force: true });
+    fs.rmSync(fallbackFixture.root, { recursive: true, force: true });
+    fs.rmSync(bothFailFixture.root, { recursive: true, force: true });
+    fs.rmSync(customRepoFixture.root, { recursive: true, force: true });
   }
 });
