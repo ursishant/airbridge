@@ -398,110 +398,105 @@ func main() {
 	api.SetLifecycle(lc)
 	api.UpdateRuntime(listenPort, httpsPort, tlsBundle, tlsStatus, tlsErrMsg)
 
+	var trayMgr *tray.Manager
 	if tray.ShouldEnable(os.Args[1:], os.Getenv, runtime.GOOS) {
-		exePath, _ := os.Executable()
-		if helperPath := tray.FindHelper(runtime.GOOS, os.Getenv, exePath); helperPath != "" {
-			if status, statusErr := autostart.GetStatus(autostart.Options{}); statusErr == nil {
-				autostartEnabled.Store(status.Enabled)
-			}
-			var trayRestarting atomic.Bool
-			resolveLiveURLs := func() (string, string, int) {
-				liveNet := netinfo.DetectWithSettings(st.NetworkSettings())
-				return resolveTrayURLs(liveNet, info.PrimaryIP, lc.ActiveRuntime(), listenPort)
-			}
-			trayMgr := tray.New(tray.Config{
-				HelperPath: helperPath,
-				Snapshot: func() tray.Snapshot {
-					lanURL, httpsURL, _ := resolveLiveURLs()
-					off := sec.OfficeStatus()
-					hc := st.HostClipboardSync()
-					rs := st.RoomSettings()
-					return tray.Snapshot{
-						LANURL:              lanURL,
-						HTTPSURL:            httpsURL,
-						ConnectedPeers:      hb.ConnectedCount(),
-						OfficePINEnabled:    off.Enabled,
-						OfficePIN:           off.PIN,
-						HostClipboardPaused: hc.Paused,
-						ExcludePasswords:    hc.ExcludePasswords,
-						AllowClipboard:      rs.AllowClipboard,
-						AutostartEnabled:    autostartEnabled.Load(),
-						Restarting:          trayRestarting.Load() || lc.IsRebinding(),
-					}
-				},
-				OnAction: func(actionID string) {
-					tm := trayMgrPtr.Load()
-					handleTrayAction(actionID, trayActionDeps{
-						resolveURLs: resolveLiveURLs,
-						openBrowser: openBrowser,
-						writeClipboard: func(text string) error {
-							clipWatcher.SetLastText(text)
-							return clipWatcher.WriteText(text)
-						},
-						officeStatus: func() (bool, string) {
-							off := sec.OfficeStatus()
-							return off.Enabled, off.PIN
-						},
-						toggleHostClip: func() {
-							cur := st.HostClipboardSync()
-							nextPaused := !cur.Paused
-							prev, next := st.UpdateHostClipboardSync(&nextPaused, nil)
-							configWriter.MarkDirty()
-							if prev.Paused && !next.Paused {
-								clipWatcher.Reseed()
-							}
-							clipWatcher.NotifyStateChanged()
-						},
-						toggleExcludePwd: func() {
-							cur := st.HostClipboardSync()
-							nextExclude := !cur.ExcludePasswords
-							st.UpdateHostClipboardSync(nil, &nextExclude)
-							configWriter.MarkDirty()
-							clipWatcher.NotifyStateChanged()
-						},
-						toggleRoomClip: func() {
-							rs := st.RoomSettings()
-							rs.AllowClipboard = !rs.AllowClipboard
-							updated := st.SetRoomSettings(rs)
-							configWriter.MarkDirty()
-							hb.Broadcast(map[string]any{
-								"type":         "room_settings_updated",
-								"roomSettings": updated,
-							})
-							clipWatcher.NotifyStateChanged()
-						},
-						toggleAutostart: func() error {
-							var status autostart.Status
-							var autoErr error
-							if autostartEnabled.Load() {
-								status, autoErr = autostart.Disable(autostart.Options{})
-							} else {
-								status, autoErr = autostart.Enable(autostart.Options{})
-							}
-							if autoErr != nil {
-								return autoErr
-							}
-							autostartEnabled.Store(status.Enabled)
-							return nil
-						},
-						isRebinding: lc.IsRebinding,
-						isStopping:  lc.IsStopping,
-						rebind: func() lifecycle.RebindResult {
-							return lc.Rebind(st.NetworkSettings(), false)
-						},
-						stop:          lc.Stop,
-						restarting:    &trayRestarting,
-						setFeedback:   tm.SetFeedback,
-						clearFeedback: tm.ClearFeedback,
-						refresh:       tm.Refresh,
-					})
-				},
-			})
-			trayMgrPtr.Store(trayMgr)
-			if trayMgr.Start(cleanupCtx) {
-				defer trayMgr.Stop()
-			}
+		if status, statusErr := autostart.GetStatus(autostart.Options{}); statusErr == nil {
+			autostartEnabled.Store(status.Enabled)
 		}
+		var trayRestarting atomic.Bool
+		resolveLiveURLs := func() (string, string, int) {
+			liveNet := netinfo.DetectWithSettings(st.NetworkSettings())
+			return resolveTrayURLs(liveNet, info.PrimaryIP, lc.ActiveRuntime(), listenPort)
+		}
+		trayMgr = tray.New(tray.Config{
+			Snapshot: func() tray.Snapshot {
+				lanURL, httpsURL, _ := resolveLiveURLs()
+				off := sec.OfficeStatus()
+				hc := st.HostClipboardSync()
+				rs := st.RoomSettings()
+				return tray.Snapshot{
+					LANURL:              lanURL,
+					HTTPSURL:            httpsURL,
+					ConnectedPeers:      hb.ConnectedCount(),
+					OfficePINEnabled:    off.Enabled,
+					OfficePIN:           off.PIN,
+					HostClipboardPaused: hc.Paused,
+					ExcludePasswords:    hc.ExcludePasswords,
+					AllowClipboard:      rs.AllowClipboard,
+					AutostartEnabled:    autostartEnabled.Load(),
+					Restarting:          trayRestarting.Load() || lc.IsRebinding(),
+				}
+			},
+			OnAction: func(actionID string) {
+				tm := trayMgrPtr.Load()
+				handleTrayAction(actionID, trayActionDeps{
+					resolveURLs: resolveLiveURLs,
+					openBrowser: openBrowser,
+					writeClipboard: func(text string) error {
+						clipWatcher.SetLastText(text)
+						return clipWatcher.WriteText(text)
+					},
+					officeStatus: func() (bool, string) {
+						off := sec.OfficeStatus()
+						return off.Enabled, off.PIN
+					},
+					toggleHostClip: func() {
+						cur := st.HostClipboardSync()
+						nextPaused := !cur.Paused
+						prev, next := st.UpdateHostClipboardSync(&nextPaused, nil)
+						configWriter.MarkDirty()
+						if prev.Paused && !next.Paused {
+							clipWatcher.Reseed()
+						}
+						clipWatcher.NotifyStateChanged()
+					},
+					toggleExcludePwd: func() {
+						cur := st.HostClipboardSync()
+						nextExclude := !cur.ExcludePasswords
+						st.UpdateHostClipboardSync(nil, &nextExclude)
+						configWriter.MarkDirty()
+						clipWatcher.NotifyStateChanged()
+					},
+					toggleRoomClip: func() {
+						rs := st.RoomSettings()
+						rs.AllowClipboard = !rs.AllowClipboard
+						updated := st.SetRoomSettings(rs)
+						configWriter.MarkDirty()
+						hb.Broadcast(map[string]any{
+							"type":         "room_settings_updated",
+							"roomSettings": updated,
+						})
+						clipWatcher.NotifyStateChanged()
+					},
+					toggleAutostart: func() error {
+						var status autostart.Status
+						var autoErr error
+						if autostartEnabled.Load() {
+							status, autoErr = autostart.Disable(autostart.Options{})
+						} else {
+							status, autoErr = autostart.Enable(autostart.Options{})
+						}
+						if autoErr != nil {
+							return autoErr
+						}
+						autostartEnabled.Store(status.Enabled)
+						return nil
+					},
+					isRebinding: lc.IsRebinding,
+					isStopping:  lc.IsStopping,
+					rebind: func() lifecycle.RebindResult {
+						return lc.Rebind(st.NetworkSettings(), false)
+					},
+					stop:          lc.Stop,
+					restarting:    &trayRestarting,
+					setFeedback:   tm.SetFeedback,
+					clearFeedback: tm.ClearFeedback,
+					refresh:       tm.Refresh,
+				})
+			},
+		})
+		trayMgrPtr.Store(trayMgr)
+		defer trayMgr.Stop()
 	}
 
 	fmt.Println("============================================================")
@@ -548,18 +543,48 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
-	select {
-	case err := <-errCh:
-		if err != nil {
+	waitForShutdown := func() error {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				_ = lc.Stop()
+				return err
+			}
+			return nil
+		case <-lc.StopChan():
+			log.Printf("server stopped via host API")
+			api.WaitPendingRelaunch()
+			return nil
+		case sig := <-sigCh:
+			log.Printf("received %s, shutting down gracefully", sig)
 			_ = lc.Stop()
+			return nil
+		}
+	}
+
+	if trayMgr != nil {
+		shutdownDone := make(chan error, 1)
+		go func() {
+			err := waitForShutdown()
+			trayMgr.Stop()
+			shutdownDone <- err
+		}()
+
+		if trayMgr.Run(cleanupCtx) {
+			// If the OS tray loop exited externally before shutdown began, stop the server cleanly.
+			if !lc.IsStopping() {
+				_ = lc.Stop()
+			}
+		}
+
+		if err := <-shutdownDone; err != nil {
 			log.Fatalf("server error: %v", err)
 		}
-	case <-lc.StopChan():
-		log.Printf("server stopped via host API")
-		api.WaitPendingRelaunch()
-	case sig := <-sigCh:
-		log.Printf("received %s, shutting down gracefully", sig)
-		_ = lc.Stop()
+		return
+	}
+
+	if err := waitForShutdown(); err != nil {
+		log.Fatalf("server error: %v", err)
 	}
 }
 

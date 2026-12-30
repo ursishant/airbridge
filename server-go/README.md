@@ -69,15 +69,9 @@ Because standalone binaries are currently unsigned, `server-go/install.sh` remov
 1. Click **Done**, open **System Settings -> Privacy & Security**, scroll to **Security**, and click **Open Anyway**.
 2. Or remove quarantine in Terminal: `xattr -d com.apple.quarantine ./AirBridge-macos-arm64` (use `AirBridge-macos-x64` on Intel Macs, or `xattr -dr com.apple.quarantine /Applications/AirBridge.app` for the app bundle).
 
-### Menu Bar / Tray Helper (Optional)
+### Menu Bar / System Tray
 
-On macOS, Windows, and Linux desktops, `cmd/airbridge` automatically launches the lightweight native `airbridge-tray` helper if it is installed next to the `airbridge` binary, in `/Applications/AirBridge.app/Contents/MacOS/airbridge-tray`, in `~/.local/bin/airbridge-tray`, or specified via `AIRBRIDGE_TRAY_PATH`. The menu provides quick status, **Open AirBridge**, **Copy LAN URL**, **Copy Room PIN**, **Clipboard Settings** (`Sync Host Clipboard`, `Exclude Passwords`, `Allow Room Clipboard`), **Launch at Startup**, and **Quit AirBridge**. Disable with `--no-tray` or `AIRBRIDGE_NO_TRAY=1`.
-
-Build the native macOS menu bar helper (~50 KB):
-
-```bash
-node tools/tray-helper/build.mjs --target macos-arm64 --out ~/.local/bin/airbridge-tray
-```
+On macOS, Windows, and graphical Linux desktops (when `DISPLAY` or `WAYLAND_DISPLAY` is set and a D-Bus session bus is available), `cmd/airbridge` embeds a native system tray icon directly in the single server binary. The menu provides quick status, **Open AirBridge**, **Copy LAN URL**, **Copy Room PIN**, **Clipboard Settings** (`Sync Host Clipboard`, `Exclude Passwords`, `Allow Room Clipboard`), **Launch at Startup**, **Restart Server**, and **Quit AirBridge**. Disable with `--no-tray` or `AIRBRIDGE_NO_TRAY=1`; headless Linux sessions automatically run in server-only mode.
 
 ## Architecture Overview
 

@@ -473,3 +473,99 @@ func TestRunInstallPortValidation(t *testing.T) {
 		t.Fatalf("expected error when port == https-port")
 	}
 }
+
+func TestRunInstallAndUninstallLinuxDesktopLauncher(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	xdgData := filepath.Join(root, "xdg-data")
+	dataDir := filepath.Join(root, "data")
+	uploadsDir := filepath.Join(root, "uploads")
+	binPath := filepath.Join(root, "my bin", "airbridge")
+	if err := os.MkdirAll(filepath.Dir(binPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var cmds []string
+	var stdout bytes.Buffer
+	opts := Options{
+		Platform:    "linux",
+		HomeDir:     home,
+		XDGDataHome: xdgData,
+		PathEnv:     "/usr/bin:/bin",
+		ExecPath:    binPath,
+		Stdout:      &stdout,
+		Stderr:      &stdout,
+		RunCmd: func(name string, args ...string) (string, error) {
+			cmds = append(cmds, name+" "+strings.Join(args, " "))
+			return "", nil
+		},
+	}
+
+	if err := RunInstall([]string{
+		"--data-dir", dataDir,
+		"--uploads-dir", uploadsDir,
+		"--bin-path", binPath,
+		"--no-autostart",
+		"--no-open",
+	}, opts); err != nil {
+		t.Fatalf("RunInstall linux failed: %v", err)
+	}
+
+	desktopPath := filepath.Join(xdgData, "applications", "airbridge.desktop")
+	iconPath := filepath.Join(xdgData, "icons", "hicolor", "192x192", "apps", "airbridge.png")
+
+	desktopBytes, err := os.ReadFile(desktopPath)
+	if err != nil {
+		t.Fatalf("expected airbridge.desktop at %s: %v", desktopPath, err)
+	}
+	desktop := string(desktopBytes)
+	for _, want := range []string{
+		"[Desktop Entry]",
+		"Type=Application",
+		"Name=AirBridge",
+		"Icon=airbridge",
+		"Terminal=false",
+		"Categories=Network;FileTransfer;Utility;",
+		`Exec="` + binPath + `"`,
+	} {
+		if !strings.Contains(desktop, want) {
+			t.Fatalf("expected %q in airbridge.desktop, got:\n%s", want, desktop)
+		}
+	}
+
+	iconBytes, err := os.ReadFile(iconPath)
+	if err != nil {
+		t.Fatalf("expected airbridge.png at %s: %v", iconPath, err)
+	}
+	if len(iconBytes) < 8 || !bytes.Equal(iconBytes[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+		t.Fatalf("expected valid PNG icon at %s, got %d bytes", iconPath, len(iconBytes))
+	}
+
+	appsDir := filepath.Join(xdgData, "applications")
+	if !strings.Contains(strings.Join(cmds, "\n"), "update-desktop-database "+appsDir) {
+		t.Fatalf("expected update-desktop-database during install, got:\n%s", strings.Join(cmds, "\n"))
+	}
+
+	// Uninstall must delete desktop entry and icon and refresh desktop database.
+	cmds = nil
+	if err := RunUninstall([]string{
+		"--bin-path", binPath,
+		"--data-dir", dataDir,
+		"--uploads-dir", uploadsDir,
+	}, opts); err != nil {
+		t.Fatalf("RunUninstall linux failed: %v", err)
+	}
+
+	if _, err := os.Stat(desktopPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected airbridge.desktop to be removed on uninstall")
+	}
+	if _, err := os.Stat(iconPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected airbridge.png to be removed on uninstall")
+	}
+	if !strings.Contains(strings.Join(cmds, "\n"), "update-desktop-database "+appsDir) {
+		t.Fatalf("expected update-desktop-database during uninstall, got:\n%s", strings.Join(cmds, "\n"))
+	}
+}

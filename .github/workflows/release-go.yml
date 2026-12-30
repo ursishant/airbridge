@@ -153,6 +153,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           BUILD_VERSION: ${{ needs.verify.outputs.version }}
+          CGO_ENABLED: '1'
         run: |
           set -euo pipefail
           WORK_DIR="${PWD}/dist/go/work-${TARGET}"

@@ -1,15 +1,10 @@
 package tray
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
-	"os"
-	"os/exec"
-	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +16,7 @@ const (
 	defaultFeedbackDuration = 6 * time.Second
 )
 
-// MenuItem mirrors tools/tray-helper/common/tray_protocol.h.
+// MenuItem describes a single menu entry rendered in the system tray.
 type MenuItem struct {
 	Type    string `json:"type"`
 	ID      string `json:"id,omitempty"`
@@ -30,17 +25,11 @@ type MenuItem struct {
 	Checked bool   `json:"checked,omitempty"`
 }
 
-// UpdateCommand is sent as a single NDJSON line to the native tray helper stdin.
+// UpdateCommand describes the desired tray tooltip and menu items for a Snapshot.
 type UpdateCommand struct {
 	Type    string     `json:"type"`
 	Tooltip string     `json:"tooltip"`
 	Items   []MenuItem `json:"items"`
-}
-
-type helperEvent struct {
-	Type   string `json:"type"`
-	ID     string `json:"id,omitempty"`
-	Reason string `json:"reason,omitempty"`
 }
 
 // Snapshot carries the live state rendered in the OS menu bar / tray menu.
@@ -58,33 +47,49 @@ type Snapshot struct {
 	Feedback            string
 }
 
-// Config configures the optional native tray helper manager.
+// Config configures the embedded native system tray manager.
 type Config struct {
-	HelperPath       string
 	PollInterval     time.Duration
 	FeedbackDuration time.Duration
 	Snapshot         func() Snapshot
 	OnAction         func(actionID string)
+	Backend          Backend
 }
 
-// Manager supervises the native airbridge-tray helper over NDJSON stdio.
+type menuSpec struct {
+	id         string
+	label      string
+	isCheckbox bool
+	clickable  bool
+	optional   bool
+}
+
+type menuEntry struct {
+	spec   menuSpec
+	handle MenuItemHandle
+}
+
+// Manager owns the in-process native system tray lifecycle and menu state.
 type Manager struct {
-	cfg Config
+	cfg     Config
+	backend Backend
 
 	mu            sync.Mutex
-	cmd           *exec.Cmd
-	stdin         io.WriteCloser
+	renderMu      sync.Mutex
+	items         []menuEntry
 	lastPayload   string
 	feedback      string
 	feedbackTimer *time.Timer
 	feedbackGen   uint64
-	stopped       bool
 	started       bool
+	running       bool
+	ready         bool
+	stopped       bool
 	cancel        context.CancelFunc
 	wg            sync.WaitGroup
 }
 
-// New creates a Manager for the native tray helper.
+// New creates a Manager for the embedded native system tray.
 func New(cfg Config) *Manager {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = defaultPollInterval
@@ -92,7 +97,14 @@ func New(cfg Config) *Manager {
 	if cfg.FeedbackDuration <= 0 {
 		cfg.FeedbackDuration = defaultFeedbackDuration
 	}
-	return &Manager{cfg: cfg}
+	backend := cfg.Backend
+	if backend == nil {
+		backend = newDefaultBackend()
+	}
+	return &Manager{
+		cfg:     cfg,
+		backend: backend,
+	}
 }
 
 func isTruthyEnv(v string) bool {
@@ -104,7 +116,7 @@ func isTruthyEnv(v string) bool {
 	}
 }
 
-// ShouldEnable decides whether the tray helper should launch for the given environment.
+// ShouldEnable decides whether the embedded tray should launch for the given environment.
 func ShouldEnable(args []string, getenv func(string) string, goos string) bool {
 	if slices.Contains(args, "--no-tray") {
 		return false
@@ -125,48 +137,7 @@ func ShouldEnable(args []string, getenv func(string) string, goos string) bool {
 	}
 }
 
-// FindHelper locates an installed native airbridge-tray executable.
-func FindHelper(goos string, getenv func(string) string, exePath string) string {
-	binName := "airbridge-tray"
-	if goos == "windows" {
-		binName = "airbridge-tray.exe"
-	}
-
-	candidates := make([]string, 0, 5)
-	if getenv != nil {
-		if explicit := strings.TrimSpace(getenv("AIRBRIDGE_TRAY_HELPER_PATH")); explicit != "" {
-			candidates = append(candidates, explicit)
-		}
-		if legacy := strings.TrimSpace(getenv("AIRBRIDGE_TRAY_PATH")); legacy != "" {
-			candidates = append(candidates, legacy)
-		}
-	}
-	if exePath != "" {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exePath), binName))
-	}
-	if goos == "darwin" {
-		candidates = append(candidates, "/Applications/AirBridge.app/Contents/MacOS/airbridge-tray")
-	}
-	if goos == "darwin" || goos == "linux" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			candidates = append(candidates, filepath.Join(home, ".local", "bin", binName))
-		}
-	}
-
-	for _, p := range candidates {
-		info, err := os.Stat(p)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		if goos != "windows" && info.Mode()&0o111 == 0 {
-			continue
-		}
-		return p
-	}
-	return ""
-}
-
-// BuildMenu creates the NDJSON update payload consumed by airbridge-tray.
+// BuildMenu creates the desired tray tooltip and menu items for a Snapshot.
 func BuildMenu(s Snapshot) UpdateCommand {
 	peerLabel := "peer"
 	if s.ConnectedPeers != 1 {
@@ -265,10 +236,11 @@ func BuildMenu(s Snapshot) UpdateCommand {
 	}
 }
 
-// Start launches the helper process and begins pushing menu updates.
-// It returns false without logging an error if HelperPath is empty.
-func (m *Manager) Start(parent context.Context) bool {
-	if m == nil || strings.TrimSpace(m.cfg.HelperPath) == "" {
+// Run starts the native system tray event loop on the current OS thread and
+// blocks until Stop is called or parent is canceled. It returns false without
+// blocking if the backend is unavailable or the manager was already started/stopped.
+func (m *Manager) Run(parent context.Context) bool {
+	if m == nil || m.backend == nil || !m.backend.Available() {
 		return false
 	}
 
@@ -278,91 +250,145 @@ func (m *Manager) Start(parent context.Context) bool {
 		return false
 	}
 	m.started = true
+	m.running = true
 	ctx, cancel := context.WithCancel(parent)
 	m.cancel = cancel
-
-	cmd := exec.CommandContext(ctx, m.cfg.HelperPath)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		m.mu.Unlock()
-		log.Printf("warning: failed to open tray helper stdin: %v", err)
-		return false
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		m.mu.Unlock()
-		log.Printf("warning: failed to open tray helper stdout: %v", err)
-		return false
-	}
-	cmd.Stderr = io.Discard
-
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = stdout.Close()
-		m.mu.Unlock()
-		log.Printf("warning: failed to start tray helper %q: %v", m.cfg.HelperPath, err)
-		return false
-	}
-
-	m.cmd = cmd
-	m.stdin = stdin
 	m.mu.Unlock()
 
-	m.Refresh()
-
-	m.wg.Add(2)
+	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		m.readLoop(stdout)
+		<-ctx.Done()
+		m.Stop()
 	}()
-	go func() {
-		defer m.wg.Done()
-		ticker := time.NewTicker(m.cfg.PollInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				m.Refresh()
-			}
+
+	onReady := func() {
+		m.mu.Lock()
+		if m.stopped {
+			m.mu.Unlock()
+			m.backend.Quit()
+			return
 		}
-	}()
+		m.mu.Unlock()
 
+		m.backend.SetIcon(platformIconBytes(runtime.GOOS))
+		entries := m.buildNativeMenu()
+
+		m.mu.Lock()
+		if m.stopped {
+			m.mu.Unlock()
+			m.backend.Quit()
+			return
+		}
+		m.items = entries
+		m.ready = true
+		m.mu.Unlock()
+
+		for _, entry := range entries {
+			if !entry.spec.clickable || entry.handle == nil {
+				continue
+			}
+			ch := entry.handle.Clicked()
+			if ch == nil {
+				continue
+			}
+			actionID := entry.spec.id
+			m.wg.Add(1)
+			go func() {
+				defer m.wg.Done()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case _, ok := <-ch:
+						if !ok {
+							return
+						}
+						if m.cfg.OnAction != nil {
+							go m.cfg.OnAction(actionID)
+						}
+					}
+				}
+			}()
+		}
+
+		m.Refresh()
+
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			ticker := time.NewTicker(m.cfg.PollInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					m.Refresh()
+				}
+			}
+		}()
+	}
+
+	onExit := func() {
+		cancel()
+	}
+
+	m.backend.Run(onReady, onExit)
+
+	m.Stop()
+	m.wg.Wait()
 	return true
 }
 
-func (m *Manager) readLoop(stdout io.ReadCloser) {
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 4096), 64*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var evt helperEvent
-		if err := json.Unmarshal([]byte(line), &evt); err != nil {
-			continue
-		}
-		switch evt.Type {
-		case "ready":
-			m.mu.Lock()
-			m.lastPayload = ""
-			m.mu.Unlock()
-			m.Refresh()
-		case "unavailable":
-			if evt.Reason != "" {
-				log.Printf("tray helper unavailable: %s", evt.Reason)
-			}
-			return
-		case "action":
-			if evt.ID != "" && m.cfg.OnAction != nil {
-				actionID := evt.ID
-				go m.cfg.OnAction(actionID)
-			}
-		}
+func (m *Manager) buildNativeMenu() []menuEntry {
+	specs := []menuSpec{
+		{id: "status_header", label: "AirBridge"},
+		{id: "https_url_info", label: "HTTPS", optional: true},
+		{id: "peers_info", label: "Connected Peers: 0"},
+		{id: "feedback_info", label: "", optional: true},
+		{id: "_sep1"},
+		{id: "open_dashboard", label: "Open AirBridge", clickable: true},
+		{id: "copy_lan_url", label: "Copy LAN URL", clickable: true},
+		{id: "copy_room_pin", label: "Copy Room PIN", clickable: true, optional: true},
+		{id: "_sep2"},
+		{id: "clipboard_header", label: "Clipboard Settings"},
+		{id: "toggle_host_clipboard_sync", label: "Sync Host Clipboard", isCheckbox: true, clickable: true},
+		{id: "toggle_exclude_passwords", label: "Exclude Passwords", isCheckbox: true, clickable: true},
+		{id: "toggle_room_clipboard", label: "Allow Room Clipboard", isCheckbox: true, clickable: true},
+		{id: "_sep3"},
+		{id: "toggle_autostart", label: "Launch at Startup", isCheckbox: true, clickable: true},
+		{id: "restart_server", label: "Restart Server", clickable: true},
+		{id: "quit_airbridge", label: "Quit AirBridge", clickable: true},
 	}
+
+	entries := make([]menuEntry, 0, len(specs))
+	for _, spec := range specs {
+		if strings.HasPrefix(spec.id, "_sep") {
+			m.backend.AddSeparator()
+			continue
+		}
+		var handle MenuItemHandle
+		if spec.isCheckbox {
+			handle = m.backend.AddMenuItemCheckbox(spec.label, "", false)
+		} else {
+			handle = m.backend.AddMenuItem(spec.label, "")
+		}
+		if handle == nil {
+			continue
+		}
+		if !spec.clickable {
+			handle.Disable()
+		}
+		if spec.optional {
+			handle.Hide()
+		}
+		entries = append(entries, menuEntry{
+			spec:   spec,
+			handle: handle,
+		})
+	}
+	return entries
 }
 
 // SetFeedback sets a transient feedback message that auto-clears after FeedbackDuration
@@ -433,7 +459,7 @@ func (m *Manager) Feedback() string {
 	return m.feedback
 }
 
-// Refresh rebuilds the menu from Snapshot and writes an update if changed.
+// Refresh rebuilds the menu from Snapshot and applies changes to the native tray if changed.
 func (m *Manager) Refresh() {
 	if m == nil || m.cfg.Snapshot == nil {
 		return
@@ -451,24 +477,58 @@ func (m *Manager) Refresh() {
 	}
 	serialized := string(data)
 
+	m.renderMu.Lock()
+	defer m.renderMu.Unlock()
+
 	m.mu.Lock()
-	if m.stopped || m.stdin == nil || serialized == m.lastPayload {
+	if m.stopped || !m.ready || serialized == m.lastPayload {
 		m.mu.Unlock()
 		return
 	}
 	m.lastPayload = serialized
-	stdin := m.stdin
-	_, writeErr := io.WriteString(stdin, serialized+"\n")
+	entries := m.items
 	m.mu.Unlock()
 
-	if writeErr != nil {
-		m.mu.Lock()
-		m.lastPayload = ""
-		m.mu.Unlock()
+	m.applyUpdate(update, entries)
+}
+
+func (m *Manager) applyUpdate(update UpdateCommand, entries []menuEntry) {
+	m.backend.SetTooltip(update.Tooltip)
+
+	byID := make(map[string]MenuItem, len(update.Items))
+	for _, it := range update.Items {
+		if it.ID != "" {
+			byID[it.ID] = it
+		}
+	}
+
+	for _, entry := range entries {
+		if entry.handle == nil {
+			continue
+		}
+		it, present := byID[entry.spec.id]
+		if !present {
+			entry.handle.Hide()
+			continue
+		}
+		entry.handle.SetTitle(it.Label)
+		if it.Enabled {
+			entry.handle.Enable()
+		} else {
+			entry.handle.Disable()
+		}
+		if entry.spec.isCheckbox {
+			if it.Checked {
+				entry.handle.Check()
+			} else {
+				entry.handle.Uncheck()
+			}
+		}
+		entry.handle.Show()
 	}
 }
 
-// Stop sends quit and waits briefly for the helper process to exit.
+// Stop shuts down the embedded tray event loop and cancels background timers.
 func (m *Manager) Stop() {
 	if m == nil {
 		return
@@ -486,30 +546,13 @@ func (m *Manager) Stop() {
 	m.feedbackGen++
 	m.feedback = ""
 	cancel := m.cancel
-	stdin := m.stdin
-	cmd := m.cmd
-	m.stdin = nil
+	running := m.running
 	m.mu.Unlock()
 
-	if stdin != nil {
-		_, _ = io.WriteString(stdin, "{\"type\":\"quit\"}\n")
-		_ = stdin.Close()
-	}
 	if cancel != nil {
 		cancel()
 	}
-	if cmd != nil && cmd.Process != nil {
-		done := make(chan struct{})
-		go func() {
-			_ = cmd.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(1 * time.Second):
-			_ = cmd.Process.Kill()
-			<-done
-		}
+	if running && m.backend != nil {
+		m.backend.Quit()
 	}
-	m.wg.Wait()
 }

@@ -169,10 +169,11 @@ cmd_compile() {
   local archive="AirBridge-v${version}-${target}.${TARGET_EXT}"
   local ldflags="-s -w -X github.com/ursishant/airbridge/server-go/internal/config.Version=${version}"
 
-  echo "Building ${archive} (${TARGET_GOOS}/${TARGET_GOARCH})..."
+  local cgo_enabled="${CGO_ENABLED:-1}"
+  echo "Building ${archive} (${TARGET_GOOS}/${TARGET_GOARCH}, CGO_ENABLED=${cgo_enabled})..."
   (
     cd "$GO_DIR"
-    CGO_ENABLED=0 GOOS="$TARGET_GOOS" GOARCH="$TARGET_GOARCH" \
+    CGO_ENABLED="$cgo_enabled" GOOS="$TARGET_GOOS" GOARCH="$TARGET_GOARCH" \
       go build -tags embed_ui -trimpath -ldflags="$ldflags" \
       -o "$stage_bin" ./cmd/airbridge
   )

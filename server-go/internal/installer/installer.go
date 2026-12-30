@@ -32,6 +32,7 @@ type Options struct {
 	LocalAppData  string
 	AppData       string
 	XDGConfigHome string
+	XDGDataHome   string
 	PathEnv       string
 	ExecPath      string
 	RunCmd        autostart.RunCmdFunc
@@ -81,8 +82,17 @@ func resolveDefaults(opts Options) Options {
 	if opts.Stderr == nil {
 		opts.Stderr = os.Stderr
 	}
-	if strings.TrimSpace(opts.HomeDir) == "" {
+	explicitHome := strings.TrimSpace(opts.HomeDir) != ""
+	if !explicitHome {
 		opts.HomeDir, _ = os.UserHomeDir()
+	}
+	if strings.TrimSpace(opts.XDGDataHome) == "" {
+		if !explicitHome {
+			opts.XDGDataHome = strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
+		}
+		if opts.XDGDataHome == "" && opts.HomeDir != "" {
+			opts.XDGDataHome = filepath.Join(opts.HomeDir, ".local", "share")
+		}
 	}
 	if strings.TrimSpace(opts.LocalAppData) == "" {
 		opts.LocalAppData = strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
@@ -393,6 +403,76 @@ func windowsShortcutPaths(opts Options) (startMenu, desktop string) {
 	return startMenu, desktop
 }
 
+func linuxLauncherPaths(opts Options) (desktopPath, iconPath, appsDir string) {
+	xdgData := strings.TrimSpace(opts.XDGDataHome)
+	if xdgData == "" && opts.HomeDir != "" {
+		xdgData = filepath.Join(opts.HomeDir, ".local", "share")
+	}
+	appsDir = filepath.Join(xdgData, "applications")
+	desktopPath = filepath.Join(appsDir, autostart.LinuxDesktopEntryName)
+	iconPath = filepath.Join(xdgData, "icons", "hicolor", "192x192", "apps", "airbridge.png")
+	return desktopPath, iconPath, appsDir
+}
+
+func buildLinuxDesktopEntry(binPath string) string {
+	return strings.Join([]string{
+		"[Desktop Entry]",
+		"Type=Application",
+		"Version=1.0",
+		"Name=AirBridge",
+		"GenericName=Local File Transfer",
+		"Comment=Fast local network file transfer and clipboard sync",
+		"Exec=" + autostart.EscapeDesktopExecArg(binPath),
+		"Icon=airbridge",
+		"Terminal=false",
+		"Categories=Network;FileTransfer;Utility;",
+		"Keywords=file;transfer;lan;clipboard;share;local;",
+		"StartupNotify=false",
+		"",
+	}, "\n")
+}
+
+func installLinuxLauncher(opts Options, binPath, customIconPath string) (string, error) {
+	desktopPath, iconPath, appsDir := linuxLauncherPaths(opts)
+	if err := os.MkdirAll(appsDir, 0o755); err != nil {
+		return "", fmt.Errorf("create Linux applications dir %q: %w", appsDir, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(iconPath), 0o755); err != nil {
+		return "", fmt.Errorf("create Linux icon dir %q: %w", filepath.Dir(iconPath), err)
+	}
+
+	iconBytes := linuxAppIconPNG
+	if strings.TrimSpace(customIconPath) != "" {
+		if raw, err := os.ReadFile(customIconPath); err == nil && len(raw) > 0 {
+			iconBytes = raw
+		}
+	}
+	if len(iconBytes) > 0 {
+		if err := os.WriteFile(iconPath, iconBytes, 0o644); err != nil {
+			return "", fmt.Errorf("write Linux app icon %q: %w", iconPath, err)
+		}
+	}
+
+	entry := buildLinuxDesktopEntry(binPath)
+	if err := os.WriteFile(desktopPath, []byte(entry), 0o644); err != nil {
+		return "", fmt.Errorf("write Linux desktop entry %q: %w", desktopPath, err)
+	}
+
+	_, _ = opts.runCmd("update-desktop-database", appsDir)
+	return desktopPath, nil
+}
+
+func removeLinuxLauncher(opts Options) error {
+	desktopPath, iconPath, appsDir := linuxLauncherPaths(opts)
+	for _, p := range []string{desktopPath, iconPath} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove Linux launcher file %q: %w", p, err)
+		}
+	}
+	_, _ = opts.runCmd("update-desktop-database", appsDir)
+	return nil
+}
+
 func createWindowsShortcuts(opts Options, binPath string) error {
 	startMenu, desktop := windowsShortcutPaths(opts)
 	workDir := filepath.Dir(binPath)
@@ -448,7 +528,7 @@ func RunInstall(args []string, opts Options) error {
 	binPath := fs.String("bin-path", opts.ExecPath, "Installed AirBridge binary path")
 	appDir := fs.String("app-dir", "/Applications", "macOS .app install directory")
 	appName := fs.String("app-name", "AirBridge.app", "macOS .app bundle name")
-	iconPath := fs.String("icon", "", "Optional path to AirBridge.icns on macOS")
+	iconPath := fs.String("icon", "", "Optional path to app icon (.icns on macOS, .png on Linux)")
 	noAutostart := fs.Bool("no-autostart", false, "Do not register login auto-start service")
 	noOpen := fs.Bool("no-open", false, "Do not open the browser after install")
 	uninstallCmd := fs.String("uninstall-cmd", "", "Uninstall command hint to display")
@@ -485,6 +565,7 @@ func RunInstall(args []string, opts Options) error {
 	}
 
 	var appBundle string
+	var linuxDesktopEntry string
 	switch opts.Platform {
 	case "darwin":
 		bundle, err := createMacAppBundle(opts, *appDir, *appName, *binPath, *dataDir, *uploadsDir, *iconPath, *port)
@@ -497,6 +578,13 @@ func RunInstall(args []string, opts Options) error {
 		if err := createWindowsShortcuts(opts, *binPath); err != nil {
 			return err
 		}
+	case "linux":
+		desktopPath, err := installLinuxLauncher(opts, *binPath, *iconPath)
+		if err != nil {
+			return err
+		}
+		linuxDesktopEntry = desktopPath
+		fmt.Fprintf(opts.Stdout, "Created Linux desktop entry: %s\n", linuxDesktopEntry)
 	}
 
 	serviceStarted := false
@@ -580,6 +668,9 @@ func RunInstall(args []string, opts Options) error {
 	fmt.Fprintf(opts.Stdout, "  Binary:    %s\n", *binPath)
 	if appBundle != "" {
 		fmt.Fprintf(opts.Stdout, "  App:       %s\n", appBundle)
+	}
+	if linuxDesktopEntry != "" {
+		fmt.Fprintf(opts.Stdout, "  Launcher:  %s\n", linuxDesktopEntry)
 	}
 	fmt.Fprintf(opts.Stdout, "  Config:    %s\n", persist.ConfigPath(*dataDir))
 	fmt.Fprintf(opts.Stdout, "  Save Dir:  %s\n", *uploadsDir)
@@ -682,6 +773,10 @@ func RunUninstall(args []string, opts Options) error {
 			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("remove shortcut %q: %w", p, err)
 			}
+		}
+	case "linux":
+		if err := removeLinuxLauncher(opts); err != nil {
+			return err
 		}
 	}
 
