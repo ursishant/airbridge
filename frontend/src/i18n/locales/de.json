@@ -1579,6 +1579,7 @@
   "fileTransfer.visibleItemsOnly": "Nur sichtbare Elemente",
   "app.hostClipPrivacyProtected": "Passwörter gefiltert",
   "app.hostClipPrivacyOpen": "Passwortfilter aus",
+  "app.hostClipPrivacyPaused": "Synchronisierung pausiert",
   "app.hostClipPrivacyButtonAria": "Datenschutzeinstellungen der Host-Zwischenablage ({status})",
   "app.hostClipExcludePasswordsOn": "Passwortfilter für Host-Zwischenablage aktiviert",
   "app.hostClipExcludePasswordsOff": "Passwortfilter für Host-Zwischenablage deaktiviert",

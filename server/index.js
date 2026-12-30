@@ -1190,7 +1190,8 @@ function broadcast(message, excludeWs = null) {
     message.type === 'device_approval_requested' ||
     message.type === 'incoming_transfer_review' ||
     message.type === 'incoming_transfer_review_resolved' ||
-    message.type === 'pairing_credential_consumed'
+    message.type === 'pairing_credential_consumed' ||
+    message.type === 'host_clipboard_policy_updated'
   ) {
     const data = JSON.stringify(message);
     for (const clientWs of wss.clients) {
@@ -2823,6 +2824,13 @@ async function updateHostClipboardSyncPolicy(patch = {}) {
   if (osClipboardPoller) {
     await osClipboardPoller.refresh({ reseed: resumed });
   }
+  broadcast({
+    type: 'host_clipboard_policy_updated',
+    paused: next.paused,
+    excludePasswords: next.excludePasswords,
+    hostClipboardSync: next,
+  });
+  trayController?.scheduleRefresh();
   return next;
 }
 
@@ -3021,6 +3029,7 @@ function getTrayStateSnapshot() {
   const httpPort = activeHttpPort;
   const httpsPort = activeHttpsPort;
   const isSecEnabled = Boolean(state.officeSecurity?.enabled);
+  const hostClipboardSync = getHostClipboardSyncPolicy();
   return {
     port: httpPort,
     url: `http://${net.primaryIp}:${httpPort}`,
@@ -3029,6 +3038,13 @@ function getTrayStateSnapshot() {
     officeSecurity: {
       enabled: isSecEnabled,
       pin: isSecEnabled ? state.officeSecurity?.pin : undefined,
+    },
+    hostClipboardSync: {
+      paused: Boolean(hostClipboardSync?.paused),
+      excludePasswords: hostClipboardSync?.excludePasswords !== false,
+    },
+    roomSettings: {
+      allowClipboard: state.roomSettings?.allowClipboard !== false,
     },
   };
 }
@@ -3159,6 +3175,7 @@ app.use(
     broadcastDevicesList,
     onRoomSettingsUpdated: () => {
       osClipboardPoller?.refresh();
+      trayController?.scheduleRefresh();
     },
     onOfficeSecurityUpdated: () => {
       trayController.scheduleRefresh();

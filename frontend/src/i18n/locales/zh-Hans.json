@@ -1579,6 +1579,7 @@
   "fileTransfer.visibleItemsOnly": "仅限可见项目",
   "app.hostClipPrivacyProtected": "已过滤密码",
   "app.hostClipPrivacyOpen": "密码过滤已关闭",
+  "app.hostClipPrivacyPaused": "同步已暂停",
   "app.hostClipPrivacyButtonAria": "主机剪贴板隐私设置（{status}）",
   "app.hostClipExcludePasswordsOn": "已为主机剪贴板开启密码过滤",
   "app.hostClipExcludePasswordsOff": "已为主机剪贴板关闭密码过滤",

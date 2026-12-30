@@ -65,7 +65,7 @@ import {
 const UPDATE_STATUS_POLL_INTERVAL_MS = 2000;
 const MAX_CONSECUTIVE_UPDATE_POLL_FAILURES = 3;
 
-type HostSettingsTabId = 'security' | 'network' | 'system';
+export type HostSettingsTabId = 'security' | 'network' | 'system';
 const HOST_SETTINGS_TABS: readonly HostSettingsTabId[] = ['security', 'network', 'system'];
 
 type PendingDiscardAction =
@@ -75,6 +75,7 @@ type PendingDiscardAction =
 interface OfficeSecuritySettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: HostSettingsTabId;
   officeSecurityEnabled: boolean;
   officePin: string;
   serverUrl?: string;
@@ -97,6 +98,7 @@ interface OfficeSecuritySettingsModalProps {
 export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalProps> = ({
   isOpen,
   onClose,
+  initialTab,
   officeSecurityEnabled,
   officePin,
   serverUrl = '',
@@ -137,8 +139,17 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [expandedAuditIds, setExpandedAuditIds] = useState<Set<string>>(() => new Set());
 
   // Host Settings tab state (Security & Room, Network, System & About)
-  const [activeHostTab, setActiveHostTab] = useState<HostSettingsTabId>('security');
+  const resolvedInitialTab: HostSettingsTabId = initialTab ?? 'security';
+  const [activeHostTab, setActiveHostTab] = useState<HostSettingsTabId>(resolvedInitialTab);
   const [pendingDiscardAction, setPendingDiscardAction] = useState<PendingDiscardAction | null>(null);
+  const [prevIsOpen, setPrevIsOpen] = useState<boolean>(isOpen);
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen);
+    if (isOpen) {
+      setActiveHostTab(resolvedInitialTab);
+      setPendingDiscardAction(null);
+    }
+  }
   const [netHttpPort, setNetHttpPort] = useState<string>(String(serverInfo?.port || 5050));
   const [netHttpsEnabled, setNetHttpsEnabled] = useState<boolean>(
     Boolean(typeof serverInfo?.httpsPort === 'number' ? serverInfo.httpsPort : null)

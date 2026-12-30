@@ -210,8 +210,19 @@ func main() {
 			log.Printf("warning: host clipboard image sync unavailable on Linux (%s, using %s): %s", clipCaps.DisplayServer, clipCaps.ReadTool, clipCaps.Hint)
 		}
 	}
+	var autostartEnabled atomic.Bool
+	var trayMgrPtr atomic.Pointer[tray.Manager]
+	scheduleTrayRefresh := func() {
+		if tm := trayMgrPtr.Load(); tm != nil {
+			tm.ScheduleRefresh()
+		}
+	}
+
 	hb.SetClipboardHooks(
-		clipWatcher.NotifyStateChanged,
+		func() {
+			clipWatcher.NotifyStateChanged()
+			scheduleTrayRefresh()
+		},
 		func(text string) {
 			if st.HostClipboardSync().Paused {
 				return
@@ -255,9 +266,6 @@ func main() {
 		}
 	}
 
-	var autostartEnabled atomic.Bool
-	var trayMgrPtr atomic.Pointer[tray.Manager]
-
 	opts := httpapi.Options{
 		State:           st,
 		Clips:           clipStore,
@@ -270,11 +278,10 @@ func main() {
 		ConfigWriter:    configWriter,
 		OnConfigChange:  configWriter.MarkDirty,
 		OnHistoryChange: historyWriter.MarkDirty,
+		OnTrayRefresh:   scheduleTrayRefresh,
 		OnAutostartChange: func(enabled bool) {
 			autostartEnabled.Store(enabled)
-			if tm := trayMgrPtr.Load(); tm != nil {
-				tm.Refresh()
-			}
+			scheduleTrayRefresh()
 		},
 		Updater:     upd,
 		EmbedFS:     embedded,
@@ -377,9 +384,7 @@ func main() {
 		HTTPSErrorLog: httpsErrLog,
 		OnRuntimeUpdated: func(newHTTPPort, newHTTPSPort int, bundle *tlscert.Bundle, status, errMsg string) {
 			api.UpdateRuntime(newHTTPPort, newHTTPSPort, bundle, status, errMsg)
-			if tm := trayMgrPtr.Load(); tm != nil {
-				tm.Refresh()
-			}
+			scheduleTrayRefresh()
 		},
 		OnDrainWS: func(payload map[string]any, closeCode uint16, reason string) {
 			hb.CloseAllWithEvent(payload, closeCode, reason)
@@ -450,13 +455,15 @@ func main() {
 							if prev.Paused && !next.Paused {
 								clipWatcher.Reseed()
 							}
+							broadcastHostClipboardPolicy(hb, next)
 							clipWatcher.NotifyStateChanged()
 						},
 						toggleExcludePwd: func() {
 							cur := st.HostClipboardSync()
 							nextExclude := !cur.ExcludePasswords
-							st.UpdateHostClipboardSync(nil, &nextExclude)
+							_, next := st.UpdateHostClipboardSync(nil, &nextExclude)
 							configWriter.MarkDirty()
+							broadcastHostClipboardPolicy(hb, next)
 							clipWatcher.NotifyStateChanged()
 						},
 						toggleRoomClip: func() {
@@ -630,6 +637,18 @@ func resolveTrayURLs(liveNet netinfo.Info, fallbackIP string, rt netinfo.Runtime
 		httpsURL = fmt.Sprintf("https://%s:%d", primaryIP, *rt.HTTPSPort)
 	}
 	return lanURL, httpsURL, httpPort
+}
+
+func broadcastHostClipboardPolicy(hb *hub.Hub, policy state.HostClipboardSyncPolicy) {
+	if hb == nil {
+		return
+	}
+	hb.BroadcastHostOnly(map[string]any{
+		"type":              "host_clipboard_policy_updated",
+		"paused":            policy.Paused,
+		"excludePasswords":  policy.ExcludePasswords,
+		"hostClipboardSync": policy,
+	})
 }
 
 type trayActionDeps struct {

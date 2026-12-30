@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
 	"github.com/ursishant/airbridge/server-go/internal/config"
@@ -239,5 +241,127 @@ func TestHostClipboardSyncPatchPersistsConfig(t *testing.T) {
 	}
 	if snap.HostClipboardSync == nil || !snap.HostClipboardSync.Paused || snap.HostClipboardSync.ExcludePasswords {
 		t.Fatalf("unexpected persisted policy on disk: %+v", snap.HostClipboardSync)
+	}
+}
+
+func TestHostClipboardPolicyBroadcastHostOnlyAndTrayRefreshTriggers(t *testing.T) {
+	base := t.TempDir()
+	uploads := filepath.Join(base, "uploads")
+	dataDir := filepath.Join(base, "data")
+
+	store, err := vault.Open(uploads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	clips, err := clipimg.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = clips.Close() })
+
+	st := state.New()
+	sec := security.New()
+	hb := hub.New(st, clips)
+	var trayRefreshCount atomic.Int32
+	hb.SetClipboardHooks(func() {
+		trayRefreshCount.Add(1)
+	}, nil, nil, nil)
+
+	cfg := config.Config{
+		Host:       "127.0.0.1",
+		Port:       5050,
+		UploadsDir: uploads,
+		DataDir:    dataDir,
+		Version:    "1.2.0",
+	}
+	info := netinfo.Info{
+		PrimaryIP:     "192.168.1.10",
+		AllIPs:        []string{"192.168.1.10"},
+		Hostname:      "test-host",
+		LocalHostname: "test-host.local",
+		OSDisplay:     "macOS",
+		IsMac:         true,
+	}
+
+	api := New(cfg, store, info, Options{
+		State:         st,
+		Clips:         clips,
+		Hub:           hb,
+		Security:      sec,
+		OnTrayRefresh: func() { trayRefreshCount.Add(1) },
+	})
+	ts := httptest.NewServer(api.Handler())
+	t.Cleanup(ts.Close)
+
+	hostWS := dialTestWSWithHeaders(t, ts.URL, "ws?id=host-clip-1", nil)
+	hostWS.waitForType(t, "init")
+
+	peerWS := dialTestWSWithHeaders(t, ts.URL, "ws?id=peer-clip-1", map[string]string{
+		"X-Airbridge-Simulated-Peer": "1",
+	})
+	peerWS.waitForType(t, "init")
+
+	// Peer/host connections should have triggered client-change tray refresh hook.
+	if trayRefreshCount.Load() < 2 {
+		t.Fatalf("expected peer/host connect to trigger tray refresh hook, got %d", trayRefreshCount.Load())
+	}
+
+	// 1. Host PATCH /api/clipboard/host-sync broadcasts host_clipboard_policy_updated to host only + triggers tray refresh.
+	beforePatch := trayRefreshCount.Load()
+	patchRes := doHostJSON(t, http.MethodPatch, ts.URL+"/api/clipboard/host-sync", sec.HostSecret(), `{"paused":true,"excludePasswords":false}`)
+	patchRes.Body.Close()
+	if patchRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 PATCH /api/clipboard/host-sync, got %d", patchRes.StatusCode)
+	}
+	if trayRefreshCount.Load() <= beforePatch {
+		t.Fatalf("expected PATCH /api/clipboard/host-sync to trigger OnTrayRefresh")
+	}
+
+	hostMsg := hostWS.waitForType(t, "host_clipboard_policy_updated")
+	if paused, _ := hostMsg["paused"].(bool); !paused {
+		t.Fatalf("expected host_clipboard_policy_updated paused=true, got %#v", hostMsg)
+	}
+	if excl, ok := hostMsg["excludePasswords"].(bool); !ok || excl {
+		t.Fatalf("expected host_clipboard_policy_updated excludePasswords=false, got %#v", hostMsg)
+	}
+
+	// Send a public room_settings_updated event right after so we can verify peerWS receives room_settings_updated
+	// WITHOUT ever receiving host_clipboard_policy_updated ahead of it.
+	beforeRoom := trayRefreshCount.Load()
+	roomRes := doHostJSON(t, http.MethodPost, ts.URL+"/api/office/room-settings", sec.HostSecret(), `{"allowClipboard":false}`)
+	roomRes.Body.Close()
+	if roomRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 POST /api/office/room-settings, got %d", roomRes.StatusCode)
+	}
+	if trayRefreshCount.Load() <= beforeRoom {
+		t.Fatalf("expected POST /api/office/room-settings to trigger OnTrayRefresh")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	sawRoomSettings := false
+	for !sawRoomSettings && time.Now().Before(deadline) {
+		msg := peerWS.readJSON(t)
+		if msg["type"] == "host_clipboard_policy_updated" {
+			t.Fatalf("non-host peer WS must not receive host_clipboard_policy_updated: %#v", msg)
+		}
+		if msg["type"] == "room_settings_updated" {
+			sawRoomSettings = true
+		}
+	}
+	if !sawRoomSettings {
+		t.Fatalf("expected peerWS to receive room_settings_updated")
+	}
+
+	// 2. Office PIN configure triggers OnTrayRefresh.
+	beforeOffice := trayRefreshCount.Load()
+	offRes := doHostJSON(t, http.MethodPost, ts.URL+"/api/office/configure", sec.HostSecret(), `{"enabled":true,"pin":"4829"}`)
+	offRes.Body.Close()
+	if offRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 POST /api/office/configure, got %d", offRes.StatusCode)
+	}
+	if trayRefreshCount.Load() <= beforeOffice {
+		t.Fatalf("expected POST /api/office/configure to trigger OnTrayRefresh")
 	}
 }

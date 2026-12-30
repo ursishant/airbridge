@@ -19,6 +19,7 @@ import (
 const (
 	defaultPollInterval     = 5 * time.Second
 	defaultFeedbackDuration = 6 * time.Second
+	defaultRefreshDebounce  = 50 * time.Millisecond
 )
 
 // MenuItem mirrors tools/tray-helper/common/tray_protocol.h.
@@ -63,6 +64,7 @@ type Config struct {
 	HelperPath       string
 	PollInterval     time.Duration
 	FeedbackDuration time.Duration
+	RefreshDebounce  time.Duration
 	Snapshot         func() Snapshot
 	OnAction         func(actionID string)
 }
@@ -78,6 +80,7 @@ type Manager struct {
 	feedback      string
 	feedbackTimer *time.Timer
 	feedbackGen   uint64
+	refreshTimer  *time.Timer
 	stopped       bool
 	started       bool
 	cancel        context.CancelFunc
@@ -91,6 +94,9 @@ func New(cfg Config) *Manager {
 	}
 	if cfg.FeedbackDuration <= 0 {
 		cfg.FeedbackDuration = defaultFeedbackDuration
+	}
+	if cfg.RefreshDebounce == 0 {
+		cfg.RefreshDebounce = defaultRefreshDebounce
 	}
 	return &Manager{cfg: cfg}
 }
@@ -433,6 +439,37 @@ func (m *Manager) Feedback() string {
 	return m.feedback
 }
 
+// ScheduleRefresh coalesces rapid state-change notifications into a single
+// Refresh call so burst peer or settings events do not flood the helper pipe.
+func (m *Manager) ScheduleRefresh() {
+	if m == nil || m.cfg.Snapshot == nil {
+		return
+	}
+	if m.cfg.RefreshDebounce < 0 {
+		m.Refresh()
+		return
+	}
+	m.mu.Lock()
+	if m.stopped || m.stdin == nil {
+		m.mu.Unlock()
+		return
+	}
+	if m.refreshTimer != nil {
+		m.mu.Unlock()
+		return
+	}
+	m.refreshTimer = time.AfterFunc(m.cfg.RefreshDebounce, func() {
+		m.mu.Lock()
+		m.refreshTimer = nil
+		stopped := m.stopped
+		m.mu.Unlock()
+		if !stopped {
+			m.Refresh()
+		}
+	})
+	m.mu.Unlock()
+}
+
 // Refresh rebuilds the menu from Snapshot and writes an update if changed.
 func (m *Manager) Refresh() {
 	if m == nil || m.cfg.Snapshot == nil {
@@ -482,6 +519,10 @@ func (m *Manager) Stop() {
 	if m.feedbackTimer != nil {
 		m.feedbackTimer.Stop()
 		m.feedbackTimer = nil
+	}
+	if m.refreshTimer != nil {
+		m.refreshTimer.Stop()
+		m.refreshTimer = nil
 	}
 	m.feedbackGen++
 	m.feedback = ""

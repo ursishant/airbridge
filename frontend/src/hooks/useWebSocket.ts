@@ -1443,6 +1443,31 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'host_clipboard_policy_updated': {
+              const rawPolicy =
+                data.hostClipboardSync && typeof data.hostClipboardSync === 'object'
+                  ? data.hostClipboardSync
+                  : data;
+              const hasPaused = typeof rawPolicy.paused === 'boolean';
+              const hasExcludePasswords = typeof rawPolicy.excludePasswords === 'boolean';
+              if (hasPaused || hasExcludePasswords) {
+                setServerInfo((prev) => {
+                  if (!prev) return prev;
+                  const current = prev.hostClipboardSync;
+                  return {
+                    ...prev,
+                    hostClipboardSync: {
+                      paused: hasPaused ? rawPolicy.paused : Boolean(current?.paused),
+                      excludePasswords: hasExcludePasswords
+                        ? rawPolicy.excludePasswords
+                        : current?.excludePasswords !== false,
+                    },
+                  };
+                });
+              }
+              break;
+            }
+
             case 'network_settings_updated': {
               setServerInfo((prev) => prev ? {
                 ...prev,

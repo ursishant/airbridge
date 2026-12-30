@@ -337,3 +337,68 @@ func TestManagerFeedbackSetClearAndAutoExpiry(t *testing.T) {
 		t.Fatalf("expected feedback_info cleared immediately, still got %q", fb)
 	}
 }
+
+func TestManagerScheduleRefreshCoalescesBurstUpdates(t *testing.T) {
+	pr, pw := io.Pipe()
+	updates := make(chan UpdateCommand, 16)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		scanner := bufio.NewScanner(pr)
+		for scanner.Scan() {
+			var cmd UpdateCommand
+			if err := json.Unmarshal(scanner.Bytes(), &cmd); err == nil && cmd.Type == "update" {
+				updates <- cmd
+			}
+		}
+	}()
+
+	peers := 0
+	m := New(Config{
+		RefreshDebounce: 40 * time.Millisecond,
+		Snapshot: func() Snapshot {
+			return Snapshot{
+				LANURL:         "http://192.168.1.10:5050",
+				ConnectedPeers: peers,
+			}
+		},
+	})
+	m.mu.Lock()
+	m.stdin = pw
+	m.mu.Unlock()
+	defer func() {
+		m.Stop()
+		_ = pr.Close()
+		<-readDone
+	}()
+
+	// Burst peer changes should coalesce into a single update reflecting the latest count.
+	peers = 1
+	m.ScheduleRefresh()
+	peers = 2
+	m.ScheduleRefresh()
+	peers = 3
+	m.ScheduleRefresh()
+
+	select {
+	case cmd := <-updates:
+		found := false
+		for _, it := range cmd.Items {
+			if it.ID == "peers_info" && it.Label == "Connected Peers: 3" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected coalesced update with 3 peers, got items: %+v", cmd.Items)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for coalesced ScheduleRefresh update")
+	}
+
+	// No extra duplicate writes should follow the coalesced burst.
+	select {
+	case extra := <-updates:
+		t.Fatalf("expected single coalesced update, received extra: %+v", extra)
+	case <-time.After(100 * time.Millisecond):
+	}
+}

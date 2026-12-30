@@ -1579,6 +1579,7 @@
   "fileTransfer.visibleItemsOnly": "表示中の項目のみ",
   "app.hostClipPrivacyProtected": "パスワードを除外中",
   "app.hostClipPrivacyOpen": "パスワード除外オフ",
+  "app.hostClipPrivacyPaused": "同期を一時停止中",
   "app.hostClipPrivacyButtonAria": "ホストクリップボードのプライバシー設定（{status}）",
   "app.hostClipExcludePasswordsOn": "ホストクリップボードのパスワード除外を有効にしました",
   "app.hostClipExcludePasswordsOff": "ホストクリップボードのパスワード除外を無効にしました",

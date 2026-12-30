@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  createHostClipboardPolicyController,
   fetchHostClipboardSyncPolicy,
   patchHostClipboardSyncPolicy,
+  type HostClipboardSyncUpdateResult,
 } from '../src/utils/hostClipboardSync.ts';
 
 function withWindowOrigin<T>(origin: string, fn: () => Promise<T>): Promise<T> {
@@ -128,5 +130,74 @@ describe('hostClipboardSync API client', () => {
         error: 'Network disconnected',
       });
     });
+  });
+
+  it('applies live syncServerSeed updates, preserves in-flight PATCH rollback, and accepts reverting to initial seed after PATCH', async () => {
+    const resolvers: Array<(result: HostClipboardSyncUpdateResult) => void> = [];
+    const ctrl = createHostClipboardPolicyController({
+      isHost: true,
+      initialPolicy: { paused: false, excludePasswords: true },
+      getHeaders: () => ({}),
+      patchPolicy: () =>
+        new Promise<HostClipboardSyncUpdateResult>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    });
+
+    // Live WebSocket seed update applies immediately when idle.
+    ctrl.syncServerSeed({ paused: true, excludePasswords: false });
+    assert.deepEqual(ctrl.getSnapshot().policy, {
+      paused: true,
+      excludePasswords: false,
+    });
+
+    // Revert back to initial state via WebSocket seed.
+    ctrl.syncServerSeed({ paused: false, excludePasswords: true });
+    assert.deepEqual(ctrl.getSnapshot().policy, {
+      paused: false,
+      excludePasswords: true,
+    });
+
+    // Start an in-flight optimistic PATCH and verify incoming WS seed does not clobber optimistic state or rollback.
+    const patchPromise = ctrl.updatePolicy({ paused: true });
+    assert.equal(ctrl.getSnapshot().isUpdating, true);
+    assert.deepEqual(ctrl.getSnapshot().policy, {
+      paused: true,
+      excludePasswords: true,
+    });
+
+    ctrl.syncServerSeed({ paused: false, excludePasswords: false });
+    assert.deepEqual(ctrl.getSnapshot().policy, {
+      paused: true,
+      excludePasswords: true,
+    });
+
+    resolvers.shift()?.({ ok: false, error: 'Temporary failure' });
+    const failed = await patchPromise;
+    assert.equal(failed.ok, false);
+    assert.deepEqual(ctrl.getSnapshot().policy, {
+      paused: false,
+      excludePasswords: true,
+    });
+
+    // Succeeding PATCH updates confirmed seed key so a subsequent WS event reverting to original seed is applied.
+    const patchOkPromise = ctrl.updatePolicy({ paused: true });
+    resolvers.shift()?.({
+      ok: true,
+      policy: { paused: true, excludePasswords: true },
+    });
+    const okRes = await patchOkPromise;
+    assert.equal(okRes.ok, true);
+    assert.deepEqual(ctrl.getSnapshot().policy, {
+      paused: true,
+      excludePasswords: true,
+    });
+
+    ctrl.syncServerSeed({ paused: false, excludePasswords: true });
+    assert.deepEqual(ctrl.getSnapshot().policy, {
+      paused: false,
+      excludePasswords: true,
+    });
+    ctrl.dispose();
   });
 });

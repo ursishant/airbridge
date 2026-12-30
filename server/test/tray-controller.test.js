@@ -1270,4 +1270,156 @@ describe('createTrayController event-driven in-process updates and coalescing', 
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('exposes Clipboard Settings checkboxes matching Go tray IDs and paused tooltip', () => {
+    const activeModel = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 2,
+        hostClipboardSync: { paused: false, excludePasswords: true },
+        roomSettings: { allowClipboard: true },
+      },
+      autostartEnabled: false,
+    });
+    const byId = new Map(
+      activeModel.items.filter((i) => i.id).map((i) => [i.id, i]),
+    );
+    assert.equal(byId.get('clipboard_header')?.label, 'Clipboard Settings');
+    assert.equal(byId.get('clipboard_header')?.enabled, false);
+    assert.equal(byId.get('toggle_host_clipboard_sync')?.type, 'checkbox');
+    assert.equal(byId.get('toggle_host_clipboard_sync')?.checked, true);
+    assert.equal(byId.get('toggle_exclude_passwords')?.type, 'checkbox');
+    assert.equal(byId.get('toggle_exclude_passwords')?.checked, true);
+    assert.equal(byId.get('toggle_room_clipboard')?.type, 'checkbox');
+    assert.equal(byId.get('toggle_room_clipboard')?.checked, true);
+    assert.equal(activeModel.tooltip.includes('Clipboard paused'), false);
+
+    const pausedModel = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        hostClipboardSync: { paused: true, excludePasswords: false },
+        roomSettings: { allowClipboard: false },
+      },
+      autostartEnabled: false,
+    });
+    const pausedById = new Map(
+      pausedModel.items.filter((i) => i.id).map((i) => [i.id, i]),
+    );
+    assert.match(pausedModel.tooltip, /Clipboard paused/);
+    assert.equal(pausedById.get('toggle_host_clipboard_sync')?.checked, false);
+    assert.equal(pausedById.get('toggle_exclude_passwords')?.checked, false);
+    assert.equal(pausedById.get('toggle_room_clipboard')?.checked, false);
+  });
+
+  it('toggles host clipboard sync, exclude passwords, and room clipboard via local API and updates menu', async () => {
+    const fakeProc = createFakeTrayProcess();
+    const state = {
+      paused: false,
+      excludePasswords: true,
+      allowClipboard: true,
+    };
+    const apiCalls = [];
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      helperPath: '/tmp/fake-tray',
+      pollIntervalMs: 0,
+      refreshDebounceMs: 0,
+      getHostToken: () => 'host-secret-token',
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        officeSecurity: { enabled: false },
+        hostClipboardSync: {
+          paused: state.paused,
+          excludePasswords: state.excludePasswords,
+        },
+        roomSettings: {
+          allowClipboard: state.allowClipboard,
+        },
+      }),
+      spawnImpl: () => fakeProc,
+      requestLocalApi: async ({ method, pathname, token, body }) => {
+        apiCalls.push({ method, pathname, token, body });
+        if (method === 'PATCH' && pathname === '/api/clipboard/host-sync') {
+          if (typeof body?.paused === 'boolean') state.paused = body.paused;
+          if (typeof body?.excludePasswords === 'boolean') {
+            state.excludePasswords = body.excludePasswords;
+          }
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              success: true,
+              paused: state.paused,
+              excludePasswords: state.excludePasswords,
+              hostClipboardSync: {
+                paused: state.paused,
+                excludePasswords: state.excludePasswords,
+              },
+            },
+          };
+        }
+        if (method === 'POST' && pathname === '/api/office/room-settings') {
+          if (typeof body?.allowClipboard === 'boolean') {
+            state.allowClipboard = body.allowClipboard;
+          }
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              success: true,
+              roomSettings: { allowClipboard: state.allowClipboard },
+            },
+          };
+        }
+        return { ok: false, status: 404, data: null };
+      },
+      logger: { warn: () => {} },
+    });
+
+    try {
+      controller.start();
+      fakeProc.emitEvent({ type: 'ready' });
+      await new Promise((r) => setTimeout(r, 20));
+
+      fakeProc.emitEvent({ type: 'action', id: 'toggle_host_clipboard_sync' });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(state.paused, true);
+
+      fakeProc.emitEvent({ type: 'action', id: 'toggle_exclude_passwords' });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(state.excludePasswords, false);
+
+      fakeProc.emitEvent({ type: 'action', id: 'toggle_room_clipboard' });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(state.allowClipboard, false);
+
+      const lastCmd =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      const byId = new Map(
+        lastCmd.items.filter((i) => i.id).map((i) => [i.id, i]),
+      );
+      assert.equal(byId.get('toggle_host_clipboard_sync')?.checked, false);
+      assert.equal(byId.get('toggle_exclude_passwords')?.checked, false);
+      assert.equal(byId.get('toggle_room_clipboard')?.checked, false);
+      assert.equal(apiCalls.length, 3);
+      assert.equal(apiCalls[0].method, 'PATCH');
+      assert.equal(apiCalls[0].pathname, '/api/clipboard/host-sync');
+      assert.deepEqual(apiCalls[0].body, { paused: true });
+      assert.equal(apiCalls[1].method, 'PATCH');
+      assert.deepEqual(apiCalls[1].body, { excludePasswords: false });
+      assert.equal(apiCalls[2].method, 'POST');
+      assert.equal(apiCalls[2].pathname, '/api/office/room-settings');
+      assert.deepEqual(apiCalls[2].body, { allowClipboard: false });
+    } finally {
+      controller.stop();
+    }
+  });
 });

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
 import { LazyMotion, m, AnimatePresence, MotionConfig } from 'framer-motion';
-import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink, FileText, ShieldCheck } from 'lucide-react';
+import { Download, Users, UserCheck, UserX, RefreshCw, Copy, Check, Activity, WifiOff, Link2, Power, ExternalLink, FileText, ShieldCheck, ShieldOff } from 'lucide-react';
 import { Header } from './components/Header';
 import { isCapabilitySupported } from './utils/serverCapabilities';
 import { SlidingIndicator } from './components/SlidingIndicator';
@@ -509,6 +509,11 @@ const RoomDashboardContent: React.FC = () => {
     directDropActivated || pendingDirectSend !== null || directComposerRequest !== null;
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
+  const [officeSecurityInitialTab, setOfficeSecurityInitialTab] = useState<'security' | 'network' | 'system'>('security');
+  const openOfficeSecurityModal = useCallback((tab: 'security' | 'network' | 'system' = 'security') => {
+    setOfficeSecurityInitialTab(tab);
+    setIsOfficeSecurityOpen(true);
+  }, []);
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
   const [shareQueueNowMs, setShareQueueNowMs] = useState(() => Date.now());
@@ -2181,39 +2186,54 @@ const RoomDashboardContent: React.FC = () => {
                     <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${autoClipSync ? 'bg-emerald-500' : 'bg-zinc-400'}`} />
                     <span>{autoClipSync ? t('app.liveClipOn') : t('app.liveClipOff')}</span>
                   </button>
-                  {serverInfo?.isHost && (
-                    <button
-                      type="button"
-                      data-testid="host-clipboard-privacy-indicator"
-                      onClick={() => setIsOfficeSecurityOpen(true)}
-                      aria-label={t('app.hostClipPrivacyButtonAria', {
-                        status: hostClipboardPolicy.excludePasswords
-                          ? t('app.hostClipPrivacyProtected')
-                          : t('app.hostClipPrivacyOpen'),
-                      })}
-                      title={t('officeSecurity.hostClipboardTitle')}
-                      className="apple-press inline-flex items-center gap-1 min-h-[26px] px-2 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer"
-                      style={{
-                        background: 'var(--surface-alt)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      <ShieldCheck
-                        aria-hidden="true"
-                        className={`w-3.5 h-3.5 shrink-0 ${
-                          hostClipboardPolicy.excludePasswords
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-amber-600 dark:text-amber-400'
-                        }`}
-                      />
-                      <span className="hidden md:inline">
-                        {hostClipboardPolicy.excludePasswords
-                          ? t('app.hostClipPrivacyProtected')
-                          : t('app.hostClipPrivacyOpen')}
-                      </span>
-                    </button>
-                  )}
+                  {serverInfo?.isHost && (() => {
+                    const privacyStatus = hostClipboardPolicy.paused
+                      ? t('app.hostClipPrivacyPaused')
+                      : hostClipboardPolicy.excludePasswords
+                        ? t('app.hostClipPrivacyProtected')
+                        : t('app.hostClipPrivacyOpen');
+                    return (
+                      <button
+                        type="button"
+                        data-testid="host-clipboard-privacy-indicator"
+                        data-privacy-state={
+                          hostClipboardPolicy.paused
+                            ? 'paused'
+                            : hostClipboardPolicy.excludePasswords
+                              ? 'protected'
+                              : 'open'
+                        }
+                        onClick={() => openOfficeSecurityModal('security')}
+                        aria-label={t('app.hostClipPrivacyButtonAria', {
+                          status: privacyStatus,
+                        })}
+                        title={t('officeSecurity.hostClipboardTitle')}
+                        className="apple-press inline-flex items-center gap-1 min-h-[26px] px-2 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer"
+                        style={{
+                          background: 'var(--surface-alt)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        {hostClipboardPolicy.paused ? (
+                          <ShieldOff
+                            aria-hidden="true"
+                            className="w-3.5 h-3.5 shrink-0 text-zinc-500 dark:text-zinc-400"
+                          />
+                        ) : (
+                          <ShieldCheck
+                            aria-hidden="true"
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              hostClipboardPolicy.excludePasswords
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          />
+                        )}
+                        <span className="hidden md:inline">{privacyStatus}</span>
+                      </button>
+                    );
+                  })()}
                   {clipboardItems[0] && (
                     <button
                       type="button"
@@ -2649,6 +2669,7 @@ const RoomDashboardContent: React.FC = () => {
           <OfficeSecuritySettingsModal
             isOpen={isOfficeSecurityOpen}
             onClose={() => setIsOfficeSecurityOpen(false)}
+            initialTab={officeSecurityInitialTab}
             officeSecurityEnabled={officeSecurityEnabled}
             officePin={officePin}
             serverUrl={serverInfo?.url}

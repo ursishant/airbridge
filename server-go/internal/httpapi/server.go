@@ -64,6 +64,7 @@ type Server struct {
 	onStateChange          func()
 	onConfigChange         func()
 	onHistoryChange        func()
+	onTrayRefresh          func()
 	onAutostartChange      func(enabled bool)
 	configWriter           *persist.Writer
 	upd                    *updater.Updater
@@ -110,6 +111,7 @@ type Options struct {
 	OnStateChange     func()
 	OnConfigChange    func()
 	OnHistoryChange   func()
+	OnTrayRefresh     func()
 	OnAutostartChange func(enabled bool)
 	ConfigWriter      *persist.Writer
 	Updater           *updater.Updater
@@ -154,6 +156,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var onStateChange func()
 	var onConfigChange func()
 	var onHistoryChange func()
+	var onTrayRefresh func()
 	var onAutostartChange func(bool)
 	var configWriter *persist.Writer
 	var upd *updater.Updater
@@ -187,6 +190,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		onStateChange = opts[0].OnStateChange
 		onConfigChange = opts[0].OnConfigChange
 		onHistoryChange = opts[0].OnHistoryChange
+		onTrayRefresh = opts[0].OnTrayRefresh
 		onAutostartChange = opts[0].OnAutostartChange
 		configWriter = opts[0].ConfigWriter
 		upd = opts[0].Updater
@@ -246,6 +250,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		onStateChange:     onStateChange,
 		onConfigChange:    onConfigChange,
 		onHistoryChange:   onHistoryChange,
+		onTrayRefresh:     onTrayRefresh,
 		onAutostartChange: onAutostartChange,
 		configWriter:      configWriter,
 		upd:               upd,
@@ -1116,6 +1121,12 @@ func (s *Server) handleHostClipboardSyncGet(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (s *Server) notifyTrayRefresh() {
+	if s.onTrayRefresh != nil {
+		s.onTrayRefresh()
+	}
+}
+
 func (s *Server) handleHostClipboardSyncPatch(w http.ResponseWriter, r *http.Request) {
 	if !s.isAuthorizedHostRequest(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{
@@ -1139,6 +1150,13 @@ func (s *Server) handleHostClipboardSyncPatch(w http.ResponseWriter, r *http.Req
 		}
 		s.osclip.NotifyStateChanged()
 	}
+	s.hub.BroadcastHostOnly(map[string]any{
+		"type":              "host_clipboard_policy_updated",
+		"paused":            next.Paused,
+		"excludePasswords":  next.ExcludePasswords,
+		"hostClipboardSync": next,
+	})
+	s.notifyTrayRefresh()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":           true,
 		"paused":            next.Paused,

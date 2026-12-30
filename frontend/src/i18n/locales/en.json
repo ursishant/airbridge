@@ -1579,6 +1579,7 @@
   "fileTransfer.visibleItemsOnly": "Visible items only",
   "app.hostClipPrivacyProtected": "Passwords filtered",
   "app.hostClipPrivacyOpen": "Password filter off",
+  "app.hostClipPrivacyPaused": "Sync paused",
   "app.hostClipPrivacyButtonAria": "Host clipboard privacy settings ({status})",
   "app.hostClipExcludePasswordsOn": "Password filter enabled for host clipboard",
   "app.hostClipExcludePasswordsOff": "Password filter disabled for host clipboard",

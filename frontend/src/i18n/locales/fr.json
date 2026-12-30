@@ -1579,6 +1579,7 @@
   "fileTransfer.visibleItemsOnly": "Éléments visibles uniquement",
   "app.hostClipPrivacyProtected": "Mots de passe filtrés",
   "app.hostClipPrivacyOpen": "Filtre de mots de passe désactivé",
+  "app.hostClipPrivacyPaused": "Synchronisation en pause",
   "app.hostClipPrivacyButtonAria": "Paramètres de confidentialité du presse-papiers hôte ({status})",
   "app.hostClipExcludePasswordsOn": "Filtre de mots de passe activé pour le presse-papiers hôte",
   "app.hostClipExcludePasswordsOff": "Filtre de mots de passe désactivé pour le presse-papiers hôte",

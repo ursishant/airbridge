@@ -313,4 +313,106 @@ describe('Host clipboard sync policy API (Node)', () => {
       fs.rmSync(legacyDir, { recursive: true, force: true });
     }
   });
+
+  it('broadcasts host_clipboard_policy_updated strictly to host WebSocket clients and not non-host peers', async () => {
+    const WebSocket = require('ws');
+    await new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const wsUrl = `ws://127.0.0.1:${port}`;
+
+    const hostMessages = [];
+    const peerMessages = [];
+    const hostWs = new WebSocket(wsUrl);
+    const peerWs = new WebSocket(wsUrl, {
+      headers: { 'x-airbridge-simulated-peer': '1' },
+    });
+
+    const waitForInit = (ws, bucket) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('Timed out waiting for WS init')),
+          5000,
+        );
+        ws.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString());
+          bucket.push(msg);
+          if (msg.type === 'init') {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+        ws.on('error', (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+
+    try {
+      await Promise.all([
+        waitForInit(hostWs, hostMessages),
+        waitForInit(peerWs, peerMessages),
+      ]);
+
+      const patchRes = await fetch(`${baseUrl}/api/clipboard/host-sync`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paused: true, excludePasswords: false }),
+      });
+      assert.equal(patchRes.status, 200);
+
+      // Wait briefly for WS frames to arrive on both sockets
+      const deadline = Date.now() + 2000;
+      while (
+        Date.now() < deadline &&
+        !hostMessages.some((m) => m.type === 'host_clipboard_policy_updated')
+      ) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      await new Promise((r) => setTimeout(r, 80));
+
+      const hostPolicyMsg = hostMessages.find(
+        (m) => m.type === 'host_clipboard_policy_updated',
+      );
+      assert.ok(
+        hostPolicyMsg,
+        'expected host WS to receive host_clipboard_policy_updated',
+      );
+      assert.equal(hostPolicyMsg.paused, true);
+      assert.equal(hostPolicyMsg.excludePasswords, false);
+      assert.deepEqual(hostPolicyMsg.hostClipboardSync, {
+        paused: true,
+        excludePasswords: false,
+      });
+
+      const peerPolicyMsg = peerMessages.find(
+        (m) => m.type === 'host_clipboard_policy_updated',
+      );
+      assert.equal(
+        peerPolicyMsg,
+        undefined,
+        'non-host peer WS must not receive host_clipboard_policy_updated',
+      );
+
+      // Restore default policy
+      await fetch(`${baseUrl}/api/clipboard/host-sync`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        },
+        body: JSON.stringify({ paused: false, excludePasswords: true }),
+      });
+    } finally {
+      hostWs.close();
+      peerWs.close();
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });
