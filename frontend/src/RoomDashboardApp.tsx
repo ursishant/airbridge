@@ -107,6 +107,7 @@ import { formatByteCount } from './utils/formatDuration';
 import { useTheme } from './hooks/useTheme';
 import { useAnnouncer } from './hooks/useAnnouncer';
 import { useStatusAnnouncement } from './hooks/useStatusAnnouncement';
+import { formatToastAnnouncement } from './utils/toastQueue';
 import { useTranslation, normalizeLanguagePreference, translatePreflightError, getFallbackLang } from './i18n/index.ts';
 
 const TAB_PANEL_MOTION = {
@@ -427,7 +428,7 @@ const RoomDashboardContent: React.FC = () => {
   } = useWebSocket({
     onToast: (toast) => {
       const politeness = toast.type === 'error' || toast.type === 'warning' ? 'assertive' : 'polite';
-      announce(toast.message, politeness, toast.lang);
+      announce(formatToastAnnouncement(toast), politeness, toast.lang);
     },
     onChatMessage: (message) => {
       if (message.fromId === myDeviceIdRef.current) return;

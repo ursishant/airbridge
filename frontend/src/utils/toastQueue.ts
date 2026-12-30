@@ -450,3 +450,21 @@ export function getNextToastTimeoutMs(
   }
   return earliest === Infinity ? null : Math.max(0, earliest - now);
 }
+
+/**
+ * Composes a toast's primary message and optional detail line into a single
+ * screen-reader announcement without stripping punctuation.
+ */
+export function formatToastAnnouncement(
+  toast: Pick<ToastInfo, 'message' | 'detail'>
+): string {
+  const message = toast.message.trim();
+  const detail = toast.detail?.trim() ?? '';
+  if (!detail) {
+    return message;
+  }
+  if (!message) {
+    return detail;
+  }
+  return /[.!?:。！？：]$/.test(message) ? `${message} ${detail}` : `${message}: ${detail}`;
+}

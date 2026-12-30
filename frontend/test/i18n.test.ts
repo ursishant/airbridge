@@ -844,7 +844,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
     const roomSrc = readSrc('../src/RoomDashboardApp.tsx');
     assert.ok(roomSrc.includes("t('app.roomCapacityReached'"));
     assert.ok(roomSrc.includes("t('app.connectionRequestAnnouncement'"));
-    assert.ok(roomSrc.includes('announce(toast.message, politeness, toast.lang)'));
+    assert.ok(roomSrc.includes('announce(formatToastAnnouncement(toast), politeness, toast.lang)'));
     assert.ok(roomSrc.includes('getFallbackLang'));
     assert.ok(!roomSrc.includes('DeferredEnglishText'));
     assert.ok(!roomSrc.includes('H58_DEFERRED_EN'));

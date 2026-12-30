@@ -47,6 +47,7 @@ import { useAnnouncer } from '/src/hooks/useAnnouncer.ts';
 import {
   createEmptyToastQueue,
   dismissToastEntry,
+  formatToastAnnouncement,
   getActiveStandardToastEntry,
   getNextToastTimeoutMs,
   pauseStandardToast,
@@ -54,6 +55,8 @@ import {
   pushToastEntry,
   resumeStandardToast,
 } from '/src/utils/toastQueue.ts';
+import { handleIncomingOpenUrlRequest } from '/src/utils/urlHandoff.ts';
+import { formatUrlPreview } from '/src/utils/urlLinks.ts';
 
 const MOCK_DEVICES = [
   { id: 'dev-host', name: 'Linux PC', os: 'Linux', isOnline: true },
@@ -97,7 +100,7 @@ function HarnessInner() {
             standardTop.toast.type === 'error' || standardTop.toast.type === 'warning'
               ? 'assertive'
               : 'polite';
-          announce(standardTop.toast.message, politeness, standardTop.toast.lang);
+          announce(formatToastAnnouncement(standardTop.toast), politeness, standardTop.toast.lang);
         } else if (!standardTop) {
           lastAnnouncedStandardIdRef.current = null;
         }
@@ -136,6 +139,9 @@ function HarnessInner() {
         message,
         type,
         ...(options?.lang ? { lang: options.lang } : {}),
+        ...(options?.detail ? { detail: options.detail } : {}),
+        ...(options?.detailTitle ? { detailTitle: options.detailTitle } : {}),
+        ...(options?.actions ? { actions: options.actions } : {}),
         ...(options?.actionLabel ? { actionLabel: options.actionLabel } : {}),
         ...(options?.restoreFocusTarget ? { restoreFocusTarget: options.restoreFocusTarget } : {}),
         ...(options?.dismissFocusTarget ? { dismissFocusTarget: options.dismissFocusTarget } : {}),
@@ -171,7 +177,7 @@ function HarnessInner() {
       );
       syncQueue(nextQueue);
       if (isUndoable) {
-        announce(toastObj.message, 'polite', toastObj.lang);
+        announce(formatToastAnnouncement(toastObj), 'polite', toastObj.lang);
       }
     },
     [announce, syncQueue]
@@ -179,6 +185,17 @@ function HarnessInner() {
 
   useEffect(() => {
     window.__showToast = showToast;
+    window.__triggerIncomingUrlHandoff = (data) => {
+      handleIncomingOpenUrlRequest({
+        data,
+        myDeviceId: 'dev-host',
+        devices: MOCK_DEVICES,
+        getActiveLocale: () => 'en',
+        getServerInfo: () => ({ isHost: true, capabilities: { openUrl: true } }),
+        showToast,
+      });
+    };
+    window.__formatUrlPreview = formatUrlPreview;
     window.__clearStandardToast = () => {
       syncQueue({
         standard: null,
@@ -585,6 +602,50 @@ async function run() {
       `Expected focus fallback to #main-content, got ${JSON.stringify(activeAfterProgrammaticClear)}`
     );
     console.log('  [PASS] Hover/focus pause, error queuing, promotion focus retention, and final focus recovery verified');
+
+    // 3b. Incoming URL handoff composes toast.message + formatUrlPreview(url) into polite LiveAnnouncer without duplicate live regions
+    console.log('3b. Verifying incoming URL handoff composes message and detail in LiveAnnouncer...');
+    const handoffUrl = 'https://docs.airbridge.dev/guides/direct-drop?ref=handoff';
+    const expectedPreview = await page.evaluate((url) => window.__formatUrlPreview(url), handoffUrl);
+    await page.evaluate((url) => {
+      window.__triggerIncomingUrlHandoff({
+        fromId: 'dev-pixel',
+        fromName: 'Pixel 9 Pro',
+        targetDeviceId: 'dev-host',
+        url,
+      });
+    }, handoffUrl);
+
+    await toastPill.waitFor({ state: 'visible' });
+    const detailEl = page.getByTestId('docked-toast-pill-detail');
+    await detailEl.waitFor({ state: 'visible' });
+    assert.equal((await detailEl.textContent())?.trim(), expectedPreview);
+    assert.equal(await toastPill.getAttribute('role'), null, 'DockedToastPill must omit role="status"');
+    assert.equal(await toastPill.getAttribute('aria-live'), null, 'DockedToastPill must omit aria-live');
+    assert.equal(await detailEl.getAttribute('role'), null);
+    assert.equal(await detailEl.getAttribute('aria-live'), null);
+
+    await page.waitForFunction(
+      (preview) => {
+        const text = document.querySelector('[data-testid="live-announcer-polite"]')?.textContent || '';
+        return text.includes('Pixel 9 Pro sent a link') && text.includes(preview);
+      },
+      expectedPreview,
+      { timeout: 5000 }
+    );
+    const handoffAnnouncement =
+      (await page.getByTestId('live-announcer-polite').textContent())?.trim() || '';
+    assert.ok(
+      handoffAnnouncement.includes('Pixel 9 Pro sent a link') &&
+        handoffAnnouncement.includes(expectedPreview),
+      `Expected polite announcement to include sender message and URL preview, got: "${handoffAnnouncement}"`
+    );
+    if (captureScreenshots) {
+      await page.screenshot({ path: '/tmp/docked-toast-url-handoff-dark.png' });
+    }
+    await dismissBtn.click();
+    await toastPill.waitFor({ state: 'hidden' });
+    console.log('  [PASS] Incoming URL handoff announces sender message and URL preview via LiveAnnouncer');
 
     await desktopCtx.close();
 

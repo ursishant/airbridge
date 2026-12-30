@@ -251,7 +251,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   showToast,
 }) => {
   const { t, locale } = useTranslation();
-  const { createProgressTracker } = useAnnouncer();
+  const { createProgressTracker, announcePolite } = useAnnouncer();
   const { scheduleListRemovalFocus } = useFocusTransition();
   const titleId = useId();
   const [state, dispatch] = useReducer(directDropReducer, INITIAL_DIRECT_DROP_STATE);
@@ -269,7 +269,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const batchProgressTrackerRef = useRef<{
     key: string;
     tracker: ProgressAnnouncer;
+    waitingAnnounced: boolean;
     started: boolean;
+    announcedTransport: 'transferring_p2p' | 'transferring_pipe' | null;
     settled: boolean;
   } | null>(null);
   const stateRef = useRef(state);
@@ -2609,6 +2611,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       return null;
     }
     const isIncoming = batchState.role === 'incoming' && batchState.phase === 'awaiting_accept';
+    const isWaiting = isBatchWaitingForAccept(batchState);
     const prog = summarizeBatchProgress(batchState.rows);
     const overallPct =
       prog.expectedBytes > 0
@@ -2625,6 +2628,28 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       batchState.phase === 'declined' ||
       batchState.phase === 'timed_out' ||
       (isAllFinished && prog.failedCount > 0);
+    const transportPhase =
+      batchState.phase === 'transferring' &&
+      (state.phase === 'transferring_p2p' || state.phase === 'transferring_pipe')
+        ? state.phase
+        : null;
+    const waitingAnnouncement = isWaiting
+      ? batchState.rows.length === 1
+        ? t('directDrop.batchSubtitleWaitingOne', {
+            peerName: batchState.peerName,
+            count: batchState.rows.length,
+          })
+        : t('directDrop.batchSubtitleWaitingMany', {
+            peerName: batchState.peerName,
+            count: batchState.rows.length,
+          })
+      : null;
+    const transportAnnouncement =
+      transportPhase === 'transferring_p2p'
+        ? t('directDrop.modeDirectLanP2p')
+        : transportPhase === 'transferring_pipe'
+          ? t('directDrop.modeLiveRelayNative')
+          : null;
     const label =
       batchState.folderName ||
       (batchState.rows.length === 1
@@ -2634,6 +2659,10 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       batchId: batchState.batchId,
       role: batchState.role,
       isIncoming,
+      isWaiting,
+      waitingAnnouncement,
+      transportPhase,
+      transportAnnouncement,
       prog,
       overallPct,
       isAllFinished,
@@ -2641,7 +2670,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       error: batchState.error,
       label,
     };
-  }, [batchState, t]);
+  }, [batchState, state.phase, t]);
 
   useEffect(() => {
     if (!batchProgressSummary || batchProgressSummary.isIncoming) {
@@ -2649,8 +2678,19 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       return;
     }
 
-    const { batchId, role, overallPct, isAllFinished, hasBatchError, error, label } =
-      batchProgressSummary;
+    const {
+      batchId,
+      role,
+      isWaiting,
+      waitingAnnouncement,
+      transportPhase,
+      transportAnnouncement,
+      overallPct,
+      isAllFinished,
+      hasBatchError,
+      error,
+      label,
+    } = batchProgressSummary;
     const trackerKey = `${batchId}:${role}`;
     let entry = batchProgressTrackerRef.current;
 
@@ -2662,7 +2702,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       entry = {
         key: trackerKey,
         tracker: createProgressTracker(role === 'sending' ? 'upload' : 'download', label),
+        waitingAnnounced: false,
         started: false,
+        announcedTransport: null,
         settled: false,
       };
       batchProgressTrackerRef.current = entry;
@@ -2684,14 +2726,33 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       return;
     }
 
+    if (isWaiting) {
+      if (!entry.waitingAnnounced && waitingAnnouncement) {
+        entry.waitingAnnounced = true;
+        announcePolite(waitingAnnouncement);
+      }
+      return;
+    }
+
     if (!entry.started) {
       entry.started = true;
       entry.tracker.start();
+      if (transportPhase) {
+        entry.announcedTransport = transportPhase;
+      }
+    } else if (
+      transportPhase &&
+      entry.announcedTransport !== transportPhase &&
+      transportAnnouncement
+    ) {
+      entry.announcedTransport = transportPhase;
+      announcePolite(transportAnnouncement);
     }
+
     if (overallPct > 0) {
       entry.tracker.update(overallPct);
     }
-  }, [batchProgressSummary, createProgressTracker]);
+  }, [batchProgressSummary, createProgressTracker, announcePolite]);
 
   // ── 1. Peer-targeted Direct Drop Batch Composer ──
   if (composerPeer) {
@@ -3244,7 +3305,11 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                           </p>
                         )}
                         {row.status === 'failed' && row.error && (
-                          <p className="text-[11px] truncate mt-0.5" style={{ color: 'var(--status-danger-text)' }}>
+                          <p
+                            lang={row.errorLang}
+                            className="text-[11px] truncate mt-0.5"
+                            style={{ color: 'var(--status-danger-text)' }}
+                          >
                             {row.error}
                           </p>
                         )}

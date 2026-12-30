@@ -29,7 +29,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
-import { loadLocaleCatalog } from '/src/i18n/locale.ts';
+import { I18nProvider, loadLocaleCatalog } from '/src/i18n/index.ts';
 import { LiveAnnouncerProvider } from '/src/components/LiveAnnouncer.tsx';
 import { AccessibleModal } from '/src/components/AccessibleModal.tsx';
 import { DirectDropManager } from '/src/components/DirectDropManager.tsx';
@@ -171,9 +171,20 @@ function DirectDropA11yHarness() {
   );
 }
 
-loadLocaleCatalog('en').then(() => {
+const initialLang = new URLSearchParams(window.location.search).get('lang') || 'en';
+if (initialLang !== 'en') {
+  try {
+    localStorage.setItem('airbridge_ui_prefs', JSON.stringify({ language: initialLang }));
+  } catch {}
+}
+
+Promise.all([loadLocaleCatalog('en'), initialLang !== 'en' ? loadLocaleCatalog(initialLang) : Promise.resolve()]).then(() => {
   createRoot(document.getElementById('root')).render(
-    React.createElement(DirectDropA11yHarness)
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(DirectDropA11yHarness)
+    )
   );
 });
 `;
@@ -887,14 +898,30 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     acceptDownloads: false,
   });
 
+  const pendingPipeRoutes = [];
   try {
     const page = await context.newPage();
     await page.route('**/api/direct-pipe/**', async (route) => {
-      await route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' });
+      await new Promise((resolve) => {
+        pendingPipeRoutes.push((mode = 'abort') => {
+          const op =
+            mode === 'fulfill'
+              ? route.fulfill({ status: 200, contentType: 'application/octet-stream', body: '' })
+              : route.abort('aborted');
+          op.catch(() => {}).finally(resolve);
+        });
+      });
     });
 
     await page.goto(`${baseUrl}/direct-drop-a11y.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'showDirectoryPicker', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+    });
 
     // Observe all non-empty live-announcer-polite and live-announcer-assertive mutations
     await page.evaluate(() => {
@@ -994,6 +1021,11 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       undefined,
       { timeout: 5000 }
     );
+    await page.waitForFunction(
+      () => window.__politeAnnouncements.includes('Live Relay (native speed)'),
+      undefined,
+      { timeout: 5000 }
+    );
 
     const milestones = new Set([25, 50, 75]);
     const ticks = [10, 20, 25, 35, 50, 62, 75, 88];
@@ -1024,7 +1056,10 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       }
     }
 
-    // Complete transfer
+    // Complete transfer (release held structured-fetch download stream + dispatch direct_pipe_done)
+    while (pendingPipeRoutes.length > 0) {
+      pendingPipeRoutes.pop()('fulfill');
+    }
     await page.evaluate(() => {
       window.__dispatchDirectEvent({
         type: 'direct_pipe_done',
@@ -1046,12 +1081,13 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       politeLog,
       [
         'Downloading release-assets',
+        'Live Relay (native speed)',
         'Downloading release-assets, 25% complete',
         'Downloading release-assets, 50% complete',
         'Downloading release-assets, 75% complete',
         'Download complete: release-assets',
       ],
-      `Expected milestone-only polite announcements, got: ${JSON.stringify(politeLog)}`
+      `Expected discrete phase and milestone-only polite announcements, got: ${JSON.stringify(politeLog)}`
     );
     assert.deepEqual(assertiveLog, [], 'Successful transfer must not emit assertive announcements');
 
@@ -1093,7 +1129,8 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       { timeout: 5000 }
     );
 
-    // Clear start announcement, attach pipe offer, then emit 25% progress + immediate failure within 50ms
+    // Attach pipe offer and wait for Live Relay start announcement, then clear log before
+    // emitting 25% progress + immediate failure within 50ms
     await page.evaluate(() => {
       window.__politeAnnouncements.length = 0;
       window.__assertiveAnnouncements.length = 0;
@@ -1118,6 +1155,15 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
       undefined,
       { timeout: 5000 }
     );
+    await page.waitForFunction(
+      () => window.__politeAnnouncements.includes('Live Relay (native speed)'),
+      undefined,
+      { timeout: 5000 }
+    );
+    await page.evaluate(() => {
+      window.__politeAnnouncements.length = 0;
+      window.__assertiveAnnouncements.length = 0;
+    });
     await page.evaluate(() => {
       return new Promise((resolve) => {
         const statusEl = document.querySelector('[data-testid="direct-drop-status"]');
@@ -1173,6 +1219,283 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
     );
     assert.equal(failLogs.assertive.length, 1, 'Failure must emit one assertive announcement');
     assert.match(failLogs.assertive[0], /Download failed: Peer disconnected/);
+  } finally {
+    while (pendingPipeRoutes.length > 0) {
+      pendingPipeRoutes.pop()();
+    }
+    await context.close();
+  }
+}
+
+async function runBatchPhaseAndRowLangSuite(browser, baseUrl) {
+  console.log('Testing DirectDrop batch phase announcements (waiting/declined/timed-out/connecting) and non-English row lang="en"...');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    serviceWorkers: 'block',
+    reducedMotion: 'reduce',
+    acceptDownloads: false,
+  });
+
+  try {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/direct-drop-a11y.html`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__openComposer === 'function');
+
+    await page.evaluate(() => {
+      window.__politeAnnouncements = [];
+      window.__assertiveAnnouncements = [];
+      const attach = (testId, targetArr) => {
+        const el = document.querySelector(`[data-testid="${testId}"]`);
+        if (!el) throw new Error(`Missing ${testId}`);
+        const obs = new MutationObserver(() => {
+          const text = (el.textContent || '').trim();
+          if (text) targetArr.push(text);
+        });
+        obs.observe(el, { childList: true, subtree: true, characterData: true });
+      };
+      attach('live-announcer-polite', window.__politeAnnouncements);
+      attach('live-announcer-assertive', window.__assertiveAnnouncements);
+    });
+
+    // 1. Sender opens composer and submits -> waiting phase announces politely once (not premature Uploading)
+    await page.evaluate(() => {
+      window.__sentSignals = [];
+      window.__openComposer('peer-studio', 'Studio iPad', [
+        { name: 'alpha.png', size: 2048, type: 'image/png' },
+        { name: 'beta.pdf', size: 4096, type: 'application/pdf' },
+      ]);
+    });
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.waitFor({ state: 'visible', timeout: 5000 });
+    await dialog.locator('[data-testid="direct-composer-submit"]').click();
+
+    await page.waitForFunction(
+      () => window.__politeAnnouncements.some((msg) => msg.includes('Waiting for Studio iPad to accept')),
+      undefined,
+      { timeout: 5000 }
+    );
+    const offerSignal = await page.evaluate(() =>
+      window.__sentSignals.find((s) => s.signal?.kind === 'batch_offer')
+    );
+    assert.ok(offerSignal, 'Expected batch_offer signal');
+
+    // Sending batch_ack keeps waiting state without duplicate speech
+    await page.evaluate((batchId) => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-studio',
+        fromName: 'Studio iPad',
+        signal: { kind: 'batch_ack', batchId },
+      });
+    }, offerSignal.signal.batchId);
+    await page.waitForTimeout(80);
+
+    const waitingPoliteLog = await page.evaluate(() => window.__politeAnnouncements.slice());
+    assert.equal(
+      waitingPoliteLog.length,
+      1,
+      `Waiting phase + batch_ack must announce once without premature Uploading, got: ${JSON.stringify(waitingPoliteLog)}`
+    );
+    assert.match(waitingPoliteLog[0], /Waiting for Studio iPad to accept/);
+
+    // 2. Peer declines -> assertive announcement
+    await page.evaluate((batchId) => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-studio',
+        fromName: 'Studio iPad',
+        signal: { kind: 'batch_decline', batchId },
+      });
+    }, offerSignal.signal.batchId);
+
+    await page.waitForFunction(
+      () => window.__assertiveAnnouncements.length >= 1,
+      undefined,
+      { timeout: 5000 }
+    );
+    const declineAssertiveLog = await page.evaluate(() => window.__assertiveAnnouncements.slice());
+    assert.equal(declineAssertiveLog.length, 1, 'Declined batch must emit one assertive announcement');
+    assert.match(declineAssertiveLog[0], /Upload failed/i);
+
+    // 3. Re-offer -> waiting -> signal error during waiting -> timed_out assertive announcement
+    await page.evaluate(() => {
+      window.__politeAnnouncements.length = 0;
+      window.__assertiveAnnouncements.length = 0;
+      window.__sentSignals = [];
+    });
+    await dialog.locator('[data-testid="batch-resend-btn"]').click();
+    await page.waitForFunction(
+      () => window.__politeAnnouncements.some((msg) => msg.includes('Waiting for Studio iPad to accept')),
+      undefined,
+      { timeout: 5000 }
+    );
+    const reofferSignal = await page.evaluate(() =>
+      window.__sentSignals.find((s) => s.signal?.kind === 'batch_offer')
+    );
+    assert.ok(reofferSignal, 'Expected re-offer batch_offer signal');
+
+    await page.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal_error',
+        targetId: 'peer-studio',
+        error: 'Peer timed out',
+      });
+    });
+    await page.waitForFunction(
+      () => window.__assertiveAnnouncements.length >= 1,
+      undefined,
+      { timeout: 5000 }
+    );
+    const timeoutAssertiveLog = await page.evaluate(() => window.__assertiveAnnouncements.slice());
+    assert.equal(timeoutAssertiveLog.length, 1, 'Timed-out batch must emit one assertive announcement');
+    assert.match(timeoutAssertiveLog[0], /Upload failed:/i);
+    assert.equal(
+      (await dialog.locator('[data-testid="direct-drop-status"]').textContent())?.trim(),
+      'Failed'
+    );
+
+    // Close dialog
+    await dialog.getByRole('button', { name: 'Done' }).click();
+    await dialog.waitFor({ state: 'detached' });
+
+    // 4. Non-English locale (fr): raw English per-row error renders lang="en"; localized row error omits lang
+    const frPage = await context.newPage();
+    const pendingFrPipeRoutes = [];
+    await frPage.route('**/api/direct-pipe/**', async (route) => {
+      await new Promise((resolve) => {
+        pendingFrPipeRoutes.push(() => {
+          route.abort('aborted').catch(() => {}).finally(resolve);
+        });
+      });
+    });
+    await frPage.goto(`${baseUrl}/direct-drop-a11y.html?lang=fr`, { waitUntil: 'domcontentloaded' });
+    await frPage.waitForFunction(() => typeof window.__dispatchDirectEvent === 'function');
+    await frPage.waitForFunction(() => document.documentElement.lang === 'fr', undefined, { timeout: 5000 });
+    await frPage.evaluate(() => {
+      Object.defineProperty(window, 'showDirectoryPicker', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+    });
+
+    await frPage.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_signal',
+        fromId: 'peer-macbook',
+        fromName: 'MacBook Pro',
+        signal: {
+          kind: 'batch_offer',
+          batchId: 'batch_fr_lang',
+          sessionId: 'sess_fr_lang',
+          folderName: 'kit-fr',
+          totalSize: 2000,
+          files: [
+            {
+              fileId: 'f_raw',
+              name: 'raw-error.bin',
+              relativePath: 'kit-fr/raw-error.bin',
+              size: 1000,
+              mime: 'application/octet-stream',
+            },
+            {
+              fileId: 'f_loc',
+              name: 'localized-error.bin',
+              relativePath: 'kit-fr/localized-error.bin',
+              size: 1000,
+              mime: 'application/octet-stream',
+            },
+          ],
+        },
+      });
+    });
+
+    const frDialog = frPage.locator('[role="dialog"]');
+    await frDialog.waitFor({ state: 'visible', timeout: 5000 });
+    await frDialog.locator('[data-testid="batch-accept-btn"]').click();
+    await frDialog.locator('[data-testid="batch-accept-btn"]').waitFor({ state: 'detached', timeout: 5000 });
+
+    // Row 1 fails with raw English transport error
+    await frPage.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        offer: {
+          pipeId: 'pipe_fr_raw',
+          senderId: 'peer-macbook',
+          senderName: 'MacBook Pro',
+          targetId: 'peer-local',
+          filename: 'raw-error.bin',
+          size: 1000,
+          contentType: 'application/octet-stream',
+          batchId: 'batch_fr_lang',
+          fileId: 'f_raw',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await frPage.waitForTimeout(40);
+    await frPage.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_error',
+        pipeId: 'pipe_fr_raw',
+        error: 'Connection reset by peer',
+      });
+    });
+
+    const rawRowError = frDialog.locator('[data-testid="batch-row-f_raw"] p', {
+      hasText: 'Connection reset by peer',
+    });
+    await rawRowError.waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(
+      await rawRowError.getAttribute('lang'),
+      'en',
+      'Raw English per-row batch error in French locale must set lang="en"'
+    );
+
+    // Row 2 fails with empty raw error -> falls back to localized French message -> must omit lang
+    await frPage.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_offer',
+        offer: {
+          pipeId: 'pipe_fr_loc',
+          senderId: 'peer-macbook',
+          senderName: 'MacBook Pro',
+          targetId: 'peer-local',
+          filename: 'localized-error.bin',
+          size: 1000,
+          contentType: 'application/octet-stream',
+          batchId: 'batch_fr_lang',
+          fileId: 'f_loc',
+          expiresAt: Date.now() + 60000,
+        },
+      });
+    });
+    await frPage.waitForTimeout(40);
+    await frPage.evaluate(() => {
+      window.__dispatchDirectEvent({
+        type: 'direct_pipe_error',
+        pipeId: 'pipe_fr_loc',
+        error: '',
+      });
+    });
+
+    const locRowError = frDialog.locator('[data-testid="batch-row-f_loc"] p').last();
+    await frPage.waitForFunction(() => {
+      const ps = document.querySelectorAll('[data-testid="batch-row-f_loc"] p');
+      return ps.length >= 2;
+    }, undefined, { timeout: 5000 });
+    assert.equal(
+      await locRowError.getAttribute('lang'),
+      null,
+      'Localized per-row batch error in French locale must omit lang'
+    );
+
+    await assertZeroAxeViolations(frPage, 'fr-batch-row-error-lang');
+    await maybeScreenshot(frPage, 'direct-drop-fr-row-lang.png');
+    while (pendingFrPipeRoutes.length > 0) {
+      pendingFrPipeRoutes.pop()();
+    }
+    await frPage.close();
   } finally {
     await context.close();
   }
@@ -1274,6 +1597,7 @@ async function run() {
     await runSenderMultiFileRelaySuite(browser, baseUrl);
     await runComposerAndBatchFocusSuite(browser, baseUrl);
     await runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl);
+    await runBatchPhaseAndRowLangSuite(browser, baseUrl);
     await runModalFocusLossGuardSuite(browser, baseUrl);
     console.log('All DirectDropManager WCAG 2.2 accessibility checks passed!');
   } finally {

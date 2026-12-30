@@ -344,4 +344,77 @@ describe('directBatchReducer', () => {
     });
     assert.equal(canceledRecv.phase, 'canceled');
   });
+
+  it('persists row.errorLang on FAIL_ROW and clears it on retry, restart, completion, and re-offer', () => {
+    let state = makeSenderOffer('batch_lang', 'dd_lang');
+    assert.equal(state.phase, 'offering');
+    state = directBatchReducer(state, {
+      type: 'RECEIVE_ACCEPT',
+      batchId: 'batch_lang',
+      acceptedFileIds: state.rows.map((r) => r.fileId),
+      receiverIsMobile: false,
+    });
+    assert.equal(state.phase, 'transferring');
+    const [f1, f2, f3] = state.rows.map((r) => r.fileId);
+
+    // Fail row 1 with raw English error (errorLang: 'en')
+    state = directBatchReducer(state, { type: 'START_ROW_TRANSFER', fileId: f1 });
+    state = directBatchReducer(state, {
+      type: 'FAIL_ROW',
+      fileId: f1,
+      error: 'Connection reset by peer',
+      errorLang: 'en',
+    });
+    assert.equal(state.phase, 'transferring');
+    assert.equal(state.rows[0].status, 'failed');
+    assert.equal(state.rows[0].error, 'Connection reset by peer');
+    assert.equal(state.rows[0].errorLang, 'en');
+
+    // Fail row 2 with localized error (errorLang: undefined)
+    state = directBatchReducer(state, { type: 'START_ROW_TRANSFER', fileId: f2 });
+    state = directBatchReducer(state, {
+      type: 'FAIL_ROW',
+      fileId: f2,
+      error: 'Transfert interrompu',
+      errorLang: undefined,
+    });
+    assert.equal(state.phase, 'transferring');
+    assert.equal(state.rows[1].status, 'failed');
+    assert.equal(state.rows[1].errorLang, undefined);
+
+    // Complete row 3 -> partial_failure while preserving per-row errorLang values
+    state = directBatchReducer(state, { type: 'START_ROW_TRANSFER', fileId: f3 });
+    state = directBatchReducer(state, {
+      type: 'COMPLETE_ROW',
+      fileId: f3,
+      partialFailureError: '2 files failed',
+    });
+    assert.equal(state.phase, 'partial_failure');
+    assert.equal(state.rows[0].errorLang, 'en');
+    assert.equal(state.rows[1].errorLang, undefined);
+
+    // Retry row 1 clears row 1 errorLang
+    state = directBatchReducer(state, { type: 'RETRY_FAILED_ROWS', targetFileId: f1 });
+    assert.equal(state.phase, 'transferring');
+    assert.equal(state.rows[0].status, 'queued');
+    assert.equal(state.rows[0].error, undefined);
+    assert.equal(state.rows[0].errorLang, undefined);
+
+    // Re-failing row 1 then completing it clears row.errorLang
+    state = directBatchReducer(state, { type: 'START_ROW_TRANSFER', fileId: f1 });
+    state = directBatchReducer(state, {
+      type: 'FAIL_ROW',
+      fileId: f1,
+      error: 'Socket timeout',
+      errorLang: 'en',
+    });
+    assert.equal(state.phase, 'partial_failure');
+    assert.equal(state.rows[0].errorLang, 'en');
+    state = directBatchReducer(state, { type: 'RETRY_FAILED_ROWS', targetFileId: f1 });
+    state = directBatchReducer(state, { type: 'START_ROW_TRANSFER', fileId: f1 });
+    state = directBatchReducer(state, { type: 'COMPLETE_ROW', fileId: f1 });
+    assert.equal(state.phase, 'partial_failure');
+    assert.equal(state.rows[0].status, 'done');
+    assert.equal(state.rows[0].errorLang, undefined);
+  });
 });

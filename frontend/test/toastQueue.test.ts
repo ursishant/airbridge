@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createEmptyToastQueue,
   dismissToastEntry,
+  formatToastAnnouncement,
   getActiveStandardToastEntry,
   getNextToastTimeoutMs,
   getNextUndoWarningTimeoutMs,
@@ -289,6 +290,60 @@ describe('toastQueue two-lane behavior', () => {
     assert.deepEqual(
       (queue.standardQueue ?? []).map((e) => e.id),
       [11]
+    );
+  });
+});
+
+describe('formatToastAnnouncement', () => {
+  it('returns the trimmed message when detail is absent or blank', () => {
+    assert.equal(
+      formatToastAnnouncement({ message: '  Pairing link copied  ' }),
+      'Pairing link copied'
+    );
+    assert.equal(
+      formatToastAnnouncement({ message: 'Pairing link copied', detail: '   ' }),
+      'Pairing link copied'
+    );
+  });
+
+  it('composes message and detail with a colon separator when message has no trailing punctuation', () => {
+    assert.equal(
+      formatToastAnnouncement({
+        message: 'Pixel 9 Pro sent a link',
+        detail: 'example.com/docs/guide',
+      }),
+      'Pixel 9 Pro sent a link: example.com/docs/guide'
+    );
+  });
+
+  it('preserves trailing punctuation on message without stripping it when joining detail', () => {
+    assert.equal(
+      formatToastAnnouncement({
+        message: 'Link received.',
+        detail: 'example.com/docs/guide',
+      }),
+      'Link received. example.com/docs/guide'
+    );
+    assert.equal(
+      formatToastAnnouncement({
+        message: 'New link!',
+        detail: 'example.com/docs/guide',
+      }),
+      'New link! example.com/docs/guide'
+    );
+    assert.equal(
+      formatToastAnnouncement({
+        message: 'リンクを受信しました。',
+        detail: 'example.com/docs/guide',
+      }),
+      'リンクを受信しました。 example.com/docs/guide'
+    );
+  });
+
+  it('falls back to trimmed detail when message is blank', () => {
+    assert.equal(
+      formatToastAnnouncement({ message: '   ', detail: '  example.com/docs/guide  ' }),
+      'example.com/docs/guide'
     );
   });
 });
