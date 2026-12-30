@@ -48,6 +48,9 @@ function hasSendOnlyFlags(parsed) {
     parsed.qrPin !== null ||
     parsed.qrMaxDownloads !== null ||
     parsed.qrSingleUse ||
+    parsed.wait ||
+    parsed.waitTimeoutMs !== null ||
+    parsed.ephemeral ||
     (Array.isArray(parsed.recipients) && parsed.recipients.length > 0) ||
     (Array.isArray(parsed.exclude) && parsed.exclude.length > 0) ||
     (Array.isArray(parsed.excludeFiles) && parsed.excludeFiles.length > 0) ||
@@ -2219,36 +2222,7 @@ async function runCli(argv, io = {}) {
         profileOptions,
       );
 
-      if (parsed.json) {
-        stdout.write(
-          `${JSON.stringify(
-            {
-              ...response,
-              skippedHidden,
-              serverStarted: serverState.started,
-              ...(rememberedHost ? { rememberedHost } : {}),
-              ...(shareLink
-                ? {
-                    shareLink: {
-                      id: shareLink.id,
-                      token: shareLink.token,
-                      url: shareLink.shareUrl,
-                      sharePath: shareLink.sharePath,
-                      expiresIn: shareLink.expiresIn,
-                      expiresAt: shareLink.expiresAt,
-                      requirePin: shareLink.requirePin,
-                      pin: shareLink.pin,
-                      maxDownloads: shareLink.maxDownloads,
-                      singleUse: shareLink.singleUse,
-                    },
-                  }
-                : {}),
-            },
-            null,
-            2,
-          )}\n`,
-        );
-      } else {
+      const writeHumanSendOutput = () => {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
@@ -2289,6 +2263,212 @@ async function runCli(argv, io = {}) {
             `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
           );
         }
+      };
+
+      const buildSendJsonPayload = (waitResult = null) => ({
+        ...response,
+        skippedHidden,
+        serverStarted: serverState.started,
+        ...(rememberedHost ? { rememberedHost } : {}),
+        ...(shareLink
+          ? {
+              shareLink: {
+                id: shareLink.id,
+                token: shareLink.token,
+                url: shareLink.shareUrl,
+                sharePath: shareLink.sharePath,
+                expiresIn: shareLink.expiresIn,
+                expiresAt: shareLink.expiresAt,
+                requirePin: shareLink.requirePin,
+                pin: shareLink.pin,
+                maxDownloads: shareLink.maxDownloads,
+                singleUse: shareLink.singleUse,
+              },
+            }
+          : {}),
+        ...(waitResult ? { waitResult } : {}),
+      });
+
+      if (parsed.wait && shareLink) {
+        const {
+          DEFAULT_EPHEMERAL_GRACE_DELAY_MS,
+          deriveShareTargets,
+          waitForShareLinkConsumption,
+          revokeShareLink,
+          deleteUploadedFiles,
+          sleepAbortable,
+        } = require('./lib/qr');
+
+        if (!parsed.json) {
+          writeHumanSendOutput();
+          stdout.write(
+            '\nWaiting for share link consumption... (Press Ctrl-C to cancel)\n',
+          );
+        }
+
+        const waitOutcome = await runWithTransferAbortSignal(
+          io.signal || null,
+          async (waitSignal) =>
+            waitForShareLinkConsumption({
+              baseUrl: target.baseUrl,
+              id: shareLink.id,
+              token: shareLink.token,
+              pin: target.pin,
+              maxDownloads: shareLink.maxDownloads,
+              singleUse: shareLink.singleUse,
+              expiresAt: shareLink.expiresAt,
+              pollIntervalMs: io.waitPollIntervalMs,
+              timeoutMs: parsed.waitTimeoutMs,
+              signal: waitSignal,
+              fetchImpl: effectiveFetchImpl,
+              onUpdate: (update) => {
+                if (parsed.json) return;
+                if (
+                  typeof update.downloadCount === 'number' &&
+                  typeof update.maxDownloads === 'number'
+                ) {
+                  stdout.write(
+                    `Download progress: ${update.downloadCount}/${update.maxDownloads} download(s) started.\n`,
+                  );
+                } else if (typeof update.downloadCount === 'number') {
+                  stdout.write(
+                    `Download started (${update.downloadCount} total).\n`,
+                  );
+                }
+              },
+            }),
+        );
+
+        const rawEnvGrace =
+          env && env.AIRBRIDGE_EPHEMERAL_GRACE_MS !== undefined
+            ? Number(env.AIRBRIDGE_EPHEMERAL_GRACE_MS)
+            : NaN;
+        const ephemeralGraceDelayMs =
+          typeof io.ephemeralGraceDelayMs === 'number' &&
+          Number.isFinite(io.ephemeralGraceDelayMs) &&
+          io.ephemeralGraceDelayMs >= 0
+            ? io.ephemeralGraceDelayMs
+            : Number.isFinite(rawEnvGrace) && rawEnvGrace >= 0
+              ? rawEnvGrace
+              : DEFAULT_EPHEMERAL_GRACE_DELAY_MS;
+
+        const cleanupPaths = deriveShareTargets(uploaded);
+        let revoked = false;
+        let cleanup = { deleted: [], errors: [] };
+        let exitCode = 0;
+
+        if (waitOutcome.status === 'exhausted') {
+          exitCode = 0;
+          if (parsed.ephemeral && cleanupPaths.length > 0) {
+            if (ephemeralGraceDelayMs > 0) {
+              await sleepAbortable(ephemeralGraceDelayMs);
+            }
+            cleanup = await deleteUploadedFiles({
+              baseUrl: target.baseUrl,
+              paths: cleanupPaths,
+              pin: target.pin,
+              fetchImpl: effectiveFetchImpl,
+            });
+          }
+        } else if (
+          waitOutcome.status === 'cancelled' ||
+          waitOutcome.status === 'timeout'
+        ) {
+          exitCode = waitOutcome.status === 'cancelled' ? 130 : 1;
+          const revokeRes = await revokeShareLink({
+            baseUrl: target.baseUrl,
+            id: shareLink.id,
+            pin: target.pin,
+            fetchImpl: effectiveFetchImpl,
+          });
+          revoked = Boolean(revokeRes && revokeRes.ok);
+          if (parsed.ephemeral && cleanupPaths.length > 0) {
+            cleanup = await deleteUploadedFiles({
+              baseUrl: target.baseUrl,
+              paths: cleanupPaths,
+              pin: target.pin,
+              fetchImpl: effectiveFetchImpl,
+            });
+          }
+        } else {
+          exitCode = 1;
+          if (parsed.ephemeral && cleanupPaths.length > 0) {
+            cleanup = await deleteUploadedFiles({
+              baseUrl: target.baseUrl,
+              paths: cleanupPaths,
+              pin: target.pin,
+              fetchImpl: effectiveFetchImpl,
+            });
+          }
+        }
+
+        const waitResult = {
+          status: waitOutcome.status,
+          downloadCount: waitOutcome.downloadCount,
+          maxDownloads: waitOutcome.maxDownloads,
+          source: waitOutcome.source,
+          revoked,
+          ephemeral: Boolean(parsed.ephemeral),
+          cleanedUpPaths: cleanup.deleted,
+          ...(cleanup.errors.length > 0
+            ? { cleanupErrors: cleanup.errors }
+            : {}),
+        };
+
+        if (parsed.json) {
+          stdout.write(
+            `${JSON.stringify(buildSendJsonPayload(waitResult), null, 2)}\n`,
+          );
+        } else {
+          if (waitOutcome.status === 'exhausted') {
+            stdout.write('Share link consumed.\n');
+          } else if (waitOutcome.status === 'cancelled') {
+            stderr.write(
+              revoked ? 'Cancelled. Share link revoked.\n' : 'Cancelled.\n',
+            );
+          } else if (waitOutcome.status === 'timeout') {
+            stderr.write(
+              revoked
+                ? 'Wait timed out. Share link revoked.\n'
+                : 'Wait timed out.\n',
+            );
+          } else if (waitOutcome.status === 'expired') {
+            stderr.write('Share link expired before consumption.\n');
+          } else if (waitOutcome.status === 'revoked') {
+            stderr.write('Share link was revoked.\n');
+          } else {
+            stderr.write(
+              `Share link ended with status: ${waitOutcome.status}.\n`,
+            );
+          }
+
+          if (parsed.ephemeral) {
+            if (cleanup.deleted.length > 0) {
+              stdout.write(
+                `Deleted ${cleanup.deleted.length} ephemeral file(s) from vault.\n`,
+              );
+            }
+            for (const cleanupErr of cleanup.errors) {
+              stderr.write(`Warning: ${cleanupErr.error}\n`);
+            }
+          }
+        }
+
+        if (parsed.notify && exitCode === 0) {
+          const { sendDesktopNotification } = require('./lib/notify');
+          const msg =
+            uploaded.length === 1
+              ? `Sent and consumed ${uploaded[0].relativePath || uploaded[0].name} (${formatBytes(totalBytes)})`
+              : `Sent and consumed ${uploaded.length} files (${formatBytes(totalBytes)})`;
+          await sendDesktopNotification('AirBridge', msg);
+        }
+        return exitCode;
+      }
+
+      if (parsed.json) {
+        stdout.write(`${JSON.stringify(buildSendJsonPayload(), null, 2)}\n`);
+      } else {
+        writeHumanSendOutput();
       }
 
       if (parsed.notify) {

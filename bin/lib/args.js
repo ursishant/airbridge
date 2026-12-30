@@ -62,10 +62,12 @@ const CLI_SPEC = Object.freeze({
       examples: Object.freeze([
         'airbridge send ./report.pdf ./photos',
         'airbridge send --qr --qr-pin 1234 ./archive.zip',
+        'airbridge send --qr --qr-single-use --wait --ephemeral ./notes.txt',
         'echo "hello" | airbridge send --name note.txt -',
       ]),
       notes: Object.freeze([
         'Piped stdin uploads require an explicit "send" subcommand or "-" target (e.g. "cmd | airbridge send --qr" or "cmd | airbridge - --qr").',
+        'Wait mode (--wait / --ephemeral) tracks download counts recorded at transfer start; it cannot verify byte-complete delivery for large files, and crashes or SIGKILL will leave ephemeral files in the vault until deleted manually.',
       ]),
     }),
     Object.freeze({
@@ -690,6 +692,34 @@ const CLI_SPEC = Object.freeze({
       group: 'Upload & QR Share',
       commands: Object.freeze(['send']),
       description: 'Limit the --qr share link to a single download',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--wait']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description:
+        'Stay attached until the --qr share link is consumed, expired, or revoked (download count is recorded at transfer start, not byte completion)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--wait-timeout']),
+      valueType: 'string',
+      valueHint: '<duration>',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description:
+        'Max duration to wait in --wait mode (e.g. 30s, 5m, 1h); revokes the link on expiry (implies --wait)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--ephemeral']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description:
+        'Delete uploaded vault file(s) after link consumption or cancellation (requires --qr and --wait)',
     }),
     Object.freeze({
       flags: Object.freeze(['--no-progress']),
@@ -1413,6 +1443,18 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
     );
   }
 
+  if (parsed.ephemeral && (!parsed.wait || !parsed.qr)) {
+    throw new Error(
+      '--ephemeral requires both --qr and --wait because vault cleanup depends on the CLI process remaining attached.',
+    );
+  }
+
+  if (parsed.wait && !parsed.qr) {
+    throw new Error(
+      '--wait requires --qr (or another --qr-* flag) to create a share link to monitor.',
+    );
+  }
+
   if (parsed.decrypt && parsed.keepEncrypted) {
     throw new Error('Cannot combine --decrypt with --keep-encrypted.');
   }
@@ -1546,6 +1588,42 @@ function parseQrMaxDownloads(value, flagName) {
   return num;
 }
 
+const WAIT_TIMEOUT_UNIT_MS = Object.freeze({
+  ms: 1,
+  s: 1000,
+  m: 60 * 1000,
+  h: 60 * 60 * 1000,
+  d: 24 * 60 * 60 * 1000,
+});
+const MAX_WAIT_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
+
+function parseWaitTimeoutDuration(value, flagName) {
+  const trimmed = String(value).trim().toLowerCase();
+  if (!trimmed) {
+    throw new Error(`Missing value for ${flagName}`);
+  }
+  const match = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/.exec(trimmed);
+  if (!match) {
+    throw new Error(
+      `Invalid duration for ${flagName}: ${value} (expected a positive duration like 500ms, 30s, 5m, 1h, or 1d)`,
+    );
+  }
+  const amount = Number(match[1]);
+  const unitMs = WAIT_TIMEOUT_UNIT_MS[match[2]];
+  const totalMs = Math.round(amount * unitMs);
+  if (!Number.isFinite(totalMs) || totalMs <= 0) {
+    throw new Error(
+      `Invalid duration for ${flagName}: ${value} (must be greater than 0)`,
+    );
+  }
+  if (totalMs > MAX_WAIT_TIMEOUT_MS) {
+    throw new Error(
+      `Invalid duration for ${flagName}: ${value} (maximum allowed is 7d)`,
+    );
+  }
+  return totalMs;
+}
+
 function parseTimeoutMs(value, flagName) {
   const trimmed = String(value).trim();
   if (!/^\d+$/.test(trimmed)) {
@@ -1671,6 +1749,15 @@ const VALUE_OPTION_HANDLERS = new Map([
       apply(value, { parsed, flagName }) {
         parsed.qrMaxDownloads = parseQrMaxDownloads(value, flagName);
         parsed.qr = true;
+      },
+    },
+  ],
+  [
+    '--wait-timeout',
+    {
+      apply(value, { parsed, flagName }) {
+        parsed.waitTimeoutMs = parseWaitTimeoutDuration(value, flagName);
+        parsed.wait = true;
       },
     },
   ],
@@ -2154,6 +2241,9 @@ function parseArgs(argv, env = process.env) {
     qrExpire: '1h',
     qrMaxDownloads: null,
     qrSingleUse: false,
+    wait: false,
+    waitTimeoutMs: null,
+    ephemeral: false,
     recipients: [],
     host: envHost || DEFAULT_HOST,
     port: defaultPort,
@@ -2318,6 +2408,18 @@ function parseArgs(argv, env = process.env) {
     if (arg === '--qr-single-use') {
       parsed.qrSingleUse = true;
       parsed.qr = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--wait') {
+      parsed.wait = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--ephemeral') {
+      parsed.ephemeral = true;
       explicitFlags.push(arg);
       continue;
     }
