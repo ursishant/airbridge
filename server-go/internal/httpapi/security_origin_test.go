@@ -1,14 +1,20 @@
 package httpapi
 
 import (
+	"bufio"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/config"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
@@ -401,4 +407,301 @@ func TestHostTokenEmissionRestrictedInHandleInfo(t *testing.T) {
 	if _, exists := peer["hostToken"]; exists {
 		t.Fatalf("must not emit hostToken for non-loopback peer, got %v", peer["hostToken"])
 	}
+}
+
+func TestDNSRebindingBlockedAcrossAPIAndWS(t *testing.T) {
+	env := newDesktopTestEnv(t)
+	hostTok := env.hostToken
+	port := strings.TrimPrefix(env.srv.URL, "http://127.0.0.1:")
+	rebindHost := "rebind.example:" + port
+	rebindOrigin := "http://" + rebindHost
+
+	// 1. GET /api/info with untrusted Host + Sec-Fetch-Site: same-origin returns 403 and emits no hostToken.
+	infoReq, err := http.NewRequest(http.MethodGet, env.srv.URL+"/api/info", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoReq.Host = rebindHost
+	infoReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	infoRes, err := http.DefaultClient.Do(infoReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoBody, _ := io.ReadAll(infoRes.Body)
+	infoRes.Body.Close()
+	if infoRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for DNS-rebound GET /api/info, got %d body=%s", infoRes.StatusCode, string(infoBody))
+	}
+	if strings.Contains(string(infoBody), "hostToken") || strings.Contains(string(infoBody), hostTok) {
+		t.Fatalf("DNS-rebound GET /api/info must not leak hostToken: %s", string(infoBody))
+	}
+
+	// 2. POST /api/office/room-settings with matching Host + Origin + valid hostToken returns 403 and does not mutate state.
+	roomReq, err := http.NewRequest(http.MethodPost, env.srv.URL+"/api/office/room-settings", strings.NewReader(`{"roomName":"rebind-canary"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomReq.Host = rebindHost
+	roomReq.Header.Set("Origin", rebindOrigin)
+	roomReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	roomReq.Header.Set("X-AirBridge-Host-Token", hostTok)
+	roomReq.Header.Set("Content-Type", "application/json")
+	roomRes, err := http.DefaultClient.Do(roomReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomRes.Body.Close()
+	if roomRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for DNS-rebound POST /api/office/room-settings, got %d", roomRes.StatusCode)
+	}
+	if env.st.RoomSettings().RoomName == "rebind-canary" {
+		t.Fatal("roomName must not be modified by DNS-rebound request")
+	}
+
+	// 3. WebSocket upgrade with untrusted Host + matching Origin returns 403, while localhost:<port> returns 101.
+	wsStatus := dialWSStatusWithHost(t, env.srv.URL, "ws?name=Rebind", rebindHost, map[string]string{
+		"Origin":         rebindOrigin,
+		"Sec-Fetch-Site": "same-origin",
+	})
+	if wsStatus != http.StatusForbidden {
+		t.Fatalf("expected 403 for DNS-rebound WS upgrade, got %d", wsStatus)
+	}
+	okWSStatus := dialWSStatusWithHost(t, env.srv.URL, "ws?name=LocalHost", "localhost:"+port, map[string]string{
+		"Origin":         "http://localhost:" + port,
+		"Sec-Fetch-Site": "same-origin",
+	})
+	if okWSStatus != http.StatusSwitchingProtocols {
+		t.Fatalf("expected 101 for localhost WS upgrade, got %d", okWSStatus)
+	}
+
+	// 4. Public share read endpoints (/api/share/*) still enforce Host validation.
+	if err := os.WriteFile(filepath.Join(env.uploads, "share-check.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	createRes := doHostJSON(t, http.MethodPost, env.srv.URL+"/api/share-links", hostTok, `{"path":"share-check.txt"}`)
+	var created struct {
+		Link share.Link `json:"link"`
+	}
+	_ = json.NewDecoder(createRes.Body).Decode(&created)
+	createRes.Body.Close()
+	if createRes.StatusCode != http.StatusCreated {
+		t.Fatalf("create share link failed: %d", createRes.StatusCode)
+	}
+
+	shareReq, _ := http.NewRequest(http.MethodGet, env.srv.URL+"/api/share/"+created.Link.Token+"/download", nil)
+	shareReq.Host = rebindHost
+	shareRes, err := http.DefaultClient.Do(shareReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shareRes.Body.Close()
+	if shareRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for DNS-rebound GET /api/share/*/download, got %d", shareRes.StatusCode)
+	}
+
+	// 5. Direct unit check: isAllowedOrigin must NOT short-circuit when Origin matches untrusted r.Host.
+	directReq := httptest.NewRequest(http.MethodGet, "http://"+rebindHost+"/api/info", nil)
+	directReq.RemoteAddr = "127.0.0.1:54321"
+	directReq.Header.Set("Origin", rebindOrigin)
+	directReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	if env.api.isAllowedOrigin(directReq, rebindOrigin) {
+		t.Fatal("isAllowedOrigin must reject untrusted Origin even when it equals r.Host")
+	}
+	if env.api.canEmitHostToken(directReq) {
+		t.Fatal("canEmitHostToken must return false for untrusted Host")
+	}
+}
+
+func TestAllowedLocalHostsConfiguredOriginsAndLiveUpdates(t *testing.T) {
+	store, err := vault.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	liveNet := netinfo.Info{
+		PrimaryIP:     "192.168.1.10",
+		AllIPs:        []string{"192.168.1.10"},
+		Hostname:      "host-mac",
+		LocalHostname: "host-mac.local",
+	}
+
+	pubURL, allowedOrigins := config.ParseAllowedOrigins(
+		"https://public.example.com",
+		"https://proxy.example.com:8443",
+	)
+	sec := security.New()
+	api := New(
+		config.Config{
+			Host:           "0.0.0.0",
+			Port:           5050,
+			HTTPSPort:      5443,
+			Version:        "2.0.0-test",
+			PublicURL:      pubURL,
+			AllowedOrigins: allowedOrigins,
+		},
+		store,
+		liveNet,
+		Options{
+			Security:  sec,
+			HTTPSPort: 5443,
+			DetectNet: func(netinfo.NetworkSettings) netinfo.Info {
+				return liveNet
+			},
+		},
+	)
+	handler := api.Handler()
+
+	// Legitimate local hosts (localhost, 127.0.0.1, [::1], LAN IP, .local mDNS) succeed and loopback emits hostToken.
+	for _, tc := range []struct {
+		host          string
+		origin        string
+		remoteAddr    string
+		wantHostToken bool
+	}{
+		{"localhost:5050", "http://localhost:5050", "127.0.0.1:50001", true},
+		{"127.0.0.1:5050", "http://127.0.0.1:5050", "127.0.0.1:50002", true},
+		{"[::1]:5050", "http://[::1]:5050", "[::1]:50003", true},
+		{"192.168.1.10:5050", "http://192.168.1.10:5050", "192.168.1.50:50004", false},
+		{"host-mac.local:5050", "http://host-mac.local:5050", "192.168.1.50:50005", false},
+		{"host-mac.local:5443", "https://host-mac.local:5443", "192.168.1.50:50006", false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/api/info", nil)
+		req.RemoteAddr = tc.remoteAddr
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Host=%q Origin=%q: expected 200, got %d body=%s", tc.host, tc.origin, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		_, hasTok := out["hostToken"]
+		if hasTok != tc.wantHostToken {
+			t.Fatalf("Host=%q: hasHostToken=%v, want %v", tc.host, hasTok, tc.wantHostToken)
+		}
+	}
+
+	// Configured reverse-proxy origins succeed on /api/info, but NEVER emit hostToken even over loopback.
+	for _, tc := range []struct {
+		host   string
+		origin string
+	}{
+		{"public.example.com", "https://public.example.com"},
+		{"public.example.com:443", "https://public.example.com"},
+		{"proxy.example.com:8443", "https://proxy.example.com:8443"},
+		// Even if reverse proxy rewrites Host to 127.0.0.1:5050 while keeping external Origin, never emit hostToken.
+		{"127.0.0.1:5050", "https://public.example.com"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/api/info", nil)
+		req.RemoteAddr = "127.0.0.1:50010"
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("configured Host=%q Origin=%q: expected 200, got %d body=%s", tc.host, tc.origin, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		if _, hasTok := out["hostToken"]; hasTok {
+			t.Fatalf("configured reverse-proxy Host=%q Origin=%q must NEVER emit hostToken", tc.host, tc.origin)
+		}
+	}
+
+	// Wrong ports for configured or local hosts are rejected with 403.
+	for _, badHost := range []string{
+		"proxy.example.com",
+		"proxy.example.com:9999",
+		"public.example.com:9999",
+		"localhost:9999",
+		"127.0.0.1",
+		"evil.example.com:5050",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://"+badHost+"/api/info", nil)
+		req.RemoteAddr = "127.0.0.1:50011"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("Host=%q: expected 403, got %d", badHost, rec.Code)
+		}
+	}
+
+	// Live network interface update via DetectNet immediately updates isAllowedLocalHost.
+	liveNet = netinfo.Info{
+		PrimaryIP:     "10.0.0.42",
+		AllIPs:        []string{"10.0.0.42"},
+		Hostname:      "host-mac",
+		LocalHostname: "host-mac.local",
+	}
+	newIPReq := httptest.NewRequest(http.MethodGet, "http://10.0.0.42:5050/api/info", nil)
+	newIPReq.RemoteAddr = "10.0.0.99:50012"
+	newIPReq.Header.Set("Origin", "http://10.0.0.42:5050")
+	newIPRec := httptest.NewRecorder()
+	handler.ServeHTTP(newIPRec, newIPReq)
+	if newIPRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for newly detected LAN IP 10.0.0.42, got %d", newIPRec.Code)
+	}
+
+	oldIPReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.10:5050/api/info", nil)
+	oldIPReq.RemoteAddr = "10.0.0.99:50013"
+	oldIPRec := httptest.NewRecorder()
+	handler.ServeHTTP(oldIPRec, oldIPReq)
+	if oldIPRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for removed LAN IP 192.168.1.10, got %d", oldIPRec.Code)
+	}
+
+	// Runtime port rebind via UpdateRuntime immediately updates allowed HTTP/HTTPS ports.
+	api.UpdateRuntime(6060, 6443, nil, "ready", "")
+	reboundReq := httptest.NewRequest(http.MethodGet, "http://localhost:6060/api/info", nil)
+	reboundReq.RemoteAddr = "127.0.0.1:50014"
+	reboundReq.Header.Set("Origin", "http://localhost:6060")
+	reboundRec := httptest.NewRecorder()
+	handler.ServeHTTP(reboundRec, reboundReq)
+	if reboundRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 after runtime port rebind to 6060, got %d", reboundRec.Code)
+	}
+
+	stalePortReq := httptest.NewRequest(http.MethodGet, "http://localhost:5050/api/info", nil)
+	stalePortReq.RemoteAddr = "127.0.0.1:50015"
+	stalePortRec := httptest.NewRecorder()
+	handler.ServeHTTP(stalePortRec, stalePortReq)
+	if stalePortRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for stale port 5050 after rebind to 6060, got %d", stalePortRec.Code)
+	}
+}
+
+func dialWSStatusWithHost(t *testing.T, serverURL, path, hostHeader string, extraHeaders map[string]string) int {
+	t.Helper()
+	u, err := url.Parse(serverURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialTimeout("tcp", u.Host, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	key := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "GET /%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n", path, hostHeader, key)
+	for k, v := range extraHeaders {
+		fmt.Fprintf(&sb, "%s: %s\r\n", k, v)
+	}
+	sb.WriteString("\r\n")
+	if _, err := conn.Write([]byte(sb.String())); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
 }

@@ -428,6 +428,11 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
+			if !s.isAllowedRequestHost(r) {
+				s.sec.LogAudit("host_rejected", clientIP(r), "Blocked host: "+truncateDetail(r.Host, 120))
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Host not allowed"})
+				return
+			}
 			secFetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
 			if secFetchSite == "cross-site" && !isPublicShareReadRequest(r) {
 				s.sec.LogAudit("sec_fetch_blocked", clientIP(r), fmt.Sprintf("Blocked cross-site %s %s", r.Method, truncateDetail(r.URL.Path, 100)))
@@ -504,6 +509,11 @@ func (s *Server) handleAPIUnmatched(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
+	if !s.isAllowedRequestHost(r) {
+		s.sec.LogAudit("host_rejected", clientIP(r), "Blocked WS host: "+truncateDetail(r.Host, 120))
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden host"})
+		return
+	}
 	isHost := isLoopbackRequest(r)
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
 		s.sec.LogAudit("sec_fetch_blocked", clientIP(r), "Blocked cross-site WS upgrade")
@@ -1665,13 +1675,16 @@ func (s *Server) canEmitHostToken(r *http.Request) bool {
 	if !isLoopbackRequest(r) {
 		return false
 	}
+	if !s.isAllowedLocalRequestHost(r) {
+		return false
+	}
 	secFetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
 	if secFetchSite == "cross-site" {
 		return false
 	}
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin != "" {
-		return s.isAllowedOrigin(r, origin)
+		return s.isAllowedLocalOrigin(r, origin)
 	}
 	if secFetchSite != "" && secFetchSite != "same-origin" && secFetchSite != "none" {
 		return false
@@ -1684,71 +1697,169 @@ func isPublicShareReadRequest(r *http.Request) bool {
 		strings.HasPrefix(r.URL.Path, "/api/share/")
 }
 
-func (s *Server) isAllowedOrigin(r *http.Request, rawOrigin string) bool {
-	u, err := url.Parse(rawOrigin)
-	if err != nil {
-		return false
+func (s *Server) configuredOrigins() []config.AllowedOrigin {
+	if s.cfg.PublicURL == nil {
+		return s.cfg.AllowedOrigins
 	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return false
+	out := make([]config.AllowedOrigin, 0, len(s.cfg.AllowedOrigins)+1)
+	seen := make(map[string]struct{}, len(s.cfg.AllowedOrigins)+1)
+	pub := *s.cfg.PublicURL
+	if pub.Origin != "" {
+		seen[pub.Origin] = struct{}{}
+		out = append(out, pub)
 	}
-	if u.User != nil || u.Host == "" || u.Hostname() == "" {
-		return false
-	}
-	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return false
-	}
-
-	originNorm := normalizeHostPort(scheme, u.Host)
-	if r.Host != "" && strings.EqualFold(originNorm, normalizeHostPort(requestScheme(r), r.Host)) {
-		return true
-	}
-
-	originHost := strings.ToLower(u.Hostname())
-	if !s.isAllowedLocalHost(originHost) {
-		return false
-	}
-
-	originPort := u.Port()
-	if originPort == "" {
-		if scheme == "https" {
-			originPort = "443"
-		} else {
-			originPort = "80"
+	for _, entry := range s.cfg.AllowedOrigins {
+		if _, ok := seen[entry.Origin]; !ok {
+			seen[entry.Origin] = struct{}{}
+			out = append(out, entry)
 		}
 	}
+	return out
+}
 
-	if r.Host != "" && scheme == requestScheme(r) {
-		if _, reqPort, ok := splitHostPortWithDefault(requestScheme(r), r.Host); ok && originPort == reqPort {
-			return true
-		}
+func (s *Server) isAllowedRequestHost(r *http.Request) bool {
+	return s.isAllowedLocalRequestHost(r) || s.isConfiguredRequestHost(r)
+}
+
+func (s *Server) isAllowedLocalRequestHost(r *http.Request) bool {
+	if r == nil {
+		return false
 	}
-	if scheme == "http" && s.cfg.Port > 0 && originPort == strconv.Itoa(s.cfg.Port) {
+	host, port, _, ok := parseHostPort(r.Host, requestScheme(r))
+	if !ok {
+		return false
+	}
+	if !s.isAllowedLocalHost(host) {
+		return false
+	}
+	httpPort, httpsPort := s.activePorts()
+	if httpPort > 0 && port == strconv.Itoa(httpPort) {
 		return true
 	}
-	if scheme == "https" && s.httpsPort > 0 && originPort == strconv.Itoa(s.httpsPort) {
+	if httpsPort > 0 && port == strconv.Itoa(httpsPort) {
+		return true
+	}
+	if localPort := requestLocalPort(r); localPort > 0 && port == strconv.Itoa(localPort) {
 		return true
 	}
 	return false
 }
 
+func (s *Server) isConfiguredRequestHost(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	configured := s.configuredOrigins()
+	if len(configured) == 0 {
+		return false
+	}
+	host, port, hasExplicitPort, ok := parseHostPort(r.Host, requestScheme(r))
+	if !ok {
+		return false
+	}
+	for _, allowed := range configured {
+		if !strings.EqualFold(host, allowed.Hostname) {
+			continue
+		}
+		if hasExplicitPort {
+			if port == allowed.Port {
+				return true
+			}
+			continue
+		}
+		if (allowed.Scheme == "https" && allowed.Port == "443") || (allowed.Scheme == "http" && allowed.Port == "80") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) isAllowedOrigin(r *http.Request, rawOrigin string) bool {
+	parsed, err := config.ParseConfiguredOrigin(rawOrigin)
+	if err != nil {
+		return false
+	}
+	if s.matchesConfiguredOrigin(parsed) {
+		return true
+	}
+	return s.matchesLocalOrigin(r, parsed)
+}
+
+func (s *Server) isAllowedLocalOrigin(r *http.Request, rawOrigin string) bool {
+	parsed, err := config.ParseConfiguredOrigin(rawOrigin)
+	if err != nil {
+		return false
+	}
+	return s.matchesLocalOrigin(r, parsed)
+}
+
+func (s *Server) matchesConfiguredOrigin(parsed config.AllowedOrigin) bool {
+	for _, allowed := range s.configuredOrigins() {
+		if parsed.Scheme == allowed.Scheme &&
+			strings.EqualFold(parsed.Hostname, allowed.Hostname) &&
+			parsed.Port == allowed.Port {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) matchesLocalOrigin(r *http.Request, parsed config.AllowedOrigin) bool {
+	if !s.isAllowedLocalHost(parsed.Hostname) {
+		return false
+	}
+	httpPort, httpsPort := s.activePorts()
+	if parsed.Scheme == "http" {
+		if httpPort > 0 && parsed.Port == strconv.Itoa(httpPort) {
+			return true
+		}
+		if r != nil && r.TLS == nil {
+			if localPort := requestLocalPort(r); localPort > 0 && parsed.Port == strconv.Itoa(localPort) {
+				return true
+			}
+		}
+		return false
+	}
+	if parsed.Scheme == "https" {
+		if httpsPort > 0 && parsed.Port == strconv.Itoa(httpsPort) {
+			return true
+		}
+		if r != nil && r.TLS != nil {
+			if localPort := requestLocalPort(r); localPort > 0 && parsed.Port == strconv.Itoa(localPort) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
 func (s *Server) isAllowedLocalHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return false
+	}
 	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
 		return true
 	}
-	if s.net.PrimaryIP != "" && strings.EqualFold(host, s.net.PrimaryIP) {
+	info := s.currentNetInfo()
+	if info.PrimaryIP != "" && strings.EqualFold(host, info.PrimaryIP) {
 		return true
 	}
-	for _, ip := range s.net.AllIPs {
+	for _, ip := range info.AllIPs {
 		if ip != "" && strings.EqualFold(host, ip) {
 			return true
 		}
 	}
-	if s.net.Hostname != "" && strings.EqualFold(host, s.net.Hostname) {
+	for _, iface := range info.Interfaces {
+		if iface.Address != "" && strings.EqualFold(host, iface.Address) {
+			return true
+		}
+	}
+	if info.Hostname != "" && strings.EqualFold(host, info.Hostname) {
 		return true
 	}
-	if s.net.LocalHostname != "" && strings.EqualFold(host, s.net.LocalHostname) {
+	if info.LocalHostname != "" && strings.EqualFold(host, info.LocalHostname) {
 		return true
 	}
 	if osHost, err := os.Hostname(); err == nil && osHost != "" {
@@ -1767,32 +1878,63 @@ func requestScheme(r *http.Request) string {
 	return "http"
 }
 
-func splitHostPortWithDefault(scheme, hostport string) (string, string, bool) {
-	hostport = strings.TrimSpace(hostport)
-	if hostport == "" {
-		return "", "", false
+func requestLocalPort(r *http.Request) int {
+	if r == nil {
+		return 0
 	}
-	h, p, err := net.SplitHostPort(hostport)
+	addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok || addr == nil {
+		return 0
+	}
+	if tcpAddr, ok := addr.(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+		return tcpAddr.Port
+	}
+	_, portStr, err := net.SplitHostPort(addr.String())
 	if err != nil {
-		h = strings.TrimPrefix(strings.TrimSuffix(hostport, "]"), "[")
-		if scheme == "https" {
-			p = "443"
-		} else {
-			p = "80"
-		}
+		return 0
 	}
-	if h == "" {
-		return "", "", false
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p <= 0 || p > 65535 {
+		return 0
 	}
-	return strings.ToLower(h), p, true
+	return p
 }
 
-func normalizeHostPort(scheme, hostport string) string {
-	h, p, ok := splitHostPortWithDefault(scheme, hostport)
-	if !ok {
-		return strings.ToLower(strings.TrimSpace(hostport))
+func parseHostPort(hostport, defaultScheme string) (string, string, bool, bool) {
+	hostport = strings.TrimSpace(hostport)
+	if hostport == "" || strings.ContainsAny(hostport, " \t\r\n/?#@") {
+		return "", "", false, false
 	}
-	return net.JoinHostPort(h, p)
+	if h, p, err := net.SplitHostPort(hostport); err == nil {
+		if h == "" || p == "" {
+			return "", "", false, false
+		}
+		portNum, convErr := strconv.Atoi(p)
+		if convErr != nil || portNum < 1 || portNum > 65535 {
+			return "", "", false, false
+		}
+		return strings.ToLower(h), strconv.Itoa(portNum), true, true
+	}
+
+	var host string
+	if strings.HasPrefix(hostport, "[") && strings.HasSuffix(hostport, "]") {
+		inner := hostport[1 : len(hostport)-1]
+		if inner == "" || net.ParseIP(inner) == nil {
+			return "", "", false, false
+		}
+		host = inner
+	} else {
+		if strings.Contains(hostport, ":") {
+			return "", "", false, false
+		}
+		host = hostport
+	}
+
+	port := "80"
+	if defaultScheme == "https" {
+		port = "443"
+	}
+	return strings.ToLower(host), port, false, true
 }
 
 func hasJSONContentType(r *http.Request) bool {

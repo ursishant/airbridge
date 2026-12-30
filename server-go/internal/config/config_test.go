@@ -251,3 +251,89 @@ func TestLoadMalformedConfigJSONFallsBackToDefaults(t *testing.T) {
 		t.Fatalf("expected defaults on malformed config.json, got %+v", cfg)
 	}
 }
+
+func TestParseConfiguredOriginStrictValidation(t *testing.T) {
+	validCases := []struct {
+		raw      string
+		origin   string
+		scheme   string
+		hostname string
+		port     string
+	}{
+		{"https://AirBridge.Example.com", "https://airbridge.example.com", "https", "airbridge.example.com", "443"},
+		{"https://airbridge.example.com/", "https://airbridge.example.com", "https", "airbridge.example.com", "443"},
+		{"https://airbridge.example.com:443", "https://airbridge.example.com", "https", "airbridge.example.com", "443"},
+		{"http://share.example.com:80", "http://share.example.com", "http", "share.example.com", "80"},
+		{"https://proxy.example.com:8443", "https://proxy.example.com:8443", "https", "proxy.example.com", "8443"},
+		{"http://[::1]:5050", "http://[::1]:5050", "http", "::1", "5050"},
+		{"https://[2001:db8::1]:443/", "https://[2001:db8::1]", "https", "2001:db8::1", "443"},
+	}
+
+	for _, tc := range validCases {
+		got, err := ParseConfiguredOrigin(tc.raw)
+		if err != nil {
+			t.Fatalf("ParseConfiguredOrigin(%q) unexpected error: %v", tc.raw, err)
+		}
+		if got.Origin != tc.origin || got.Scheme != tc.scheme || got.Hostname != tc.hostname || got.Port != tc.port {
+			t.Fatalf("ParseConfiguredOrigin(%q) = %+v, want origin=%q scheme=%q host=%q port=%q",
+				tc.raw, got, tc.origin, tc.scheme, tc.hostname, tc.port)
+		}
+	}
+
+	invalidCases := []string{
+		"",
+		"   ",
+		"*",
+		"https://*.example.com",
+		"https://example.com/*",
+		"ftp://example.com",
+		"javascript:alert(1)",
+		"null",
+		"https://user:pass@example.com",
+		"https://user@example.com",
+		"https://@example.com",
+		"https://example.com/path",
+		"https://example.com//",
+		"https://example.com?a=1",
+		"https://example.com?",
+		"https://example.com#frag",
+		"https://example.com#",
+		"https://example.com:0",
+		"https://example.com:65536",
+		"https://example.com:abc",
+		"https://",
+	}
+
+	for _, raw := range invalidCases {
+		if got, err := ParseConfiguredOrigin(raw); err == nil {
+			t.Fatalf("ParseConfiguredOrigin(%q) expected error, got %+v", raw, got)
+		}
+	}
+}
+
+func TestLoadConfiguredOriginsEnv(t *testing.T) {
+	home := t.TempDir()
+	cfg := load("linux", envLookup(map[string]string{
+		"AIRBRIDGE_PUBLIC_URL":      "https://Public.Example.com/",
+		"AIRBRIDGE_ALLOWED_ORIGINS": "https://public.example.com:443, https://proxy.example.com:8443, *, https://bad.example.com/path, http://user:pass@bad.example.com, http://lan.example.com:8080",
+	}), func() (string, error) {
+		return home, nil
+	})
+
+	if cfg.PublicURL == nil || cfg.PublicURL.Origin != "https://public.example.com" {
+		t.Fatalf("expected PublicURL https://public.example.com, got %+v", cfg.PublicURL)
+	}
+	want := []string{
+		"https://public.example.com",
+		"https://proxy.example.com:8443",
+		"http://lan.example.com:8080",
+	}
+	if len(cfg.AllowedOrigins) != len(want) {
+		t.Fatalf("expected %d allowed origins (%v), got %+v", len(want), want, cfg.AllowedOrigins)
+	}
+	for i, w := range want {
+		if cfg.AllowedOrigins[i].Origin != w {
+			t.Fatalf("AllowedOrigins[%d] = %q, want %q", i, cfg.AllowedOrigins[i].Origin, w)
+		}
+	}
+}
