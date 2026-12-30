@@ -1,13 +1,10 @@
-import React, { useState } from 'react';
-import { Check, Folder, FolderOpen, Loader2, X } from 'lucide-react';
+import React from 'react';
+import { Check, Folder, Loader2, X } from 'lucide-react';
 import type { PickVaultFolderResult } from '../hooks/useWebSocket';
+import { useSaveFolderAction } from '../hooks/useSaveFolderAction';
 import { AccessibleModal } from './AccessibleModal';
-import { LiveStatusRegion } from './LiveStatusRegion';
+import { SaveFolderControl } from './SaveFolderControl';
 import { useTranslation } from '../i18n';
-import {
-  DEFAULT_SAVE_FOLDER_PRESETS,
-  matchesSaveFolderPreset,
-} from '../utils/saveFolderPresets';
 
 export interface VaultFolderModalProps {
   initialFolder: string;
@@ -26,77 +23,33 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
   onSaved,
   onClose,
 }) => {
-  const { t, locale } = useTranslation();
-  const [folderInput, setFolderInput] = useState(initialFolder);
-  const [folderError, setFolderError] = useState('');
-  const [folderErrorIsFallback, setFolderErrorIsFallback] = useState(false);
-  const [isSavingFolder, setIsSavingFolder] = useState(false);
-  const [isPickingFolder, setIsPickingFolder] = useState(false);
-
-  const isBusy = isSavingFolder || isPickingFolder;
-  const showBrowseButton = Boolean(canPickFolder && onPickVaultFolder);
+  const { t } = useTranslation();
+  const {
+    folderInput,
+    folderError,
+    folderErrorIsFallback,
+    isSavingFolder,
+    isPickingFolder,
+    isBusy,
+    clearError,
+    handleInputChange,
+    handleBrowseFolder,
+    handleSelectPreset,
+    handleSubmit,
+  } = useSaveFolderAction({
+    initialFolder,
+    mode: 'staged',
+    emptyPathError: t('vaultFolder.emptyPathError'),
+    updateFailedError: t('vaultFolder.updateFailed'),
+    onPickVaultFolder,
+    onUpdateVaultDestination,
+    onSaved,
+  });
 
   const handleClose = () => {
     if (!isBusy) {
-      setFolderError('');
-      setFolderErrorIsFallback(false);
+      clearError();
       onClose();
-    }
-  };
-
-  const handleBrowseFolder = async () => {
-    if (!onPickVaultFolder || isBusy) return;
-    setIsPickingFolder(true);
-    setFolderError('');
-    setFolderErrorIsFallback(false);
-    try {
-      const initialPath = folderInput.trim() || initialFolder.trim();
-      const result = await onPickVaultFolder(initialPath || undefined);
-      if (result.ok && !result.cancelled && result.path) {
-        setFolderInput(result.path);
-      } else if (!result.ok && result.error && result.error.trim()) {
-        setFolderError(result.error);
-        setFolderErrorIsFallback(!result.unavailable);
-      }
-    } finally {
-      setIsPickingFolder(false);
-    }
-  };
-
-  const handleSelectPreset = (presetPath: string) => {
-    if (isBusy) return;
-    setFolderInput(presetPath);
-    if (folderError) {
-      setFolderError('');
-      setFolderErrorIsFallback(false);
-    }
-  };
-
-  const handleSaveVaultFolder = async (e: React.SubmitEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!onUpdateVaultDestination || isBusy) return;
-    const trimmed = folderInput.trim();
-    if (!trimmed) {
-      setFolderError(t('vaultFolder.emptyPathError'));
-      setFolderErrorIsFallback(false);
-      return;
-    }
-    setIsSavingFolder(true);
-    setFolderError('');
-    setFolderErrorIsFallback(false);
-    try {
-      const result = await onUpdateVaultDestination(trimmed);
-      if (result.ok) {
-        onSaved(result.downloadsDir || trimmed);
-      } else if (result.error && result.error.trim()) {
-        setFolderError(result.error);
-        setFolderErrorIsFallback(true);
-      } else {
-        setFolderError(t('vaultFolder.updateFailed'));
-        setFolderErrorIsFallback(false);
-      }
-    } finally {
-      setIsSavingFolder(false);
     }
   };
 
@@ -134,94 +87,27 @@ export const VaultFolderModal: React.FC<VaultFolderModalProps> = ({
           {t('vaultFolder.description')}
         </p>
 
-        <form onSubmit={handleSaveVaultFolder} className="space-y-3">
-          <div>
-            <label htmlFor="vault-folder-path-input" className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-              {t('vaultFolder.directoryPathLabel')}
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                id="vault-folder-path-input"
-                data-testid="vault-folder-input"
-                type="text"
-                dir="ltr"
-                value={folderInput}
-                onChange={(e) => {
-                  setFolderInput(e.target.value);
-                  if (folderError) {
-                    setFolderError('');
-                    setFolderErrorIsFallback(false);
-                  }
-                }}
-                placeholder="~/Downloads/AirBridge"
-                autoFocus
-                disabled={isBusy}
-                aria-invalid={Boolean(folderError)}
-                aria-describedby={folderError ? 'vault-folder-error' : undefined}
-                className="ab-input h-9 text-xs font-mono flex-1 min-w-0 text-start"
-              />
-              {showBrowseButton && (
-                <button
-                  type="button"
-                  onClick={handleBrowseFolder}
-                  disabled={isBusy}
-                  data-testid="vault-folder-browse"
-                  aria-label={t('officeSecurity.browseFolderAria')}
-                  className="ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 inline-flex items-center gap-1.5 border border-black/[0.1] dark:border-white/[0.12] disabled:opacity-60 cursor-pointer"
-                >
-                  {isPickingFolder ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
-                  ) : (
-                    <FolderOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  )}
-                  <span>
-                    {isPickingFolder
-                      ? t('officeSecurity.browsingFolder')
-                      : t('officeSecurity.browseFolder')}
-                  </span>
-                </button>
-              )}
-            </div>
-
-            <div
-              role="group"
-              aria-label={t('officeSecurity.saveFolderPresetsAria')}
-              data-testid="vault-folder-presets"
-              className="flex flex-wrap items-center gap-1.5 mt-2.5"
-            >
-              {DEFAULT_SAVE_FOLDER_PRESETS.map((presetPath) => {
-                const active = matchesSaveFolderPreset(folderInput, presetPath);
-                return (
-                  <button
-                    key={presetPath}
-                    type="button"
-                    dir="ltr"
-                    aria-pressed={active}
-                    disabled={isBusy}
-                    onClick={() => handleSelectPreset(presetPath)}
-                    className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-mono border transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
-                      active
-                        ? 'bg-[#111827] text-white dark:bg-[#FAFAFA] dark:text-[#111113] border-transparent font-semibold'
-                        : 'border-ab-inputBorder text-[var(--text-tertiary)] dark:text-[#94A3B8] hover:text-[#0F1115] dark:hover:text-white'
-                    }`}
-                  >
-                    {presetPath}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <LiveStatusRegion
-            id="vault-folder-error"
-            politeness="assertive"
-            active={Boolean(folderError)}
-            lang={folderErrorIsFallback && locale !== 'en' ? 'en' : undefined}
-            data-testid="vault-folder-error"
-            className="text-xs text-ab-statusDanger font-medium"
-          >
-            {folderError}
-          </LiveStatusRegion>
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
+          <SaveFolderControl
+            variant="modal"
+            value={folderInput}
+            onChange={handleInputChange}
+            onSelectPreset={(presetPath) => void handleSelectPreset(presetPath)}
+            onBrowse={onPickVaultFolder ? () => void handleBrowseFolder() : undefined}
+            canPickFolder={canPickFolder}
+            isPicking={isPickingFolder}
+            isSaving={isSavingFolder}
+            error={folderError}
+            errorIsFallback={folderErrorIsFallback}
+            inputId="vault-folder-path-input"
+            inputLabel={t('vaultFolder.directoryPathLabel')}
+            inputAutoFocus
+            inputTestId="vault-folder-input"
+            browseTestId="vault-folder-browse"
+            presetsTestId="vault-folder-presets"
+            errorId="vault-folder-error"
+            errorTestId="vault-folder-error"
+          />
 
           <div className="flex items-center justify-end gap-2 pt-1">
             <button

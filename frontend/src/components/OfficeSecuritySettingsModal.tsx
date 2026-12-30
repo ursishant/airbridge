@@ -20,6 +20,7 @@ import { NetworkTabPanel, type ManualRedirectFallback } from './NetworkTabPanel'
 import { SystemAboutTabPanel } from './SystemAboutTabPanel';
 import { useTranslation } from '../i18n';
 import { useTabList } from '../hooks/useTabList';
+import { useSaveFolderAction } from '../hooks/useSaveFolderAction';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { useVisibilityAwarePoll } from '../hooks/useVisibilityAwarePoll';
 import {
@@ -125,10 +126,6 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [isGeneratingPin, setIsGeneratingPin] = useState(false);
   const [customPin, setCustomPin] = useState(officePin || '');
   const [customLimit, setCustomLimit] = useState<string>(String(roomSettings?.maxParticipants || 0));
-  const [defaultFolderInput, setDefaultFolderInput] = useState<string>(serverInfo?.downloadsDir || '~/Downloads/AirBridge');
-  const [isSavingDefaultFolder, setIsSavingDefaultFolder] = useState(false);
-  const [isPickingDefaultFolder, setIsPickingDefaultFolder] = useState(false);
-  const [defaultFolderError, setDefaultFolderError] = useState('');
   const [auditState, dispatchAudit] = useReducer(
     securityAuditReducer,
     Boolean(isOpen && serverInfo?.isHost),
@@ -323,12 +320,25 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   });
 
   const currentDownloadsDir = serverInfo?.downloadsDir || '~/Downloads/AirBridge';
-  const [prevDownloadsDir, setPrevDownloadsDir] = useState(currentDownloadsDir);
-  if (currentDownloadsDir !== prevDownloadsDir) {
-    setPrevDownloadsDir(currentDownloadsDir);
-    setDefaultFolderInput(currentDownloadsDir);
-    setDefaultFolderError('');
-  }
+  const {
+    folderInput: defaultFolderInput,
+    folderError: defaultFolderError,
+    folderErrorIsFallback: defaultFolderErrorIsFallback,
+    isSavingFolder: isSavingDefaultFolder,
+    isPickingFolder: isPickingDefaultFolder,
+    handleInputChange: handleDefaultFolderInputChange,
+    handleBrowseFolder: handleBrowseDefaultFolder,
+    handleSelectPreset: handleSelectFolderPreset,
+    handleSubmit: handleSaveDefaultFolder,
+  } = useSaveFolderAction({
+    initialFolder: currentDownloadsDir,
+    mode: 'immediate',
+    syncInitialFolder: true,
+    emptyPathError: t('officeSecurity.saveFolderRequired'),
+    updateFailedError: t('officeSecurity.saveFolderUpdateFailed'),
+    onPickVaultFolder,
+    onUpdateVaultDestination,
+  });
 
   const requireReceiveReview = Boolean(roomSettings?.requireReceiveReview);
   const [localRequireReceiveReview, setLocalRequireReceiveReview] = useState(requireReceiveReview);
@@ -1374,60 +1384,6 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   };
 
-  const saveDefaultFolderPath = async (rawPath: string) => {
-    if (!onUpdateVaultDestination || isSavingDefaultFolder) return;
-    const trimmed = rawPath.trim();
-    if (!trimmed) {
-      setDefaultFolderError(t('officeSecurity.saveFolderRequired'));
-      return;
-    }
-    setIsSavingDefaultFolder(true);
-    setDefaultFolderError('');
-    try {
-      const result = await onUpdateVaultDestination(trimmed);
-      if (result.ok) {
-        if (result.downloadsDir) {
-          setDefaultFolderInput(result.downloadsDir);
-        }
-      } else {
-        setDefaultFolderError(result.error || t('officeSecurity.saveFolderUpdateFailed'));
-      }
-    } finally {
-      setIsSavingDefaultFolder(false);
-    }
-  };
-
-  const handleSaveDefaultFolder = async (e: React.SubmitEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    await saveDefaultFolderPath(defaultFolderInput);
-  };
-
-  const handleSelectFolderPreset = async (presetPath: string) => {
-    setDefaultFolderInput(presetPath);
-    await saveDefaultFolderPath(presetPath);
-  };
-
-  const handleBrowseDefaultFolder = async () => {
-    if (!onPickVaultFolder || isPickingDefaultFolder || isSavingDefaultFolder) return;
-    setIsPickingDefaultFolder(true);
-    setDefaultFolderError('');
-    try {
-      const initialPath = defaultFolderInput.trim() || serverInfo?.downloadsDir || '';
-      const result = await onPickVaultFolder(initialPath);
-      if (result.ok && !result.cancelled && result.path) {
-        setDefaultFolderInput(result.path);
-        setIsPickingDefaultFolder(false);
-        await saveDefaultFolderPath(result.path);
-        return;
-      }
-      if (!result.ok && result.error) {
-        setDefaultFolderError(result.error);
-      }
-    } finally {
-      setIsPickingDefaultFolder(false);
-    }
-  };
-
   const handleGenerateNewPin = async () => {
     if (!isHost || isGeneratingPin) return;
     setIsGeneratingPin(true);
@@ -1711,6 +1667,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               isSavingDefaultFolder={isSavingDefaultFolder}
               isPickingDefaultFolder={isPickingDefaultFolder}
               defaultFolderError={defaultFolderError}
+              defaultFolderErrorIsFallback={defaultFolderErrorIsFallback}
               customLimit={customLimit}
               approvingId={approvingId}
               isGeneratingPin={isGeneratingPin}
@@ -1733,10 +1690,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               isUpdatingHostClipboardPolicy={isUpdatingHostClipboardPolicy}
               onUpdateHostClipboardPolicy={onUpdateHostClipboardPolicy}
               onToggleProtection={() => void handleToggle()}
-              onDefaultFolderInputChange={(value) => {
-                setDefaultFolderInput(value);
-                if (defaultFolderError) setDefaultFolderError('');
-              }}
+              onDefaultFolderInputChange={handleDefaultFolderInputChange}
               onSaveDefaultFolder={(e) => void handleSaveDefaultFolder(e)}
               onBrowseDefaultFolder={() => void handleBrowseDefaultFolder()}
               onSelectFolderPreset={(presetPath) => void handleSelectFolderPreset(presetPath)}

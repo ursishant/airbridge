@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 import {
   Copy,
@@ -27,13 +27,10 @@ import {
 } from '../utils/hostClipboardSync';
 import { ToggleCard } from './ToggleCard';
 import { LiveStatusRegion } from './LiveStatusRegion';
+import { SaveFolderControl } from './SaveFolderControl';
 import { ScrollableRegion } from './ScrollableRegion';
 import { translateSecurityAuditEventType, useTranslation } from '../i18n';
 import type { SecurityAuditState, AuditLogViewState } from '../utils/securityAuditHelpers';
-import {
-  DEFAULT_SAVE_FOLDER_PRESETS,
-  matchesSaveFolderPreset,
-} from '../utils/saveFolderPresets';
 
 export interface SecurityTabPanelProps {
   tabPanelProps?: TabPanelProps;
@@ -50,6 +47,7 @@ export interface SecurityTabPanelProps {
   isSavingDefaultFolder: boolean;
   isPickingDefaultFolder?: boolean;
   defaultFolderError: string;
+  defaultFolderErrorIsFallback?: boolean;
   customLimit: string;
   approvingId: string | null;
   isGeneratingPin: boolean;
@@ -103,6 +101,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   isSavingDefaultFolder,
   isPickingDefaultFolder = false,
   defaultFolderError,
+  defaultFolderErrorIsFallback = false,
   customLimit,
   approvingId,
   isGeneratingPin,
@@ -139,7 +138,6 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   onToggleExpandedAuditId,
 }) => {
   const { t, locale } = useTranslation();
-  const defaultFolderErrorId = useId();
   const pendingRequests = serverInfo?.pendingApprovalRequests || [];
   const approvedDevices = serverInfo?.approvedDevices || [];
   const hostClipboard: HostClipboardStatus | null = serverInfo?.hostClipboard ?? null;
@@ -242,86 +240,29 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  dir="ltr"
-                  aria-label={t('header.saveFolder')}
-                  aria-invalid={Boolean(defaultFolderError)}
-                  aria-describedby={defaultFolderError ? defaultFolderErrorId : undefined}
-                  value={defaultFolderInput}
-                  onChange={(e) => onDefaultFolderInputChange(e.target.value)}
-                  placeholder="~/Downloads/AirBridge"
-                  className="ab-input flex-1 min-w-0 py-1.5 px-2.5 text-xs font-mono text-start"
-                />
-                {hasPickVaultFolder && onBrowseDefaultFolder && (
+              <SaveFolderControl
+                variant="compact"
+                value={defaultFolderInput}
+                onChange={onDefaultFolderInputChange}
+                onSelectPreset={onSelectFolderPreset ?? onDefaultFolderInputChange}
+                onBrowse={onBrowseDefaultFolder}
+                canPickFolder={hasPickVaultFolder}
+                isPicking={isPickingDefaultFolder}
+                isSaving={isSavingDefaultFolder}
+                error={defaultFolderError}
+                errorIsFallback={defaultFolderErrorIsFallback}
+                inputAriaLabel={t('header.saveFolder')}
+                errorTestId="default-folder-error"
+                trailingAction={
                   <button
-                    type="button"
-                    onClick={onBrowseDefaultFolder}
+                    type="submit"
                     disabled={isSavingDefaultFolder || isPickingDefaultFolder}
-                    aria-label={t('officeSecurity.browseFolderAria')}
-                    className="ab-btn ab-btn-ghost px-2.5 py-1.5 rounded-xl text-xs shrink-0 inline-flex items-center gap-1.5 border border-black/[0.1] dark:border-white/[0.12] disabled:opacity-60 cursor-pointer"
+                    className="ab-btn ab-btn-primary px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-60 cursor-pointer"
                   >
-                    <FolderOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>
-                      {isPickingDefaultFolder
-                        ? t('officeSecurity.browsingFolder')
-                        : t('officeSecurity.browseFolder')}
-                    </span>
+                    {isSavingDefaultFolder ? t('officeSecurity.saving') : t('common.save')}
                   </button>
-                )}
-                <button
-                  type="submit"
-                  disabled={isSavingDefaultFolder || isPickingDefaultFolder}
-                  className="ab-btn ab-btn-primary px-3 py-1.5 rounded-xl text-xs shrink-0 disabled:opacity-60 cursor-pointer"
-                >
-                  {isSavingDefaultFolder ? t('officeSecurity.saving') : t('common.save')}
-                </button>
-              </div>
-              <div
-                role="group"
-                aria-label={t('officeSecurity.saveFolderPresetsAria')}
-                className="flex flex-wrap items-center gap-1.5"
-              >
-                {DEFAULT_SAVE_FOLDER_PRESETS.map((presetPath) => {
-                  const active = matchesSaveFolderPreset(defaultFolderInput, presetPath);
-                  return (
-                    <button
-                      key={presetPath}
-                      type="button"
-                      dir="ltr"
-                      aria-pressed={active}
-                      disabled={isSavingDefaultFolder || isPickingDefaultFolder}
-                      onClick={() => {
-                        if (onSelectFolderPreset) {
-                          onSelectFolderPreset(presetPath);
-                        } else {
-                          onDefaultFolderInputChange(presetPath);
-                        }
-                      }}
-                      className={`apple-press px-2.5 py-1 rounded-full text-[11px] font-mono border transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
-                        active
-                          ? 'bg-[#111827] text-white dark:bg-[#FAFAFA] dark:text-[#111113] border-transparent font-semibold'
-                          : 'border-ab-inputBorder text-[var(--text-tertiary)] dark:text-[#94A3B8] hover:text-[#0F1115] dark:hover:text-white'
-                      }`}
-                    >
-                      {presetPath}
-                    </button>
-                  );
-                })}
-              </div>
-              <LiveStatusRegion
-                id={defaultFolderErrorId}
-                politeness="assertive"
-                active={Boolean(defaultFolderError)}
-                data-testid="default-folder-error"
-              >
-                {defaultFolderError && (
-                  <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
-                    {defaultFolderError}
-                  </p>
-                )}
-              </LiveStatusRegion>
+                }
+              />
             </form>
           )}
 

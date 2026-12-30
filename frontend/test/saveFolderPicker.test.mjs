@@ -29,8 +29,9 @@ import '/src/index.css';
 import { OfficeSecuritySettingsModal } from '/src/components/OfficeSecuritySettingsModal.tsx';
 import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
 import { VaultFolderModal } from '/src/components/VaultFolderModal.tsx';
+import { I18nProvider, loadLocaleCatalog } from '/src/i18n/index.ts';
 
-function SecurityFolderHarness({ folderPickerEnabled, pickMode, expandSavedPath }) {
+function SecurityFolderHarness({ folderPickerEnabled, pickMode, saveMode, expandSavedPath }) {
   const [savedFolders, setSavedFolders] = useState([]);
   const [pickCalls, setPickCalls] = useState([]);
   const [downloadsDir, setDownloadsDir] = useState(
@@ -39,6 +40,9 @@ function SecurityFolderHarness({ folderPickerEnabled, pickMode, expandSavedPath 
 
   const handleUpdateVaultDestination = async (destination) => {
     setSavedFolders((prev) => [...prev, destination]);
+    if (saveMode === 'error') {
+      return { ok: false, error: 'Directory is not writable' };
+    }
     const resolved = expandSavedPath && destination.startsWith('~/')
       ? '/Users/alex/' + destination.slice(2)
       : destination;
@@ -48,8 +52,16 @@ function SecurityFolderHarness({ folderPickerEnabled, pickMode, expandSavedPath 
 
   const handlePickVaultFolder = async (initialPath) => {
     setPickCalls((prev) => [...prev, initialPath ?? '']);
+    if (pickMode === 'deferred') {
+      return await new Promise((resolve) => {
+        window.__resolveFolderPick = resolve;
+      });
+    }
     if (pickMode === 'cancel') {
       return { ok: true, cancelled: true };
+    }
+    if (pickMode === 'error') {
+      return { ok: false, error: 'Native folder picker timed out' };
     }
     return { ok: true, cancelled: false, path: '~/Documents/ClientDrop' };
   };
@@ -154,13 +166,16 @@ function IncomingFolderHarness({ folderPickerEnabled, pickMode }) {
   );
 }
 
-function VaultFolderHarness({ folderPickerEnabled, pickMode, initialFolder }) {
+function VaultFolderHarness({ folderPickerEnabled, pickMode, saveMode, initialFolder }) {
   const [savedFolders, setSavedFolders] = useState([]);
   const [pickCalls, setPickCalls] = useState([]);
   const [closedCount, setClosedCount] = useState(0);
 
   const handleUpdateVaultDestination = async (destination) => {
     setSavedFolders((prev) => [...prev, destination]);
+    if (saveMode === 'error') {
+      return { ok: false, error: 'Directory is not writable' };
+    }
     const resolved = destination.startsWith('~/')
       ? '/Users/alex/' + destination.slice(2)
       : destination;
@@ -169,6 +184,11 @@ function VaultFolderHarness({ folderPickerEnabled, pickMode, initialFolder }) {
 
   const handlePickVaultFolder = async (initialPath) => {
     setPickCalls((prev) => [...prev, initialPath ?? '']);
+    if (pickMode === 'deferred') {
+      return await new Promise((resolve) => {
+        window.__resolveFolderPick = resolve;
+      });
+    }
     if (pickMode === 'cancel') {
       return { ok: true, cancelled: true };
     }
@@ -200,6 +220,7 @@ function App() {
   const view = params.get('view') || 'security';
   const folderPickerEnabled = params.get('folderPicker') !== 'false';
   const pickMode = params.get('pickMode') || 'select';
+  const saveMode = params.get('saveMode') || 'ok';
   const expandSavedPath = params.get('expandSavedPath') === 'true';
   const initialFolder = params.get('initialFolder') || undefined;
   const theme = params.get('theme');
@@ -211,14 +232,30 @@ function App() {
     return React.createElement(IncomingFolderHarness, { folderPickerEnabled, pickMode });
   }
   if (view === 'vault') {
-    return React.createElement(VaultFolderHarness, { folderPickerEnabled, pickMode, initialFolder });
+    return React.createElement(VaultFolderHarness, { folderPickerEnabled, pickMode, saveMode, initialFolder });
   }
-  return React.createElement(SecurityFolderHarness, { folderPickerEnabled, pickMode, expandSavedPath });
+  return React.createElement(SecurityFolderHarness, { folderPickerEnabled, pickMode, saveMode, expandSavedPath });
 }
 
-createRoot(document.getElementById('root')).render(
-  React.createElement(LazyMotion, { features: domAnimation, strict: true }, React.createElement(App))
-);
+async function mount() {
+  const params = new URLSearchParams(window.location.search);
+  const locale = params.get('locale') || 'en';
+  if (locale !== 'en') {
+    window.localStorage.setItem('airbridge_ui_prefs', JSON.stringify({ language: locale }));
+    await loadLocaleCatalog(locale);
+  } else {
+    window.localStorage.removeItem('airbridge_ui_prefs');
+  }
+  const app = React.createElement(
+    LazyMotion,
+    { features: domAnimation, strict: true },
+    locale !== 'en'
+      ? React.createElement(I18nProvider, null, React.createElement(App))
+      : React.createElement(App)
+  );
+  createRoot(document.getElementById('root')).render(app);
+}
+void mount();
 `;
 
 function createHarnessPlugin() {
@@ -572,6 +609,122 @@ async function run() {
 
       await page.close();
       console.log('PASS: VaultFolderModal hides Browse when folderPicker is false');
+    }
+
+    // 11. SecurityTabPanel & VaultFolderModal: Browse shows Loader2 spinner and disables controls while picking
+    {
+      // SecurityTabPanel
+      const securityPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await securityPage.route('**/api/**', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ events: [] }) })
+      );
+      await securityPage.goto(
+        `${baseUrl}/__save_folder_picker_harness?view=security&folderPicker=true&pickMode=deferred`,
+        { waitUntil: 'domcontentloaded' }
+      );
+      const secBrowseBtn = securityPage.getByRole('button', { name: 'Browse for save folder' });
+      await secBrowseBtn.waitFor({ state: 'visible' });
+      await secBrowseBtn.click();
+      await secBrowseBtn.locator('svg.animate-spin').waitFor({ state: 'visible' });
+      assert.equal(await secBrowseBtn.isDisabled(), true);
+      assert.equal(await securityPage.getByLabel('Save Folder', { exact: true }).isDisabled(), true);
+      assert.equal(await securityPage.getByRole('button', { name: 'Save', exact: true }).isDisabled(), true);
+      assert.equal(
+        await securityPage.getByRole('group', { name: 'Quick save folder presets' }).getByRole('button', { name: '~/Desktop', exact: true }).isDisabled(),
+        true
+      );
+      await securityPage.evaluate(() => window.__resolveFolderPick?.({ ok: true, cancelled: true }));
+      await securityPage.waitForFunction(() => !document.querySelector('[aria-label="Browse for save folder"] svg.animate-spin'));
+      assert.equal(await secBrowseBtn.isDisabled(), false);
+      assert.equal(await securityPage.getByLabel('Save Folder', { exact: true }).inputValue(), '~/Downloads/AirBridge');
+      assert.equal((await securityPage.getByTestId('default-folder-error').textContent()).trim(), '');
+      await securityPage.close();
+
+      // VaultFolderModal
+      const vaultPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await vaultPage.goto(
+        `${baseUrl}/__save_folder_picker_harness?view=vault&folderPicker=true&pickMode=deferred`,
+        { waitUntil: 'domcontentloaded' }
+      );
+      const vaultBrowseBtn = vaultPage.getByTestId('vault-folder-browse');
+      await vaultBrowseBtn.waitFor({ state: 'visible' });
+      await vaultBrowseBtn.click();
+      await vaultBrowseBtn.locator('svg.animate-spin').waitFor({ state: 'visible' });
+      assert.equal(await vaultBrowseBtn.isDisabled(), true);
+      assert.equal(await vaultPage.getByTestId('vault-folder-input').isDisabled(), true);
+      assert.equal(await vaultPage.getByTestId('vault-folder-save').isDisabled(), true);
+      await vaultPage.evaluate(() => window.__resolveFolderPick?.({ ok: true, cancelled: true }));
+      await vaultPage.waitForFunction(() => !document.querySelector('[data-testid="vault-folder-browse"] svg.animate-spin'));
+      assert.equal(await vaultBrowseBtn.isDisabled(), false);
+      assert.equal(await vaultPage.getByTestId('vault-folder-input').inputValue(), '/Users/alex/Downloads/AirBridge');
+      assert.equal((await vaultPage.getByTestId('vault-folder-error').textContent()).trim(), '');
+      await vaultPage.close();
+      console.log('PASS: Both SecurityTabPanel and VaultFolderModal show Loader2 spinner and disable controls while picking');
+    }
+
+    // 12. SecurityTabPanel & VaultFolderModal: Non-English locale sets lang="en" on fallback server errors and clears on edit
+    {
+      // SecurityTabPanel in Spanish locale
+      const securityPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await securityPage.route('**/api/**', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ events: [] }) })
+      );
+      await securityPage.goto(
+        `${baseUrl}/__save_folder_picker_harness?view=security&folderPicker=true&saveMode=error&locale=es`,
+        { waitUntil: 'domcontentloaded' }
+      );
+      const secError = securityPage.getByTestId('default-folder-error');
+      await secError.waitFor({ state: 'attached' });
+      const secInput = securityPage.locator('input[dir="ltr"][placeholder="~/Downloads/AirBridge"]');
+      await secInput.waitFor({ state: 'visible' });
+      await secInput.fill('/tmp/unwritable-dir');
+      await securityPage.locator('form button[type="submit"]').click();
+      await securityPage.waitForFunction(
+        () => (document.querySelector('[data-testid="default-folder-error"]')?.textContent || '').includes('Directory is not writable')
+      );
+      assert.equal(await secError.getAttribute('lang'), 'en');
+
+      // Editing input clears error and fallback lang
+      await secInput.fill('/tmp/writable-dir');
+      await securityPage.waitForFunction(
+        () => (document.querySelector('[data-testid="default-folder-error"]')?.textContent || '').trim() === ''
+      );
+      assert.equal(await secError.getAttribute('lang'), null);
+
+      // Localized empty-path validation error does NOT set lang="en"
+      await secInput.fill('   ');
+      await securityPage.locator('form button[type="submit"]').click();
+      await securityPage.waitForFunction(
+        () => (document.querySelector('[data-testid="default-folder-error"]')?.textContent || '').trim().length > 0
+      );
+      assert.equal(await secError.getAttribute('lang'), null);
+      await securityPage.close();
+
+      // VaultFolderModal in Spanish locale
+      const vaultPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await vaultPage.goto(
+        `${baseUrl}/__save_folder_picker_harness?view=vault&folderPicker=true&saveMode=error&locale=es`,
+        { waitUntil: 'domcontentloaded' }
+      );
+      const vaultError = vaultPage.getByTestId('vault-folder-error');
+      await vaultError.waitFor({ state: 'attached' });
+      const vaultInput = vaultPage.getByTestId('vault-folder-input');
+      await vaultInput.waitFor({ state: 'visible' });
+      await vaultInput.fill('/tmp/unwritable-vault');
+      await vaultPage.getByTestId('vault-folder-save').click();
+      await vaultPage.waitForFunction(
+        () => (document.querySelector('[data-testid="vault-folder-error"]')?.textContent || '').includes('Directory is not writable')
+      );
+      assert.equal(await vaultError.getAttribute('lang'), 'en');
+
+      // Editing input clears error and fallback lang
+      await vaultInput.fill('/tmp/writable-vault');
+      await vaultPage.waitForFunction(
+        () => (document.querySelector('[data-testid="vault-folder-error"]')?.textContent || '').trim() === ''
+      );
+      assert.equal(await vaultError.getAttribute('lang'), null);
+      await vaultPage.close();
+      console.log('PASS: Both SecurityTabPanel and VaultFolderModal tag fallback server errors with lang="en" in non-English locales and clear on edit');
     }
   } finally {
     await browser.close();
