@@ -502,12 +502,35 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
       /Cannot use --exclude-file with "get".*only supported with "send"/,
     );
     assert.throws(
-      () => parseArgs(['send', '--zip', 'file.txt'], {}),
-      /Cannot use --zip with "send".*only supported with "get"/,
+      () => parseArgs(['ls', '--zip'], {}),
+      /Cannot use --zip with "ls".*only supported with: send, get/,
+    );
+    const sendZip = parseArgs(['send', '--zip', 'folder'], {});
+    assert.equal(sendZip.command, 'send');
+    assert.equal(sendZip.zip, true);
+    assert.deepEqual(sendZip.paths, ['folder']);
+
+    const implicitSendZip = parseArgs(['--zip', 'folder'], {});
+    assert.equal(implicitSendZip.command, 'send');
+    assert.equal(implicitSendZip.zip, true);
+    assert.deepEqual(implicitSendZip.paths, ['folder']);
+
+    const sendZipNamed = parseArgs(
+      ['send', '--zip', '--name', 'release-bundle', 'folder'],
+      {},
+    );
+    assert.equal(sendZipNamed.command, 'send');
+    assert.equal(sendZipNamed.zip, true);
+    assert.equal(sendZipNamed.name, 'release-bundle');
+    assert.deepEqual(sendZipNamed.paths, ['folder']);
+
+    assert.throws(
+      () => parseArgs(['send', '--zip', '--resume', 'folder'], {}),
+      /Cannot combine --resume with --zip/,
     );
     assert.throws(
-      () => parseArgs(['--zip', 'file.txt'], {}),
-      /Cannot use --zip with "send".*only supported with "get"/,
+      () => parseArgs(['send', '--zip', '-'], {}),
+      /Cannot combine --zip with piped stdin/,
     );
     assert.throws(
       () => parseArgs(['ls', '--overwrite'], {}),
@@ -635,8 +658,16 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
         pattern: /Cannot use --exclude with "get"/,
       },
       {
-        args: ['send', '--zip', 'file.txt'],
-        pattern: /Cannot use --zip with "send"/,
+        args: ['ls', '--zip'],
+        pattern: /Cannot use --zip with "ls"/,
+      },
+      {
+        args: ['send', '--zip', '--resume', 'file.txt'],
+        pattern: /Cannot combine --resume with --zip/,
+      },
+      {
+        args: ['send', '--zip', '-'],
+        pattern: /Cannot combine --zip with piped stdin/,
       },
       {
         args: ['watch', '-o', '-'],

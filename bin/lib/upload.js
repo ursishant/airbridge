@@ -105,6 +105,38 @@ function sanitizeStdinFilename(rawName) {
   return trimmed;
 }
 
+function sanitizeZipArchiveName(rawName) {
+  const trimmed = String(rawName ?? '').trim();
+  if (!trimmed) {
+    throw new Error(`Invalid filename for --name: "${rawName}"`);
+  }
+  const safe = sanitizeStdinFilename(trimmed);
+  return safe.toLowerCase().endsWith('.zip') ? safe : `${safe}.zip`;
+}
+
+async function deriveZipArchiveName(inputPaths, cwd, archiveName) {
+  if (
+    archiveName !== undefined &&
+    archiveName !== null &&
+    String(archiveName).trim() !== ''
+  ) {
+    return sanitizeZipArchiveName(archiveName);
+  }
+  if (Array.isArray(inputPaths) && inputPaths.length === 1) {
+    const resolved = path.resolve(cwd, inputPaths[0]);
+    try {
+      const stat = await fs.promises.stat(resolved);
+      if (stat.isDirectory()) {
+        const baseName = path.basename(resolved);
+        if (baseName && !baseName.startsWith('.')) {
+          return sanitizeZipArchiveName(baseName);
+        }
+      }
+    } catch {}
+  }
+  return 'airbridge-bundle.zip';
+}
+
 function normalizePositiveInt(value, fallback, max = Infinity) {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) return fallback;
@@ -1805,6 +1837,188 @@ async function uploadStdin(options) {
   }
 }
 
+async function uploadPathsAsZip(options) {
+  const {
+    baseUrl,
+    inputPaths,
+    cwd = process.cwd(),
+    excludePatterns = [],
+    recipients = [],
+    sender = os.hostname(),
+    pin = null,
+    fetchImpl = fetch,
+    signal = null,
+    progress = null,
+    parallelThresholdBytes = DEFAULT_PARALLEL_THRESHOLD_BYTES,
+    chunkSizeBytes = DEFAULT_PARALLEL_CHUNK_BYTES,
+    concurrency = DEFAULT_PARALLEL_CONCURRENCY,
+    throttleBytesPerSec = 0,
+    bandwidthLimiter = null,
+    fsConcurrency = DEFAULT_FS_CONCURRENCY,
+    highWaterMark = DEFAULT_STREAM_HIGH_WATER_MARK,
+    encrypt = false,
+    passphrase = null,
+    abencChunkSize = ABENC2_DEFAULT_CHUNK_SIZE,
+    resume = false,
+    archiveName = null,
+    maxChunkRetries,
+    retryBaseDelayMs,
+    retryMaxDelayMs,
+  } = options;
+
+  if (resume) {
+    throw new Error(
+      'Cannot combine --resume with --zip (temporary ZIP archives are generated fresh per send). Omit --resume to upload a fresh ZIP bundle, or omit --zip to resume individual files.',
+    );
+  }
+
+  if (
+    archiveName !== undefined &&
+    archiveName !== null &&
+    String(archiveName).trim() !== ''
+  ) {
+    sanitizeZipArchiveName(archiveName);
+  }
+
+  const limiter = resolveUploadLimiter(bandwidthLimiter, throttleBytesPerSec);
+  const threshold = Math.max(
+    1,
+    Number(parallelThresholdBytes) || DEFAULT_PARALLEL_THRESHOLD_BYTES,
+  );
+  const fsLimit = normalizePositiveInt(fsConcurrency, DEFAULT_FS_CONCURRENCY);
+
+  const walkState = {
+    skippedHidden: [],
+    excludedCount: 0,
+    discoveredFiles: 0,
+    discoveredBytes: 0,
+  };
+
+  let tempPath = null;
+  let writeStream = null;
+
+  try {
+    if (signal && signal.aborted) {
+      throw createAbortError('Upload cancelled.');
+    }
+
+    const items = [];
+    const walker = walkUploadItems(inputPaths, cwd, {
+      excludePatterns,
+      signal,
+      fsConcurrency: fsLimit,
+      highWaterMark,
+      state: walkState,
+    });
+    for await (const item of walker) {
+      if (signal && signal.aborted) {
+        throw createAbortError('Upload cancelled.');
+      }
+      items.push(item);
+    }
+
+    if (signal && signal.aborted) {
+      throw createAbortError('Upload cancelled.');
+    }
+
+    if (items.length === 0) {
+      throw new Error('No transferable files found in the specified path(s).');
+    }
+
+    items.sort((a, b) =>
+      a.relativePath < b.relativePath
+        ? -1
+        : a.relativePath > b.relativePath
+          ? 1
+          : 0,
+    );
+
+    const zipName = await deriveZipArchiveName(inputPaths, cwd, archiveName);
+
+    if (progress) {
+      progress.start({
+        phase: 'Bundling',
+        totalBytes: null,
+        totalFiles: items.length,
+        label: zipName,
+      });
+    }
+
+    const { writeCompressedZipToStream } = require('../../server/lib/fastZip');
+    tempPath = path.join(
+      os.tmpdir(),
+      `airbridge-send-zip-${crypto.randomBytes(8).toString('hex')}.zip`,
+    );
+    writeStream = fs.createWriteStream(tempPath, { mode: 0o600 });
+
+    const zipEntries = items.map((item) => ({
+      fullPath: item.fullPath,
+      archiveName: item.relativePath,
+      size: item.size,
+      mtimeMs: item.mtimeMs,
+    }));
+
+    await writeCompressedZipToStream(zipEntries, writeStream, { signal });
+    writeStream = null;
+
+    if (signal && signal.aborted) {
+      throw createAbortError('Upload cancelled.');
+    }
+
+    const zipStat = await fs.promises.stat(tempPath);
+    const uploadRes = await uploadItems({
+      baseUrl,
+      items: [
+        {
+          fullPath: tempPath,
+          relativePath: zipName,
+          filename: zipName,
+          size: zipStat.size,
+          mtimeMs: zipStat.mtimeMs,
+        },
+      ],
+      recipients,
+      sender,
+      pin,
+      fetchImpl,
+      signal,
+      progress,
+      parallelThresholdBytes: threshold,
+      ...(options.chunkSizeBytes !== undefined ? { chunkSizeBytes } : {}),
+      concurrency,
+      bandwidthLimiter: limiter,
+      encrypt,
+      passphrase,
+      abencChunkSize,
+      resume: false,
+      ...(maxChunkRetries !== undefined ? { maxChunkRetries } : {}),
+      ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
+      ...(retryMaxDelayMs !== undefined ? { retryMaxDelayMs } : {}),
+    });
+
+    return {
+      ...uploadRes,
+      skippedHidden: walkState.skippedHidden,
+      excludedCount: walkState.excludedCount,
+    };
+  } catch (err) {
+    if (isAbortError(err, signal)) {
+      throw createAbortError('Upload cancelled.');
+    }
+    throw err;
+  } finally {
+    if (writeStream && !writeStream.destroyed) {
+      writeStream.destroy();
+    }
+    if (tempPath) {
+      await fs.promises.unlink(tempPath).catch(() => {});
+    }
+    if (progress) {
+      progress.finish();
+    }
+  }
+}
+
 /**
  * Streams discovered files from `walkUploadItems` directly into bounded
  * `uploadSmallBatch` HTTP requests and `uploadFileParallel` transfers so
@@ -1825,6 +2039,10 @@ async function uploadStdin(options) {
  *   already uploaded on the server.
  */
 async function uploadPathsStreaming(options) {
+  if (options && options.zip) {
+    return uploadPathsAsZip(options);
+  }
+
   const {
     baseUrl,
     inputPaths,
@@ -2192,6 +2410,7 @@ module.exports = {
   DEFAULT_CHUNK_RETRY_MAX_MS,
   STDIN_RESUME_UNSUPPORTED_ERROR,
   sanitizeStdinFilename,
+  sanitizeZipArchiveName,
   generateTransferFileId,
   isRetryableChunkError,
   walkUploadItems,
@@ -2201,6 +2420,7 @@ module.exports = {
   uploadFileParallel,
   uploadSmallBatch,
   uploadItems,
+  uploadPathsAsZip,
   uploadPathsStreaming,
   uploadStdin,
 };

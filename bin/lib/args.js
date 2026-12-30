@@ -490,8 +490,9 @@ const CLI_SPEC = Object.freeze({
       valueType: 'boolean',
       repeatable: false,
       group: 'Download & Watch',
-      commands: Object.freeze(['get']),
-      description: 'Download folder or --all as a ZIP archive',
+      commands: Object.freeze(['send', 'get']),
+      description:
+        'Bundle folder/files into a ZIP archive on "send", or download folder/--all as a ZIP archive on "get"',
     }),
     Object.freeze({
       flags: Object.freeze(['--all']),
@@ -627,7 +628,8 @@ const CLI_SPEC = Object.freeze({
       repeatable: false,
       group: 'Upload & QR Share',
       commands: Object.freeze(['send']),
-      description: 'Filename for piped stdin uploads (use "-" or pipe stdin)',
+      description:
+        'Filename for piped stdin uploads or custom archive name with "send --zip"',
     }),
     Object.freeze({
       flags: Object.freeze(['--exclude']),
@@ -1396,10 +1398,11 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
   if (
     parsed.command === 'send' &&
     parsed.name !== null &&
+    !parsed.zip &&
     parsed.paths.some((targetPath) => targetPath !== '-')
   ) {
     throw new Error(
-      '--name is only valid for stdin uploads (use "airbridge send --name <filename> -" or pipe stdin without file paths).',
+      '--name is only valid for stdin uploads or "send --zip" (use "airbridge send --name <filename> -", pipe stdin without file paths, or pass --zip).',
     );
   }
 
@@ -1453,6 +1456,23 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
   if (parsed.command === 'send' && parsed.resume && parsed.encrypt) {
     throw new Error(
       'Cannot combine --resume with --encrypt (each ABENC2 encryption session uses a fresh random salt and nonce prefix). Omit --resume to upload a fresh encrypted payload.',
+    );
+  }
+
+  if (parsed.command === 'send' && parsed.resume && parsed.zip) {
+    throw new Error(
+      'Cannot combine --resume with --zip (temporary ZIP archives are generated fresh per send). Omit --resume to upload a fresh ZIP bundle, or omit --zip to resume individual files.',
+    );
+  }
+
+  if (
+    parsed.command === 'send' &&
+    parsed.zip &&
+    Array.isArray(parsed.paths) &&
+    parsed.paths.includes('-')
+  ) {
+    throw new Error(
+      'Cannot combine --zip with piped stdin uploads ("-"). Save stdin to a regular file first, or omit --zip.',
     );
   }
 

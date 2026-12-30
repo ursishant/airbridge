@@ -5,6 +5,31 @@ const { promisify } = require('util');
 
 const deflateRawAsync = promisify(zlib.deflateRaw);
 const HAS_NATIVE_CRC32 = typeof zlib.crc32 === 'function';
+let fallbackCrcTable = null;
+
+function computeCrc32(buf, prevCrc = 0, useNative = HAS_NATIVE_CRC32) {
+  if (!buf || buf.length === 0) {
+    return prevCrc >>> 0;
+  }
+  if (useNative && HAS_NATIVE_CRC32) {
+    return zlib.crc32(buf, prevCrc >>> 0) >>> 0;
+  }
+  if (!fallbackCrcTable) {
+    fallbackCrcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i += 1) {
+      let c = i;
+      for (let j = 0; j < 8; j += 1) {
+        c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      }
+      fallbackCrcTable[i] = c >>> 0;
+    }
+  }
+  let crc = (prevCrc ^ 0xffffffff) >>> 0;
+  for (let i = 0; i < buf.length; i += 1) {
+    crc = fallbackCrcTable[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
 const ZIP_STREAM_HWM = 4 * 1024 * 1024;
 const PREFETCH_ENTRY_MAX_BYTES = 4 * 1024 * 1024;
 const STORED_PREFETCH_MAX_BYTES = PREFETCH_ENTRY_MAX_BYTES;
@@ -269,8 +294,13 @@ function buildStoredZipPlan(entries) {
   };
 }
 
-function writeWithBackpressure(res, buf, signal) {
-  if (signal.aborted || res.destroyed || res.writableEnded) {
+function writeWithBackpressure(res, buf, signal, abortSignal = null) {
+  if (
+    signal.aborted ||
+    (abortSignal && abortSignal.aborted) ||
+    res.destroyed ||
+    res.writableEnded
+  ) {
     return Promise.reject(new Error('Stream aborted'));
   }
   if (res.write(buf)) {
@@ -281,6 +311,9 @@ function writeWithBackpressure(res, buf, signal) {
       res.off('drain', onDrain);
       res.off('close', onClose);
       res.off('error', onError);
+      if (abortSignal) {
+        abortSignal.removeEventListener('abort', onAbort);
+      }
     };
     const onDrain = () => {
       cleanup();
@@ -294,9 +327,16 @@ function writeWithBackpressure(res, buf, signal) {
       cleanup();
       reject(err || new Error('Response write error'));
     };
+    const onAbort = () => {
+      cleanup();
+      reject(new Error('Stream aborted'));
+    };
     res.on('drain', onDrain);
     res.on('close', onClose);
     res.on('error', onError);
+    if (abortSignal) {
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+    }
   });
 }
 
@@ -1356,7 +1396,7 @@ async function preparePrefetchEntry(entry, offsetGuess = 0n, signal = null) {
     rawBuf = null;
     return null;
   }
-  const crc = zlib.crc32(rawBuf) >>> 0;
+  const crc = computeCrc32(rawBuf, 0);
   const sizeNum = rawBuf.length;
   let method = 0;
   let payload = rawBuf;
@@ -1388,6 +1428,354 @@ async function preparePrefetchEntry(entry, offsetGuess = 0n, signal = null) {
     needZip64: BigInt(sizeNum) >= 0xffffffffn || offsetGuess >= 0xffffffffn,
     payload,
   };
+}
+
+/**
+ * Writes a selective lossless DEFLATE ZIP archive to any Node.js Writable stream
+ * without HTTP req/res assumptions. Falls back to pure-JS CRC32 when zlib.crc32
+ * is unavailable.
+ */
+async function writeCompressedZipToStream(entries, writable, options = {}) {
+  const bandwidthLimiter =
+    options && options.bandwidthLimiter ? options.bandwidthLimiter : null;
+  const externalSignal = options && options.signal ? options.signal : null;
+  const shouldEnd = options && options.end === false ? false : true;
+
+  const signal = { aborted: false };
+  const abortController = new AbortController();
+  let activeStreams = [];
+  let writeError = null;
+  let closedEarly = false;
+  let finishedNormally = false;
+
+  const prefetchPromises = new Map();
+  let nextPrefetchIdx = 0;
+  let queuedBytes = 0;
+
+  const clearPrefetchState = () => {
+    prefetchPromises.clear();
+    queuedBytes = 0;
+  };
+
+  const destroyActiveStreams = () => {
+    for (const s of activeStreams) {
+      try {
+        s.destroy();
+      } catch {}
+    }
+    activeStreams = [];
+  };
+
+  const abortInternal = () => {
+    signal.aborted = true;
+    if (!abortController.signal.aborted) {
+      abortController.abort();
+    }
+    clearPrefetchState();
+    destroyActiveStreams();
+  };
+
+  const onExternalAbort = () => {
+    abortInternal();
+  };
+
+  const onWriteError = (err) => {
+    if (!writeError) {
+      writeError = err || new Error('ZIP stream write error');
+    }
+    abortInternal();
+  };
+
+  const onWritableClose = () => {
+    if (!finishedNormally) {
+      closedEarly = true;
+      abortInternal();
+    }
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      const abortErr = new Error('ZIP bundling aborted.');
+      abortErr.name = 'AbortError';
+      abortErr.code = 'ABORT_ERR';
+      throw abortErr;
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  writable.on('error', onWriteError);
+  writable.on('close', onWritableClose);
+
+  const plan = [];
+  let cursorOffset = 0n;
+
+  const {
+    write: writeCoalesced,
+    flush: flushCoalesced,
+    release: releaseCoalesced,
+  } = createCoalescedWriter(
+    writable,
+    signal,
+    bandwidthLimiter,
+    abortController.signal,
+  );
+
+  const pumpPrefetch = () => {
+    while (
+      prefetchPromises.size < PREFETCH_CONCURRENCY &&
+      nextPrefetchIdx < entries.length &&
+      !signal.aborted
+    ) {
+      const entry = entries[nextPrefetchIdx];
+      const sz = Math.max(0, Number(entry.size) || 0);
+      if (sz <= 0 || sz > PREFETCH_ENTRY_MAX_BYTES) {
+        nextPrefetchIdx++;
+        continue;
+      }
+      if (
+        queuedBytes + sz > COMPRESSED_PREFETCH_MAX_TOTAL_BYTES &&
+        prefetchPromises.size > 0
+      ) {
+        break;
+      }
+      const idx = nextPrefetchIdx++;
+      queuedBytes += sz;
+      const p = preparePrefetchEntry(entry, cursorOffset, signal);
+      p.catch(() => {});
+      prefetchPromises.set(idx, { promise: p, bytes: sz });
+    }
+  };
+
+  try {
+    pumpPrefetch();
+
+    for (let idx = 0; idx < entries.length; idx++) {
+      if (signal.aborted) break;
+      const entry = entries[idx];
+      const sizeNum = Math.max(0, Number(entry.size) || 0);
+
+      if (prefetchPromises.has(idx)) {
+        const slot = prefetchPromises.get(idx);
+        prefetchPromises.delete(idx);
+        let prepared;
+        let failed = false;
+        try {
+          prepared = await slot.promise;
+        } catch (err) {
+          failed = true;
+          throw err;
+        } finally {
+          queuedBytes = Math.max(0, queuedBytes - slot.bytes);
+          if (!failed && !signal.aborted) {
+            pumpPrefetch();
+          }
+        }
+        if (signal.aborted || !prepared) break;
+
+        prepared.offset = cursorOffset;
+        prepared.needZip64 =
+          prepared.size >= 0xffffffffn || prepared.offset >= 0xffffffffn;
+        const lfh = buildLocalFileHeader(prepared);
+        await writeCoalesced(lfh);
+        cursorOffset += BigInt(lfh.length);
+        await writeCoalesced(prepared.payload);
+        cursorOffset += prepared.compSize;
+        prepared.payload = null;
+        prepared.endOffset = cursorOffset;
+        plan.push(prepared);
+        continue;
+      }
+
+      if (nextPrefetchIdx <= idx) {
+        nextPrefetchIdx = idx + 1;
+      }
+      pumpPrefetch();
+      const cleanName = String(entry.archiveName || 'file').replace(/^\/+/, '');
+      const nameBuf = Buffer.from(cleanName, 'utf8');
+      const dos = toDosTimeDate(entry.mtimeMs);
+      const size = BigInt(sizeNum);
+
+      if (sizeNum === 0) {
+        const item = {
+          fullPath: entry.fullPath,
+          nameBuf,
+          dos,
+          sizeNum: 0,
+          size: 0n,
+          compSizeNum: 0,
+          compSize: 0n,
+          method: 0,
+          crc: 0,
+          hasDescriptor: false,
+          offset: cursorOffset,
+          needZip64: cursorOffset >= 0xffffffffn,
+        };
+        const lfh = buildLocalFileHeader(item);
+        await writeCoalesced(lfh);
+        cursorOffset += BigInt(lfh.length);
+        item.endOffset = cursorOffset;
+        plan.push(item);
+        continue;
+      }
+
+      const useDeflate = isCompressiblePath(entry.fullPath);
+      const needZip64 = size >= 0xffffff00n || cursorOffset >= 0xffffffffn;
+      const item = {
+        fullPath: entry.fullPath,
+        nameBuf,
+        dos,
+        sizeNum,
+        size,
+        compSizeNum: 0,
+        compSize: 0n,
+        method: useDeflate ? 8 : 0,
+        crc: 0,
+        hasDescriptor: true,
+        offset: cursorOffset,
+        needZip64,
+      };
+
+      const lfh = buildLocalFileHeader(item);
+      await writeCoalesced(lfh);
+      await flushCoalesced();
+      cursorOffset += BigInt(lfh.length);
+
+      let crc = 0;
+      let compBytes = 0n;
+      const rs = fs.createReadStream(entry.fullPath, {
+        start: 0,
+        end: sizeNum - 1,
+        highWaterMark: useDeflate ? 2 * 1024 * 1024 : ZIP_STREAM_HWM,
+      });
+
+      if (useDeflate) {
+        const deflater = zlib.createDeflateRaw({
+          level: DEFLATE_LEVEL,
+          chunkSize: 1024 * 1024,
+        });
+        activeStreams = [rs, deflater];
+        rs.on('data', (rawChunk) => {
+          crc = computeCrc32(rawChunk, crc);
+        });
+        rs.on('error', (err) => deflater.destroy(err));
+        rs.pipe(deflater);
+
+        for await (const compChunk of deflater) {
+          if (signal.aborted) break;
+          compBytes += BigInt(compChunk.length);
+          await writeWithBackpressure(
+            writable,
+            compChunk,
+            signal,
+            abortController.signal,
+          );
+        }
+      } else {
+        activeStreams = [rs];
+        for await (const chunk of rs) {
+          if (signal.aborted) break;
+          crc = computeCrc32(chunk, crc);
+          compBytes += BigInt(chunk.length);
+          await writeWithBackpressure(
+            writable,
+            chunk,
+            signal,
+            abortController.signal,
+          );
+        }
+      }
+
+      activeStreams = [];
+      if (signal.aborted) break;
+
+      item.crc = crc >>> 0;
+      item.compSize = compBytes;
+      item.compSizeNum = Number(compBytes);
+      cursorOffset += compBytes;
+
+      const dd = buildDataDescriptor(item);
+      await writeCoalesced(dd);
+      cursorOffset += BigInt(dd.length);
+      item.endOffset = cursorOffset;
+      plan.push(item);
+    }
+
+    if (writeError) {
+      throw writeError;
+    }
+    if (externalSignal && externalSignal.aborted) {
+      const abortErr = new Error('ZIP bundling aborted.');
+      abortErr.name = 'AbortError';
+      abortErr.code = 'ABORT_ERR';
+      throw abortErr;
+    }
+    if (closedEarly || signal.aborted) {
+      throw new Error('ZIP output stream closed before completion.');
+    }
+
+    const footer = buildCentralDirectoryBuffer(plan);
+    await writeCoalesced(footer);
+    cursorOffset += BigInt(footer.length);
+    await flushCoalesced();
+
+    if (shouldEnd) {
+      await new Promise((resolve, reject) => {
+        const onFinish = () => {
+          finishedNormally = true;
+          cleanup();
+          resolve();
+        };
+        const onEndError = (err) => {
+          cleanup();
+          reject(err || new Error('ZIP stream end error'));
+        };
+        const onEndClose = () => {
+          cleanup();
+          if (finishedNormally) {
+            resolve();
+          } else {
+            reject(writeError || new Error('ZIP output stream closed early.'));
+          }
+        };
+        const cleanup = () => {
+          writable.off('finish', onFinish);
+          writable.off('error', onEndError);
+          writable.off('close', onEndClose);
+        };
+        writable.once('finish', onFinish);
+        writable.once('error', onEndError);
+        writable.once('close', onEndClose);
+        writable.end();
+      });
+    } else {
+      finishedNormally = true;
+    }
+
+    return {
+      totalBytes: cursorOffset,
+      entryCount: plan.length,
+    };
+  } catch (err) {
+    if (writeError) {
+      throw writeError;
+    }
+    if (externalSignal && externalSignal.aborted) {
+      const abortErr = new Error('ZIP bundling aborted.');
+      abortErr.name = 'AbortError';
+      abortErr.code = 'ABORT_ERR';
+      throw abortErr;
+    }
+    throw err;
+  } finally {
+    signal.aborted = true;
+    releaseCoalesced();
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+    writable.off('error', onWriteError);
+    writable.off('close', onWritableClose);
+    clearPrefetchState();
+    destroyActiveStreams();
+  }
 }
 
 /**
@@ -1643,6 +2031,7 @@ async function streamCompressedZipResponse(entries, req, res, options = {}) {
 
 module.exports = {
   HAS_NATIVE_CRC32,
+  computeCrc32,
   isCompressiblePath,
   collectArchiveEntriesAsync,
   buildStoredZipPlan,
@@ -1650,4 +2039,5 @@ module.exports = {
   computeEntryCrcAsync,
   streamStoredZipResponse,
   streamCompressedZipResponse,
+  writeCompressedZipToStream,
 };

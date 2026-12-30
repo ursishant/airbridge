@@ -1985,6 +1985,12 @@ async function runCli(argv, io = {}) {
         );
       }
 
+      if (isStdinMode && parsed.zip) {
+        throw new Error(
+          'Cannot combine --zip with piped stdin uploads. Save stdin to a regular file first, or omit --zip.',
+        );
+      }
+
       if (
         !isStdinMode &&
         (!Array.isArray(parsed.paths) || parsed.paths.length === 0)
@@ -2085,6 +2091,7 @@ async function runCli(argv, io = {}) {
             );
             const hostToken =
               !io.disableLocalStage &&
+              !parsed.zip &&
               !parsed.encrypt &&
               !parsed.throttleBytesPerSec &&
               !parsed.resume &&
@@ -2148,6 +2155,8 @@ async function runCli(argv, io = {}) {
                 highWaterMark: io.highWaterMark,
                 encrypt: parsed.encrypt,
                 passphrase: encryptPassphrase,
+                zip: parsed.zip,
+                archiveName: parsed.name,
                 ...(io.abencChunkSize !== undefined
                   ? { abencChunkSize: io.abencChunkSize }
                   : {}),
