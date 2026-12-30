@@ -325,7 +325,21 @@
 
   // Unified clipboard feedback controller with inline manual fallback
   const copyButtonTimers = new WeakMap();
+  const copyFallbackTriggers = new WeakMap();
   let copyFallbackSeq = 0;
+
+  function dismissInlineCopyFallback(box) {
+    if (!box || box.hidden) return;
+    box.hidden = true;
+    const triggerEl = copyFallbackTriggers.get(box);
+    if (
+      triggerEl &&
+      triggerEl.isConnected &&
+      typeof triggerEl.focus === 'function'
+    ) {
+      triggerEl.focus();
+    }
+  }
 
   function selectFieldContents(field) {
     if (!field) return;
@@ -350,7 +364,11 @@
     });
   }
 
-  function showInlineCopyFallback(host, text, { insertBefore = null } = {}) {
+  function showInlineCopyFallback(
+    host,
+    text,
+    { insertBefore = null, trigger = null } = {},
+  ) {
     if (!host) return null;
     let box = host.querySelector(':scope > [data-copy-fallback]');
     const multiline = text.includes('\n');
@@ -363,6 +381,13 @@
       box.setAttribute('data-copy-fallback', '');
       box.setAttribute('role', 'region');
       box.setAttribute('aria-label', 'Manual copy fallback');
+      box.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          dismissInlineCopyFallback(box);
+        }
+      });
 
       const head = document.createElement('div');
       head.className = 'copy-fallback-head';
@@ -375,7 +400,7 @@
       closeBtn.className = 'copy-fallback-close';
       closeBtn.textContent = 'Dismiss';
       closeBtn.addEventListener('click', () => {
-        box.hidden = true;
+        dismissInlineCopyFallback(box);
       });
       head.append(lbl, closeBtn);
       box.appendChild(head);
@@ -420,6 +445,11 @@
       if (multiline && field.tagName === 'TEXTAREA') {
         field.rows = Math.min(6, Math.max(2, text.split('\n').length));
       }
+    }
+    if (trigger) {
+      copyFallbackTriggers.set(box, trigger);
+    } else {
+      copyFallbackTriggers.delete(box);
     }
     box.hidden = false;
     selectFieldContents(field);
@@ -477,6 +507,7 @@
       if (statusEl) statusEl.textContent = statusErrorText || errorToast;
       showInlineCopyFallback(fallbackHost, text, {
         insertBefore: fallbackInsertBefore,
+        trigger,
       });
       toast(errorToast);
     }
@@ -1760,11 +1791,60 @@
     });
   });
 
+  // Reusable WAI-ARIA APG tablist helper (roving tabindex + Arrow/Home/End keys)
+  function initTablist({ tabs, getTabKey, onSelect, panel = null }) {
+    function sync(activeKey) {
+      let activeTab = null;
+      tabs.forEach((t) => {
+        const isActive = getTabKey(t) === activeKey;
+        t.classList.toggle('is-active', isActive);
+        t.setAttribute('aria-selected', String(isActive));
+        t.setAttribute('tabindex', isActive ? '0' : '-1');
+        if (isActive) activeTab = t;
+      });
+      if (panel && activeTab && activeTab.id) {
+        panel.setAttribute('aria-labelledby', activeTab.id);
+      }
+      return activeTab;
+    }
+
+    tabs.forEach((t, idx) => {
+      t.addEventListener('click', () => onSelect(getTabKey(t), t));
+      t.addEventListener('keydown', (e) => {
+        if (!tabs.length) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft')
+          nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = tabs.length - 1;
+        else return;
+        e.preventDefault();
+        const nextTab = tabs[nextIdx];
+        if (!nextTab) return;
+        onSelect(getTabKey(nextTab), nextTab);
+        nextTab.focus();
+      });
+    });
+
+    return { sync };
+  }
+
   // Inner Demo Tabs
   const demoBox = document.getElementById('demo-tablist');
   const demoSlider = document.getElementById('demo-slider');
   const demoTabs = Array.from(document.querySelectorAll('.demo-tab'));
   const demoPanels = Array.from(document.querySelectorAll('.demo-panel'));
+  const demoTablist = initTablist({
+    tabs: demoTabs,
+    getTabKey: (t) => t.dataset.demo,
+    onSelect: (tab) =>
+      store.dispatch({
+        type: 'SET_DEMO_TAB',
+        tab,
+        scrollIntoView: true,
+      }),
+  });
   function updateDemoTabFades() {
     if (!demoBox) return;
     const maxScroll = demoBox.scrollWidth - demoBox.clientWidth;
@@ -1794,13 +1874,7 @@
     const next = DEMO_TABS.includes(s.activeDemoTab)
       ? s.activeDemoTab
       : 'transfer';
-    let active = null;
-    demoTabs.forEach((t) => {
-      const m = t.dataset.demo === next;
-      t.classList.toggle('is-active', m);
-      t.setAttribute('aria-selected', String(m));
-      if (m) active = t;
-    });
+    const active = demoTablist.sync(next);
     demoPanels.forEach((p) => {
       p.hidden = p.dataset.demoPanel !== next;
     });
@@ -1814,15 +1888,6 @@
       });
     }
   }
-  demoTabs.forEach((t) =>
-    t.addEventListener('click', () =>
-      store.dispatch({
-        type: 'SET_DEMO_TAB',
-        tab: t.dataset.demo,
-        scrollIntoView: true,
-      }),
-    ),
-  );
 
   // Pair Modal & Live Join URL Renderer (single source of truth via store.getJoinUrl())
   const pairModal = document.getElementById('pair-modal');
@@ -2147,8 +2212,15 @@
   const termBox = document.getElementById('term-tablist');
   const termSlider = document.getElementById('term-slider');
   const termTabs = Array.from(document.querySelectorAll('.term-tab'));
+  const termPanel = document.getElementById('term-panel');
   const termCode = document.getElementById('term-code');
   const termNote = document.getElementById('term-note');
+  const termTablist = initTablist({
+    tabs: termTabs,
+    getTabKey: (t) => t.dataset.term,
+    onSelect: (tab) => store.dispatch({ type: 'SET_TERM_TAB', tab }),
+    panel: termPanel,
+  });
   function getCmds(s = store.getState()) {
     const joinUrl = store.getJoinUrl();
     const port = (s.qsPort || '').trim() || DEFAULT_QS_PORT;
@@ -2178,20 +2250,9 @@
     const e = getCmds(s)[curTerm];
     if (termCode) termCode.textContent = e.code;
     if (termNote) termNote.textContent = e.note;
-    let active = null;
-    termTabs.forEach((t) => {
-      const m = t.dataset.term === curTerm;
-      t.classList.toggle('is-active', m);
-      t.setAttribute('aria-selected', String(m));
-      if (m) active = t;
-    });
+    const active = termTablist.sync(curTerm);
     if (active) slide(termBox, termSlider, active);
   }
-  termTabs.forEach((t) =>
-    t.addEventListener('click', () =>
-      store.dispatch({ type: 'SET_TERM_TAB', tab: t.dataset.term }),
-    ),
-  );
   document.getElementById('qs-ip')?.addEventListener('input', (e) => {
     store.dispatch({ type: 'SET_QS_IP', ip: e.target.value });
   });

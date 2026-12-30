@@ -1020,9 +1020,9 @@ async function run() {
         }
       }
 
-      // Playground & FAQ inputs: #bento-pin-input, #chat-input
+      // Playground, Quickstart & FAQ inputs: #bento-pin-input, #chat-input, .term-custom-inputs label
       assertBorderChecks(
-        await measureControlBorders(matrixPage, ['#bento-pin-input', '#chat-input']),
+        await measureControlBorders(matrixPage, ['#bento-pin-input', '#chat-input', '.term-custom-inputs label']),
         `${th.name}/page`,
         failures,
       );
@@ -1054,7 +1054,166 @@ async function run() {
         await runAxeColorContrast(matrixPage, comboLabel, failures);
       }
     }
+
+    // SC 2.3.3: .typing-dots i pauses under prefers-reduced-motion: reduce
+    const typingDotsState = await matrixPage.evaluate(() => {
+      document.querySelector('.q-pill[data-q]')?.click();
+      return Array.from(document.querySelectorAll('.typing-dots i')).map((dot) => {
+        const st = window.getComputedStyle(dot);
+        return {
+          animationName: st.animationName,
+          opacity: Number.parseFloat(st.opacity),
+        };
+      });
+    });
+    if (
+      typingDotsState.length !== 3 ||
+      typingDotsState.some((d) => d.animationName !== 'none' || !Number.isFinite(d.opacity) || d.opacity <= 0)
+    ) {
+      failures.push(`[sc-2.3.3] .typing-dots i did not pause with steady opacity under reduced motion: ${JSON.stringify(typingDotsState)}`);
+    }
+
     await matrixContext.close();
+
+    // 12. APG tablists (SC 1.3.1, 2.1.1, 2.4.3, 4.1.2), 15 unique Copy labels (SC 2.4.6), and copy fallback focus & target size (SC 2.4.3, 2.5.8)
+    const tablistContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      reducedMotion: 'reduce',
+    });
+    const tablistPage = await tablistContext.newPage();
+    await tablistPage.route('https://api.github.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stargazers_count: 128 }) }),
+    );
+    await tablistPage.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: () => Promise.reject(new Error('Clipboard blocked in test')),
+        },
+      });
+    });
+    await tablistPage.goto(url, { waitUntil: 'domcontentloaded' });
+    await tablistPage.waitForSelector('#island-shell');
+
+    async function auditTablist(selector, label, { multiPanel }) {
+      const readState = () =>
+        tablistPage.evaluate((sel) => {
+          const list = document.querySelector(sel);
+          const tabs = Array.from(list?.querySelectorAll('button[role="tab"]') || []);
+          return {
+            activeId: document.activeElement?.id || null,
+            tabs: tabs.map((t) => {
+              const panelId = t.getAttribute('aria-controls');
+              const panel = panelId ? document.getElementById(panelId) : null;
+              return {
+                id: t.id || null,
+                controls: panelId,
+                selected: t.getAttribute('aria-selected'),
+                tabindex: t.getAttribute('tabindex'),
+                panelRole: panel?.getAttribute('role') || null,
+                panelLabelledBy: panel?.getAttribute('aria-labelledby') || null,
+                panelHidden: panel ? panel.hidden : null,
+              };
+            }),
+          };
+        }, selector);
+
+      const assertActiveIndex = (state, expectedIdx, step, checkFocus = true) => {
+        const ids = state.tabs.map((t) => t.id).filter(Boolean);
+        if (state.tabs.length < 2 || new Set(ids).size !== state.tabs.length) {
+          failures.push(`[tablist][${label}/${step}] Missing or duplicate tab IDs: ${JSON.stringify(state.tabs)}`);
+          return;
+        }
+        const expectedTab = state.tabs[expectedIdx];
+        if (checkFocus && state.activeId !== expectedTab.id) {
+          failures.push(`[tablist][${label}/${step}] Expected focus on #${expectedTab.id}, got #${state.activeId}`);
+        }
+        state.tabs.forEach((t, i) => {
+          const isTarget = i === expectedIdx;
+          if (t.selected !== String(isTarget) || t.tabindex !== (isTarget ? '0' : '-1')) {
+            failures.push(`[tablist][${label}/${step}] Tab #${t.id} expected aria-selected=${isTarget} tabindex=${isTarget ? '0' : '-1'}, got ${JSON.stringify(t)}`);
+          }
+          if (!t.controls || t.panelRole !== 'tabpanel') {
+            failures.push(`[tablist][${label}/${step}] Tab #${t.id} missing valid aria-controls -> role="tabpanel": ${JSON.stringify(t)}`);
+          }
+          if (multiPanel) {
+            if (t.panelLabelledBy !== t.id || t.panelHidden !== !isTarget) {
+              failures.push(`[tablist][${label}/${step}] Panel for #${t.id} mismatch: ${JSON.stringify(t)}`);
+            }
+          } else if (isTarget && (t.panelLabelledBy !== t.id || t.panelHidden)) {
+            failures.push(`[tablist][${label}/${step}] Shared tabpanel mismatch for active #${t.id}: ${JSON.stringify(t)}`);
+          }
+        });
+      };
+
+      const initial = await readState();
+      assertActiveIndex(initial, 0, 'initial', false);
+      const lastIdx = initial.tabs.length - 1;
+
+      await tablistPage.locator(`${selector} button[role="tab"]`).first().focus();
+      await tablistPage.keyboard.press('ArrowRight');
+      assertActiveIndex(await readState(), 1, 'ArrowRight');
+
+      await tablistPage.keyboard.press('End');
+      assertActiveIndex(await readState(), lastIdx, 'End');
+
+      await tablistPage.keyboard.press('ArrowRight');
+      assertActiveIndex(await readState(), 0, 'ArrowRight-wrap');
+
+      await tablistPage.keyboard.press('ArrowLeft');
+      assertActiveIndex(await readState(), lastIdx, 'ArrowLeft-wrap');
+
+      await tablistPage.keyboard.press('Home');
+      assertActiveIndex(await readState(), 0, 'Home');
+    }
+
+    await auditTablist('#demo-tablist', 'demo-tablist', { multiPanel: true });
+    await auditTablist('#term-tablist', 'term-tablist', { multiPanel: false });
+
+    // SC 2.4.6: All 15 download/command Copy buttons expose unique descriptive aria-labels while keeping visible "Copy" text
+    const copyButtons = await tablistPage.evaluate(() =>
+      Array.from(document.querySelectorAll('[data-copy-hash], [data-copy-cmd]')).map((btn) => ({
+        text: (btn.textContent || '').trim(),
+        ariaLabel: (btn.getAttribute('aria-label') || '').trim(),
+      })),
+    );
+    const uniqueCopyLabels = new Set(copyButtons.map((b) => b.ariaLabel).filter(Boolean));
+    if (
+      copyButtons.length !== 15 ||
+      uniqueCopyLabels.size !== 15 ||
+      copyButtons.some((b) => b.text !== 'Copy' || !b.ariaLabel || b.ariaLabel === 'Copy' || !b.ariaLabel.startsWith('Copy '))
+    ) {
+      failures.push(`[sc-2.4.6] Expected 15 unique descriptive Copy button aria-labels, got ${JSON.stringify(copyButtons)}`);
+    }
+
+    // SC 2.4.3 & SC 2.5.8: Inline copy fallback close button >= 24px and restores focus on Escape and click
+    await tablistPage.click('#copy-term');
+    await tablistPage.waitForSelector('.term-card [data-copy-fallback]:not([hidden])');
+    const closeBox = await tablistPage.locator('.term-card .copy-fallback-close').boundingBox();
+    if (!closeBox || closeBox.height < MIN_TARGET_PX || closeBox.width < MIN_TARGET_PX) {
+      failures.push(`[sc-2.5.8] .copy-fallback-close under ${MIN_TARGET_PX}px: ${JSON.stringify(closeBox)}`);
+    }
+    await tablistPage.keyboard.press('Escape');
+    const afterEscape = await tablistPage.evaluate(() => ({
+      hidden: Boolean(document.querySelector('.term-card [data-copy-fallback]')?.hidden),
+      activeId: document.activeElement?.id || null,
+    }));
+    if (!afterEscape.hidden || afterEscape.activeId !== 'copy-term') {
+      failures.push(`[sc-2.4.3] Copy fallback Escape dismiss did not hide and restore focus to #copy-term: ${JSON.stringify(afterEscape)}`);
+    }
+
+    await tablistPage.click('#copy-term');
+    await tablistPage.waitForSelector('.term-card [data-copy-fallback]:not([hidden])');
+    await tablistPage.click('.term-card .copy-fallback-close');
+    const afterCloseClick = await tablistPage.evaluate(() => ({
+      hidden: Boolean(document.querySelector('.term-card [data-copy-fallback]')?.hidden),
+      activeId: document.activeElement?.id || null,
+    }));
+    if (!afterCloseClick.hidden || afterCloseClick.activeId !== 'copy-term') {
+      failures.push(`[sc-2.4.3] Copy fallback close click did not hide and restore focus to #copy-term: ${JSON.stringify(afterCloseClick)}`);
+    }
+
+    await tablistContext.close();
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));
