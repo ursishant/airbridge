@@ -297,4 +297,79 @@ describe('CLI_SPEC-driven help rendering', () => {
       },
     );
   });
+
+  it('points parse errors on recognized commands and aliases to subcommand help', async () => {
+    const commandErrorCases = [
+      { argv: ['get', '--qr'], expectedHelp: 'airbridge get --help' },
+      { argv: ['pull', '--qr'], expectedHelp: 'airbridge get --help' },
+      {
+        argv: ['watch', '--throttle', '2m'],
+        expectedHelp: 'airbridge watch --help',
+      },
+      {
+        argv: ['receive', '--throttle', '2m'],
+        expectedHelp: 'airbridge watch --help',
+      },
+      {
+        argv: ['status', '--encrypt'],
+        expectedHelp: 'airbridge status --help',
+      },
+      {
+        argv: ['devices', '--encrypt'],
+        expectedHelp: 'airbridge peers --help',
+      },
+      {
+        argv: ['scan', '--encrypt'],
+        expectedHelp: 'airbridge discover --help',
+      },
+      {
+        argv: ['paste', '--qr'],
+        expectedHelp: 'airbridge paste --help',
+      },
+      {
+        argv: ['--port', '5050', 'get', '--qr'],
+        expectedHelp: 'airbridge get --help',
+      },
+      {
+        argv: ['--json', 'status', '--encrypt'],
+        expectedHelp: 'airbridge status --help',
+      },
+    ];
+
+    for (const { argv, expectedHelp } of commandErrorCases) {
+      const io = createCaptureIo();
+      const code = await runCli(argv, io);
+      assert.equal(
+        code,
+        1,
+        `Expected exit 1 for "airbridge ${argv.join(' ')}"`,
+      );
+      assert.equal(io.getOut(), '');
+      assert.ok(
+        io.getErr().includes(`Run "${expectedHelp}" for usage information.`),
+        `Expected "${expectedHelp}" hint for "airbridge ${argv.join(' ')}", got:\n${io.getErr()}`,
+      );
+    }
+
+    const globalErrorCases = [
+      ['--unknown-flag'],
+      ['--host', 'ls', '--unknown-flag'],
+      ['./file.txt', '--unknown-flag'],
+    ];
+
+    for (const argv of globalErrorCases) {
+      const io = createCaptureIo();
+      const code = await runCli(argv, io);
+      assert.equal(
+        code,
+        1,
+        `Expected exit 1 for "airbridge ${argv.join(' ')}"`,
+      );
+      assert.equal(io.getOut(), '');
+      assert.ok(
+        io.getErr().includes('Run "airbridge --help" for usage information.'),
+        `Expected global help hint for "airbridge ${argv.join(' ')}", got:\n${io.getErr()}`,
+      );
+    }
+  });
 });

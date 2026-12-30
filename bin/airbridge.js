@@ -3,7 +3,41 @@
 
 const path = require('node:path');
 const pkg = require('../package.json');
-const { parseArgs, getHelpText } = require('./lib/args');
+const { CLI_SPEC, parseArgs, getHelpText } = require('./lib/args');
+
+const COMMAND_ALIAS_TO_NAME = new Map();
+for (const cmd of CLI_SPEC.commands) {
+  COMMAND_ALIAS_TO_NAME.set(cmd.name, cmd.name);
+  for (const alias of cmd.aliases || []) {
+    COMMAND_ALIAS_TO_NAME.set(alias, cmd.name);
+  }
+}
+
+const VALUE_TAKING_FLAGS = new Set();
+for (const opt of CLI_SPEC.options) {
+  if (opt.valueType !== 'boolean') {
+    for (const flag of opt.flags) {
+      VALUE_TAKING_FLAGS.add(flag);
+    }
+  }
+}
+
+function detectCommandFromArgv(argv) {
+  if (!Array.isArray(argv)) return null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (typeof token !== 'string' || !token) continue;
+    if (token === '--') break;
+    if (token.startsWith('-')) {
+      if (!token.includes('=') && VALUE_TAKING_FLAGS.has(token)) {
+        i += 1;
+      }
+      continue;
+    }
+    return COMMAND_ALIAS_TO_NAME.get(token) || null;
+  }
+  return null;
+}
 
 function formatCliUpdateStatus(updateStatus) {
   if (!updateStatus || typeof updateStatus !== 'object') return null;
@@ -264,8 +298,12 @@ async function runCli(argv, io = {}) {
   try {
     parsed = parseArgs(argv, env);
   } catch (err) {
+    const detectedCommand = detectCommandFromArgv(argv);
+    const helpHint = detectedCommand
+      ? `airbridge ${detectedCommand} --help`
+      : 'airbridge --help';
     stderr.write(`Error: ${err.message}\n`);
-    stderr.write('Run "airbridge --help" for usage information.\n');
+    stderr.write(`Run "${helpHint}" for usage information.\n`);
     return 1;
   }
 

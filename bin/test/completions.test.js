@@ -354,4 +354,230 @@ describe('CLI_SPEC parity with generated completion scripts', () => {
     assert.match(probe.stdout, /DISC:discover/);
     assert.match(probe.stdout, /REMEMBER_HOSTS:list add remove default/);
   });
+
+  it('scopes Bash flag completions per command, aliases, and implicit send', (t) => {
+    const check = spawnSync('bash', ['-n'], {
+      input: bashScript,
+      encoding: 'utf8',
+    });
+    if (check.error && check.error.code === 'ENOENT') {
+      t.skip('bash not installed in environment');
+      return;
+    }
+
+    const expectedFlagsFor = (canonicalName) =>
+      CLI_SPEC.options
+        .filter(
+          (opt) =>
+            opt.commands.includes('*') || opt.commands.includes(canonicalName),
+        )
+        .flatMap((opt) => opt.flags)
+        .sort();
+
+    const probeLines = [bashScript];
+    const cases = [];
+
+    for (const cmd of CLI_SPEC.commands) {
+      for (const invoked of [cmd.name, ...(cmd.aliases || [])]) {
+        const key = `CMD_${invoked.replace(/[^a-z0-9]/gi, '_')}`;
+        cases.push({ key, canonical: cmd.name, invoked });
+        probeLines.push(
+          `COMP_WORDS=(airbridge ${invoked} -)`,
+          'COMP_CWORD=2',
+          '_airbridge_completions',
+          `printf "${key}:%s\\n" "\${COMPREPLY[*]}"`,
+        );
+      }
+    }
+
+    probeLines.push(
+      'COMP_WORDS=(airbridge -)',
+      'COMP_CWORD=1',
+      '_airbridge_completions',
+      'printf "IMPLICIT_TOP:%s\\n" "${COMPREPLY[*]}"',
+      'COMP_WORDS=(airbridge ./report.pdf -)',
+      'COMP_CWORD=2',
+      '_airbridge_completions',
+      'printf "IMPLICIT_FILE:%s\\n" "${COMPREPLY[*]}"',
+    );
+
+    const probe = spawnSync('bash', ['-c', probeLines.join('\n')], {
+      encoding: 'utf8',
+    });
+    assert.equal(probe.status, 0, probe.stderr);
+
+    const results = new Map();
+    for (const line of probe.stdout.trim().split('\n')) {
+      const idx = line.indexOf(':');
+      if (idx === -1) continue;
+      const key = line.slice(0, idx);
+      const val = line.slice(idx + 1).trim();
+      results.set(key, val ? val.split(/\s+/).sort() : []);
+    }
+
+    for (const { key, canonical, invoked } of cases) {
+      const actual = results.get(key);
+      const expected = expectedFlagsFor(canonical);
+      assert.deepEqual(
+        actual,
+        expected,
+        `Bash flag completion mismatch for "${invoked}" (canonical "${canonical}")`,
+      );
+    }
+
+    assert.ok(!results.get('CMD_ls').includes('--qr'));
+    assert.ok(!results.get('CMD_send').includes('--zip'));
+    assert.ok(!results.get('CMD_status').includes('--timeout'));
+
+    const expectedSend = expectedFlagsFor('send');
+    assert.deepEqual(results.get('IMPLICIT_TOP'), expectedSend);
+    assert.deepEqual(results.get('IMPLICIT_FILE'), expectedSend);
+  });
+
+  it('scopes Zsh option specs to top-level implicit send and per-command args blocks', () => {
+    const expectedFlagsFor = (canonicalName) =>
+      CLI_SPEC.options
+        .filter(
+          (opt) =>
+            opt.commands.includes('*') || opt.commands.includes(canonicalName),
+        )
+        .flatMap((opt) => opt.flags)
+        .sort();
+
+    const extractFlagsFromBlock = (blockText) => {
+      const flags = [];
+      const regex = /^\s+'\*?(-{1,2}[a-z0-9-]+)(?:=|\[)/gm;
+      let match;
+      while ((match = regex.exec(blockText)) !== null) {
+        flags.push(match[1]);
+      }
+      return flags.sort();
+    };
+
+    const stateSplit = zshScript.indexOf('  case "$state" in');
+    assert.ok(stateSplit > 0, 'Zsh script missing state switch');
+    const topLevelSection = zshScript.slice(0, stateSplit);
+    const argsSection = zshScript.slice(stateSplit);
+
+    const topLevelFlags = extractFlagsFromBlock(topLevelSection);
+    assert.deepEqual(topLevelFlags, expectedFlagsFor('send'));
+    assert.ok(!topLevelFlags.includes('--zip'));
+    assert.ok(!topLevelFlags.includes('--timeout'));
+
+    for (const cmd of CLI_SPEC.commands) {
+      const pattern = [cmd.name, ...(cmd.aliases || [])].join('|');
+      const escapedPattern = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const caseMatch = argsSection.match(
+        new RegExp(
+          `        ${escapedPattern}\\)\\n([\\s\\S]*?)\\n          ;;`,
+        ),
+      );
+      assert.ok(caseMatch, `Zsh script missing args case for "${pattern}"`);
+
+      const blockFlags = extractFlagsFromBlock(caseMatch[1]);
+      assert.deepEqual(
+        blockFlags,
+        expectedFlagsFor(cmd.name),
+        `Zsh flag mismatch for "${pattern}"`,
+      );
+    }
+
+    const lsBlock = argsSection.match(/        ls\)\n([\s\S]*?)\n          ;;/);
+    const sendBlock = argsSection.match(
+      /        send\)\n([\s\S]*?)\n          ;;/,
+    );
+    const statusBlock = argsSection.match(
+      /        status\)\n([\s\S]*?)\n          ;;/,
+    );
+    assert.ok(!extractFlagsFromBlock(lsBlock[1]).includes('--qr'));
+    assert.ok(!extractFlagsFromBlock(sendBlock[1]).includes('--zip'));
+    assert.ok(!extractFlagsFromBlock(statusBlock[1]).includes('--timeout'));
+  });
+
+  it('guards Fish option completions with __fish_seen_subcommand_from and preserves implicit send', () => {
+    const optionsHeaderIndex = fishScript.indexOf('# Options\n');
+    assert.ok(optionsHeaderIndex > 0, 'Fish script missing # Options section');
+    const optionLines = fishScript
+      .slice(optionsHeaderIndex + '# Options\n'.length)
+      .trim()
+      .split('\n')
+      .filter(Boolean);
+
+    const parsedEntries = optionLines.map((line) => {
+      const condMatch = line.match(/-n '([^']+)'/);
+      const shortMatch = line.match(/ -s ([a-zA-Z0-9])\b/);
+      const longMatch = line.match(/ -l ([a-z0-9-]+)\b/);
+      const flags = [];
+      if (shortMatch) flags.push(`-${shortMatch[1]}`);
+      if (longMatch) flags.push(`--${longMatch[1]}`);
+      return {
+        line,
+        condition: condMatch ? condMatch[1] : null,
+        flags,
+      };
+    });
+
+    const matchesFishCondition = (condition, activeSubcommand) => {
+      if (!condition) return true;
+      const clauses = condition.split('; or ').map((part) => part.trim());
+      return clauses.some((clause) => {
+        if (clause.startsWith('not __fish_seen_subcommand_from ')) {
+          const list = clause
+            .slice('not __fish_seen_subcommand_from '.length)
+            .split(/\s+/);
+          return !activeSubcommand || !list.includes(activeSubcommand);
+        }
+        if (clause.startsWith('__fish_seen_subcommand_from ')) {
+          const list = clause
+            .slice('__fish_seen_subcommand_from '.length)
+            .split(/\s+/);
+          return Boolean(activeSubcommand && list.includes(activeSubcommand));
+        }
+        throw new Error(`Unexpected Fish condition clause: ${clause}`);
+      });
+    };
+
+    const fishFlagsFor = (activeSubcommand) =>
+      parsedEntries
+        .filter((entry) =>
+          matchesFishCondition(entry.condition, activeSubcommand),
+        )
+        .flatMap((entry) => entry.flags)
+        .sort();
+
+    const expectedFlagsFor = (canonicalName) =>
+      CLI_SPEC.options
+        .filter(
+          (opt) =>
+            opt.commands.includes('*') || opt.commands.includes(canonicalName),
+        )
+        .flatMap((opt) => opt.flags)
+        .sort();
+
+    for (const cmd of CLI_SPEC.commands) {
+      for (const invoked of [cmd.name, ...(cmd.aliases || [])]) {
+        assert.deepEqual(
+          fishFlagsFor(invoked),
+          expectedFlagsFor(cmd.name),
+          `Fish flag completion mismatch for "${invoked}" (canonical "${cmd.name}")`,
+        );
+      }
+    }
+
+    assert.ok(!fishFlagsFor('ls').includes('--qr'));
+    assert.ok(!fishFlagsFor('send').includes('--zip'));
+    assert.ok(!fishFlagsFor('status').includes('--timeout'));
+    assert.deepEqual(fishFlagsFor(null), expectedFlagsFor('send'));
+
+    // Global (*) flags should have no -n condition
+    for (const entry of parsedEntries) {
+      if (entry.flags.includes('--help') || entry.flags.includes('--version')) {
+        assert.equal(
+          entry.condition,
+          null,
+          `Global flag line should not have -n guard: ${entry.line}`,
+        );
+      }
+    }
+  });
 });
