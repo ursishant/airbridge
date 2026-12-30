@@ -242,7 +242,7 @@ async function verifyVariantFocusCycle(page, { variant, beforeTestId, inputTestI
   const blurred = await readFocusMetrics(input);
   assert.equal(blurred.isFocusVisible, false, `[${label}/${variant}] blurred input must not match :focus-visible`);
   assert.equal(blurred.outlineStyle, 'none', `[${label}/${variant}] blurred input must have outlineStyle none`);
-  assert.equal(blurred.borderTopColor, expectedBorder, `[${label}/${variant}] blurred input must use resting --border`);
+  assert.equal(blurred.borderTopColor, expectedBorder, `[${label}/${variant}] blurred input must use resting --ab-input-border`);
   assert.equal(blurred.boxShadow, 'none', `[${label}/${variant}] blurred input must not have static boxShadow`);
 
   // Keyboard Tab into input -> :focus-visible active
@@ -296,7 +296,7 @@ async function testVaultInlineRenameFocusRings(browser, baseUrl) {
       }
 
       const expectedFocusRing = await resolveCssColor(page, '--focus-ring');
-      const expectedBorder = await resolveCssColor(page, '--border');
+      const expectedBorder = await resolveCssColor(page, '--ab-input-border');
 
       await verifyVariantFocusCycle(page, {
         variant: 'list',
