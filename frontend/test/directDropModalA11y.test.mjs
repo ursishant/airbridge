@@ -929,7 +929,9 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
             {
               fileId: 'f1',
               name: 'bundle.zip',
-              relativePath: 'release-assets/bundle.zip',
+              // Keep single-file flat relativePath so this milestone test drives the
+              // server-pushed direct_pipe_progress/done flow instead of showDirectoryPicker fetch.
+              relativePath: 'bundle.zip',
               size: 1000,
               mime: 'application/zip',
             },
@@ -1077,7 +1079,7 @@ async function runIncomingAndLiveAnnouncerMilestoneSuite(browser, baseUrl) {
             {
               fileId: 'f_err',
               name: 'broken.bin',
-              relativePath: 'broken-kit/broken.bin',
+              relativePath: 'broken.bin',
               size: 1000,
               mime: 'application/octet-stream',
             },
