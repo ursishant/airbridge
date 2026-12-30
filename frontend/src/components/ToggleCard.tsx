@@ -26,7 +26,7 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
   checked,
   onChange,
   disabled = false,
-  activeColor = 'bg-[#10B981]',
+  activeColor = 'bg-[#047857] dark:bg-[#059669]',
   ariaLabel,
   className = '',
 }) => {
@@ -57,7 +57,7 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
           {icon}
           <span>{title}</span>
         </span>
-        <span className="block text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
+        <span className="block text-xs text-[#4B5563] dark:text-[#94A3B8] mt-0.5">
           {description}
         </span>
       </span>
@@ -65,7 +65,7 @@ export const ToggleCard: React.FC<ToggleCardProps> = ({
       <span
         aria-hidden="true"
         className={`relative inline-flex h-[30px] w-[50px] shrink-0 items-center rounded-full p-[3px] transition-colors duration-250 ease-out ${
-          checked ? activeColor : 'bg-[#E5E7EB] dark:bg-[#2C303E]'
+          checked ? activeColor : 'bg-[#6B7280] dark:bg-[#71717A]'
         }`}
       >
         <m.span

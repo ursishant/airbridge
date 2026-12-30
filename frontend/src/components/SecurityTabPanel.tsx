@@ -208,7 +208,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
         checked={localEnabled}
         onChange={onToggleProtection}
         disabled={!isHost}
-        activeColor="bg-[#10B981]"
+        activeColor="bg-[#047857] dark:bg-[#059669]"
         ariaLabel={t('officeSecurity.enableProtection')}
         className="mb-3"
       />
@@ -410,7 +410,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                 if (!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy) return;
                 void onUpdateHostClipboardPolicy({ paused: !hostClipboardPolicy.paused });
               }}
-              activeColor="bg-[#10B981]"
+              activeColor="bg-[#047857] dark:bg-[#059669]"
               ariaLabel={t('officeSecurity.hostClipboardSyncAria')}
             />
             <ToggleCard

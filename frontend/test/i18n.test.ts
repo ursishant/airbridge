@@ -1663,4 +1663,47 @@ describe('i18n core locale resolution & typed catalogs', () => {
       `Found untagged hardcoded English in showToast calls:\n${toastViolations.join('\n')}`
     );
   });
+
+  it('keeps host clipboard aria labels aligned with visible status and title text across all 8 locales', async () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const catalog = await loadLocaleCatalog(locale);
+
+      const privacyAriaTemplate = catalog['app.hostClipPrivacyButtonAria'];
+      assert.ok(
+        privacyAriaTemplate.startsWith('{status}'),
+        `${locale}: app.hostClipPrivacyButtonAria must start verbatim with {status}, got ${JSON.stringify(privacyAriaTemplate)}`
+      );
+      assert.equal(
+        /[()（）]/.test(privacyAriaTemplate),
+        false,
+        `${locale}: app.hostClipPrivacyButtonAria must not wrap {status} in parentheses, got ${JSON.stringify(privacyAriaTemplate)}`
+      );
+
+      for (const statusKey of [
+        'app.hostClipPrivacyProtected',
+        'app.hostClipPrivacyOpen',
+      ] as const) {
+        const visibleStatus = catalog[statusKey];
+        const renderedAria = interpolate(privacyAriaTemplate, { status: visibleStatus });
+        assert.ok(
+          renderedAria.startsWith(visibleStatus),
+          `${locale}: interpolated app.hostClipPrivacyButtonAria (${JSON.stringify(renderedAria)}) must start with ${statusKey} (${JSON.stringify(visibleStatus)})`
+        );
+      }
+
+      const syncTitle = catalog['officeSecurity.hostClipboardSyncTitle'];
+      const syncAria = catalog['officeSecurity.hostClipboardSyncAria'];
+      assert.ok(
+        syncAria.startsWith(syncTitle),
+        `${locale}: officeSecurity.hostClipboardSyncAria (${JSON.stringify(syncAria)}) must start verbatim with officeSecurity.hostClipboardSyncTitle (${JSON.stringify(syncTitle)})`
+      );
+
+      const excludeTitle = catalog['officeSecurity.hostClipboardExcludePasswordsTitle'];
+      const excludeAria = catalog['officeSecurity.hostClipboardExcludePasswordsAria'];
+      assert.ok(
+        excludeAria.startsWith(excludeTitle),
+        `${locale}: officeSecurity.hostClipboardExcludePasswordsAria (${JSON.stringify(excludeAria)}) must start verbatim with officeSecurity.hostClipboardExcludePasswordsTitle (${JSON.stringify(excludeTitle)})`
+      );
+    }
+  });
 });
