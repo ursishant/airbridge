@@ -1,5 +1,5 @@
-import { serverUrl } from './serverUrl';
-import { appendAuthQueryParams, getAuthHeaders } from './device';
+import { serverUrl } from './serverUrl.ts';
+import { appendAuthQueryParams, getAuthHeaders } from './device.ts';
 import { resolvePeerLabel, type PeerPreference } from './peerPreferences.ts';
 import type { RoomDirectoryEntry } from './roomDirectory';
 

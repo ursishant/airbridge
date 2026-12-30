@@ -10,6 +10,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
 import { sanitizeChatAttachments, type ChatAttachment } from '../utils/chatAttachments';
+import type { PendingUrlHandoff } from '../utils/urlHandoff';
 import {
   getDeviceId,
   setDeviceId,
@@ -154,7 +155,8 @@ export interface ServerRestartInfo extends ResolvedRestartTarget {
 
 export interface ToastAction {
   label: string;
-  onClick: () => void;
+  onClick?: () => void;
+  href?: string;
   variant?: 'primary' | 'secondary';
   testId?: string;
   dismissOnClick?: boolean;
@@ -550,6 +552,7 @@ export interface UseWebSocketOptions {
   onToast?: (toast: ToastInfo) => void;
   onChatMessage?: (message: ChatMessage) => void;
   onRoomDirectoryEntryRemoved?: (deviceId: string) => void;
+  getPeerPreferences?: () => Record<string, PeerPreference>;
   desktopNotificationsEnabled?: boolean;
 }
 
@@ -566,6 +569,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   useEffect(() => {
     onRoomDirectoryEntryRemovedRef.current = options?.onRoomDirectoryEntryRemoved;
   }, [options?.onRoomDirectoryEntryRemoved]);
+  const getPeerPreferencesRef = useRef(options?.getPeerPreferences);
+  useEffect(() => {
+    getPeerPreferencesRef.current = options?.getPeerPreferences;
+  }, [options?.getPeerPreferences]);
   const desktopNotificationsEnabledRef = useRef(Boolean(options?.desktopNotificationsEnabled));
   useEffect(() => {
     desktopNotificationsEnabledRef.current = Boolean(options?.desktopNotificationsEnabled);
@@ -647,7 +654,19 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
   const serverInfoRef = useRef<ServerInfo | null>(null);
-  const pendingUrlTargetsRef = useRef<Map<string, string>>(new Map());
+  const pendingUrlHandoffsRef = useRef<Map<string, PendingUrlHandoff[]>>(new Map());
+  const rejectPendingUrlHandoffs = useCallback(() => {
+    for (const queue of pendingUrlHandoffsRef.current.values()) {
+      for (const entry of queue) {
+        if (entry.timeoutId !== null) {
+          clearTimeout(entry.timeoutId);
+          entry.timeoutId = null;
+        }
+        entry.resolve(false);
+      }
+    }
+    pendingUrlHandoffsRef.current.clear();
+  }, []);
   useEffect(() => {
     serverInfoRef.current = serverInfo;
   }, [serverInfo]);
@@ -1053,7 +1072,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   const remaining = dismissToastEntry(toastQueueRef.current, toastId, Date.now());
                   syncToastQueue(remaining);
                 }
-                action.onClick();
+                action.onClick?.();
               },
             }))
           : undefined;
@@ -1882,6 +1901,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   data,
                   myDeviceId: myDeviceIdRef.current,
                   devices: devicesRef.current,
+                  roomDirectory: roomDirectoryRef.current,
+                  peerPreferences: getPeerPreferencesRef.current?.() ?? {},
                   getActiveLocale,
                   getServerInfo: () => serverInfoRef.current,
                   showToast,
@@ -1894,10 +1915,14 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               void import('../utils/urlHandoff').then(({ handleOpenUrlSent }) => {
                 handleOpenUrlSent(
                   data,
-                  pendingUrlTargetsRef.current,
+                  pendingUrlHandoffsRef.current,
                   devicesRef.current,
                   getActiveLocale(),
-                  showToast
+                  showToast,
+                  {
+                    roomDirectory: roomDirectoryRef.current,
+                    peerPreferences: getPeerPreferencesRef.current?.() ?? {},
+                  }
                 );
               });
               break;
@@ -1907,7 +1932,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               void import('../utils/urlHandoff').then(({ handleOpenUrlError }) => {
                 handleOpenUrlError(
                   data,
-                  pendingUrlTargetsRef.current,
+                  pendingUrlHandoffsRef.current,
                   getActiveLocale(),
                   showToast
                 );
@@ -2334,6 +2359,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         setIsConnected(false);
         markDirectoryOffline();
         wsRef.current = null;
+        rejectPendingUrlHandoffs();
         prevOnlinePeerIdsRef.current.clear();
         if (outboxMessagesRef.current.some((m) => m.status === 'sending')) {
           const resetOutbox = outboxMessagesRef.current.map((m) =>
@@ -2464,7 +2490,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }, delayMs);
       }
     }
-  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, flushOutboxForDevices, resetForServerStopping]);
+  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, flushOutboxForDevices, resetForServerStopping, rejectPendingUrlHandoffs]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -2621,6 +2647,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         toastTimeoutRef.current = null;
       }
       deferredRemovalQueueRef.current?.flushAll();
+      rejectPendingUrlHandoffs();
       if (wsRef.current) {
         const activeWs = wsRef.current;
         wsRef.current = null;
@@ -2628,7 +2655,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         activeWs.close();
       }
     };
-  }, [connect, initialQueryAuth, refreshInfo, showToast, markDirectoryOffline]);
+  }, [connect, initialQueryAuth, refreshInfo, showToast, markDirectoryOffline, rejectPendingUrlHandoffs]);
 
   // Office PIN Verification
   const verifyAndSetOfficePin = useCallback(
@@ -3123,7 +3150,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }, [showToast]);
 
   const sendUrlToDevice = useCallback(
-    (targetDeviceId: string, rawUrl: string, targetLabel?: string): boolean => {
+    async (targetDeviceId: string, rawUrl: string, targetLabel?: string): Promise<boolean> => {
       const activeLocale = getActiveLocale();
       if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
         showToast(translate(activeLocale, 'ws.notConnectedToRoom'), 'error');
@@ -3139,28 +3166,44 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         showToast(translate(activeLocale, 'ws.urlErrorInvalidUrl'), 'error');
         return false;
       }
-      void import('../utils/urlHandoff').then(({ prepareOutboundUrlHandoff }) => {
-        const prepared = prepareOutboundUrlHandoff(cleanTargetId, trimmedUrl);
-        if (!prepared.ok) {
-          showToast(translate(getActiveLocale(), prepared.errorKey), 'error');
-          return;
-        }
-        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-          showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
-          return;
-        }
-        if (targetLabel && targetLabel.trim()) {
-          pendingUrlTargetsRef.current.set(prepared.targetDeviceId, targetLabel.trim());
-        }
-        wsRef.current.send(
+      const {
+        prepareOutboundUrlHandoff,
+        enqueuePendingUrlHandoff,
+        dequeuePendingUrlHandoff,
+      } = await import('../utils/urlHandoff');
+      const prepared = prepareOutboundUrlHandoff(cleanTargetId, trimmedUrl);
+      if (!prepared.ok) {
+        showToast(translate(getActiveLocale(), prepared.errorKey), 'error');
+        return false;
+      }
+      const activeWs = wsRef.current;
+      if (isOfficeLockedRef.current || !activeWs || activeWs.readyState !== WebSocket.OPEN) {
+        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+        return false;
+      }
+      const { promise } = enqueuePendingUrlHandoff(
+        pendingUrlHandoffsRef.current,
+        prepared.targetDeviceId,
+        targetLabel
+      );
+      try {
+        activeWs.send(
           JSON.stringify({
             type: 'open_url_request',
             targetDeviceId: prepared.targetDeviceId,
             url: prepared.url,
           })
         );
-      });
-      return true;
+      } catch {
+        const failedEntry = dequeuePendingUrlHandoff(
+          pendingUrlHandoffsRef.current,
+          prepared.targetDeviceId
+        );
+        failedEntry?.resolve(false);
+        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+        return false;
+      }
+      return promise;
     },
     [isOfficeLocked, showToast]
   );

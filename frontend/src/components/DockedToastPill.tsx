@@ -4,7 +4,9 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react'
 import type { ToastInfo } from '../hooks/useWebSocket';
 import { useDockedPillFocus } from '../hooks/useDockedPillFocus';
 import { CompactButton } from './CompactButton';
+import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { useTranslation } from '../i18n';
+import { validateStrictHandoffUrl } from '../utils/urlLinks';
 
 export interface DockedToastPillProps {
   toast: ToastInfo | null;
@@ -122,21 +124,41 @@ export const DockedToastPill: React.FC<DockedToastPillProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0 ms-auto">
-            {toast.actions?.map((action, idx) => (
-              <CompactButton
-                key={action.testId || `${action.label}-${idx}`}
-                variant="pill"
-                data-testid={action.testId}
-                onClick={action.onClick}
-                className={`apple-press ab-toast-pill-action ${
-                  action.variant === 'primary'
-                    ? 'ab-toast-pill-action-primary'
-                    : 'ab-toast-pill-action-secondary'
-                }`}
-              >
-                {action.label}
-              </CompactButton>
-            ))}
+            {toast.actions?.map((action, idx) => {
+              const actionVariantClass = `apple-press ab-toast-pill-action ${
+                action.variant === 'primary'
+                  ? 'ab-toast-pill-action-primary'
+                  : 'ab-toast-pill-action-secondary'
+              }`;
+              if (action.href !== undefined) {
+                const safeHref = validateStrictHandoffUrl(action.href);
+                if (!safeHref) return null;
+                return (
+                  <a
+                    key={action.testId || `${action.label}-${idx}`}
+                    href={safeHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid={action.testId}
+                    onClick={action.onClick}
+                    className={`ab-target-pill ${INTERACTIVE_FOCUS_RING_CLASS} ab-compact-btn no-underline ${actionVariantClass}`}
+                  >
+                    {action.label}
+                  </a>
+                );
+              }
+              return (
+                <CompactButton
+                  key={action.testId || `${action.label}-${idx}`}
+                  variant="pill"
+                  data-testid={action.testId}
+                  onClick={action.onClick}
+                  className={actionVariantClass}
+                >
+                  {action.label}
+                </CompactButton>
+              );
+            })}
             {canDismiss && (
               <CompactButton
                 variant="icon"
