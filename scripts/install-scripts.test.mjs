@@ -811,7 +811,12 @@ function Get-FileHash {
   const harnessPath = path.join(root, 'run-install.ps1');
   fs.writeFileSync(
     harnessPath,
-    `param([string]$FromPath = '', [string]$Tag = '')
+    `param(
+  [string]$FromPath = '',
+  [string]$Tag = '',
+  [switch]$AutoStart,
+  [switch]$NoAutoStart
+)
 $ErrorActionPreference = 'Stop'
 
 function Get-Process {
@@ -872,13 +877,20 @@ function Invoke-AirBridgeCli {
   Write-Host ("airbridge-cli-stub " + ($Arguments -join " "))
 }
 ${hashOverride}
+$invokeArgs = @{}
 if ($FromPath -ne '') {
-  & '${psEscape(INSTALL_PS1)}' -From $FromPath -NoAutoStart -NoOpen
+  $invokeArgs['From'] = $FromPath
 } elseif ($Tag -ne '') {
-  & '${psEscape(INSTALL_PS1)}' -Tag $Tag -NoAutoStart -NoOpen
-} else {
-  & '${psEscape(INSTALL_PS1)}' -NoAutoStart -NoOpen
+  $invokeArgs['Tag'] = $Tag
 }
+if ($AutoStart) {
+  $invokeArgs['AutoStart'] = $true
+}
+if ($NoAutoStart) {
+  $invokeArgs['NoAutoStart'] = $true
+}
+$invokeArgs['NoOpen'] = $true
+& '${psEscape(INSTALL_PS1)}' @invokeArgs
 `,
   );
 
@@ -894,13 +906,22 @@ if ($FromPath -ne '') {
   };
 }
 
-function runPsInstall(fixture, { fromPath = '', tag = '' } = {}) {
+function runPsInstall(
+  fixture,
+  { fromPath = '', tag = '', autoStart = false, noAutoStart = true } = {},
+) {
   const args = ['-NoProfile', '-File', fixture.harnessPath];
   if (fromPath) {
     args.push('-FromPath', fromPath);
   }
   if (tag) {
     args.push('-Tag', tag);
+  }
+  if (autoStart) {
+    args.push('-AutoStart');
+  }
+  if (noAutoStart) {
+    args.push('-NoAutoStart');
   }
   return spawnSync('pwsh', args, {
     encoding: 'utf8',
@@ -1435,3 +1456,223 @@ test('server-go/install.sh defaults to no-autostart and enables autostart only w
     fs.rmSync(fixture.root, { recursive: true, force: true });
   }
 });
+
+test('root install.sh switching from go-beta to stable invokes Go uninstall --keep-binary before replacing binary', () => {
+  const fixture = createUnixFixture({
+    hashTool: null,
+    includeDownloadTools: false,
+  });
+  try {
+    const goLogPath = path.join(fixture.root, 'go-invocations.log');
+    const goBinPath = path.join(fixture.root, 'airbridge-go');
+    const stableBinPath = path.join(fixture.root, 'airbridge-stable');
+    const savedFilePath = path.join(fixture.uploadsDir, 'saved.txt');
+    const engineMarkerPath = path.join(fixture.dataDir, '.install-engine');
+
+    writeExecutable(
+      goBinPath,
+      `#!/bin/sh\necho "go-stub $*" >> "${goLogPath}"\necho "go-stub $*"\n`,
+    );
+    writeExecutable(stableBinPath, '#!/bin/sh\necho "stable-stub $*"\n');
+    fs.writeFileSync(savedFilePath, 'keep-user-upload\n');
+
+    const goInstallRes = runRootUnixInstall(fixture, [
+      '--channel',
+      'go-beta',
+      '--from',
+      goBinPath,
+      '--no-open',
+    ]);
+    assert.equal(
+      goInstallRes.status,
+      0,
+      goInstallRes.stderr || goInstallRes.stdout,
+    );
+    assert.equal(fs.readFileSync(engineMarkerPath, 'utf8'), 'go\n');
+
+    const stableInstallRes = runRootUnixInstall(fixture, [
+      '--from',
+      stableBinPath,
+    ]);
+    assert.equal(
+      stableInstallRes.status,
+      0,
+      stableInstallRes.stderr || stableInstallRes.stdout,
+    );
+
+    const goLog = fs.readFileSync(goLogPath, 'utf8');
+    const expectedCleanup = `go-stub uninstall --bin-path ${fixture.installedBinPath} --data-dir ${fixture.dataDir} --uploads-dir ${fixture.uploadsDir} --keep-binary`;
+    assert.ok(
+      goLog.includes(expectedCleanup),
+      `Expected Go uninstall --keep-binary before binary swap, got:\n${goLog}`,
+    );
+    assert.equal(fs.readFileSync(engineMarkerPath, 'utf8'), 'node-sea\n');
+    assert.match(
+      fs.readFileSync(fixture.installedBinPath, 'utf8'),
+      /stable-stub/,
+    );
+    assert.equal(fs.readFileSync(savedFilePath, 'utf8'), 'keep-user-upload\n');
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('root install.sh switching from go-beta to stable on macOS passes --app-dir and --app-name to Go uninstall', () => {
+  const fixture = createUnixFixture({
+    osName: 'Darwin',
+    archName: 'arm64',
+    hashTool: null,
+    includeDownloadTools: false,
+    recordMacosTools: true,
+  });
+  try {
+    const goLogPath = path.join(fixture.root, 'go-macos-invocations.log');
+    const goBinPath = path.join(fixture.root, 'airbridge-go');
+    const stableBinPath = path.join(fixture.root, 'airbridge-stable');
+    const customAppDir = path.join(fixture.root, 'Applications');
+    const customAppName = 'CustomAirBridge.app';
+    const engineMarkerPath = path.join(fixture.dataDir, '.install-engine');
+
+    writeExecutable(
+      goBinPath,
+      `#!/bin/sh\necho "go-stub $*" >> "${goLogPath}"\necho "go-stub $*"\n`,
+    );
+    writeExecutable(stableBinPath, '#!/bin/sh\necho "stable-stub $*"\n');
+
+    const goInstallRes = runRootUnixInstall(fixture, [
+      '--channel',
+      'go-beta',
+      '--from',
+      goBinPath,
+      '--app-dir',
+      customAppDir,
+      '--app-name',
+      customAppName,
+      '--no-open',
+    ]);
+    assert.equal(
+      goInstallRes.status,
+      0,
+      goInstallRes.stderr || goInstallRes.stdout,
+    );
+    assert.equal(fs.readFileSync(engineMarkerPath, 'utf8'), 'go\n');
+
+    const stableInstallRes = runRootUnixInstall(fixture, [
+      '--from',
+      stableBinPath,
+      '--app-dir',
+      customAppDir,
+      '--app-name',
+      customAppName,
+    ]);
+    assert.equal(
+      stableInstallRes.status,
+      0,
+      stableInstallRes.stderr || stableInstallRes.stdout,
+    );
+
+    const goLog = fs.readFileSync(goLogPath, 'utf8');
+    const expectedCleanup = `go-stub uninstall --bin-path ${fixture.installedBinPath} --data-dir ${fixture.dataDir} --uploads-dir ${fixture.uploadsDir} --keep-binary --app-dir ${customAppDir} --app-name ${customAppName}`;
+    assert.ok(
+      goLog.includes(expectedCleanup),
+      `Expected macOS Go uninstall with --app-dir and --app-name, got:\n${goLog}`,
+    );
+    assert.equal(fs.readFileSync(engineMarkerPath, 'utf8'), 'node-sea\n');
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('server-go/install.ps1 defaults to opt-in autostart and avoids hardcoded relative uninstall command', () => {
+  const ps1Source = fs.readFileSync(INSTALL_PS1, 'utf8');
+  assert.match(ps1Source, /\[switch\]\$AutoStart\b/);
+  assert.match(ps1Source, /\[switch\]\$NoAutoStart\b/);
+  assert.doesNotMatch(
+    ps1Source,
+    /\.\\install\.ps1 -Uninstall/,
+    'install.ps1 must not hardcode relative .\\install.ps1 -Uninstall',
+  );
+  assert.match(ps1Source, /\$PSCommandPath/);
+  assert.match(ps1Source, /\$BinPath`?"\s+uninstall/);
+  assert.match(ps1Source, /\$AutoStart\s+-and\s+-not\s+\$NoAutoStart/);
+});
+
+test(
+  'install.ps1 defaults to --no-autostart, supports -AutoStart opt-in, and formats --uninstall-cmd dynamically',
+  psTestOptions,
+  () => {
+    const fixture = createPsFixture({ includeSumsAsset: false });
+    try {
+      const defaultRes = runPsInstall(fixture, {
+        fromPath: fixture.dummyExePath,
+        noAutoStart: false,
+      });
+      assert.equal(
+        defaultRes.status,
+        0,
+        defaultRes.stderr || defaultRes.stdout,
+      );
+      assert.match(defaultRes.stdout, /airbridge-cli-stub install /);
+      assert.match(defaultRes.stdout, /--no-autostart/);
+      assert.doesNotMatch(defaultRes.stdout, /\.\\install\.ps1 -Uninstall/);
+      assert.match(
+        defaultRes.stdout,
+        /--uninstall-cmd & ".*install\.ps1" -Uninstall/,
+      );
+
+      const optInRes = runPsInstall(fixture, {
+        fromPath: fixture.dummyExePath,
+        autoStart: true,
+        noAutoStart: false,
+      });
+      assert.equal(optInRes.status, 0, optInRes.stderr || optInRes.stdout);
+      assert.match(optInRes.stdout, /airbridge-cli-stub install /);
+      assert.doesNotMatch(optInRes.stdout, /--no-autostart/);
+
+      const bothFlagsRes = runPsInstall(fixture, {
+        fromPath: fixture.dummyExePath,
+        autoStart: true,
+        noAutoStart: true,
+      });
+      assert.equal(
+        bothFlagsRes.status,
+        0,
+        bothFlagsRes.stderr || bothFlagsRes.stdout,
+      );
+      assert.match(bothFlagsRes.stdout, /--no-autostart/);
+
+      const psEscape = (value) => value.replaceAll("'", "''");
+      const iexCommand = `
+$ErrorActionPreference = 'Stop'
+function Get-Process { param([string]$Name, [string]$ErrorAction) return @() }
+function Invoke-AirBridgeCli {
+  param([string]$Executable, [string[]]$Arguments)
+  Write-Host ("airbridge-cli-stub " + ($Arguments -join " "))
+}
+$scriptBlock = [scriptblock]::Create((Get-Content -Raw -Path '${psEscape(INSTALL_PS1)}'))
+& $scriptBlock -From '${psEscape(fixture.dummyExePath)}' -NoOpen
+`;
+      const iexRes = spawnSync('pwsh', ['-NoProfile', '-Command', iexCommand], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          HOME: fixture.homeDir,
+          LOCALAPPDATA: fixture.localAppData,
+          APPDATA: fixture.appData,
+          TEMP: fixture.tempDir,
+        },
+      });
+      assert.equal(iexRes.status, 0, iexRes.stderr || iexRes.stdout);
+      assert.match(iexRes.stdout, /--no-autostart/);
+      assert.doesNotMatch(iexRes.stdout, /\.\\install\.ps1 -Uninstall/);
+      assert.match(
+        iexRes.stdout,
+        new RegExp(
+          `--uninstall-cmd & "${fixture.installedBinPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" uninstall`,
+        ),
+      );
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  },
+);

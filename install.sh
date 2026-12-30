@@ -428,6 +428,29 @@ else
   fi
 fi
 
+IS_GO_RELEASE=0
+if [[ "$CHANNEL" == "go-beta" || "${HAS_GO_MARKER:-0}" == "1" ]]; then
+  IS_GO_RELEASE=1
+fi
+
+if [[ "$IS_GO_RELEASE" -eq 0 && -f "$ENGINE_MARKER_FILE" && -x "$BIN_PATH" ]]; then
+  PREVIOUS_ENGINE="$(cat "$ENGINE_MARKER_FILE" 2>/dev/null || true)"
+  if [[ "$PREVIOUS_ENGINE" == "go" ]]; then
+    echo "Removing previous Pure-Go login service and app bundle before switching to $CHANNEL..."
+    GO_CLEANUP_ARGS=(
+      uninstall
+      --bin-path "$BIN_PATH"
+      --data-dir "$DATA_DIR"
+      --uploads-dir "$UPLOADS_DIR"
+      --keep-binary
+    )
+    if [[ "$OS_LABEL" == "macos" ]]; then
+      GO_CLEANUP_ARGS+=(--app-dir "$APP_BASE_DIR" --app-name "$APP_NAME")
+    fi
+    "$BIN_PATH" "${GO_CLEANUP_ARGS[@]}"
+  fi
+fi
+
 # Atomically stage and replace the binary so active Linux services never hit ETXTBSY.
 mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$UPLOADS_DIR"
 STAGED_BIN="$(mktemp "$INSTALL_DIR/.airbridge.XXXXXX")"
@@ -456,11 +479,6 @@ if [[ "$OS_LABEL" == "macos" ]]; then
   if command -v codesign >/dev/null 2>&1; then
     codesign --force --sign - "$BIN_PATH" >/dev/null 2>&1 || true
   fi
-fi
-
-IS_GO_RELEASE=0
-if [[ "$CHANNEL" == "go-beta" || "${HAS_GO_MARKER:-0}" == "1" ]]; then
-  IS_GO_RELEASE=1
 fi
 
 if [[ "$IS_GO_RELEASE" -eq 0 ]]; then

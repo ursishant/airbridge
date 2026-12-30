@@ -3,6 +3,7 @@ param(
   [string]$Tag = "",
   [int]$Port = 5050,
   [int]$HttpsPort = 5443,
+  [switch]$AutoStart,
   [switch]$NoAutoStart,
   [switch]$NoOpen,
   [switch]$Uninstall
@@ -175,6 +176,13 @@ if ($From -ne "") {
   }
 }
 
+$UninstallCmd = if (-not [string]::IsNullOrWhiteSpace($PSCommandPath)) {
+  "& `"$PSCommandPath`" -Uninstall"
+} else {
+  "& `"$BinPath`" uninstall"
+}
+$EnableAutoStart = ($AutoStart -and -not $NoAutoStart)
+
 $InstallArgs = @(
   "install",
   "--port", "$Port",
@@ -182,9 +190,9 @@ $InstallArgs = @(
   "--data-dir", $DataDir,
   "--uploads-dir", $UploadsDir,
   "--bin-path", $BinPath,
-  "--uninstall-cmd", ".\install.ps1 -Uninstall"
+  "--uninstall-cmd", $UninstallCmd
 )
-if ($NoAutoStart) {
+if (-not $EnableAutoStart) {
   $InstallArgs += "--no-autostart"
 }
 if ($NoOpen) {
