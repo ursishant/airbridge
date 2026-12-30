@@ -268,6 +268,81 @@ function getAllowedOriginPorts() {
   return { ...allowedOriginPorts };
 }
 
+function isLocalHostName(host) {
+  if (!host) return false;
+  const cleanHost = String(host).trim().toLowerCase();
+  if (!cleanHost) return false;
+  const unbracketedHost = cleanHost.replace(/^\[|\]$/g, '');
+  const hostAddresses = getHostAddresses();
+  if (hostAddresses.has(cleanHost) || hostAddresses.has(unbracketedHost)) {
+    return true;
+  }
+  const osHostname = os.hostname().toLowerCase();
+  const cleanOsHost = osHostname.replace(/\.local$/, '');
+  const sanitizedLocalHost = `${sanitizeMdnsLabel(osHostname)}.local`;
+  return (
+    cleanHost === osHostname ||
+    cleanHost === `${cleanOsHost}.local` ||
+    cleanHost === sanitizedLocalHost
+  );
+}
+
+function isAllowedRequestHost(req, ports = null) {
+  const rawHost = req && req.headers ? req.headers.host : null;
+  if (typeof rawHost !== 'string') return false;
+  const trimmed = rawHost.trim();
+  if (!trimmed || /[\s/@\\?#]/.test(trimmed)) return false;
+
+  const isEncrypted = Boolean(req?.socket && req.socket.encrypted);
+  const scheme = isEncrypted ? 'https:' : 'http:';
+
+  try {
+    const parsed = new URL(`${scheme}//${trimmed}`);
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash ||
+      !parsed.hostname
+    ) {
+      return false;
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const hasExplicitPort = parsed.port !== '';
+    const effectivePort = parsed.port || (isEncrypted ? '443' : '80');
+
+    for (const allowed of configuredOrigins.entries) {
+      if (host !== allowed.hostname) continue;
+      if (hasExplicitPort) {
+        if (parsed.port === allowed.port) return true;
+      } else if (allowed.port === '80' || allowed.port === '443') {
+        return true;
+      }
+    }
+
+    const httpPort = normalizePort(
+      ports && ports.httpPort !== undefined
+        ? ports.httpPort
+        : allowedOriginPorts.httpPort,
+    );
+    const httpsPort = normalizePort(
+      ports && ports.httpsPort !== undefined
+        ? ports.httpsPort
+        : allowedOriginPorts.httpsPort,
+    );
+    const expectedPort = isEncrypted ? httpsPort : httpPort;
+    if (!expectedPort || effectivePort !== expectedPort) {
+      return false;
+    }
+
+    return isLocalHostName(host);
+  } catch {
+    return false;
+  }
+}
+
 function isAllowedBrowserOrigin(req, ports = null) {
   const origin = req && req.headers ? req.headers.origin : null;
   if (!origin) return true;
@@ -306,15 +381,7 @@ function isAllowedBrowserOrigin(req, ports = null) {
       return false;
     }
 
-    const osHostname = os.hostname().toLowerCase();
-    const cleanOsHost = osHostname.replace(/\.local$/, '');
-    const sanitizedLocalHost = `${sanitizeMdnsLabel(osHostname)}.local`;
-    return (
-      getHostAddresses().has(host) ||
-      host === osHostname ||
-      host === `${cleanOsHost}.local` ||
-      host === sanitizedLocalHost
-    );
+    return isLocalHostName(host);
   } catch {
     return false;
   }
@@ -335,5 +402,6 @@ module.exports = {
   getConfiguredOriginHosts,
   setAllowedOriginPorts,
   getAllowedOriginPorts,
+  isAllowedRequestHost,
   isAllowedBrowserOrigin,
 };

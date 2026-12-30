@@ -85,6 +85,7 @@ const {
   isHostRequest,
   resolveWsRequestAuth,
   setAllowedOriginPorts,
+  isAllowedRequestHost,
   isAllowedBrowserOrigin,
   getPublicUrl,
   createRequireOfficeAuth,
@@ -110,6 +111,7 @@ const {
   ensureSelfSignedCertAsync,
   getLocalCertInfo,
   getTlsStatus,
+  createAllowedHostMiddleware,
   createCorsMiddleware,
   enforceSameSiteFetch,
   applySecurityHeaders,
@@ -307,10 +309,15 @@ if (process.env.AIRBRIDGE_TRUST_PROXY === '1') {
   app.set('trust proxy', 1);
 }
 
-app.use(createCorsMiddleware(getActiveOriginPorts));
-
 // Security: Harden browser response headers (clickjacking, MIME sniffing, referrer leakage)
 app.use(applySecurityHeaders);
+
+// Strict no-store cache headers and Host allowlist on API endpoints before CORS
+const enforceAllowedHost = createAllowedHostMiddleware(getActiveOriginPorts);
+app.use('/api', applyNoStoreHeaders);
+app.use('/api', enforceAllowedHost);
+
+app.use(createCorsMiddleware(getActiveOriginPorts));
 
 // Performance: Selective compression skipping binary transfer, files, scoped share transfers, and SSE endpoints
 const SCOPED_SHARE_TRANSFER_PATH_RE =
@@ -340,8 +347,6 @@ if (compression) {
   );
 }
 
-// Strict no-store cache headers on API endpoints so PINs, tokens, and clipboard items are never disk-cached
-app.use('/api', applyNoStoreHeaders);
 app.use('/api', enforceSameSiteFetch);
 
 // Generous rate limiter for general API endpoints (never throttles file transfers or local LAN traffic)
@@ -1713,9 +1718,19 @@ function kickDeviceById(deviceId) {
   trayController?.scheduleRefresh();
 }
 
-// Enforce Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
+// Enforce Host, Origin, Session Validation & Rate Limiting on WebSocket Upgrade Requests
 function handleUpgradeRequest(req, socket, head) {
-  if (!isAllowedBrowserOrigin(req, getActiveOriginPorts(req, socket))) {
+  const activeOriginPorts = getActiveOriginPorts(req, socket);
+  if (!isAllowedRequestHost(req, activeOriginPorts)) {
+    recordSecurityEvent('host_rejected', {
+      ip: getNormalizedRemoteAddress(req),
+      detail: `Blocked WS Host header: ${String(req.headers?.host || 'missing').slice(0, 120)}`,
+    });
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  if (!isAllowedBrowserOrigin(req, activeOriginPorts)) {
     socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
@@ -2038,11 +2053,18 @@ wss.on('connection', (ws, req, wsAuthContext) => {
       connectedCount: resolved.devices.length,
     });
     const {
-      hostToken: resolvedHostToken,
       deviceToken: resolvedDeviceToken,
       deviceId: _omittedDeviceId,
       ...serverInfoPayload
     } = fullInfo;
+    const initPorts = getActiveOriginPorts(req);
+    const resolvedHostToken =
+      ws.isHost &&
+      Boolean(authInfo.hasVerifiedHostToken) &&
+      isAllowedRequestHost(req, initPorts) &&
+      isAllowedBrowserOrigin(req, initPorts)
+        ? BOOT_HOST_SECRET
+        : undefined;
 
     targetWs.send(
       JSON.stringify({

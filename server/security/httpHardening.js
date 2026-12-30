@@ -4,6 +4,7 @@ const rateLimit = require('express-rate-limit');
 const {
   getNormalizedRemoteAddress,
   isAllowedBrowserOrigin,
+  isAllowedRequestHost,
   isHostRequest,
 } = require('./networkOrigin');
 const { recordSecurityEvent } = require('./auditLog');
@@ -71,6 +72,23 @@ function createCorsMiddleware(getActiveOriginPorts) {
       ],
     });
   });
+}
+
+function createAllowedHostMiddleware(getActiveOriginPorts) {
+  return function enforceAllowedHost(req, res, next) {
+    const ports =
+      typeof getActiveOriginPorts === 'function'
+        ? getActiveOriginPorts(req)
+        : null;
+    if (!isAllowedRequestHost(req, ports)) {
+      recordSecurityEvent('host_rejected', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: `Blocked Host header: ${String(req.headers?.host || 'missing').slice(0, 120)}`,
+      });
+      return res.status(403).json({ error: 'Host header not allowed' });
+    }
+    return next();
+  };
 }
 
 /**
@@ -222,6 +240,7 @@ function createSocketRateLimiter({ maxMessages = 60, windowMs = 10000 } = {}) {
 
 module.exports = {
   APP_CSP,
+  createAllowedHostMiddleware,
   createCorsMiddleware,
   enforceSameSiteFetch,
   applySecurityHeaders,

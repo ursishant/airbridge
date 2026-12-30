@@ -17,6 +17,7 @@ import {
   setDeviceName as persistDeviceName,
   getHostToken,
   setHostToken,
+  bootstrapHostToken,
   getOfficePin,
   setOfficePinSession,
   getSessionAuthToken,
@@ -1158,7 +1159,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
     const req = fetch(serverUrl('/api/info'), { headers: getAuthHeaders() })
       .then((res) => (res.ok ? res.json() : null))
-      .then((info) => {
+      .then(async (info) => {
         if (!info) return;
         hasLoadedInfoRef.current = true;
         if (typeof info.deviceId === 'string' && info.deviceId.trim()) {
@@ -1182,8 +1183,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         }
         if (info.isHost) {
           setIsOfficeLocked(false);
-          if (info.hostToken) {
+          if (typeof info.hostToken === 'string' && info.hostToken.trim()) {
             setHostToken(info.hostToken);
+          } else {
+            await bootstrapHostToken();
           }
         }
         if (info.officeSecurity) {
@@ -1599,8 +1602,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   : typeof data.serverInfo?.hostToken === 'string' && data.serverInfo.hostToken
                     ? data.serverInfo.hostToken
                     : '';
-              if (data.isHost && initHostToken) {
-                setHostToken(initHostToken);
+              if (data.isHost) {
+                if (initHostToken) {
+                  setHostToken(initHostToken);
+                } else {
+                  void bootstrapHostToken();
+                }
               }
               if (data.officeSecurity) {
                 if (data.officeSecurity.pin) {

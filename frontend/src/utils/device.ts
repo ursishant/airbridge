@@ -11,6 +11,7 @@ let memDeviceToken = '';
 let memDownloadToken = '';
 let memDownloadTokenExp = 0;
 let dlTokenInFlight: Promise<string> | null = null;
+let hostTokenInFlight: Promise<string> | null = null;
 
 // Migrate/purge any legacy plaintext secrets from persistent localStorage
 try {
@@ -152,6 +153,34 @@ export function setHostToken(token: string): void {
     else sessionStorage.removeItem('airbridge_host_token');
     localStorage.removeItem('airbridge_host_token');
   } catch {}
+}
+
+export async function bootstrapHostToken(fetchImpl: typeof fetch = fetch): Promise<string> {
+  if (hostTokenInFlight) return hostTokenInFlight;
+
+  hostTokenInFlight = (async () => {
+    try {
+      const res = await fetchImpl(serverUrl('/api/host/bootstrap-token'), {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: '{}',
+      });
+      if (!res.ok) return '';
+      const data = await res.json().catch(() => null);
+      if (typeof data?.hostToken === 'string' && data.hostToken.trim()) {
+        const clean = data.hostToken.trim();
+        setHostToken(clean);
+        return clean;
+      }
+      return '';
+    } catch {
+      return '';
+    } finally {
+      hostTokenInFlight = null;
+    }
+  })();
+
+  return hostTokenInFlight;
 }
 
 export function getSessionAuthToken(): string {

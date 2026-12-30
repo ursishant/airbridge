@@ -1163,7 +1163,16 @@ describe('Security Loophole Regression Tests', () => {
         `http://localhost:${port}`,
       );
       const infoData = await allowedInfoRes.json();
-      assert.equal(infoData.hostToken, BOOT_HOST_SECRET);
+      assert.equal(infoData.hostToken, undefined);
+
+      // 3b. POST /api/host/bootstrap-token requires an allowlisted Origin and returns BOOT_HOST_SECRET
+      const bootstrapRes = await fetch(`${baseUrl}/api/host/bootstrap-token`, {
+        method: 'POST',
+        headers: { Origin: `http://localhost:${port}` },
+      });
+      assert.equal(bootstrapRes.status, 200);
+      const bootstrapData = await bootstrapRes.json();
+      assert.equal(bootstrapData.hostToken, BOOT_HOST_SECRET);
 
       // 4. Foreign localhost port Origin on WebSocket upgrade is rejected with 403
       const wsForeignStatus = await new Promise((resolve) => {

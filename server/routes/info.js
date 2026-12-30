@@ -4,6 +4,7 @@ const { execFile, spawn } = require('child_process');
 const {
   isHostRequest,
   isHostAddress,
+  isAllowedRequestHost,
   isAllowedBrowserOrigin,
   isAuthorizedRequest,
   createRequireOfficeAuth,
@@ -18,7 +19,11 @@ const {
   getHostAddresses,
   getPublicUrlInfo,
 } = require('../middleware/auth');
-const { getLocalCertInfo, getTlsStatus } = require('../security');
+const {
+  getLocalCertInfo,
+  getTlsStatus,
+  applyNoStoreHeaders,
+} = require('../security');
 const { getLocalHostname } = require('../lib/mdnsResponder');
 const {
   probeOsClipboardCapabilities,
@@ -266,7 +271,6 @@ function createServerInfoBuilder(options) {
         isAllowedOrigin && deviceTokenToReturn
           ? deviceTokenToReturn
           : undefined,
-      hostToken: isHost && isAllowedOrigin ? BOOT_HOST_SECRET : undefined,
       downloadsDir: getSanitizedDownloadsDir(),
       ...(hasDiskSpace
         ? {
@@ -404,6 +408,42 @@ function createInfoRouter(options) {
         diskSpace,
       }),
     );
+  });
+
+  function resolveActivePortsForRequest(req) {
+    const configuredHttpPort =
+      typeof getHttpPort === 'function' ? getHttpPort() : PORT;
+    const httpsPort =
+      typeof getHttpsPort === 'function' ? getHttpsPort() : null;
+    const isEncrypted = Boolean(req?.socket && req.socket.encrypted);
+    const localPort =
+      req?.socket && req.socket.localPort ? req.socket.localPort : null;
+    return {
+      httpPort: !isEncrypted && localPort ? localPort : configuredHttpPort,
+      httpsPort: isEncrypted && localPort ? localPort : httpsPort,
+    };
+  }
+
+  router.post('/host/bootstrap-token', applyNoStoreHeaders, (req, res) => {
+    const activePorts = resolveActivePortsForRequest(req);
+    if (!isAllowedRequestHost(req, activePorts)) {
+      return res.status(403).json({ error: 'Host header not allowed' });
+    }
+    const rawOrigin =
+      req && req.headers && typeof req.headers.origin === 'string'
+        ? req.headers.origin.trim()
+        : '';
+    if (!rawOrigin || !isAllowedBrowserOrigin(req, activePorts)) {
+      return res.status(403).json({
+        error: 'Allowed Origin header is required to bootstrap host token',
+      });
+    }
+    if (!isHostRequest(req)) {
+      return res.status(403).json({
+        error: 'Only the host machine can bootstrap the host token',
+      });
+    }
+    return res.json({ hostToken: BOOT_HOST_SECRET });
   });
 
   router.get('/diagnostics', requireOfficeAuth, (req, res) => {

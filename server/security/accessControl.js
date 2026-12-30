@@ -291,11 +291,13 @@ function resolveWsRequestAuth(req, state, deps = {}) {
   const isSimulatedPeer =
     Boolean(req && req.headers && req.headers['x-airbridge-simulated-peer']) ||
     querySimulatePeer === '1';
-  const isHost =
+  const hasVerifiedHostToken = Boolean(
     !isSimulatedPeer &&
-    ((Boolean(queryHostToken) &&
-      checkPinTimingSafe(queryHostToken, BOOT_HOST_SECRET)) ||
-      checkHostRequest(req));
+    queryHostToken &&
+    checkPinTimingSafe(queryHostToken, BOOT_HOST_SECRET),
+  );
+  const isHost =
+    !isSimulatedPeer && (hasVerifiedHostToken || checkHostRequest(req));
 
   const sessionCookie = getCookie(
     req && req.headers ? req.headers.cookie : null,
@@ -345,6 +347,7 @@ function resolveWsRequestAuth(req, state, deps = {}) {
     queryPin,
     isSimulatedPeer,
     isHost,
+    hasVerifiedHostToken,
     wsSession,
     hasCookieAuth,
     hasValidQueryPin,
