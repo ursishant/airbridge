@@ -14,11 +14,11 @@ func TestUnlimitedPassThrough(t *testing.T) {
 		t.Fatalf("expected rate 0, got %d", rl.Rate())
 	}
 	src := bytes.NewReader([]byte("hello world"))
-	if rl.WrapReader(context.Background(), src) != src {
+	if rl.WrapReader(t.Context(), src) != src {
 		t.Fatal("expected WrapReader to return original reader when unlimited")
 	}
 	var dst bytes.Buffer
-	if rl.WrapWriter(context.Background(), &dst) != &dst {
+	if rl.WrapWriter(t.Context(), &dst) != &dst {
 		t.Fatal("expected WrapWriter to return original writer when unlimited")
 	}
 }
@@ -29,7 +29,7 @@ func TestThrottledTransferAndContextCancel(t *testing.T) {
 	payload := bytes.Repeat([]byte("a"), 32*1024)
 	var out bytes.Buffer
 	start := time.Now()
-	if _, err := io.Copy(rl.WrapWriter(context.Background(), &out), bytes.NewReader(payload)); err != nil {
+	if _, err := io.Copy(rl.WrapWriter(t.Context(), &out), bytes.NewReader(payload)); err != nil {
 		t.Fatalf("unexpected copy error: %v", err)
 	}
 	elapsed := time.Since(start)
@@ -41,7 +41,7 @@ func TestThrottledTransferAndContextCancel(t *testing.T) {
 	}
 
 	// Context cancellation unblocks waiting transfer quickly.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
 	rlSlow := New(1024) // 1 KiB/s
 	err := rlSlow.Wait(ctx, 16*1024)

@@ -19,7 +19,7 @@ func TestStreamUploadCancelsImmediatelyOnContextDone(t *testing.T) {
 		t.Fatalf("Create failed: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
 		_, err := mgr.StreamUpload(ctx, offer.PipeID, "alice", bytes.NewReader(make([]byte, 1024)))
@@ -57,7 +57,7 @@ func TestStreamUploadCancelsMidStreamOnContextDone(t *testing.T) {
 		t.Fatalf("Create failed: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	// Blocking reader that never finishes until closed/canceled.
 	pr, pw := io.Pipe()
 	defer pw.Close()
@@ -147,7 +147,7 @@ func TestCreateEnforcesPerSenderAndGlobalCaps(t *testing.T) {
 
 	// Single sender can create up to MaxPipesPerSender pipes.
 	var alicePipes []string
-	for i := 0; i < MaxPipesPerSender; i++ {
+	for i := range MaxPipesPerSender {
 		offer, err := m.Create("alice", "Alice", "bob", fmt.Sprintf("f%d.bin", i), "", 10)
 		if err != nil {
 			t.Fatalf("expected offer %d to succeed, got %v", i, err)
@@ -169,7 +169,7 @@ func TestCreateEnforcesPerSenderAndGlobalCaps(t *testing.T) {
 	// Fill remaining global capacity across other senders.
 	remaining := MaxActivePipes - MaxPipesPerSender
 	var otherPipe string
-	for i := 0; i < remaining; i++ {
+	for i := range remaining {
 		sender := fmt.Sprintf("sender-%d", i/MaxPipesPerSender)
 		offer, err := m.Create(sender, sender, "bob", "g.bin", "", 10)
 		if err != nil {
@@ -196,7 +196,7 @@ func TestCreatePrunesExpiredInactivePipesOnCapPressure(t *testing.T) {
 	m := New()
 
 	var firstID string
-	for i := 0; i < MaxPipesPerSender; i++ {
+	for i := range MaxPipesPerSender {
 		offer, err := m.Create("alice", "Alice", "bob", "stale.bin", "", 10)
 		if err != nil {
 			t.Fatalf("create %d failed: %v", i, err)
@@ -226,7 +226,7 @@ func TestCreatePrunesExpiredInactivePipesOnCapPressure(t *testing.T) {
 func TestCreateDoesNotPruneActiveInProgressPipes(t *testing.T) {
 	m := New()
 
-	for i := 0; i < MaxPipesPerSender; i++ {
+	for i := range MaxPipesPerSender {
 		offer, err := m.Create("alice", "Alice", "bob", "active.bin", "", 10)
 		if err != nil {
 			t.Fatalf("create %d failed: %v", i, err)
@@ -250,14 +250,12 @@ func TestCreateConcurrentCapSafety(t *testing.T) {
 	m := New()
 	var succeeded atomic.Int64
 	var wg sync.WaitGroup
-	for i := 0; i < MaxPipesPerSender*4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range MaxPipesPerSender * 4 {
+		wg.Go(func() {
 			if _, err := m.Create("alice", "Alice", "bob", "race.bin", "", 10); err == nil {
 				succeeded.Add(1)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if got := succeeded.Load(); got != MaxPipesPerSender {
@@ -281,7 +279,7 @@ func TestWaitDownloadTimesOutWhenReceiverStalls(t *testing.T) {
 	}
 	defer rc.Close()
 
-	_, waitErr := pipe.WaitDownload(context.Background(), 50*time.Millisecond)
+	_, waitErr := pipe.WaitDownload(t.Context(), 50*time.Millisecond)
 	if !errors.Is(waitErr, ErrTimeout) {
 		t.Fatalf("expected ErrTimeout, got %v", waitErr)
 	}

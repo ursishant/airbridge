@@ -91,7 +91,7 @@ func CompareSemver(a, b string) int {
 	if !oka || !okb {
 		return 0
 	}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if pa[i] != pb[i] {
 			if pa[i] > pb[i] {
 				return 1
@@ -112,7 +112,7 @@ func parseSemver(raw string) ([3]int, bool) {
 	if len(parts) != 3 {
 		return out, false
 	}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		v, err := strconv.Atoi(parts[i])
 		if err != nil || v < 0 {
 			return out, false
@@ -124,7 +124,7 @@ func parseSemver(raw string) ([3]int, bool) {
 
 func ParseSHA256Sums(text string) map[string]string {
 	out := make(map[string]string)
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) < 2 || len(fields[0]) != 64 {
 			continue

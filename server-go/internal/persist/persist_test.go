@@ -24,7 +24,7 @@ func buildLargeClipboard(totalBytes int) []state.ClipboardItem {
 	}
 	payload := strings.Repeat("a", clipSize)
 	items := make([]state.ClipboardItem, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		items[i] = state.ClipboardItem{
 			ID:        "clip-" + string(rune('a'+(i%26))),
 			Kind:      "text",
@@ -371,19 +371,17 @@ func TestWriterCoalescesBurstAndIsRaceFree(t *testing.T) {
 	})
 
 	var wg sync.WaitGroup
-	for g := 0; g < 8; g++ {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			for i := 0; i < 10; i++ {
+	for g := range 8 {
+		wg.Go(func() {
+			for i := range 10 {
 				seq.Add(1)
-				if (id+i)%3 == 0 {
+				if (g+i)%3 == 0 {
 					_ = cw.SaveNow()
 				} else {
 					cw.MarkDirty()
 				}
 			}
-		}(g)
+		})
 	}
 	wg.Wait()
 	if err := cw.Flush(); err != nil {
@@ -443,7 +441,7 @@ func BenchmarkSaveConfigWithLargeHistory(b *testing.B) {
 		b.Fatal(err)
 	}
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		if err := w.SaveNow(); err != nil {
 			b.Fatal(err)
 		}
@@ -468,8 +466,8 @@ func BenchmarkClipboardBurstLegacyUncoalesced(b *testing.B) {
 	}
 
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		for j := 0; j < 20; j++ {
+	for range b.N {
+		for range 20 {
 			if err := saveLegacyMonolithicIndent(dir, snap); err != nil {
 				b.Fatal(err)
 			}
@@ -489,9 +487,9 @@ func BenchmarkClipboardBurstCoalesced(b *testing.B) {
 
 	b.ResetTimer()
 	var totalWrites int64
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		before := w.WriteCount()
-		for j := 0; j < 20; j++ {
+		for range 20 {
 			w.MarkDirty()
 		}
 		if err := w.Flush(); err != nil {

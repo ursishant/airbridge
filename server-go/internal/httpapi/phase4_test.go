@@ -211,7 +211,7 @@ func TestShareEncryptedHeaderDoesNotConsumeQuotaAndDenyMarkerPersists(t *testing
 
 	// Call encrypted-header 3 times: must return exact prefix and NOT consume single-use quota.
 	wantLen := share.ABENC2FixedPrefixLen + 48
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		hr, err := http.Get(srv.URL + "/api/share/" + tok + "/encrypted-header?access=" + vOut.AccessToken)
 		if err != nil {
 			t.Fatal(err)
@@ -337,7 +337,7 @@ func readWSFrame(t *testing.T, c *testWSClient) (opcode byte, payload []byte) {
 
 func waitForWSType(t *testing.T, c *testWSClient, wantType string) map[string]any {
 	t.Helper()
-	for i := 0; i < 12; i++ {
+	for range 12 {
 		op, payload := readWSFrame(t, c)
 		if op != 1 {
 			continue

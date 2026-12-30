@@ -316,8 +316,8 @@ func downscaleImage(src image.Image, maxDim int) *image.RGBA {
 
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
 	if dstW == srcW && dstH == srcH {
-		for y := 0; y < dstH; y++ {
-			for x := 0; x < dstW; x++ {
+		for y := range dstH {
+			for x := range dstW {
 				dst.SetRGBA(x, y, compositeWhite(src.At(sb.Min.X+x, sb.Min.Y+y)))
 			}
 		}
@@ -327,7 +327,7 @@ func downscaleImage(src image.Image, maxDim int) *image.RGBA {
 	scaleX := float64(srcW) / float64(dstW)
 	scaleY := float64(srcH) / float64(dstH)
 
-	for y := 0; y < dstH; y++ {
+	for y := range dstH {
 		sy := (float64(y)+0.5)*scaleY - 0.5
 		y0 := int(sy)
 		if y0 < 0 {
@@ -344,7 +344,7 @@ func downscaleImage(src image.Image, maxDim int) *image.RGBA {
 			wy = 1
 		}
 
-		for x := 0; x < dstW; x++ {
+		for x := range dstW {
 			sx := (float64(x)+0.5)*scaleX - 0.5
 			x0 := int(sx)
 			if x0 < 0 {
@@ -475,7 +475,7 @@ func parseExifTiffForThumbnail(tiff []byte) []byte {
 	visited := make(map[int]struct{}, MaxIFDChainSteps)
 	current := ifd0Offset
 
-	for step := 0; step < MaxIFDChainSteps; step++ {
+	for step := range MaxIFDChainSteps {
 		if current < 8 || current+2 > len(tiff) {
 			return nil
 		}
@@ -497,7 +497,7 @@ func parseExifTiffForThumbnail(tiff []byte) []byte {
 		if step >= 1 {
 			thumbOffset := -1
 			thumbLength := -1
-			for i := 0; i < numEntries; i++ {
+			for i := range numEntries {
 				pos := current + 2 + i*12
 				tag := order.Uint16(tiff[pos : pos+2])
 				if tag == 0x0201 {

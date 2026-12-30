@@ -494,7 +494,7 @@ func TestHostTokenQueryRestrictedToSSE(t *testing.T) {
 	}
 
 	// SSE endpoint GET /api/office/pairing-events must still accept ?hostToken= on loopback.
-	sseCtx, sseCancel := context.WithCancel(context.Background())
+	sseCtx, sseCancel := context.WithCancel(t.Context())
 	defer sseCancel()
 	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, env.srv.URL+"/api/office/pairing-events?hostToken="+hostTok, nil)
 	sseRes, err := http.DefaultClient.Do(sseReq)

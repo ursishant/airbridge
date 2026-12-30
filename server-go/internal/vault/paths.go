@@ -36,7 +36,7 @@ func normalizeRelPath(raw string) (string, error) {
 		}
 	}
 	// Verify raw input did not try to traverse upwards (e.g. "../secret").
-	for _, part := range strings.Split(raw, "/") {
+	for part := range strings.SplitSeq(raw, "/") {
 		if part == ".." {
 			return "", ErrForbidden
 		}

@@ -310,7 +310,7 @@ func isValidFourDigitPIN(pin string) bool {
 	if len(pin) != 4 {
 		return false
 	}
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		if pin[i] < '0' || pin[i] > '9' {
 			return false
 		}

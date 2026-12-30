@@ -401,7 +401,7 @@ func BenchmarkWriteChunkProgress(b *testing.B) {
 	const totalChunks = 5000
 	// Pre-populate 2,500 chunks to verify per-chunk WriteChunkWithPolicy stays O(1) even with thousands of received chunks.
 	payload := []byte("x")
-	for i := 0; i < 2500; i++ {
+	for i := range 2500 {
 		if _, _, err := mgr.WriteChunkWithPolicy("bench_o1", "dev1", "big.bin", "auto_suffix", i, totalChunks, bytes.NewReader(payload), store, nil); err != nil {
 			b.Fatal(err)
 		}
@@ -409,7 +409,7 @@ func BenchmarkWriteChunkProgress(b *testing.B) {
 
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for i := range b.N {
 		idx := 2500 + (i % 2499) // keep below totalChunks-1 so transfer stays active
 		st, _, err := mgr.WriteChunkWithPolicy("bench_o1", "dev1", "big.bin", "auto_suffix", idx, totalChunks, bytes.NewReader(payload), store, nil)
 		if err != nil {
@@ -443,10 +443,10 @@ func BenchmarkAbortCleanupNonBlockingStatus(b *testing.B) {
 	payload := []byte("chunk-data")
 
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for i := range b.N {
 		b.StopTimer()
 		fileID := fmt.Sprintf("abort_bench_%d", i)
-		for c := 0; c < stagedChunks; c++ {
+		for c := range stagedChunks {
 			if _, _, err := mgr.WriteChunkWithPolicy(fileID, "dev1", "f.bin", "auto_suffix", c, stagedChunks+1, bytes.NewReader(payload), store, nil); err != nil {
 				b.Fatal(err)
 			}

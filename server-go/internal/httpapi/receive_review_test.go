@@ -765,15 +765,13 @@ func TestPreflightConcurrentUploadSingleSlotHTTP(t *testing.T) {
 	codes := make(chan int, concurrency)
 	start := make(chan struct{})
 
-	for i := 0; i < concurrency; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
+	for i := range concurrency {
+		wg.Go(func() {
 			<-start
-			res := postPeerUpload(t, ts.URL, "/api/upload", peerTok, tok, nil, "files", "single.txt", fmt.Sprintf("body-%d", idx), "", false)
+			res := postPeerUpload(t, ts.URL, "/api/upload", peerTok, tok, nil, "files", "single.txt", fmt.Sprintf("body-%d", i), "", false)
 			res.Body.Close()
 			codes <- res.StatusCode
-		}(i)
+		})
 	}
 	close(start)
 	wg.Wait()

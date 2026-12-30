@@ -214,7 +214,7 @@ func TestWebSocketPresencePrivateChatAndRing(t *testing.T) {
 	// Alice updates name via identify.
 	alice.writeJSON(t, map[string]any{"type": "identify", "payload": map[string]any{"name": "Alice Pro"}})
 	foundRename := false
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		upd := bob.waitForType(t, "devices_update")
 		rawUpd, _ := json.Marshal(upd)
 		if strings.Contains(string(rawUpd), "Alice Pro") {

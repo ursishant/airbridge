@@ -193,7 +193,7 @@ func TestRoomSettingsUpdatePersistBroadcastAndEnforce(t *testing.T) {
 
 	// Verify broadcast received on WS.
 	var gotEvent map[string]any
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		msg := hostWS.readJSON(t)
 		if msg["type"] == "room_settings_updated" {
 			gotEvent = msg

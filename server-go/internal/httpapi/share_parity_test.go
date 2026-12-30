@@ -317,7 +317,7 @@ func TestShareSSELiveEventsAndCleanup(t *testing.T) {
 	id, _ := created["id"].(string)
 	tok, _ := created["token"].(string)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/share/"+tok+"/events", nil)
 	sseReq.Header.Set("Accept", "text/event-stream")

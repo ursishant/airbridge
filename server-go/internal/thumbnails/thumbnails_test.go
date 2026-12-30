@@ -16,8 +16,8 @@ import (
 func makeSampleJPEG(t *testing.T, w, h int) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			img.SetRGBA(x, y, color.RGBA{
 				R: uint8((x * 255) / max(1, w)),
 				G: uint8((y * 255) / max(1, h)),
@@ -36,8 +36,8 @@ func makeSampleJPEG(t *testing.T, w, h int) []byte {
 func makeSamplePNG(t *testing.T, w, h int) []byte {
 	t.Helper()
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			alpha := uint8(255)
 			if x < w/2 {
 				alpha = 0
@@ -56,8 +56,8 @@ func makeSampleGIF(t *testing.T, w, h int) []byte {
 	t.Helper()
 	pal := color.Palette{color.RGBA{R: 20, G: 80, B: 200, A: 255}, color.RGBA{R: 250, G: 220, B: 40, A: 255}}
 	img := image.NewPaletted(image.Rect(0, 0, w, h), pal)
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			img.SetColorIndex(x, y, uint8((x+y)%2))
 		}
 	}

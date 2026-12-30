@@ -30,7 +30,7 @@ func sanitizeDirectToken(raw string, maxLen int) string {
 	}
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		ch := s[i]
 		if ch < 0x20 || ch == 0x7f {
 			continue

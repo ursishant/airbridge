@@ -77,7 +77,7 @@ func (s *Store) openPlannedFile(rawRel string) (*os.File, error) {
 
 	parts := strings.Split(filepath.ToSlash(clean), "/")
 	dirfd := s.dirFD
-	for i := 0; i < len(parts)-1; i++ {
+	for i := range len(parts) - 1 {
 		nextFD, err := openatNoFollow(dirfd, parts[i], syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC)
 		if dirfd != s.dirFD {
 			_ = syscall.Close(dirfd)

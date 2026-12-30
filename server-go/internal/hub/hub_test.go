@@ -743,22 +743,20 @@ func TestBroadcastDevicesConcurrentWithReadsAndUpdates(t *testing.T) {
 	cleanups := make([]func(), 0, numClients)
 	rawConns := make([]net.Conn, 0, numClients)
 
-	for i := 0; i < numClients; i++ {
+	for i := range numClients {
 		srvConn, rawConn, cleanup := newTestWSConn(t)
 		cleanups = append(cleanups, cleanup)
 		rawConns = append(rawConns, rawConn)
 
 		id := fmt.Sprintf("dev_%02d", i)
-		wg.Add(1)
-		go func(sc *ws.Conn, devID string) {
-			defer wg.Done()
-			h.ServeConn(sc, state.DeviceInfo{
-				ID:      devID,
-				Name:    "Peer " + devID,
+		wg.Go(func() {
+			h.ServeConn(srvConn, state.DeviceInfo{
+				ID:      id,
+				Name:    "Peer " + id,
 				OS:      "Linux",
 				Battery: &state.Battery{Level: 50, Charging: false},
 			}, i == 0, map[string]any{})
-		}(srvConn, id)
+		})
 
 		// Drain frames on client side.
 		go func(rc net.Conn) {
@@ -785,21 +783,19 @@ func TestBroadcastDevicesConcurrentWithReadsAndUpdates(t *testing.T) {
 	}, "all concurrent clients registered")
 
 	var workers sync.WaitGroup
-	for g := 0; g < 8; g++ {
-		workers.Add(1)
-		go func(id int) {
-			defer workers.Done()
-			for j := 0; j < 40; j++ {
+	for g := range 8 {
+		workers.Go(func() {
+			for j := range 40 {
 				h.BroadcastDevices()
 				_ = h.Devices()
 				_ = h.RoomDirectory()
 				_ = h.ConnectedCount()
 				if j%5 == 0 {
 					msg := fmt.Sprintf(`{"type":"battery_update","payload":{"battery":{"level":%d,"charging":false}}}`, 50+(j%3))
-					_ = writeMaskedClientFrame(rawConns[id%numClients], 0x1, []byte(msg))
+					_ = writeMaskedClientFrame(rawConns[g%numClients], 0x1, []byte(msg))
 				}
 			}
-		}(g)
+		})
 	}
 	workers.Wait()
 }
@@ -812,7 +808,7 @@ func BenchmarkBroadcastWithStalledPeer(b *testing.B) {
 
 	// Register 20 healthy clients with buffered channels drained in background.
 	clients := make([]*client, 0, 21)
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		c := &client{
 			info: state.DeviceInfo{ID: fmt.Sprintf("healthy_%02d", i), Name: "Healthy"},
 			send: make(chan outboundMsg, 64),
@@ -848,14 +844,14 @@ func BenchmarkBroadcastWithStalledPeer(b *testing.B) {
 
 	payload := map[string]any{"type": "chat_message", "text": "benchmark broadcast"}
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		h.Broadcast(payload)
 	}
 }
 
 func BenchmarkBroadcastDevicesDedup(b *testing.B) {
 	h := New(state.New(), nil)
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		info := state.DeviceInfo{
 			ID:         fmt.Sprintf("dev_%02d", i),
 			Name:       fmt.Sprintf("Device %02d", i),
@@ -877,7 +873,7 @@ func BenchmarkBroadcastDevicesDedup(b *testing.B) {
 	h.BroadcastDevices()
 
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		h.mu.Lock()
 		for c := range h.clients {
 			c.info.LastSeen++
@@ -891,7 +887,7 @@ func BenchmarkBroadcastDevicesDedup(b *testing.B) {
 
 func BenchmarkBroadcastDevicesConcurrentReads(b *testing.B) {
 	h := New(state.New(), nil)
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		info := state.DeviceInfo{
 			ID:         fmt.Sprintf("dev_%02d", i),
 			Name:       fmt.Sprintf("Device %02d", i),
@@ -1030,7 +1026,7 @@ func TestOpenURLRequestRoutingValidationAndRateLimit(t *testing.T) {
 		send: make(chan outboundMsg, 16),
 		done: make(chan struct{}),
 	}
-	for i := 0; i < openURLRateLimitMax; i++ {
+	for i := range openURLRateLimitMax {
 		h.handleMessage(spammer, []byte(fmt.Sprintf(`{"type":"open_url_request","targetDeviceId":"host_1","url":"https://example.com/%d"}`, i)))
 		ack := drainJSON(spammer)
 		if ack["type"] != "open_url_sent" {

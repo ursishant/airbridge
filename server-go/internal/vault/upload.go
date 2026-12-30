@@ -132,7 +132,7 @@ func (s *Store) SaveStreamRel(rawRel, policy string, r io.Reader) (string, int64
 func (s *Store) createUniqueFile(dirPosix, base string) (*os.File, string, error) {
 	ext := path.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
-	for attempt := 0; attempt < 1000; attempt++ {
+	for attempt := range 1000 {
 		name := base
 		if attempt > 0 {
 			name = fmt.Sprintf("%s (%d)%s", stem, attempt, ext)
@@ -169,7 +169,7 @@ func (s *Store) writeStreamToFile(f *os.File, targetOS string, r io.Reader, remo
 
 func (s *Store) mkdirAllRoot(dirPosix string) error {
 	curr := ""
-	for _, seg := range strings.Split(dirPosix, "/") {
+	for seg := range strings.SplitSeq(dirPosix, "/") {
 		if seg == "" || seg == "." {
 			continue
 		}

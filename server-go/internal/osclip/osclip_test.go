@@ -119,7 +119,7 @@ func TestStartSeedsClipboardWhenCanSyncIsFalse(t *testing.T) {
 		},
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	w.Start(ctx)
 	defer w.Stop()
@@ -843,7 +843,7 @@ exit 1
 		},
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	w.Start(ctx)
 	defer w.Stop()
@@ -885,7 +885,7 @@ func TestHeadlessLinuxStartSpawnsZeroSubprocesses(t *testing.T) {
 		},
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	w.Start(ctx)
 	w.NotifyStateChanged()
@@ -1052,7 +1052,7 @@ func TestCheckOnceUnchangedTextSkipsImageProbe(t *testing.T) {
 	imgSigReads.Store(0)
 
 	// Five consecutive unchanged ticks must only invoke readText once per tick and 0 image probes.
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		w.CheckOnce()
 	}
 	if got := textReads.Load(); got != 5 {
@@ -1124,7 +1124,7 @@ func TestFallbackPollingAdaptiveBackoffAndSnapBack(t *testing.T) {
 	})
 	w.SetLastText("stable-text")
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	w.Start(ctx)
 	defer w.Stop()
@@ -1222,7 +1222,7 @@ func TestPersistentWatcherRecoversAfterTransientFailures(t *testing.T) {
 		t.Fatalf("cycle 10 cooldown=%v want capped 180ms", got)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	w.Start(ctx)
 	defer w.Stop()
@@ -1296,7 +1296,7 @@ func TestPersistentWatcherRecoveryResetsOnClientReconnect(t *testing.T) {
 		},
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	w.Start(ctx)
 	defer w.Stop()
@@ -1368,7 +1368,7 @@ func TestFallbackPollingAndRecoveryCleanShutdown(t *testing.T) {
 			return errors.New("fail")
 		},
 	})
-	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx1, cancel1 := context.WithCancel(t.Context())
 	defer cancel1()
 	w1.Start(ctx1)
 	deadline := time.Now().Add(2 * time.Second)
@@ -1403,7 +1403,7 @@ func TestFallbackPollingAndRecoveryCleanShutdown(t *testing.T) {
 			return errors.New("fail once")
 		},
 	})
-	ctx2, cancel2 := context.WithCancel(context.Background())
+	ctx2, cancel2 := context.WithCancel(t.Context())
 	w2.Start(ctx2)
 	time.Sleep(40 * time.Millisecond)
 	cancel2()

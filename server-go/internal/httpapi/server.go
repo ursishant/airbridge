@@ -780,7 +780,7 @@ func formatContentDisposition(disposition, filename string) string {
 	}
 	var asciiFallback strings.Builder
 	asciiFallback.Grow(len(cleaned))
-	for i := 0; i < len(cleaned); i++ {
+	for i := range len(cleaned) {
 		b := cleaned[i]
 		if b < 0x20 || b >= 0x7f || b == '"' || b == '\\' {
 			asciiFallback.WriteByte('_')
@@ -795,7 +795,7 @@ func encodeRFC5987(s string) string {
 	const hexDigits = "0123456789ABCDEF"
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		c := s[i]
 		isAttrChar := (c >= 'a' && c <= 'z') ||
 			(c >= 'A' && c <= 'Z') ||
@@ -1564,7 +1564,7 @@ func serveStaticFS(w http.ResponseWriter, r *http.Request, fsys fs.FS) bool {
 	// Block dot-prefixed segments inside publicDir while allowing parent dirs like ~/.cache/...
 	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if rel != "" && rel != "." {
-		for _, seg := range strings.Split(rel, "/") {
+		for seg := range strings.SplitSeq(rel, "/") {
 			if strings.HasPrefix(seg, ".") {
 				http.NotFound(w, r)
 				return true

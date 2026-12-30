@@ -199,7 +199,7 @@ func TestQRJoinTicketMintRedeemExpiryAndRateLimit(t *testing.T) {
 
 	// Rate limit kicks in after 20 non-loopback attempts per minute.
 	hit429 := false
-	for i := 0; i < 25; i++ {
+	for range 25 {
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/office/redeem-ticket", strings.NewReader(`{"ticket":"invalid"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Airbridge-Simulated-Peer", "1")
@@ -265,7 +265,7 @@ func TestPairingEventsSSECredentialConsumedApprovalAndCaps(t *testing.T) {
 	}
 
 	// Host connects to pairing-events on loopback using hostToken query param.
-	hostCtx, hostCancel := context.WithCancel(context.Background())
+	hostCtx, hostCancel := context.WithCancel(t.Context())
 	defer hostCancel()
 	hostReq, _ := http.NewRequestWithContext(hostCtx, http.MethodGet, srv.URL+"/api/office/pairing-events?hostToken="+sec.HostSecret(), nil)
 	hostRes, err := http.DefaultClient.Do(hostReq)
@@ -319,7 +319,7 @@ func TestPairingEventsSSECredentialConsumedApprovalAndCaps(t *testing.T) {
 	}
 
 	// Pending peer connects to pairing-events with its cookies.
-	peerCtx, peerCancel := context.WithCancel(context.Background())
+	peerCtx, peerCancel := context.WithCancel(t.Context())
 	defer peerCancel()
 	peerSSEReq, _ := http.NewRequestWithContext(peerCtx, http.MethodGet, srv.URL+"/api/office/pairing-events", nil)
 	peerSSEReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
@@ -361,7 +361,7 @@ func TestPairingEventsSSECredentialConsumedApprovalAndCaps(t *testing.T) {
 	// Already-approved peer reconnecting to pairing-events gets immediate approval_resolved flush.
 	peerCancel()
 	peerSSERes.Body.Close()
-	immCtx, immCancel := context.WithCancel(context.Background())
+	immCtx, immCancel := context.WithCancel(t.Context())
 	defer immCancel()
 	immReq, _ := http.NewRequestWithContext(immCtx, http.MethodGet, srv.URL+"/api/office/pairing-events", nil)
 	immReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
@@ -410,8 +410,8 @@ func TestPairingEventsSSECredentialConsumedApprovalAndCaps(t *testing.T) {
 			_ = b.Close()
 		}
 	}()
-	for i := 0; i < maxPairingSSEClientsPerIP-1; i++ {
-		c, cancel := context.WithCancel(context.Background())
+	for i := range maxPairingSSEClientsPerIP - 1 {
+		c, cancel := context.WithCancel(t.Context())
 		req, _ := http.NewRequestWithContext(c, http.MethodGet, srv.URL+"/api/office/pairing-events?hostToken="+sec.HostSecret(), nil)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -442,8 +442,8 @@ func TestThumbnailRouteHeadersFormatsAndTargetedPermissions(t *testing.T) {
 
 	// Create a valid JPEG (> 256 KB or normal size) and an unsupported HEIC file.
 	img := image.NewRGBA(image.Rect(0, 0, 640, 320))
-	for y := 0; y < 320; y++ {
-		for x := 0; x < 640; x++ {
+	for y := range 320 {
+		for x := range 640 {
 			img.SetRGBA(x, y, color.RGBA{R: uint8(x % 256), G: uint8(y % 256), B: 90, A: 255})
 		}
 	}
@@ -518,7 +518,7 @@ func TestThumbnailRouteHeadersFormatsAndTargetedPermissions(t *testing.T) {
 	}
 
 	// Alice fetches thumbnail twice -> must NOT consume her 1 download credit.
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		aliceThumbReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/thumbnails/photo.jpg?w=160", nil)
 		aliceThumbReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
 		aliceThumbReq.Header.Set("x-airbridge-device-token", aliceTok)

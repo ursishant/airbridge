@@ -200,9 +200,7 @@ func TestListCacheSingleflightCoalescing(t *testing.T) {
 	errs := make(chan error, workers)
 
 	// Start first caller so it enters scanListSnapshot and blocks on releaseScan.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		entries, err := store.List()
 		if err != nil {
 			errs <- err
@@ -211,16 +209,14 @@ func TestListCacheSingleflightCoalescing(t *testing.T) {
 		if len(entries) != 3 {
 			errs <- fmt.Errorf("host entries = %d, want 3", len(entries))
 		}
-	}()
+	})
 
 	<-scanStarted
 
 	// Launch 15 concurrent peers (mix of unfiltered and filtered) while scan 1 is in flight.
 	for i := 1; i < workers; i++ {
-		wg.Add(1)
 		filtered := i%2 == 0
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			var permit func(string) bool
 			if filtered {
 				permit = func(rel string) bool {
@@ -250,7 +246,7 @@ func TestListCacheSingleflightCoalescing(t *testing.T) {
 			} else if len(entries) != 3 {
 				errs <- fmt.Errorf("unfiltered entries = %d, want 3", len(entries))
 			}
-		}()
+		})
 	}
 
 	// Give waiters a moment to join the in-flight call, then release.
@@ -283,13 +279,11 @@ func TestListCacheInvalidationDuringInflightScan(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		if _, err := store.List(); err != nil {
 			t.Errorf("in-flight List: %v", err)
 		}
-	}()
+	})
 
 	<-scan1Started
 
@@ -386,12 +380,12 @@ func setupBenchVault4000(b *testing.B) *Store {
 	b.Helper()
 	dir := b.TempDir()
 	payload := []byte("airbridge vault list benchmark payload 0123456789\n")
-	for d := 0; d < 40; d++ {
+	for d := range 40 {
 		sub := filepath.Join(dir, fmt.Sprintf("folder_%02d", d))
 		if err := os.MkdirAll(sub, 0o755); err != nil {
 			b.Fatalf("MkdirAll: %v", err)
 		}
-		for f := 0; f < 100; f++ {
+		for f := range 100 {
 			p := filepath.Join(sub, fmt.Sprintf("file_%03d.txt", f))
 			if err := os.WriteFile(p, payload, 0o644); err != nil {
 				b.Fatalf("WriteFile: %v", err)
@@ -409,7 +403,7 @@ func setupBenchVault4000(b *testing.B) *Store {
 func BenchmarkList4000Cold(b *testing.B) {
 	store := setupBenchVault4000(b)
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		store.InvalidateListCache()
 		entries, err := store.List()
 		if err != nil {
@@ -427,7 +421,7 @@ func BenchmarkList4000Cached(b *testing.B) {
 		b.Fatalf("warm List: %v", err)
 	}
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		entries, err := store.List()
 		if err != nil {
 			b.Fatalf("List: %v", err)
@@ -444,17 +438,15 @@ func BenchmarkList4000Concurrent10(b *testing.B) {
 		b.Fatalf("warm List: %v", err)
 	}
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		var wg sync.WaitGroup
-		wg.Add(10)
-		for p := 0; p < 10; p++ {
-			go func() {
-				defer wg.Done()
+		for range 10 {
+			wg.Go(func() {
 				entries, err := store.List()
 				if err != nil || len(entries) != 40 {
 					b.Errorf("concurrent List = %d, %v", len(entries), err)
 				}
-			}()
+			})
 		}
 		wg.Wait()
 	}
@@ -475,7 +467,7 @@ func BenchmarkList4000TargetedFiltered(b *testing.B) {
 		return !blocked
 	}
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		entries, err := store.ListFiltered(permit)
 		if err != nil {
 			b.Fatalf("ListFiltered: %v", err)

@@ -2,7 +2,6 @@ package preflight
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -112,7 +111,7 @@ func TestPreviewResolveLongPollAndTokenVerification(t *testing.T) {
 	}
 
 	// Another client device cannot poll this session.
-	if _, err := mgr.GetSessionStatus(context.Background(), created.SessionID, peerB, 0); err == nil || err.Status != http.StatusForbidden || err.Code != ErrCodeSessionForbidden {
+	if _, err := mgr.GetSessionStatus(t.Context(), created.SessionID, peerB, 0); err == nil || err.Status != http.StatusForbidden || err.Code != ErrCodeSessionForbidden {
 		t.Fatalf("expected 403 PREFLIGHT_SESSION_FORBIDDEN for other client, got %v", err)
 	}
 
@@ -137,7 +136,7 @@ func TestPreviewResolveLongPollAndTokenVerification(t *testing.T) {
 	// Start long-poll in background and resolve concurrently.
 	statusCh := make(chan StatusResult, 1)
 	go func() {
-		st, err := mgr.GetSessionStatus(context.Background(), created.SessionID, peerA, 5000)
+		st, err := mgr.GetSessionStatus(t.Context(), created.SessionID, peerA, 5000)
 		if err != nil {
 			t.Errorf("long-poll failed: %v", err)
 			return
@@ -221,7 +220,7 @@ func TestExpiryDeclineAndBoundedSessions(t *testing.T) {
 		t.Fatal(pfErr)
 	}
 	nowUnixMs.Add(150)
-	st, pfErr := mgr.GetSessionStatus(context.Background(), expSess.SessionID, peer, 0)
+	st, pfErr := mgr.GetSessionStatus(t.Context(), expSess.SessionID, peer, 0)
 	if pfErr != nil || st.Status != "expired" || st.ErrorCode != ErrCodeTransferTimedOut {
 		t.Fatalf("expected expired status, got %+v (err=%v)", st, pfErr)
 	}
@@ -242,7 +241,7 @@ func TestExpiryDeclineAndBoundedSessions(t *testing.T) {
 	if _, err := mgr.ResolveSession(decSess.SessionID, false, "", nil, nil); err != nil {
 		t.Fatalf("decline failed: %v", err)
 	}
-	decSt, pfErr := mgr.GetSessionStatus(context.Background(), decSess.SessionID, peer, 0)
+	decSt, pfErr := mgr.GetSessionStatus(t.Context(), decSess.SessionID, peer, 0)
 	if pfErr != nil || decSt.Status != "declined" || decSt.ErrorCode != ErrCodeTransferDeclined {
 		t.Fatalf("expected declined status, got %+v (err=%v)", decSt, pfErr)
 	}
@@ -263,7 +262,7 @@ func TestExpiryDeclineAndBoundedSessions(t *testing.T) {
 	}
 
 	// 4. Bounded session capacity evicts oldest sessions.
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		if _, err := mgr.CreateSession(CreateParams{
 			Files:                []ManifestFile{{RelativePath: "d.txt", Name: "d.txt", Size: 1}},
 			Requester:            peer,
@@ -464,10 +463,8 @@ func TestConcurrentSlotReservationRaceSafety(t *testing.T) {
 	var rejects atomic.Int32
 	start := make(chan struct{})
 
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			<-start
 			res, err := mgr.ReserveUploadSlot(created.SessionID, "once.txt", "auto_suffix", 4)
 			if err == nil && res != nil {
@@ -475,7 +472,7 @@ func TestConcurrentSlotReservationRaceSafety(t *testing.T) {
 			} else if err != nil && err.Status == http.StatusForbidden {
 				rejects.Add(1)
 			}
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()

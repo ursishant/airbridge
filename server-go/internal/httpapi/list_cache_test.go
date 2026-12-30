@@ -60,11 +60,9 @@ func TestConcurrentListFilesTargetedIsolationAndMutationInvalidation(t *testing.
 	var wg sync.WaitGroup
 	errs := make(chan error, 12)
 	callers := []string{"", "dev_alice", "dev_bob", "dev_eve"}
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		devID := callers[i%len(callers)]
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			got, err := listNames(devID)
 			if err != nil {
 				errs <- err
@@ -100,7 +98,7 @@ func TestConcurrentListFilesTargetedIsolationAndMutationInvalidation(t *testing.
 					errs <- fmt.Errorf("eve shared-dir count = %d, want 1", got["shared-dir"])
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)

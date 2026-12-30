@@ -41,7 +41,7 @@ func IsUpgrade(r *http.Request) bool {
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
 		return false
 	}
-	for _, token := range strings.Split(r.Header.Get("Connection"), ",") {
+	for token := range strings.SplitSeq(r.Header.Get("Connection"), ",") {
 		if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
 			return true
 		}

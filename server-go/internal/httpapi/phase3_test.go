@@ -237,7 +237,7 @@ func TestParallelChunkPostResponseSizeIsO1(t *testing.T) {
 	const totalChunks = 60
 	var firstLen, lastLen int
 
-	for idx := 0; idx < totalChunks-1; idx++ {
+	for idx := range totalChunks - 1 {
 		var buf bytes.Buffer
 		w := multipart.NewWriter(&buf)
 		_ = w.WriteField("fileId", "xfer_o1_http")
@@ -304,7 +304,7 @@ func TestParallelChunkPostResponseSizeIsO1(t *testing.T) {
 	if st.ReceivedCount != totalChunks-1 || len(st.ReceivedChunks) != totalChunks-1 {
 		t.Fatalf("expected %d receivedChunks from status endpoint, got count=%d len=%d", totalChunks-1, st.ReceivedCount, len(st.ReceivedChunks))
 	}
-	for i := 0; i < totalChunks-1; i++ {
+	for i := range totalChunks - 1 {
 		if st.ReceivedChunks[i] != i {
 			t.Fatalf("expected sorted receivedChunks[%d]=%d, got %d", i, i, st.ReceivedChunks[i])
 		}

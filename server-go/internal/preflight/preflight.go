@@ -540,7 +540,7 @@ func validatePreflightRename(originalRelPath, rawNewName string) (string, *Error
 		}
 	}
 
-	for _, seg := range strings.Split(candidateRel, "/") {
+	for seg := range strings.SplitSeq(candidateRel, "/") {
 		if code, msg := validateFilenameSegment(seg); code != "" {
 			return "", &Error{Status: http.StatusBadRequest, Code: code, Message: msg}
 		}

@@ -338,7 +338,7 @@ func selectLinuxImageMime(targetsOutput string) (mime, ext string, ok bool) {
 		return "", "", false
 	}
 	offered := make(map[string]struct{})
-	for _, rawLine := range strings.Split(targetsOutput, "\n") {
+	for rawLine := range strings.SplitSeq(targetsOutput, "\n") {
 		line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
 		if idx := strings.IndexByte(line, ';'); idx >= 0 {
 			line = strings.TrimSpace(line[:idx])

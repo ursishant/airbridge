@@ -311,13 +311,10 @@ func (m *Manager) Start(parent context.Context) bool {
 
 	m.Refresh()
 
-	m.wg.Add(2)
-	go func() {
-		defer m.wg.Done()
+	m.wg.Go(func() {
 		m.readLoop(stdout)
-	}()
-	go func() {
-		defer m.wg.Done()
+	})
+	m.wg.Go(func() {
 		ticker := time.NewTicker(m.cfg.PollInterval)
 		defer ticker.Stop()
 		for {
@@ -328,7 +325,7 @@ func (m *Manager) Start(parent context.Context) bool {
 				m.Refresh()
 			}
 		}
-	}()
+	})
 
 	return true
 }

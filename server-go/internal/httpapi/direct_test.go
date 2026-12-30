@@ -96,7 +96,7 @@ func TestDirectSignalPrivateRelayAndOfflineError(t *testing.T) {
 	})
 
 	var got map[string]any
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		msg := bob.readJSON(t)
 		if msg["type"] == "direct_signal" {
 			got = msg
@@ -116,7 +116,7 @@ func TestDirectSignalPrivateRelayAndOfflineError(t *testing.T) {
 		},
 	})
 	var errMsg map[string]any
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		msg := alice.readJSON(t)
 		if msg["type"] == "direct_signal_error" {
 			errMsg = msg
@@ -195,9 +195,7 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 	}
 	var gotBytes []byte
 	var dlErr error
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		uReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/"+pipeID+"/upload", bytes.NewReader(payload))
 		for _, c := range aliceCookies {
 			uReq.AddCookie(c)
@@ -208,9 +206,8 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 			_ = json.NewDecoder(uRes.Body).Decode(&upBody)
 			uRes.Body.Close()
 		}
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		time.Sleep(30 * time.Millisecond)
 		dReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/direct-pipe/"+pipeID+"/download", nil)
 		for _, c := range bob.cookies {
@@ -223,7 +220,7 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 		}
 		defer dRes.Body.Close()
 		gotBytes, dlErr = io.ReadAll(dRes.Body)
-	}()
+	})
 	wg.Wait()
 
 	if upStatus != http.StatusOK || dlErr != nil || !bytes.Equal(gotBytes, payload) {
@@ -241,7 +238,7 @@ func TestDirectPipeStreamsZeroDiskAndEnforcesAuth(t *testing.T) {
 
 	// Receiver should get direct_pipe_offer and direct_pipe_done over WS.
 	var sawOffer, sawDone bool
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		msg := bob.readJSON(t)
 		switch msg["type"] {
 		case "direct_pipe_offer":
@@ -325,7 +322,7 @@ func TestDirectPipeUploadAbortCancelsImmediatelyAndNotifiesTarget(t *testing.T) 
 	pipeID := offerBody.Offer.PipeID
 
 	// Start upload with a cancelable request context while Bob has not accepted yet.
-	upCtx, cancelUpload := context.WithCancel(context.Background())
+	upCtx, cancelUpload := context.WithCancel(t.Context())
 	upDone := make(chan int, 1)
 	go func() {
 		uReq := httptest.NewRequest(http.MethodPost, "/api/direct-pipe/"+pipeID+"/upload", bytes.NewReader(make([]byte, 4096))).WithContext(upCtx)
@@ -356,7 +353,7 @@ func TestDirectPipeUploadAbortCancelsImmediatelyAndNotifiesTarget(t *testing.T) 
 
 	// Receiver should receive direct_pipe_offer followed by direct_pipe_declined (cancellation).
 	var sawOffer, sawCanceled bool
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		msg := bob.readJSON(t)
 		switch msg["type"] {
 		case "direct_pipe_offer":
@@ -430,14 +427,14 @@ func TestDirectPipeDeclineNotifiesBothSenderAndReceiver(t *testing.T) {
 	}
 
 	var aliceNotified, bobNotified bool
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		msg := alice.readJSON(t)
 		if msg["type"] == "direct_pipe_declined" && msg["pipeId"] == pipeID {
 			aliceNotified = true
 			break
 		}
 	}
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		msg := bob.readJSON(t)
 		if msg["type"] == "direct_pipe_declined" && msg["pipeId"] == pipeID {
 			bobNotified = true
@@ -496,9 +493,7 @@ func completeDirectPipeTransfer(t *testing.T, sec *security.Manager, srvURL, pip
 	var upStatus, dlStatus int
 	var got []byte
 	var dlErr error
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		uReq, _ := http.NewRequest(http.MethodPost, srvURL+"/api/direct-pipe/"+pipeID+"/upload", bytes.NewReader(payload))
 		uReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(senderID)})
 		uRes, err := http.DefaultClient.Do(uReq)
@@ -506,9 +501,8 @@ func completeDirectPipeTransfer(t *testing.T, sec *security.Manager, srvURL, pip
 			upStatus = uRes.StatusCode
 			uRes.Body.Close()
 		}
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		time.Sleep(15 * time.Millisecond)
 		dReq, _ := http.NewRequest(http.MethodGet, srvURL+"/api/direct-pipe/"+pipeID+"/download", nil)
 		dReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(targetID)})
@@ -520,7 +514,7 @@ func completeDirectPipeTransfer(t *testing.T, sec *security.Manager, srvURL, pip
 		defer dRes.Body.Close()
 		dlStatus = dRes.StatusCode
 		got, dlErr = io.ReadAll(dRes.Body)
-	}()
+	})
 	wg.Wait()
 	if upStatus != http.StatusOK || dlStatus != http.StatusOK || dlErr != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("transfer failed: up=%d dl=%d err=%v gotLen=%d wantLen=%d", upStatus, dlStatus, dlErr, len(got), len(payload))
@@ -534,7 +528,7 @@ func TestDirectPipeOfferPerSenderCapAndCapacityRelease(t *testing.T) {
 	bobID, _ := initB["clientId"].(string)
 
 	var pipeIDs []string
-	for i := 0; i < directpipe.MaxPipesPerSender; i++ {
+	for i := range directpipe.MaxPipesPerSender {
 		status, offer := postDirectOffer(t, sec, srv.URL, "alice", bobID, fmt.Sprintf("f%d.bin", i), 5, false, "")
 		if status != http.StatusCreated || offer.PipeID == "" {
 			t.Fatalf("offer %d expected 201, got %d", i, status)
@@ -570,7 +564,7 @@ func TestDirectPipeOfferGlobalCap(t *testing.T) {
 	bobID, _ := initB["clientId"].(string)
 
 	var lastPipeID string
-	for i := 0; i < directpipe.MaxActivePipes; i++ {
+	for i := range directpipe.MaxActivePipes {
 		senderID := fmt.Sprintf("sender-%d", i/directpipe.MaxPipesPerSender)
 		status, offer := postDirectOffer(t, sec, srv.URL, senderID, bobID, fmt.Sprintf("g%d.bin", i), 4, false, "")
 		if status != http.StatusCreated || offer.PipeID == "" {
@@ -601,7 +595,7 @@ func TestDirectPipeOfferRateLimitPerIP(t *testing.T) {
 
 	// Decline each pipe immediately so active pipe caps are never reached;
 	// non-loopback rate limiting must still trigger on offer #31.
-	for i := 0; i < directPipeOfferRateLimit; i++ {
+	for i := range directPipeOfferRateLimit {
 		status, offer := postDirectOffer(t, sec, srv.URL, "peer-a", bobID, fmt.Sprintf("r%d.bin", i), 4, true, "")
 		if status != http.StatusCreated || offer.PipeID == "" {
 			t.Fatalf("rate-limited offer %d expected 201, got %d", i, status)
@@ -623,7 +617,7 @@ func TestDirectPipeBatchTransferWithinLimits(t *testing.T) {
 	bobID, _ := initB["clientId"].(string)
 
 	const batchTotal = 3
-	for i := 0; i < batchTotal; i++ {
+	for i := range batchTotal {
 		payload := []byte(fmt.Sprintf("batch-item-%d-payload", i))
 		extra := fmt.Sprintf(`,"batchId":"batch-1","batchIndex":%d,"batchTotal":%d`, i+1, batchTotal)
 		status, offer := postDirectOffer(t, sec, srv.URL, "alice", bobID, fmt.Sprintf("item-%d.txt", i), len(payload), true, extra)
@@ -679,7 +673,7 @@ func TestDirectSignalBatchOfferAndAcceptRelay(t *testing.T) {
 	})
 
 	var gotOffer map[string]any
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		msg := bob.readJSON(t)
 		if msg["type"] == "direct_signal" {
 			gotOffer = msg
@@ -714,7 +708,7 @@ func TestDirectSignalBatchOfferAndAcceptRelay(t *testing.T) {
 	})
 
 	var gotAccept map[string]any
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		msg := alice.readJSON(t)
 		if msg["type"] == "direct_signal" {
 			gotAccept = msg
@@ -739,7 +733,7 @@ func TestDirectPipeBatchExceeding30FilesAndDisplayHeaders(t *testing.T) {
 
 	// 35 files in a single batch from a non-loopback simulated peer must not hit the 30/min non-batch limit.
 	const batchTotal = 35
-	for i := 0; i < batchTotal; i++ {
+	for i := range batchTotal {
 		payload := []byte(fmt.Sprintf("folder-file-%02d", i))
 		fileID := fmt.Sprintf("file-%02d", i)
 		rawRelPath := fmt.Sprintf("../design-kit/sub/item-%02d.txt", i)
@@ -761,18 +755,15 @@ func TestDirectPipeBatchExceeding30FilesAndDisplayHeaders(t *testing.T) {
 			var wg sync.WaitGroup
 			var gotRelHdr, gotBatchHdr, gotFileHdr string
 			var gotBody []byte
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				uReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/"+offer.PipeID+"/upload", bytes.NewReader(payload))
 				uReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken("alice")})
 				uRes, err := http.DefaultClient.Do(uReq)
 				if err == nil {
 					uRes.Body.Close()
 				}
-			}()
-			go func() {
-				defer wg.Done()
+			})
+			wg.Go(func() {
 				time.Sleep(15 * time.Millisecond)
 				dReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/direct-pipe/"+offer.PipeID+"/download", nil)
 				dReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(bobID)})
@@ -784,7 +775,7 @@ func TestDirectPipeBatchExceeding30FilesAndDisplayHeaders(t *testing.T) {
 					gotFileHdr = dRes.Header.Get("X-AirBridge-File-Id")
 					gotBody, _ = io.ReadAll(dRes.Body)
 				}
-			}()
+			})
 			wg.Wait()
 			if gotRelHdr != wantRelPath || gotBatchHdr != "batch-big-1" || gotFileHdr != fileID || !bytes.Equal(gotBody, payload) {
 				t.Fatalf("unexpected download headers/body: rel=%q batch=%q file=%q body=%q", gotRelHdr, gotBatchHdr, gotFileHdr, string(gotBody))
@@ -818,7 +809,7 @@ func TestDirectPipeDoneScopedToTargetAndUploadReturnsErrorOnReceiverDisconnect(t
 	completeDirectPipeTransfer(t, sec, srv.URL, offer.PipeID, aliceID, bobID, payload)
 
 	var bobSawDone bool
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		msg := bob.readJSON(t)
 		if msg["type"] == "direct_pipe_done" && msg["pipeId"] == offer.PipeID {
 			bobSawDone = true
@@ -838,7 +829,7 @@ func TestDirectPipeDoneScopedToTargetAndUploadReturnsErrorOnReceiverDisconnect(t
 			"signal":   map[string]any{"kind": "sentinel"},
 		},
 	})
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		msg := alice.readJSON(t)
 		if msg["type"] == "direct_pipe_done" && msg["pipeId"] == offer.PipeID {
 			t.Fatal("sender alice must not receive direct_pipe_done")
@@ -869,7 +860,7 @@ func TestDirectPipeDoneScopedToTargetAndUploadReturnsErrorOnReceiverDisconnect(t
 	}()
 
 	time.Sleep(20 * time.Millisecond)
-	dlCtx, cancelDl := context.WithCancel(context.Background())
+	dlCtx, cancelDl := context.WithCancel(t.Context())
 	dReq, _ := http.NewRequestWithContext(dlCtx, http.MethodGet, srv.URL+"/api/direct-pipe/"+dropOffer.PipeID+"/download", nil)
 	dReq.AddCookie(&http.Cookie{Name: security.DeviceCookieName, Value: sec.SignDeviceToken(bobID)})
 	dRes, err := http.DefaultClient.Do(dReq)

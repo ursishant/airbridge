@@ -334,9 +334,7 @@ func TestDirectDropAndParallelUploadsRejectImpersonationAndKeepSignedDownloadTok
 	var wg sync.WaitGroup
 	var upCode, dlCode int
 	var dlBytes []byte
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		uReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/direct-pipe/"+pipeID+"/upload", bytes.NewReader(payload))
 		uReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
 		for _, c := range aliceCookies {
@@ -347,9 +345,8 @@ func TestDirectDropAndParallelUploadsRejectImpersonationAndKeepSignedDownloadTok
 			upCode = uRes.StatusCode
 			uRes.Body.Close()
 		}
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		time.Sleep(20 * time.Millisecond)
 		dReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/direct-pipe/"+pipeID+"/download?tok="+offerOut.DownloadToken, nil)
 		dReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
@@ -359,7 +356,7 @@ func TestDirectDropAndParallelUploadsRejectImpersonationAndKeepSignedDownloadTok
 			dlBytes, _ = io.ReadAll(dRes.Body)
 			dRes.Body.Close()
 		}
-	}()
+	})
 	wg.Wait()
 	if upCode != http.StatusOK || dlCode != http.StatusOK || !bytes.Equal(dlBytes, payload) {
 		t.Fatalf("signed tok download failed: up=%d dl=%d body=%q", upCode, dlCode, string(dlBytes))
