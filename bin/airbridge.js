@@ -763,6 +763,7 @@ async function runCli(argv, io = {}) {
 
     if (parsed.command === 'hosts') {
       const {
+        getHostProfile,
         listHostProfiles,
         upsertHostProfile,
         removeHostProfile,
@@ -783,15 +784,28 @@ async function runCli(argv, io = {}) {
           );
           return 0;
         }
-        const rows = listed.hosts.map((host) => [
-          host.isDefault ? '*' : '',
-          host.alias,
-          host.baseUrl,
-          host.hostname || '-',
-          host.hasPin ? '****' : '-',
-        ]);
+        const rows = listed.hosts.map((host) => {
+          const hasFingerprint = Boolean(host.fingerprint);
+          const hasCaCert = Boolean(host.caCert);
+          const tlsSummary =
+            hasFingerprint && hasCaCert
+              ? 'fingerprint+ca'
+              : hasFingerprint
+                ? 'fingerprint'
+                : hasCaCert
+                  ? 'ca-cert'
+                  : '-';
+          return [
+            host.isDefault ? '*' : '',
+            host.alias,
+            host.baseUrl,
+            host.hostname || '-',
+            host.hasPin ? '****' : '-',
+            tlsSummary,
+          ];
+        });
         stdout.write(
-          `${formatTable(['DEFAULT', 'ALIAS', 'URL', 'HOSTNAME', 'PIN'], rows)}\n`,
+          `${formatTable(['DEFAULT', 'ALIAS', 'URL', 'HOSTNAME', 'PIN', 'TLS'], rows)}\n`,
         );
         return 0;
       }
@@ -819,28 +833,41 @@ async function runCli(argv, io = {}) {
           );
         }
 
+        const existingProfile = getHostProfile(alias, profileOptions);
+
         const effectivePin =
           parsed.cliFlags.pin !== null
             ? parsed.cliFlags.pin
             : parsed.envConfig.pin !== null
               ? parsed.envConfig.pin
               : undefined;
-        const effectiveFingerprint =
-          parsed.cliFlags.fingerprint !== null
+        const upsertFingerprint = parsed.clearFingerprint
+          ? null
+          : parsed.cliFlags.fingerprint !== null
             ? parsed.cliFlags.fingerprint
             : parsed.envConfig.fingerprint !== null
               ? parsed.envConfig.fingerprint
               : undefined;
-        const effectiveCaCert =
-          parsed.cliFlags.caCert !== null
+        const upsertCaCert = parsed.clearCaCert
+          ? null
+          : parsed.cliFlags.caCert !== null
             ? parsed.cliFlags.caCert
             : parsed.envConfig.caCert !== null
               ? parsed.envConfig.caCert
               : undefined;
 
+        const probeFingerprint =
+          upsertFingerprint !== undefined
+            ? upsertFingerprint
+            : (existingProfile && existingProfile.fingerprint) || null;
+        const probeCaCert =
+          upsertCaCert !== undefined
+            ? upsertCaCert
+            : (existingProfile && existingProfile.caCert) || null;
+
         const { httpsAgent } = configureTlsClient({
-          caCert: effectiveCaCert,
-          fingerprint: effectiveFingerprint,
+          caCert: probeCaCert,
+          fingerprint: probeFingerprint,
           insecure: parsed.insecure,
         });
 
@@ -871,8 +898,8 @@ async function runCli(argv, io = {}) {
             baseUrl: rawUrl,
             hostname: parsed.hostname || probedHostname || undefined,
             pin: effectivePin,
-            fingerprint: effectiveFingerprint,
-            caCert: effectiveCaCert,
+            fingerprint: upsertFingerprint,
+            caCert: upsertCaCert,
             setDefault: parsed.setDefault,
           },
           profileOptions,
@@ -907,9 +934,21 @@ async function runCli(argv, io = {}) {
           if (saved.redacted.caCert) {
             stdout.write(`  CA Cert:     ${saved.redacted.caCert}\n`);
           }
-          stdout.write(
-            `  Status:     ${reachable ? 'reachable' : 'not reachable right now (saved anyway)'}\n`,
-          );
+          if (reachable) {
+            stdout.write('  Status:     reachable\n');
+          } else if (probe && probe.status === 'tls_error') {
+            const codeSuffix = probe.code ? ` (${probe.code})` : '';
+            stdout.write(
+              `  Status:     TLS verification failed${codeSuffix} (saved anyway)\n`,
+            );
+            if (probe.hint) {
+              stdout.write(`  Hint:       ${probe.hint}\n`);
+            }
+          } else {
+            stdout.write(
+              '  Status:     not reachable right now (saved anyway)\n',
+            );
+          }
         }
         return 0;
       }

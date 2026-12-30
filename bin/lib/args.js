@@ -159,7 +159,7 @@ const CLI_SPEC = Object.freeze({
       maxPositionals: 3,
       usage: Object.freeze([
         'airbridge hosts list [--json]',
-        'airbridge hosts add <alias> <url|--url <url>> [--pin <pin>] [--hostname <name>] [--default] [--json]',
+        'airbridge hosts add <alias> <url|--url <url>> [--pin <pin>] [--hostname <name>] [--fingerprint <sha256>|--clear-fingerprint] [--ca-cert <path>|--clear-ca-cert] [--default] [--json]',
         'airbridge hosts remove <alias> [--json]',
         'airbridge hosts default [<alias>|--clear] [--json]',
       ]),
@@ -172,7 +172,7 @@ const CLI_SPEC = Object.freeze({
         Object.freeze({
           name: 'add',
           usage:
-            'airbridge hosts add <alias> <url|--url <url>> [--pin <pin>] [--hostname <name>] [--default] [--json]',
+            'airbridge hosts add <alias> <url|--url <url>> [--pin <pin>] [--hostname <name>] [--fingerprint <sha256>|--clear-fingerprint] [--ca-cert <path>|--clear-ca-cert] [--default] [--json]',
           description: 'Save or update a host profile',
         }),
         Object.freeze({
@@ -189,7 +189,9 @@ const CLI_SPEC = Object.freeze({
       examples: Object.freeze([
         'airbridge hosts list',
         'airbridge hosts add studio http://192.168.1.20:5050 --default',
-        'airbridge hosts add office --url https://192.168.1.30:5443 --pin 1234',
+        'airbridge hosts add office --url https://192.168.1.30:5443 --pin 1234 --fingerprint <sha256>',
+        'airbridge hosts add office --url https://192.168.1.30:5443 --clear-fingerprint --ca-cert ./ca.pem',
+        'airbridge hosts add studio --url http://192.168.1.20:5050 --clear-ca-cert',
         'airbridge hosts remove studio',
         'airbridge hosts default --clear',
       ]),
@@ -926,6 +928,24 @@ const CLI_SPEC = Object.freeze({
         'Expected SHA-256 TLS certificate fingerprint for HTTPS hosts',
     }),
     Object.freeze({
+      flags: Object.freeze(['--clear-fingerprint']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Connection & TLS',
+      commands: Object.freeze(['hosts']),
+      description:
+        'Clear a saved SHA-256 TLS certificate fingerprint (with "hosts add")',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--clear-ca-cert']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Connection & TLS',
+      commands: Object.freeze(['hosts']),
+      description:
+        'Clear a saved custom CA certificate path (with "hosts add")',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--insecure']),
       valueType: 'boolean',
       repeatable: false,
@@ -1415,6 +1435,14 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
 
   if (parsed.decrypt && parsed.keepEncrypted) {
     throw new Error('Cannot combine --decrypt with --keep-encrypted.');
+  }
+
+  if (parsed.clearFingerprint && parsed.cliFlags.fingerprint !== null) {
+    throw new Error('Cannot combine --clear-fingerprint with --fingerprint.');
+  }
+
+  if (parsed.clearCaCert && parsed.cliFlags.caCert !== null) {
+    throw new Error('Cannot combine --clear-ca-cert with --ca-cert.');
   }
 
   const passphraseSourceCount =
@@ -2170,6 +2198,8 @@ function parseArgs(argv, env = process.env) {
     hostname: null,
     setDefault: false,
     clearDefault: false,
+    clearFingerprint: false,
+    clearCaCert: false,
     sender: null,
     notify: false,
     autoStart: true,
@@ -2337,6 +2367,18 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--clear') {
       parsed.clearDefault = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--clear-fingerprint') {
+      parsed.clearFingerprint = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--clear-ca-cert') {
+      parsed.clearCaCert = true;
       explicitFlags.push(arg);
       continue;
     }

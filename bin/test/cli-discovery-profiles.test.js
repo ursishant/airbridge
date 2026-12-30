@@ -1812,4 +1812,70 @@ describe('Per-host TLS fingerprint and CA cert profile persistence and precedenc
     assert.equal(envAliasOverrideTarget.fingerprint, fpB);
     assert.equal(envAliasOverrideTarget.caCert, '/env/ca.pem');
   });
+
+  it('displays TLS status column in hosts list text output without changing hosts list --json schema', async () => {
+    const cfgPath = path.join(TMP_ROOT, 'hosts-list-tls-col', 'hosts.json');
+    const fp = Array(32).fill('CD').join(':');
+
+    upsertHostProfile(
+      { alias: 'plain-http', baseUrl: 'http://192.168.1.10:5050' },
+      { configPath: cfgPath },
+    );
+    upsertHostProfile(
+      {
+        alias: 'fp-only',
+        baseUrl: 'https://192.168.1.11:5443',
+        fingerprint: fp,
+      },
+      { configPath: cfgPath },
+    );
+    upsertHostProfile(
+      {
+        alias: 'ca-only',
+        baseUrl: 'https://192.168.1.12:5443',
+        caCert: '/etc/airbridge/ca.pem',
+      },
+      { configPath: cfgPath },
+    );
+    upsertHostProfile(
+      {
+        alias: 'both-tls',
+        baseUrl: 'https://192.168.1.13:5443',
+        fingerprint: fp,
+        caCert: '/etc/airbridge/ca.pem',
+      },
+      { configPath: cfgPath },
+    );
+
+    const listTextIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(await runCli(['hosts', 'list'], listTextIo), 0);
+    const lines = listTextIo.getOut().trim().split('\n');
+    assert.match(lines[0], /DEFAULT\s+ALIAS\s+URL\s+HOSTNAME\s+PIN\s+TLS/);
+    assert.match(
+      lines.find((line) => line.includes('plain-http')),
+      /plain-http\s+http:\/\/192\.168\.1\.10:5050\s+-\s+-\s+-$/,
+    );
+    assert.match(
+      lines.find((line) => line.includes('fp-only')),
+      /fp-only\s+https:\/\/192\.168\.1\.11:5443\s+-\s+-\s+fingerprint$/,
+    );
+    assert.match(
+      lines.find((line) => line.includes('ca-only')),
+      /ca-only\s+https:\/\/192\.168\.1\.12:5443\s+-\s+-\s+ca-cert$/,
+    );
+    assert.match(
+      lines.find((line) => line.includes('both-tls')),
+      /both-tls\s+https:\/\/192\.168\.1\.13:5443\s+-\s+-\s+fingerprint\+ca$/,
+    );
+
+    const listJsonIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(await runCli(['hosts', 'list', '--json'], listJsonIo), 0);
+    const parsedJson = JSON.parse(listJsonIo.getOut());
+    assert.deepEqual(Object.keys(parsedJson).sort(), [
+      'defaultHost',
+      'hosts',
+      'path',
+    ]);
+    assert.equal(parsedJson.hosts.length, 4);
+  });
 });

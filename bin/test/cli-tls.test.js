@@ -378,6 +378,105 @@ describe('CLI TLS option parsing and validation', () => {
     );
   });
 
+  it('parses --clear-fingerprint and --clear-ca-cert on hosts and rejects conflicting flag pairs', () => {
+    const clearedBoth = parseArgs(
+      [
+        'hosts',
+        'add',
+        'studio',
+        '--url',
+        'http://192.168.1.20:5050',
+        '--clear-fingerprint',
+        '--clear-ca-cert',
+      ],
+      {},
+    );
+    assert.equal(clearedBoth.clearFingerprint, true);
+    assert.equal(clearedBoth.clearCaCert, true);
+
+    // Cross-combinations are valid (e.g. replacing a saved fingerprint with a CA cert)
+    const swapToCa = parseArgs(
+      [
+        'hosts',
+        'add',
+        'studio',
+        '--url',
+        'https://192.168.1.20:5443',
+        '--clear-fingerprint',
+        '--ca-cert',
+        './ca.pem',
+      ],
+      {},
+    );
+    assert.equal(swapToCa.clearFingerprint, true);
+    assert.equal(swapToCa.cliFlags.caCert, './ca.pem');
+
+    // Clear flags are allowed even if env TLS vars are set
+    const withEnv = parseArgs(
+      [
+        'hosts',
+        'add',
+        'studio',
+        '--url',
+        'http://192.168.1.20:5050',
+        '--clear-fingerprint',
+        '--clear-ca-cert',
+      ],
+      {
+        AIRBRIDGE_TLS_FINGERPRINT: sampleHex,
+        AIRBRIDGE_CA_CERT: '/env/ca.pem',
+      },
+    );
+    assert.equal(withEnv.clearFingerprint, true);
+    assert.equal(withEnv.clearCaCert, true);
+
+    // Reject conflicting flag pairs
+    assert.throws(
+      () =>
+        parseArgs(
+          [
+            'hosts',
+            'add',
+            'studio',
+            '--url',
+            'https://192.168.1.20:5443',
+            '--fingerprint',
+            sampleHex,
+            '--clear-fingerprint',
+          ],
+          {},
+        ),
+      /Cannot combine --clear-fingerprint with --fingerprint/,
+    );
+    assert.throws(
+      () =>
+        parseArgs(
+          [
+            'hosts',
+            'add',
+            'studio',
+            '--url',
+            'https://192.168.1.20:5443',
+            '--ca-cert',
+            './ca.pem',
+            '--clear-ca-cert',
+          ],
+          {},
+        ),
+      /Cannot combine --clear-ca-cert with --ca-cert/,
+    );
+
+    // Reject on non-hosts commands
+    assert.throws(
+      () => parseArgs(['status', '--clear-fingerprint'], {}),
+      /Cannot use --clear-fingerprint with "status"/,
+    );
+    assert.throws(
+      () => parseArgs(['ls', '--clear-ca-cert'], {}),
+      /Cannot use --clear-ca-cert with "ls"/,
+    );
+  });
+
   it('documents TLS flags and environment variables in help text', () => {
     const help = getHelpText();
     assert.match(help, /--ca-cert <path>/);
@@ -2049,7 +2148,11 @@ describe('Saved host profile TLS persistence and automatic HTTPS/WSS verificatio
       ),
       0,
     );
-    assert.match(addIo.getOut(), /not reachable right now/);
+    assert.match(
+      addIo.getOut(),
+      /Status:\s+TLS verification failed \(ERR_TLS_FINGERPRINT_MISMATCH\) \(saved anyway\)/,
+    );
+    assert.match(addIo.getOut(), /Hint:\s+/);
 
     // 1. ls fails closed with ERR_TLS_FINGERPRINT_MISMATCH, expected/received fingerprints, and re-pin instructions
     mockServer.resetRequestCount();
@@ -2098,6 +2201,154 @@ describe('Saved host profile TLS persistence and automatic HTTPS/WSS verificatio
       ),
       0,
       `CLI --fingerprint override failed: ${overrideIo.getErr()}`,
+    );
+  });
+
+  it('probes merged TLS settings on hosts add, supports --clear-fingerprint and --clear-ca-cert, and keeps --json schema unchanged', async () => {
+    const cfgPath = path.join(tmpDir, 'merged-clear-hosts', 'hosts.json');
+
+    // 1. Save a pinned HTTPS profile
+    const initialIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(
+        [
+          'hosts',
+          'add',
+          'studio',
+          '--url',
+          httpsBaseUrl,
+          '--fingerprint',
+          certBundle.fingerprint256,
+        ],
+        initialIo,
+      ),
+      0,
+      `initial hosts add failed: ${initialIo.getErr()}`,
+    );
+    assert.match(initialIo.getOut(), /Status:\s+reachable/);
+
+    // 2. Updating the profile without repeating --fingerprint probes with the saved fingerprint
+    const updateNoTlsFlagsIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+    });
+    assert.equal(
+      await runCli(
+        ['hosts', 'add', 'studio', '--url', httpsBaseUrl, '--default'],
+        updateNoTlsFlagsIo,
+      ),
+      0,
+      `merged hosts add failed: ${updateNoTlsFlagsIo.getErr()}`,
+    );
+    assert.match(updateNoTlsFlagsIo.getOut(), /Status:\s+reachable/);
+    assert.equal(
+      loadHostProfiles({ configPath: cfgPath }).hosts.studio.fingerprint,
+      certBundle.fingerprint256,
+    );
+
+    // 3. Clearing the fingerprint and switching to --ca-cert removes the old fingerprint and probes with the CA cert
+    const swapToCaIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(
+        [
+          'hosts',
+          'add',
+          'studio',
+          '--url',
+          httpsBaseUrl,
+          '--clear-fingerprint',
+          '--ca-cert',
+          certBundle.certPath,
+        ],
+        swapToCaIo,
+      ),
+      0,
+      `swap to ca-cert failed: ${swapToCaIo.getErr()}`,
+    );
+    assert.match(swapToCaIo.getOut(), /Status:\s+reachable/);
+    assert.doesNotMatch(swapToCaIo.getOut(), /Fingerprint:/);
+    assert.match(swapToCaIo.getOut(), /CA Cert:/);
+    const afterSwap = loadHostProfiles({ configPath: cfgPath }).hosts.studio;
+    assert.equal(afterSwap.fingerprint, null);
+    assert.equal(afterSwap.caCert, certBundle.certPath);
+
+    // 4. Clearing the CA cert removes it and probes without it (failing TLS on self-signed cert with code + hint)
+    const clearCaIo = createCaptureIo({ hostsConfigPath: cfgPath, env: {} });
+    assert.equal(
+      await runCli(
+        ['hosts', 'add', 'studio', '--url', httpsBaseUrl, '--clear-ca-cert'],
+        clearCaIo,
+      ),
+      0,
+      `clear-ca-cert failed: ${clearCaIo.getErr()}`,
+    );
+    assert.match(
+      clearCaIo.getOut(),
+      /Status:\s+TLS verification failed \(DEPTH_ZERO_SELF_SIGNED_CERT\) \(saved anyway\)/,
+    );
+    assert.match(clearCaIo.getOut(), /Hint:\s+/);
+    assert.equal(
+      loadHostProfiles({ configPath: cfgPath }).hosts.studio.caCert,
+      null,
+    );
+
+    // 5. hosts add --json keeps exact schema on tls_error
+    const jsonTlsErrIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: {},
+    });
+    assert.equal(
+      await runCli(
+        [
+          'hosts',
+          'add',
+          'studio-mismatch',
+          '--url',
+          httpsBaseUrl,
+          '--fingerprint',
+          rotatedCertBundle.fingerprint256,
+          '--json',
+        ],
+        jsonTlsErrIo,
+      ),
+      0,
+    );
+    const jsonPayload = JSON.parse(jsonTlsErrIo.getOut());
+    assert.deepEqual(Object.keys(jsonPayload).sort(), [
+      'defaultHost',
+      'host',
+      'path',
+      'reachable',
+    ]);
+    assert.equal(jsonPayload.reachable, false);
+    assert.equal(
+      jsonPayload.host.fingerprint,
+      rotatedCertBundle.fingerprint256,
+    );
+
+    // 6. --clear-fingerprint overrides AIRBRIDGE_TLS_FINGERPRINT env var and removes saved pin
+    const clearWithEnvIo = createCaptureIo({
+      hostsConfigPath: cfgPath,
+      env: { AIRBRIDGE_TLS_FINGERPRINT: rotatedCertBundle.fingerprint256 },
+    });
+    assert.equal(
+      await runCli(
+        [
+          'hosts',
+          'add',
+          'studio-mismatch',
+          '--url',
+          httpsBaseUrl,
+          '--clear-fingerprint',
+        ],
+        clearWithEnvIo,
+      ),
+      0,
+    );
+    assert.equal(
+      loadHostProfiles({ configPath: cfgPath }).hosts['studio-mismatch']
+        .fingerprint,
+      null,
     );
   });
 });
