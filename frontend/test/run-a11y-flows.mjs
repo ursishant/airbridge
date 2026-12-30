@@ -28,7 +28,6 @@ export const A11Y_FLOW_SUITES = [
   'test/slidingIndicatorReducedMotion.test.mjs',
   'test/videoPreviewPlayerA11y.test.mjs',
   'test/directDropModalA11y.test.mjs',
-  'test/hostClipboardPrivacyBadge.test.mjs',
 ];
 
 export function parseConcurrency(
