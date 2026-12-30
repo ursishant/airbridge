@@ -53,11 +53,21 @@
       undoAction ? 4500 : 1800,
     );
   }
-  toastUndo?.addEventListener('click', () => {
-    if (undoAction) undoAction();
+  function clearToast() {
+    if (toastTimer) {
+      window.clearTimeout(toastTimer);
+      toastTimer = null;
+    }
     undoAction = null;
-    toastEl.classList.remove('is-visible');
+    if (toastUndo) toastUndo.hidden = true;
+    if (toastEl) toastEl.classList.remove('is-visible');
     hideToastPopover();
+    if (toastLiveRegion) toastLiveRegion.textContent = '';
+  }
+  toastUndo?.addEventListener('click', () => {
+    const action = undoAction;
+    clearToast();
+    if (action) action();
   });
 
   // Shared native <dialog> modal lifecycle helpers
@@ -169,13 +179,13 @@
     mk(47.5, 9.5, 7, 7, false);
     mk(4, 42, 18, 18, true);
     mk(9.5, 47.5, 7, 7, false);
-    let h = seed * 2654435761;
+    let h = Math.imul(seed | 0, 2654435761) >>> 0;
     for (let gy = 0; gy < 7; gy++) {
       for (let gx = 0; gx < 7; gx++) {
         if ((gx < 3 && gy < 3) || (gx > 3 && gy < 3) || (gx < 3 && gy > 3))
           continue;
-        h = (h * 1664525 + 1013904223) >>> 0;
-        if ((h & 3) !== 0) mk(6 + gx * 8, 6 + gy * 8, 5.5, 5.5, false);
+        h = (Math.imul(h, 1664525) + 1013904223) >>> 0;
+        if (((h >>> 16) & 3) !== 0) mk(6 + gx * 8, 6 + gy * 8, 5.5, 5.5, false);
       }
     }
   }
@@ -350,7 +360,11 @@
     });
   }
 
-  function showInlineCopyFallback(host, text, { insertBefore = null } = {}) {
+  function showInlineCopyFallback(
+    host,
+    text,
+    { insertBefore = null, trigger = null } = {},
+  ) {
     if (!host) return null;
     let box = host.querySelector(':scope > [data-copy-fallback]');
     const multiline = text.includes('\n');
@@ -375,7 +389,15 @@
       closeBtn.className = 'copy-fallback-close';
       closeBtn.textContent = 'Dismiss';
       closeBtn.addEventListener('click', () => {
+        const returnTarget = box._copyTrigger;
         box.hidden = true;
+        if (
+          returnTarget &&
+          returnTarget.isConnected &&
+          typeof returnTarget.focus === 'function'
+        ) {
+          returnTarget.focus();
+        }
       });
       head.append(lbl, closeBtn);
       box.appendChild(head);
@@ -421,6 +443,7 @@
         field.rows = Math.min(6, Math.max(2, text.split('\n').length));
       }
     }
+    box._copyTrigger = trigger || null;
     box.hidden = false;
     selectFieldContents(field);
     return box;
@@ -477,6 +500,7 @@
       if (statusEl) statusEl.textContent = statusErrorText || errorToast;
       showInlineCopyFallback(fallbackHost, text, {
         insertBefore: fallbackInsertBefore,
+        trigger,
       });
       toast(errorToast);
     }
@@ -661,6 +685,9 @@
     };
   }
 
+  let hasSavedDlFilter = false;
+  let hasManualDlFilter = false;
+
   function loadState() {
     const base = initialState();
     const s = readJson(STATE_KEY);
@@ -690,7 +717,10 @@
       base.activeDemoTab = s.activeDemoTab;
     if (TERM_TABS.includes(s.activeTermTab))
       base.activeTermTab = s.activeTermTab;
-    if (DL_FILTERS.includes(s.dlFilter)) base.dlFilter = s.dlFilter;
+    if (DL_FILTERS.includes(s.dlFilter)) {
+      base.dlFilter = s.dlFilter;
+      hasSavedDlFilter = true;
+    }
     if (typeof s.qsIp === 'string' && s.qsIp.trim())
       base.qsIp = s.qsIp.trim().slice(0, 48);
     if (typeof s.qsPort === 'string' && s.qsPort.trim())
@@ -1233,14 +1263,14 @@
     document.getElementById('pv-meta').textContent =
       `${item.ext} · ${item.size}${item.locked ? ' · Encrypted (AES-256-GCM)' : ''}`;
     body.textContent = '';
-    if (item.imgUrl) {
+    if (item.locked) {
+      body.textContent =
+        'Payload encrypted client-side with AES-256-GCM. Unlock with your passphrase to view contents in AirBridge.';
+    } else if (item.imgUrl) {
       const im = document.createElement('img');
       im.src = item.imgUrl;
       im.alt = item.name;
       body.appendChild(im);
-    } else if (item.locked) {
-      body.textContent =
-        'Payload encrypted client-side with AES-256-GCM. Unlock with your passphrase to view contents in AirBridge.';
     } else {
       body.textContent =
         item.preview || `Local preview ready for ${item.name} (${item.size}).`;
@@ -1496,6 +1526,15 @@
     document.getElementById('clip-count-lbl').textContent =
       `${s.clips.length} items synced`;
     clipListEl.textContent = '';
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.className = 'vault-empty';
+      empty.textContent = s.clips.length
+        ? 'No matching clipboard snippets.'
+        : 'No clipboard snippets synced yet.';
+      clipListEl.appendChild(empty);
+      return;
+    }
     list.forEach((c) => {
       const el = document.createElement('div');
       el.className = 'demo-clip-item';
@@ -1662,6 +1701,14 @@
     d.appendChild(dots);
     return d;
   }
+  const pendingChatTimers = new Set();
+  const pendingTypingBubbles = new Set();
+  function clearPendingDemoChat() {
+    pendingChatTimers.forEach((id) => window.clearTimeout(id));
+    pendingChatTimers.clear();
+    pendingTypingBubbles.forEach((el) => el.remove());
+    pendingTypingBubbles.clear();
+  }
   function sendDemoChat(txt) {
     const s = store.getState();
     const ch = s.activeChannel;
@@ -1671,13 +1718,16 @@
       message: { cls: 'out', from: '', text: txt },
     });
     const typing = makeTypingBubble('d-msg in');
+    pendingTypingBubbles.add(typing);
     chatBodyEl?.appendChild(typing);
     if (chatBodyEl) chatBodyEl.scrollTop = chatBodyEl.scrollHeight;
     const replyFrom =
       ch === 'all'
         ? 'iPhone 16'
         : s.peers.find((p) => p.id === ch)?.name || 'Peer';
-    window.setTimeout(() => {
+    const timerId = window.setTimeout(() => {
+      pendingChatTimers.delete(timerId);
+      pendingTypingBubbles.delete(typing);
       typing.remove();
       store.dispatch({
         type: 'PUSH_CHAT_MESSAGE',
@@ -1690,6 +1740,7 @@
         markUnreadIfInactive: true,
       });
     }, 460);
+    pendingChatTimers.add(timerId);
   }
   document.getElementById('demo-chat-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1758,6 +1809,10 @@
       if (e.key === 'Backspace' && !box.value && pinBoxes[idx - 1])
         pinBoxes[idx - 1].focus();
     });
+    box.addEventListener('blur', () => {
+      const digit = store.getState().pin[idx] || '0';
+      if (box.value !== digit) box.value = digit;
+    });
   });
 
   // Inner Demo Tabs
@@ -1799,6 +1854,7 @@
       const m = t.dataset.demo === next;
       t.classList.toggle('is-active', m);
       t.setAttribute('aria-selected', String(m));
+      t.setAttribute('tabindex', m ? '0' : '-1');
       if (m) active = t;
     });
     demoPanels.forEach((p) => {
@@ -1814,15 +1870,33 @@
       });
     }
   }
-  demoTabs.forEach((t) =>
+  demoTabs.forEach((t, idx) => {
     t.addEventListener('click', () =>
       store.dispatch({
         type: 'SET_DEMO_TAB',
         tab: t.dataset.demo,
         scrollIntoView: true,
       }),
-    ),
-  );
+    );
+    t.addEventListener('keydown', (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % demoTabs.length;
+      else if (e.key === 'ArrowLeft')
+        nextIdx = (idx - 1 + demoTabs.length) % demoTabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = demoTabs.length - 1;
+      if (nextIdx === -1) return;
+      e.preventDefault();
+      const nextTab = demoTabs[nextIdx];
+      store.dispatch({
+        type: 'SET_DEMO_TAB',
+        tab: nextTab.dataset.demo,
+        scrollIntoView: true,
+      });
+      nextTab.focus();
+    });
+  });
 
   // Pair Modal & Live Join URL Renderer (single source of truth via store.getJoinUrl())
   const pairModal = document.getElementById('pair-modal');
@@ -1839,7 +1913,10 @@
         'aria-label',
         `QR code to join AirBridge room at ${url}`,
       );
-      renderQr(modalQrSvg, url.length + (s.pairProto === 'https' ? 7 : 3));
+      renderQr(
+        modalQrSvg,
+        s.qrSeed + url.length + (s.pairProto === 'https' ? 7 : 3),
+      );
     }
 
     const bentoQrSvg = document.getElementById('bento-qr-svg');
@@ -1878,13 +1955,42 @@
     openPairModal(mobilePairBtn, '#mobile-pair-btn'),
   );
   bindModalDialog(pairModal, document.getElementById('close-pair-modal'));
+  const pairCopyBtn = document.getElementById('pair-copy-btn');
+  const pairCopyStatus = document.getElementById('pair-copy-status');
+  const pairUrlDisplay = document.getElementById('pair-url-display');
+  const pairToggles = pairModal?.querySelector('.pair-toggles') || null;
+  const pairModeGroup = pairModal?.querySelector('.pair-mode-tabs') || null;
+  let pairMode = 'qr';
+  function setPairMode(mode) {
+    pairMode = mode === 'code' ? 'code' : 'qr';
+    const isQr = pairMode === 'qr';
+    syncPressedGroup(
+      '[data-pair-mode]',
+      (x) => x.dataset.pairMode === pairMode,
+    );
+    syncPillGroup(pairModeGroup);
+    const qrPane = document.getElementById('pair-qr-pane');
+    const codePane = document.getElementById('pair-code-pane');
+    if (qrPane) qrPane.hidden = !isQr;
+    if (codePane) codePane.hidden = isQr;
+    if (pairUrlDisplay) pairUrlDisplay.hidden = !isQr;
+    if (pairToggles) pairToggles.hidden = !isQr;
+    if (pairCopyBtn) {
+      const prevTimer = copyButtonTimers.get(pairCopyBtn);
+      if (prevTimer) {
+        window.clearTimeout(prevTimer);
+        copyButtonTimers.delete(pairCopyBtn);
+      }
+      pairCopyBtn.classList.remove('is-copy-error');
+      delete pairCopyBtn.dataset.copyState;
+      pairCopyBtn.textContent = isQr ? 'Copy join link' : 'Copy 6-digit code';
+    }
+    if (pairCopyStatus) pairCopyStatus.textContent = '';
+    hideInlineCopyFallback(pairModal?.querySelector('.modal-box') || null);
+  }
   document.querySelectorAll('[data-pair-mode]').forEach((b) =>
     b.addEventListener('click', () => {
-      syncPressedGroup('[data-pair-mode]', (x) => x === b);
-      syncPillGroup(b.closest('.seg-group'));
-      const qr = b.dataset.pairMode === 'qr';
-      document.getElementById('pair-qr-pane').hidden = !qr;
-      document.getElementById('pair-code-pane').hidden = qr;
+      setPairMode(b.dataset.pairMode);
     }),
   );
   document.querySelectorAll('[data-pair-proto]').forEach((b) =>
@@ -1899,11 +2005,29 @@
       syncPillGroup(b.closest('.seg-group'));
     }),
   );
-  const pairCopyBtn = document.getElementById('pair-copy-btn');
-  const pairCopyStatus = document.getElementById('pair-copy-status');
   pairCopyBtn?.addEventListener('click', () => {
-    const url = store.getJoinUrl();
     const modalBox = pairModal?.querySelector('.modal-box') || null;
+    if (pairMode === 'code') {
+      const code =
+        document.getElementById('pair-code-display')?.textContent?.trim() ||
+        '482 916';
+      copyWithFeedback({
+        text: code,
+        trigger: pairCopyBtn,
+        idleLabel: 'Copy 6-digit code',
+        copiedLabel: 'Copied 6-digit code',
+        errorLabel: 'Copy failed',
+        successToast: `Copied code ${code}`,
+        errorToast: 'Clipboard blocked: select and copy 6-digit code below',
+        statusEl: pairCopyStatus,
+        statusSuccessText: `Copied code ${code}`,
+        statusErrorText: `Clipboard blocked. Select and copy ${code} manually.`,
+        fallbackHost: modalBox,
+        durationMs: 1800,
+      });
+      return;
+    }
+    const url = store.getJoinUrl();
     copyWithFeedback({
       text: url,
       trigger: pairCopyBtn,
@@ -1986,19 +2110,41 @@
     bentoFeed.scrollTop = bentoFeed.scrollHeight;
   }
 
+  const pinPreviewLabel = document.querySelector('.demo-pin-preview > span');
+  function syncPinBoxes(s = store.getState(), { force = false } = {}) {
+    const pinEnabled = Boolean(s.toggles.pin);
+    if (pinPreviewLabel) {
+      pinPreviewLabel.textContent = pinEnabled
+        ? 'ACTIVE ROOM PIN'
+        : 'ROOM PIN DISABLED';
+    }
+    pinBoxes.forEach((b, i) => {
+      b.disabled = !pinEnabled;
+      const digit = s.pin[i] || '0';
+      if ((force || document.activeElement !== b) && b.value !== digit) {
+        b.value = digit;
+      }
+    });
+  }
+
   function syncControlsFromState(s = store.getState()) {
     if (ringBanner) ringBanner.hidden = !s.ringing;
-    if (pendingReq) pendingReq.hidden = s.pendingDecision !== 'pending';
+    if (pendingReq) {
+      pendingReq.hidden = s.pendingDecision !== 'pending';
+      const pendingSub = pendingReq.querySelector('span');
+      if (pendingSub) {
+        pendingSub.textContent = s.toggles.approval
+          ? 'Safari · 192.168.1.20 · Host approval required'
+          : 'Safari · 192.168.1.20 · Auto-join enabled (approval off)';
+      }
+    }
     const rnInp = document.getElementById('room-name-input');
     if (rnInp && rnInp.value !== s.roomName) rnInp.value = s.roomName;
     const rnLbl = document.getElementById('demo-room-label');
     if (rnLbl) rnLbl.textContent = s.roomName;
     const rlVal = document.getElementById('room-limit-val');
     if (rlVal) rlVal.textContent = String(s.limit);
-    pinBoxes.forEach((b, i) => {
-      const digit = s.pin[i] || '0';
-      if (b.value !== digit) b.value = digit;
-    });
+    syncPinBoxes(s);
     document.querySelectorAll('[data-demo-toggle]').forEach((sw) => {
       const k = sw.dataset.demoToggle;
       const on = Boolean(s.toggles[k]);
@@ -2024,26 +2170,33 @@
     renderTransferSlot(s);
   }
 
-  // Reset Demo (clears saved sandbox edits, keeps site theme/accent preferences)
-  document.getElementById('reset-demo-btn')?.addEventListener('click', () => {
-    stopTransferTimers();
-    clearAllCopyFallbacks();
-    const vs = document.getElementById('vault-search');
-    const cs = document.getElementById('clip-search');
-    if (vs) vs.value = '';
-    if (cs) cs.value = '';
-    if (bentoPinInput) bentoPinInput.value = '';
-    store.dispatch({ type: 'RESET_DEMO' });
-    syncAllPillGroups();
-    toast('Demo reset');
-  });
-
   // Interactive Bento Widgets
   let bentoPct = 48,
     bentoPaused = false;
   const bentoBar = document.getElementById('live-xfer-bar');
   const bentoPctEl = document.getElementById('live-xfer-pct');
   const bentoMeta = document.getElementById('live-xfer-meta');
+  const bentoPauseBtn = document.getElementById('bento-pause-btn');
+  function resetBentoTransfer() {
+    bentoPct = 48;
+    bentoPaused = false;
+    if (bentoBar) {
+      bentoBar.style.width = '48%';
+      bentoBar.setAttribute('aria-valuenow', '48');
+    }
+    if (bentoPctEl) bentoPctEl.textContent = '48%';
+    if (bentoMeta) bentoMeta.textContent = '128 MB · 118 MB/s · Local LAN';
+    if (bentoPauseBtn) {
+      bentoPauseBtn.textContent = 'Pause';
+      bentoPauseBtn.disabled = Boolean(reduced);
+      if (reduced) bentoPauseBtn.setAttribute('aria-disabled', 'true');
+      else bentoPauseBtn.removeAttribute('aria-disabled');
+    }
+  }
+  if (reduced && bentoPauseBtn) {
+    bentoPauseBtn.disabled = true;
+    bentoPauseBtn.setAttribute('aria-disabled', 'true');
+  }
   if (!reduced && bentoBar) {
     window.setInterval(() => {
       if (document.hidden || bentoPaused) return;
@@ -2057,11 +2210,23 @@
           : `128 MB · ${112 + (bentoPct % 14)} MB/s · Local LAN`;
     }, 180);
   }
-  document.getElementById('bento-pause-btn')?.addEventListener('click', (e) => {
+  bentoPauseBtn?.addEventListener('click', (e) => {
+    if (reduced) return;
     bentoPaused = !bentoPaused;
     e.target.textContent = bentoPaused ? 'Resume' : 'Pause';
   });
   document.getElementById('bento-replay-btn')?.addEventListener('click', () => {
+    if (reduced) {
+      bentoPct = 100;
+      bentoPaused = false;
+      if (bentoBar) {
+        bentoBar.style.width = '100%';
+        bentoBar.setAttribute('aria-valuenow', '100');
+      }
+      if (bentoPctEl) bentoPctEl.textContent = 'Saved';
+      if (bentoMeta) bentoMeta.textContent = '128 MB · Delivered locally';
+      return;
+    }
     bentoPct = 0;
     bentoPaused = false;
     if (bentoBar) {
@@ -2069,7 +2234,26 @@
       bentoBar.setAttribute('aria-valuenow', '0');
     }
     if (bentoPctEl) bentoPctEl.textContent = '0%';
-    document.getElementById('bento-pause-btn').textContent = 'Pause';
+    if (bentoMeta) bentoMeta.textContent = '128 MB · 112 MB/s · Local LAN';
+    if (bentoPauseBtn) bentoPauseBtn.textContent = 'Pause';
+  });
+
+  // Reset Demo (clears saved sandbox edits, keeps site theme/accent preferences)
+  document.getElementById('reset-demo-btn')?.addEventListener('click', () => {
+    stopTransferTimers();
+    clearPendingDemoChat();
+    clearToast();
+    clearAllCopyFallbacks();
+    resetBentoTransfer();
+    setPairMode('qr');
+    const vs = document.getElementById('vault-search');
+    const cs = document.getElementById('clip-search');
+    if (vs) vs.value = '';
+    if (cs) cs.value = '';
+    if (bentoPinInput) bentoPinInput.value = '';
+    store.dispatch({ type: 'RESET_DEMO' });
+    syncAllPillGroups();
+    toast('Demo reset');
   });
 
   document.getElementById('bento-qr-rotate')?.addEventListener('click', () => {
@@ -2132,12 +2316,19 @@
     document.querySelectorAll('.dl-card .vault-row').forEach((r) => {
       r.hidden = next !== 'all' && r.dataset.osCat !== next;
     });
+    document.querySelectorAll('.dl-beta-install[data-os-cat]').forEach((el) => {
+      const cats = (el.dataset.osCat || '').trim().split(/\s+/).filter(Boolean);
+      const shouldHide = next !== 'all' && !cats.includes(next);
+      el.hidden = shouldHide;
+      if (shouldHide) hideInlineCopyFallback(el);
+    });
     document.querySelectorAll('.gatekeeper-card[data-os-cat]').forEach((c) => {
       c.hidden = next !== 'all' && c.dataset.osCat !== next;
     });
   }
   document.querySelectorAll('[data-dlfilter]').forEach((b) =>
     b.addEventListener('click', () => {
+      hasManualDlFilter = true;
       store.dispatch({ type: 'SET_DL_FILTER', filter: b.dataset.dlfilter });
       animateRows('.dl-card .vault-row');
     }),
@@ -2147,6 +2338,7 @@
   const termBox = document.getElementById('term-tablist');
   const termSlider = document.getElementById('term-slider');
   const termTabs = Array.from(document.querySelectorAll('.term-tab'));
+  const termPanel = document.getElementById('term-panel');
   const termCode = document.getElementById('term-code');
   const termNote = document.getElementById('term-note');
   function getCmds(s = store.getState()) {
@@ -2183,15 +2375,35 @@
       const m = t.dataset.term === curTerm;
       t.classList.toggle('is-active', m);
       t.setAttribute('aria-selected', String(m));
+      t.setAttribute('tabindex', m ? '0' : '-1');
       if (m) active = t;
     });
-    if (active) slide(termBox, termSlider, active);
+    if (active) {
+      if (termPanel && active.id) {
+        termPanel.setAttribute('aria-labelledby', active.id);
+      }
+      slide(termBox, termSlider, active);
+    }
   }
-  termTabs.forEach((t) =>
+  termTabs.forEach((t, idx) => {
     t.addEventListener('click', () =>
       store.dispatch({ type: 'SET_TERM_TAB', tab: t.dataset.term }),
-    ),
-  );
+    );
+    t.addEventListener('keydown', (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      let nextIdx = -1;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % termTabs.length;
+      else if (e.key === 'ArrowLeft')
+        nextIdx = (idx - 1 + termTabs.length) % termTabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = termTabs.length - 1;
+      if (nextIdx === -1) return;
+      e.preventDefault();
+      const nextTab = termTabs[nextIdx];
+      store.dispatch({ type: 'SET_TERM_TAB', tab: nextTab.dataset.term });
+      nextTab.focus();
+    });
+  });
   document.getElementById('qs-ip')?.addEventListener('input', (e) => {
     store.dispatch({ type: 'SET_QS_IP', ip: e.target.value });
   });
@@ -2233,6 +2445,10 @@
         renderTerm(s);
         break;
       case 'SET_PIN':
+        syncPinBoxes(s);
+        renderBentoPin(s);
+        renderTerm(s);
+        break;
       case 'VERIFY_PIN':
         renderBentoPin(s);
         renderTerm(s);
@@ -2355,7 +2571,10 @@
         errorLabel: 'Copy failed',
         successToast: 'Command copied',
         errorToast: 'Clipboard blocked: select and copy command below',
-        fallbackHost: b.closest('li') || b.closest('.gatekeeper-card'),
+        fallbackHost:
+          b.closest('li') ||
+          b.closest('.gatekeeper-card') ||
+          b.closest('.dl-beta-install'),
         durationMs: 1300,
       });
     }),
@@ -2917,6 +3136,26 @@
     });
   });
 
+  function osKeyToCategory(osKey) {
+    if (!osKey || osKey === 'mobile') return null;
+    if (osKey.startsWith('macos-')) return 'macos';
+    if (osKey.startsWith('windows-')) return 'windows';
+    if (osKey.startsWith('linux-')) return 'linux';
+    return null;
+  }
+
+  function prioritizeSetupCard(osCat) {
+    if (!osCat) return;
+    const cards = Array.from(
+      document.querySelectorAll('#downloads .gatekeeper-card[data-os-cat]'),
+    );
+    if (cards.length < 2) return;
+    const target = cards.find((c) => c.dataset.osCat === osCat);
+    const first = cards[0];
+    if (!target || target === first || !first.parentNode) return;
+    first.parentNode.insertBefore(target, first);
+  }
+
   detectVisitorOs().then((osKey) => {
     const heroBtn = document.getElementById('hero-dl-btn');
     const heroLbl = document.getElementById('hero-dl-label');
@@ -2961,6 +3200,17 @@
     if (dlBtn) {
       dlBtn.classList.remove('btn-glass');
       dlBtn.classList.add('btn-accent');
+    }
+    const osCat = osKeyToCategory(osKey);
+    if (osCat) {
+      prioritizeSetupCard(osCat);
+      if (!hasSavedDlFilter && !hasManualDlFilter) {
+        store.dispatch({
+          type: 'SET_DL_FILTER',
+          filter: osCat,
+          persist: false,
+        });
+      }
     }
   });
 

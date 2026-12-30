@@ -294,6 +294,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		"openInFinder":       true,
 		"folderPicker":       true,
 		"openUrl":            true,
+		"remoteMediaControl": true,
 	}
 	if len(info.Capabilities) != len(expectedFlags) {
 		t.Fatalf("expected %d capability flags, got %d: %#v", len(expectedFlags), len(info.Capabilities), info.Capabilities)
@@ -394,7 +395,7 @@ func TestUpdateStatusIsStandalone(t *testing.T) {
 			})
 
 			rec := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodGet, "/api/update/status", nil)
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5050/api/update/status", nil)
 			api.Handler().ServeHTTP(rec, req)
 
 			if rec.Code != http.StatusOK {

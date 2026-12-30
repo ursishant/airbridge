@@ -27,6 +27,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/lifecycle"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/osclip"
+	"github.com/ursishant/airbridge/server-go/internal/osmedia"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
 	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
@@ -213,13 +214,34 @@ func main() {
 	}
 	var autostartEnabled atomic.Bool
 	var trayMgrPtr atomic.Pointer[tray.Manager]
+	refreshTray := func() {
+		if tm := trayMgrPtr.Load(); tm != nil {
+			tm.Refresh()
+		}
+	}
 
+	mediaCtrl := osmedia.New(osmedia.Config{})
+	mediaPoller := osmedia.NewPoller(osmedia.PollerConfig{
+		Controller: mediaCtrl,
+		IsEnabled: func() bool {
+			return st.RoomSettings().AllowRemoteMediaControl
+		},
+		HasClients: func() bool {
+			return hb.ActiveClientCount() > 0
+		},
+		OnUpdate: func(ms osmedia.MediaState) {
+			hb.Broadcast(map[string]any{
+				"type":    "media_state_update",
+				"payload": ms,
+			})
+		},
+	})
+	hb.SetMediaHooks(mediaCtrl, mediaPoller.NotifyStateChanged, mediaPoller.RecordBroadcastState)
 	hb.SetClipboardHooks(
 		func() {
 			clipWatcher.NotifyStateChanged()
-			if tm := trayMgrPtr.Load(); tm != nil {
-				go tm.Refresh()
-			}
+			mediaPoller.NotifyStateChanged()
+			go refreshTray()
 		},
 		func(text string) {
 			if st.HostClipboardSync().Paused {
@@ -278,17 +300,16 @@ func main() {
 		OnHistoryChange: historyWriter.MarkDirty,
 		OnAutostartChange: func(enabled bool) {
 			autostartEnabled.Store(enabled)
-			if tm := trayMgrPtr.Load(); tm != nil {
-				tm.Refresh()
-			}
+			refreshTray()
 		},
-		Updater:     upd,
-		EmbedFS:     embedded,
-		HTTPSPort:   httpsPort,
-		TLSStatus:   tlsStatus,
-		TLSError:    tlsErrMsg,
-		RateLimiter: rl,
-		DetectNet:   netinfo.DetectWithSettings,
+		OnTrayRefresh: refreshTray,
+		Updater:       upd,
+		EmbedFS:       embedded,
+		HTTPSPort:     httpsPort,
+		TLSStatus:     tlsStatus,
+		TLSError:      tlsErrMsg,
+		RateLimiter:   rl,
+		DetectNet:     netinfo.DetectWithSettings,
 	}
 	if tlsBundle != nil {
 		opts.TLSCertPEM = tlsBundle.CertPEM
@@ -301,6 +322,8 @@ func main() {
 	defer stopCleanup()
 	clipWatcher.Start(cleanupCtx)
 	defer clipWatcher.Stop()
+	mediaPoller.Start(cleanupCtx)
+	defer mediaPoller.Stop()
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
@@ -383,9 +406,7 @@ func main() {
 		HTTPSErrorLog: httpsErrLog,
 		OnRuntimeUpdated: func(newHTTPPort, newHTTPSPort int, bundle *tlscert.Bundle, status, errMsg string) {
 			api.UpdateRuntime(newHTTPPort, newHTTPSPort, bundle, status, errMsg)
-			if tm := trayMgrPtr.Load(); tm != nil {
-				tm.Refresh()
-			}
+			refreshTray()
 		},
 		OnDrainWS: func(payload map[string]any, closeCode uint16, reason string) {
 			hb.CloseAllWithEvent(payload, closeCode, reason)
@@ -469,21 +490,10 @@ func main() {
 							})
 						},
 						toggleHostClip: func() {
-							cur := st.HostClipboardSync()
-							nextPaused := !cur.Paused
-							prev, next := st.UpdateHostClipboardSync(&nextPaused, nil)
-							configWriter.MarkDirty()
-							if prev.Paused && !next.Paused {
-								clipWatcher.Reseed()
-							}
-							clipWatcher.NotifyStateChanged()
+							toggleHostClipboardPaused(st, hb, configWriter.MarkDirty, clipWatcher.Reseed, clipWatcher.NotifyStateChanged)
 						},
 						toggleExcludePwd: func() {
-							cur := st.HostClipboardSync()
-							nextExclude := !cur.ExcludePasswords
-							st.UpdateHostClipboardSync(nil, &nextExclude)
-							configWriter.MarkDirty()
-							clipWatcher.NotifyStateChanged()
+							toggleHostClipboardExcludePasswords(st, hb, configWriter.MarkDirty, clipWatcher.NotifyStateChanged)
 						},
 						toggleRoomClip: func() {
 							rs := st.RoomSettings()
@@ -656,6 +666,58 @@ func resolveTrayURLs(liveNet netinfo.Info, fallbackIP string, rt netinfo.Runtime
 		httpsURL = fmt.Sprintf("https://%s:%d", primaryIP, *rt.HTTPSPort)
 	}
 	return lanURL, httpsURL, httpPort
+}
+
+func toggleHostClipboardPaused(
+	st *state.Store,
+	hb *hub.Hub,
+	markConfigDirty func(),
+	reseedClip func(),
+	notifyClipChanged func(),
+) state.HostClipboardSyncPolicy {
+	cur := st.HostClipboardSync()
+	nextPaused := !cur.Paused
+	prev, next := st.UpdateHostClipboardSync(&nextPaused, nil)
+	if markConfigDirty != nil {
+		markConfigDirty()
+	}
+	if prev.Paused && !next.Paused && reseedClip != nil {
+		reseedClip()
+	}
+	if hb != nil {
+		hb.BroadcastHostOnly(map[string]any{
+			"type":              "host_clipboard_policy_updated",
+			"hostClipboardSync": next,
+		})
+	}
+	if notifyClipChanged != nil {
+		notifyClipChanged()
+	}
+	return next
+}
+
+func toggleHostClipboardExcludePasswords(
+	st *state.Store,
+	hb *hub.Hub,
+	markConfigDirty func(),
+	notifyClipChanged func(),
+) state.HostClipboardSyncPolicy {
+	cur := st.HostClipboardSync()
+	nextExclude := !cur.ExcludePasswords
+	_, next := st.UpdateHostClipboardSync(nil, &nextExclude)
+	if markConfigDirty != nil {
+		markConfigDirty()
+	}
+	if hb != nil {
+		hb.BroadcastHostOnly(map[string]any{
+			"type":              "host_clipboard_policy_updated",
+			"hostClipboardSync": next,
+		})
+	}
+	if notifyClipChanged != nil {
+		notifyClipChanged()
+	}
+	return next
 }
 
 func buildTrayPeers(devs []state.DeviceInfo) []tray.Peer {

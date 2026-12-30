@@ -670,6 +670,8 @@ async function run() {
     await togglePage.click('#open-pair-modal');
     await togglePage.click('[data-pair-mode="code"]');
     await assertGroupSynced('[data-pair-mode]', 'pairMode', 'code', 'pair-mode');
+    await togglePage.click('[data-pair-mode="qr"]');
+    await assertGroupSynced('[data-pair-mode]', 'pairMode', 'qr', 'pair-mode-qr');
     await togglePage.click('[data-pair-proto="https"]');
     await assertGroupSynced('[data-pair-proto]', 'pairProto', 'https', 'pair-proto');
     await togglePage.click('[data-pair-host="local"]');
@@ -1020,9 +1022,9 @@ async function run() {
         }
       }
 
-      // Playground & FAQ inputs: #bento-pin-input, #chat-input
+      // Playground, Quickstart & FAQ inputs: #bento-pin-input, #chat-input, .term-custom-inputs label
       assertBorderChecks(
-        await measureControlBorders(matrixPage, ['#bento-pin-input', '#chat-input']),
+        await measureControlBorders(matrixPage, ['#bento-pin-input', '#chat-input', '.term-custom-inputs label']),
         `${th.name}/page`,
         failures,
       );

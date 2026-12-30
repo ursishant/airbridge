@@ -4,6 +4,7 @@ const { execFile, spawn } = require('child_process');
 const {
   isHostRequest,
   isHostAddress,
+  isAllowedRequestHost,
   isAllowedBrowserOrigin,
   isAuthorizedRequest,
   createRequireOfficeAuth,
@@ -114,6 +115,7 @@ const DEFAULT_ROOM_SETTINGS = {
   allowClipboard: true,
   collisionPolicy: 'auto_suffix',
   requireReceiveReview: false,
+  allowRemoteMediaControl: false,
 };
 
 function getOsDisplayForPlatform({ isWindows, isLinux }) {
@@ -195,10 +197,13 @@ function createServerInfoBuilder(options) {
         ? getTlsStatusOpt()
         : getTlsStatus(),
     );
-    const isAllowedOrigin = isAllowedBrowserOrigin(req, {
+    const activePorts = {
       httpPort: activeHttpPort,
       httpsPort: activeHttpsPort,
-    });
+    };
+    const isAllowedOrigin =
+      isAllowedRequestHost(req, activePorts) &&
+      isAllowedBrowserOrigin(req, activePorts);
 
     const hasDiskSpace = Boolean(
       diskSpace &&

@@ -39,6 +39,7 @@ import {
 import { SoundEffects } from './components/SoundEffects';
 import { useFocusTransition } from './hooks/useFocusTransition';
 import { useHostClipboardPolicy } from './hooks/useHostClipboardPolicy';
+import type { HostSettingsTabId } from './components/OfficeSecuritySettingsModal';
 import type { HostClipboardSyncState, HostClipboardSyncUpdateResult } from './utils/hostClipboardSync';
 import { focusFallbackElement } from './utils/focusManagement';
 
@@ -429,6 +430,11 @@ const RoomDashboardContent: React.FC = () => {
     dismissRing,
     pingMac,
     pingHost,
+    mediaState,
+    requestMediaState,
+    sendMediaCommand,
+    setHostVolume,
+    setHostMute,
     sendChatMessage,
     queueChatMessage,
     updateOutboxMessage,
@@ -521,6 +527,11 @@ const RoomDashboardContent: React.FC = () => {
     directDropActivated || pendingDirectSend !== null || directComposerRequest !== null;
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
+  const [officeSecurityInitialTab, setOfficeSecurityInitialTab] = useState<HostSettingsTabId | undefined>(undefined);
+  const openOfficeSecuritySettings = useCallback((initialTab?: HostSettingsTabId) => {
+    setOfficeSecurityInitialTab(initialTab);
+    setIsOfficeSecurityOpen(true);
+  }, []);
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
   const [shareQueueNowMs, setShareQueueNowMs] = useState(() => Date.now());
@@ -1841,7 +1852,7 @@ const RoomDashboardContent: React.FC = () => {
         onOpenQR={() => setIsQrOpen(true)}
         onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
         onReconnect={retryConnection}
-        onOpenSecuritySettings={() => setIsOfficeSecurityOpen(true)}
+        onOpenSecuritySettings={() => openOfficeSecuritySettings()}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
         onUpdateName={updateDeviceName}
         onRingDevice={ringDevice}
@@ -2210,9 +2221,10 @@ const RoomDashboardContent: React.FC = () => {
                     type="button"
                     role="switch"
                     aria-checked={autoClipSync}
-                    disabled={Boolean(serverInfo?.isHost && isUpdatingHostClipboardPolicy)}
+                    aria-disabled={Boolean(serverInfo?.isHost && isUpdatingHostClipboardPolicy) || undefined}
+                    aria-busy={Boolean(serverInfo?.isHost && isUpdatingHostClipboardPolicy) || undefined}
                     onClick={toggleAutoClipSync}
-                    className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors disabled:opacity-60"
+                    className="apple-press inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors aria-disabled:opacity-60 aria-disabled:cursor-not-allowed"
                     style={{
                       background: autoClipSync ? 'rgba(16, 185, 129, 0.12)' : 'var(--surface-alt)',
                       borderColor: autoClipSync ? 'rgba(16, 185, 129, 0.3)' : 'var(--border)',
@@ -2224,16 +2236,29 @@ const RoomDashboardContent: React.FC = () => {
                     <span>{autoClipSync ? t('app.liveClipOn') : t('app.liveClipOff')}</span>
                   </button>
                   {serverInfo?.isHost && (() => {
-                    const hostClipPrivacyStatus = hostClipboardPolicy.excludePasswords
-                      ? t('app.hostClipPrivacyProtected')
-                      : t('app.hostClipPrivacyOpen');
+                    const hostClipboardPrivacyLabel = hostClipboardPolicy.paused
+                      ? t('app.hostClipPrivacyPaused')
+                      : hostClipboardPolicy.excludePasswords
+                        ? t('app.hostClipPrivacyProtected')
+                        : t('app.hostClipPrivacyOpen');
+                    const hostClipboardPrivacyIconClass = hostClipboardPolicy.paused
+                      ? 'text-zinc-500 dark:text-zinc-400'
+                      : hostClipboardPolicy.excludePasswords
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400';
+                    const hostClipboardPrivacyState = hostClipboardPolicy.paused
+                      ? 'paused'
+                      : hostClipboardPolicy.excludePasswords
+                        ? 'protected'
+                        : 'open';
                     return (
                       <button
                         type="button"
                         data-testid="host-clipboard-privacy-indicator"
-                        onClick={() => setIsOfficeSecurityOpen(true)}
+                        data-privacy-state={hostClipboardPrivacyState}
+                        onClick={() => openOfficeSecuritySettings('security')}
                         aria-label={t('app.hostClipPrivacyButtonAria', {
-                          status: hostClipPrivacyStatus,
+                          status: hostClipboardPrivacyLabel,
                         })}
                         title={t('officeSecurity.hostClipboardTitle')}
                         className="apple-press inline-flex items-center gap-1 min-h-[26px] px-2 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer"
@@ -2245,13 +2270,11 @@ const RoomDashboardContent: React.FC = () => {
                       >
                         <ShieldCheck
                           aria-hidden="true"
-                          className={`w-3.5 h-3.5 shrink-0 ${
-                            hostClipboardPolicy.excludePasswords
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-amber-600 dark:text-amber-400'
-                          }`}
+                          className={`w-3.5 h-3.5 shrink-0 ${hostClipboardPrivacyIconClass}`}
                         />
-                        <span className="hidden md:inline">{hostClipPrivacyStatus}</span>
+                        <span className="hidden md:inline">
+                          {hostClipboardPrivacyLabel}
+                        </span>
                       </button>
                     );
                   })()}
@@ -2540,6 +2563,13 @@ const RoomDashboardContent: React.FC = () => {
                 roomDirectory={roomDirectory}
                 myDeviceId={myDeviceId}
                 serverInfo={serverInfo}
+                roomSettings={roomSettings}
+                mediaState={mediaState}
+                onRequestMediaState={requestMediaState}
+                onSendMediaCommand={sendMediaCommand}
+                onSetHostVolume={setHostVolume}
+                onSetHostMute={setHostMute}
+                onUpdateRoomSettings={updateRoomSettings}
                 onRingDevice={ringDevice}
                 onPingMac={pingMac}
                 onSendUrlToDevice={sendUrlToDevice}
@@ -2691,6 +2721,7 @@ const RoomDashboardContent: React.FC = () => {
           <OfficeSecuritySettingsModal
             isOpen={isOfficeSecurityOpen}
             onClose={() => setIsOfficeSecurityOpen(false)}
+            initialTab={officeSecurityInitialTab}
             officeSecurityEnabled={officeSecurityEnabled}
             officePin={officePin}
             serverUrl={serverInfo?.url}
@@ -2819,7 +2850,7 @@ const RoomDashboardContent: React.FC = () => {
             onNavigate={handleTabChange}
             onToggleTheme={toggleTheme}
             onOpenQR={() => setIsQrOpen(true)}
-            onOpenSecurity={() => setIsOfficeSecurityOpen(true)}
+            onOpenSecurity={() => openOfficeSecuritySettings()}
             onRingDevice={ringDevice}
             onPingMac={pingMac}
             onDownloadFile={(f) => {
