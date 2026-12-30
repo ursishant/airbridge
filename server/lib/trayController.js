@@ -758,6 +758,45 @@ function createTrayController(options = {}) {
     }
   }
 
+  async function copyToClipboard(actionId, value) {
+    const copied = await writeClipboardImpl(value, {
+      platform,
+      env,
+      spawn: spawnImpl,
+    });
+    if (!copied) {
+      warnActionFailure(actionId, 'clipboard_write_failed');
+      setFeedback(ACTION_FAILURE_MESSAGES[actionId] || 'Tray action failed');
+      return false;
+    }
+    clearFeedback({ push: true });
+    return true;
+  }
+
+  function resolveRoomPin(actionId, info) {
+    if (
+      !info ||
+      !info.officeSecurity ||
+      !info.officeSecurity.enabled ||
+      typeof info.officeSecurity.pin !== 'string' ||
+      info.officeSecurity.pin.length === 0
+    ) {
+      warnActionFailure(actionId, 'room_pin_unavailable');
+      setFeedback('Room PIN unavailable');
+      return null;
+    }
+    return info.officeSecurity.pin;
+  }
+
+  function ensureHostToken(actionId, token) {
+    if (!token) {
+      warnActionFailure(actionId, 'missing_host_token');
+      setFeedback('Host auth token unavailable');
+      return false;
+    }
+    return true;
+  }
+
   async function handleAction(actionId) {
     if (stopped || typeof actionId !== 'string') return;
     const port = getActivePort();
@@ -782,17 +821,7 @@ function createTrayController(options = {}) {
           if (!stopped) {
             pushMenuUpdate();
           }
-          const copied = await writeClipboardImpl(verifiedUrl, {
-            platform,
-            env,
-            spawn: spawnImpl,
-          });
-          if (!copied) {
-            warnActionFailure(actionId, 'clipboard_write_failed');
-            setFeedback(ACTION_FAILURE_MESSAGES.copy_lan_url);
-            return;
-          }
-          clearFeedback({ push: true });
+          await copyToClipboard(actionId, verifiedUrl);
           return;
         }
         token = readTokenForPort(port);
@@ -816,53 +845,20 @@ function createTrayController(options = {}) {
             pushMenuUpdate();
           }
         }
-        const copied = await writeClipboardImpl(verifiedUrl, {
-          platform,
-          env,
-          spawn: spawnImpl,
-        });
-        if (!copied) {
-          warnActionFailure(actionId, 'clipboard_write_failed');
-          setFeedback(ACTION_FAILURE_MESSAGES.copy_lan_url);
-          return;
-        }
-        clearFeedback({ push: true });
+        await copyToClipboard(actionId, verifiedUrl);
         return;
       }
 
       if (actionId === 'copy_room_pin') {
         if (hasInProcessSnapshot) {
           const snapshot = await readInProcessSnapshot();
-          if (
-            !snapshot ||
-            !snapshot.officeSecurity ||
-            !snapshot.officeSecurity.enabled ||
-            typeof snapshot.officeSecurity.pin !== 'string' ||
-            snapshot.officeSecurity.pin.length === 0
-          ) {
-            warnActionFailure(actionId, 'room_pin_unavailable');
-            setFeedback('Room PIN unavailable');
-            return;
-          }
-          const copied = await writeClipboardImpl(snapshot.officeSecurity.pin, {
-            platform,
-            env,
-            spawn: spawnImpl,
-          });
-          if (!copied) {
-            warnActionFailure(actionId, 'clipboard_write_failed');
-            setFeedback(ACTION_FAILURE_MESSAGES.copy_room_pin);
-            return;
-          }
-          clearFeedback({ push: true });
+          const pin = resolveRoomPin(actionId, snapshot);
+          if (!pin) return;
+          await copyToClipboard(actionId, pin);
           return;
         }
         token = readTokenForPort(port);
-        if (!token) {
-          warnActionFailure(actionId, 'missing_host_token');
-          setFeedback('Host auth token unavailable');
-          return;
-        }
+        if (!ensureHostToken(actionId, token)) return;
         const infoRes = await requestLocalApi({
           port,
           method: 'GET',
@@ -878,42 +874,17 @@ function createTrayController(options = {}) {
           setFeedback(ACTION_FAILURE_MESSAGES.copy_room_pin);
           return;
         }
-        if (
-          !infoRes.data.officeSecurity ||
-          !infoRes.data.officeSecurity.enabled ||
-          typeof infoRes.data.officeSecurity.pin !== 'string' ||
-          infoRes.data.officeSecurity.pin.length === 0
-        ) {
-          warnActionFailure(actionId, 'room_pin_unavailable');
-          setFeedback('Room PIN unavailable');
-          return;
-        }
+        const pin = resolveRoomPin(actionId, infoRes.data);
+        if (!pin) return;
         lastInfo = infoRes.data;
-        const copied = await writeClipboardImpl(
-          infoRes.data.officeSecurity.pin,
-          {
-            platform,
-            env,
-            spawn: spawnImpl,
-          },
-        );
-        if (!copied) {
-          warnActionFailure(actionId, 'clipboard_write_failed');
-          setFeedback(ACTION_FAILURE_MESSAGES.copy_room_pin);
-          return;
-        }
-        clearFeedback({ push: true });
+        await copyToClipboard(actionId, pin);
         return;
       }
 
       token = readTokenForPort(port);
 
       if (actionId === 'toggle_autostart') {
-        if (!token) {
-          warnActionFailure(actionId, 'missing_host_token');
-          setFeedback('Host auth token unavailable');
-          return;
-        }
+        if (!ensureHostToken(actionId, token)) return;
         let currentEnabled = autostartEnabled;
         try {
           const statusRes = await requestLocalApi({
@@ -951,11 +922,7 @@ function createTrayController(options = {}) {
       }
 
       if (actionId === 'restart_server') {
-        if (!token) {
-          warnActionFailure(actionId, 'missing_host_token');
-          setFeedback('Host auth token unavailable');
-          return;
-        }
+        if (!ensureHostToken(actionId, token)) return;
         restarting = true;
         clearFeedback();
         pushMenuUpdate();
@@ -995,11 +962,7 @@ function createTrayController(options = {}) {
       }
 
       if (actionId === 'quit_airbridge') {
-        if (!token) {
-          warnActionFailure(actionId, 'missing_host_token');
-          setFeedback('Host auth token unavailable');
-          return;
-        }
+        if (!ensureHostToken(actionId, token)) return;
         const stopRes = await requestLocalApi({
           port,
           method: 'POST',

@@ -1270,4 +1270,143 @@ describe('createTrayController event-driven in-process updates and coalescing', 
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('handles unavailable room PINs and clipboard failures consistently across in-process and HTTP API modes', async () => {
+    // 1. In-process mode
+    const inProcFake = createFakeTrayProcess();
+    const inProcWarnings = [];
+    let inProcClipboardOk = false;
+    let inProcOfficeSecurity = { enabled: false, pin: '' };
+
+    const inProcCtrl = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      fallbackPollIntervalMs: 0,
+      refreshDebounceMs: 0,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => inProcFake,
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        officeSecurity: { ...inProcOfficeSecurity },
+      }),
+      writeClipboardImpl: async () => inProcClipboardOk,
+      logger: { warn: (msg) => inProcWarnings.push(msg) },
+    });
+
+    const getLastUpdate = (proc) => {
+      const updates = proc.receivedCommands.filter(
+        (cmd) => cmd.type === 'update',
+      );
+      return updates[updates.length - 1];
+    };
+
+    try {
+      assert.equal(inProcCtrl.start().started, true);
+      await inProcCtrl.refresh();
+
+      // Room PIN unavailable when officeSecurity is disabled
+      await inProcCtrl.handleAction('copy_room_pin');
+      assert.match(getLastUpdate(inProcFake).tooltip, /Room PIN unavailable/);
+      assert.ok(
+        inProcWarnings.some(
+          (w) =>
+            w.includes('copy_room_pin') && w.includes('room_pin_unavailable'),
+        ),
+      );
+
+      // Room PIN unavailable when enabled but pin is empty
+      inProcOfficeSecurity = { enabled: true, pin: '' };
+      await inProcCtrl.handleAction('copy_room_pin');
+      assert.match(getLastUpdate(inProcFake).tooltip, /Room PIN unavailable/);
+
+      // Clipboard failure on copy_lan_url and copy_room_pin in in-process mode
+      inProcOfficeSecurity = { enabled: true, pin: '314159' };
+      inProcClipboardOk = false;
+      await inProcCtrl.handleAction('copy_lan_url');
+      assert.match(getLastUpdate(inProcFake).tooltip, /Failed to copy LAN URL/);
+      assert.ok(
+        inProcWarnings.some(
+          (w) =>
+            w.includes('copy_lan_url') && w.includes('clipboard_write_failed'),
+        ),
+      );
+
+      await inProcCtrl.handleAction('copy_room_pin');
+      assert.match(
+        getLastUpdate(inProcFake).tooltip,
+        /Failed to copy Room PIN/,
+      );
+      assert.ok(
+        inProcWarnings.some(
+          (w) =>
+            w.includes('copy_room_pin') && w.includes('clipboard_write_failed'),
+        ),
+      );
+
+      // Subsequent clipboard success clears error feedback
+      inProcClipboardOk = true;
+      await inProcCtrl.handleAction('copy_room_pin');
+      assert.match(getLastUpdate(inProcFake).tooltip, /Running/);
+    } finally {
+      inProcCtrl.stop();
+    }
+
+    // 2. HTTP API mode
+    const httpFake = createFakeTrayProcess();
+    const httpWarnings = [];
+    let apiOfficeSecurity = { enabled: false, pin: '' };
+
+    const httpCtrl = createTrayController({
+      getPort: () => 5050,
+      appDataDir: path.join(TMP_ROOT, 'pin-unavailable-http'),
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      pollIntervalMs: 0,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => httpFake,
+      readHostTokenImpl: () => ({ token: 'valid-host-token' }),
+      writeClipboardImpl: async () => true,
+      requestLocalApi: async ({ pathname }) => {
+        if (pathname === '/api/info') {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              port: 5050,
+              url: 'http://192.168.1.42:5050',
+              connectedCount: 1,
+              officeSecurity: { ...apiOfficeSecurity },
+            },
+          };
+        }
+        return { ok: false, status: 404, data: null };
+      },
+      logger: { warn: (msg) => httpWarnings.push(msg) },
+    });
+
+    try {
+      assert.equal(httpCtrl.start().started, true);
+      await httpCtrl.refresh();
+
+      await httpCtrl.handleAction('copy_room_pin');
+      assert.match(getLastUpdate(httpFake).tooltip, /Room PIN unavailable/);
+      assert.ok(
+        httpWarnings.some(
+          (w) =>
+            w.includes('copy_room_pin') && w.includes('room_pin_unavailable'),
+        ),
+      );
+
+      apiOfficeSecurity = { enabled: true, pin: '' };
+      await httpCtrl.handleAction('copy_room_pin');
+      assert.match(getLastUpdate(httpFake).tooltip, /Room PIN unavailable/);
+    } finally {
+      httpCtrl.stop();
+    }
+  });
 });
