@@ -182,6 +182,7 @@ interface PeerChatProps {
   isOfficeLocked?: boolean;
   isConnected?: boolean;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
+  onPingMac?: () => void;
   onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
   onOpenPairing?: () => void;
   onClearChat?: () => Promise<boolean> | void;
@@ -226,6 +227,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
   isOfficeLocked = false,
   isConnected = true,
   onRingDevice,
+  onPingMac,
   onSendUrlToDevice,
   onOpenPairing,
   onClearChat,
@@ -1611,7 +1613,7 @@ export const PeerChat: React.FC<PeerChatProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {isHost || isMac || isWindows ? (
+            {(isHost || !peerChatRingAction.disabled) && (
               <button
                 type="button"
                 onClick={() => {
@@ -1623,22 +1625,24 @@ export const PeerChat: React.FC<PeerChatProps> = ({
                     );
                   }
                 }}
-                disabled={peerChatRingAction.disabled}
+                disabled={!isConnected || peerChatRingAction.disabled}
                 className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
                 title={peerChatRingTitle}
               >
                 <Volume2 className="w-3.5 h-3.5" style={{ color: 'var(--success)' }} aria-hidden="true" />
                 <span className="hidden sm:inline">{t('tools.ringDevice')}</span>
               </button>
-            ) : (
+            )}
+
+            {!isHost && (
               <button
                 type="button"
-                onClick={() => onRingDevice('mac')}
-                disabled={!hasAnyPeerOnline}
+                onClick={() => onPingMac?.()}
+                disabled={!isConnected || !onPingMac}
                 className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
                 title={t('tools.pingHost')}
               >
-                <Bell className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                <Bell className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} aria-hidden="true" />
                 <span className="hidden sm:inline">{t('tools.pingHost')}</span>
               </button>
             )}

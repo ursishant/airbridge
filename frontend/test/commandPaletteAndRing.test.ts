@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   formatRingToastMessage,
   getConnectedMobilePeers,
@@ -399,5 +402,75 @@ describe('Targeted device ringing across Remote Tools, Header, and Peer Chat', (
         args: null,
       }
     );
+  });
+
+  it('enables PeerChat ring actions for non-host Linux and mobile callers independent of caller OS', () => {
+    const roomDevices = [
+      { id: 'host-linux', name: 'Linux Workstation', os: 'Linux' },
+      { id: 'peer-linux', name: 'ThinkPad Linux', os: 'Linux' },
+      { id: 'peer-ios-1', name: 'Work iPhone', os: 'iOS' },
+      { id: 'peer-android-1', name: 'Pixel 9', os: 'Android' },
+    ];
+
+    for (const callerId of ['peer-linux', 'peer-ios-1', 'peer-android-1']) {
+      const mobilePeers = getConnectedMobilePeers(roomDevices, callerId);
+      assert.ok(mobilePeers.length > 0, `expected mobile peers for caller ${callerId}`);
+
+      const broadcastAction = resolvePeerChatRingAction({
+        isBroadcastChannel: true,
+        hasMobilePeer: mobilePeers.length > 0,
+        selectedChannel: null,
+        selectedPeerName: 'broadcast',
+      });
+      assert.deepEqual(broadcastAction, {
+        disabled: false,
+        isTargeted: false,
+        args: { target: 'mobile' },
+      });
+
+      const targetPeer = mobilePeers[0];
+      const dmAction = resolvePeerChatRingAction({
+        isBroadcastChannel: false,
+        hasMobilePeer: mobilePeers.length > 0,
+        selectedChannel: { id: targetPeer.id, os: targetPeer.os, isOnline: true },
+        selectedPeerName: targetPeer.name,
+      });
+      assert.deepEqual(dmAction, {
+        disabled: false,
+        isTargeted: true,
+        args: {
+          target: getMobileRingTarget(targetPeer.os),
+          targetDeviceId: targetPeer.id,
+          targetLabel: targetPeer.name,
+        },
+      });
+    }
+  });
+
+  it('wires PeerChat Ping Host to onPingMac without caller OS gating for Ring', () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const peerChatSource = fs.readFileSync(
+      path.join(testDir, '../src/components/PeerChat.tsx'),
+      'utf8'
+    );
+    const dashboardSource = fs.readFileSync(
+      path.join(testDir, '../src/RoomDashboardApp.tsx'),
+      'utf8'
+    );
+
+    assert.equal(
+      peerChatSource.includes('isHost || isMac || isWindows'),
+      false,
+      'PeerChat must not gate the Ring button behind caller OS checks'
+    );
+    assert.equal(
+      peerChatSource.includes("onRingDevice('mac')"),
+      false,
+      'PeerChat Ping Host must not call onRingDevice("mac")'
+    );
+    assert.match(peerChatSource, /onPingMac\?:\s*\(\)\s*=>\s*void/);
+    assert.match(peerChatSource, /onClick=\{\(\)\s*=>\s*onPingMac\?\.\(\)\}/);
+    assert.match(peerChatSource, /disabled=\{!isConnected \|\| !onPingMac\}/);
+    assert.match(dashboardSource, /<PeerChat[\s\S]*?onPingMac=\{pingHost\}/);
   });
 });
