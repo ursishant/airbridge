@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Send } from 'lucide-react';
 import type { ConnectedDevice } from '../hooks/useWebSocket';
 import { useTranslation } from '../i18n';
@@ -25,6 +25,9 @@ export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocusRef = useRef<'first' | 'last'>('first');
   const menuId = useId();
 
   const otherDevices = useMemo(
@@ -32,16 +35,41 @@ export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
     [devices, myDeviceId]
   );
 
+  const getMenuItems = useCallback((): HTMLButtonElement[] => {
+    if (!menuRef.current) return [];
+    return Array.from(
+      menuRef.current.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
+    );
+  }, []);
+
+  const closeMenu = useCallback((restoreFocus: boolean) => {
+    if (restoreFocus) {
+      triggerRef.current?.focus();
+    }
+    setIsOpen(false);
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
+
+    const items = getMenuItems();
+    if (items.length > 0) {
+      const target =
+        pendingFocusRef.current === 'last' ? items[items.length - 1] : items[0];
+      target?.focus();
+    }
+    pendingFocusRef.current = 'first';
+
     const handlePointerDown = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
+        closeMenu(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setIsOpen(false);
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu(true);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -50,7 +78,59 @@ export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen]);
+  }, [closeMenu, getMenuItems, isOpen]);
+
+  const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (isOpen) {
+        const items = getMenuItems();
+        items[0]?.focus();
+      } else {
+        pendingFocusRef.current = 'first';
+        setIsOpen(true);
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (isOpen) {
+        const items = getMenuItems();
+        items[items.length - 1]?.focus();
+      } else {
+        pendingFocusRef.current = 'last';
+        setIsOpen(true);
+      }
+    }
+  };
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMenu(true);
+      return;
+    }
+
+    const items = getMenuItems();
+    if (items.length === 0) return;
+
+    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % items.length;
+      items[nextIndex]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const nextIndex =
+        currentIndex === -1 ? items.length - 1 : (currentIndex - 1 + items.length) % items.length;
+      items[nextIndex]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
 
   if (!onSendUrlToDevice || !isConnected || otherDevices.length === 0) {
     return null;
@@ -86,12 +166,19 @@ export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
   return (
     <div ref={containerRef} className="relative inline-flex">
       <button
+        ref={triggerRef}
         type="button"
         data-testid="send-url-to-device-btn"
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-controls={isOpen ? menuId : undefined}
-        onClick={() => setIsOpen((prev) => !prev)}
+        onClick={() => {
+          if (!isOpen) {
+            pendingFocusRef.current = 'first';
+          }
+          setIsOpen((prev) => !prev);
+        }}
+        onKeyDown={handleTriggerKeyDown}
         className={
           className ||
           (compact
@@ -106,10 +193,12 @@ export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
 
       {isOpen && (
         <div
+          ref={menuRef}
           id={menuId}
           role="menu"
           aria-label={t('tools.sendUrlSelectDevice')}
           data-testid="send-url-device-menu"
+          onKeyDown={handleMenuKeyDown}
           className="absolute end-0 top-full mt-1.5 z-40 min-w-[180px] max-w-[240px] rounded-xl p-1 shadow-lg"
           style={{
             background: 'var(--surface)',
@@ -126,7 +215,7 @@ export const SendUrlToDeviceButton: React.FC<SendUrlToDeviceButtonProps> = ({
                 data-testid={`send-url-target-${device.id}`}
                 onClick={() => {
                   onSendUrlToDevice(device.id, url, label);
-                  setIsOpen(false);
+                  closeMenu(true);
                 }}
                 className="w-full text-start px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
                 style={{ color: 'var(--text-primary)' }}

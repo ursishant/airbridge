@@ -344,6 +344,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
         <section
           data-testid="host-clipboard-privacy-section"
           aria-labelledby="host-clipboard-privacy-heading"
+          aria-busy={isUpdatingHostClipboardPolicy || undefined}
           className="ab-card rounded-2xl p-4 mb-3 border border-black/[0.06] dark:border-white/[0.08] space-y-3"
         >
           <div className="flex items-start justify-between gap-2.5 flex-wrap">
@@ -405,20 +406,21 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
               description={t('officeSecurity.hostClipboardSyncDesc')}
               icon={<Clipboard className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8]" />}
               checked={!hostClipboardPolicy.paused}
-              disabled={!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy}
+              disabled={!onUpdateHostClipboardPolicy}
               onChange={() => {
                 if (!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy) return;
                 void onUpdateHostClipboardPolicy({ paused: !hostClipboardPolicy.paused });
               }}
               activeColor="bg-[#10B981]"
               ariaLabel={t('officeSecurity.hostClipboardSyncAria')}
+              className={isUpdatingHostClipboardPolicy ? 'opacity-50 cursor-not-allowed' : undefined}
             />
             <ToggleCard
               title={t('officeSecurity.hostClipboardExcludePasswordsTitle')}
               description={t('officeSecurity.hostClipboardExcludePasswordsDesc')}
               icon={<ShieldCheck className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8]" />}
               checked={hostClipboardPolicy.excludePasswords}
-              disabled={!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy}
+              disabled={!onUpdateHostClipboardPolicy}
               onChange={() => {
                 if (!onUpdateHostClipboardPolicy || isUpdatingHostClipboardPolicy) return;
                 void onUpdateHostClipboardPolicy({
@@ -427,6 +429,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
               }}
               activeColor="bg-[#0071E3]"
               ariaLabel={t('officeSecurity.hostClipboardExcludePasswordsAria')}
+              className={isUpdatingHostClipboardPolicy ? 'opacity-50 cursor-not-allowed' : undefined}
             />
           </div>
         </section>
