@@ -218,10 +218,27 @@ function createHostMediaController({
   return { execute };
 }
 
+const defaultHostMediaController = createHostMediaController();
+let hostMediaActionExecutor = (action) =>
+  defaultHostMediaController.execute(action);
+
+function executeHostMediaAction(rawAction) {
+  return hostMediaActionExecutor(rawAction);
+}
+
+function setHostMediaActionExecutor(fn) {
+  hostMediaActionExecutor =
+    typeof fn === 'function'
+      ? fn
+      : (action) => defaultHostMediaController.execute(action);
+}
+
 module.exports = {
   HOST_MEDIA_ACTIONS,
   VOLUME_STEP_PERCENT,
   normalizeHostMediaAction,
   buildHostMediaCommand,
   createHostMediaController,
+  executeHostMediaAction,
+  setHostMediaActionExecutor,
 };

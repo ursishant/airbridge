@@ -68,7 +68,7 @@ const {
 } = require('./lib/serverLifecycle');
 const { createHostBatteryProvider } = require('./lib/hostBattery');
 const {
-  createHostMediaController,
+  executeHostMediaAction,
   normalizeHostMediaAction,
 } = require('./lib/hostMediaControl');
 const {
@@ -999,16 +999,6 @@ const allowHostMediaAction = createSocketRateLimiter({
   maxMessages: 10,
   windowMs: 10000,
 });
-const defaultHostMediaController = createHostMediaController();
-let hostMediaActionExecutor = (action) =>
-  defaultHostMediaController.execute(action);
-
-function setHostMediaActionExecutor(fn) {
-  hostMediaActionExecutor =
-    typeof fn === 'function'
-      ? fn
-      : (action) => defaultHostMediaController.execute(action);
-}
 const MAX_OPEN_URL_LENGTH = 2048;
 
 function validateOpenUrlPayload(rawUrl) {
@@ -2606,7 +2596,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             break;
           }
 
-          void Promise.resolve(hostMediaActionExecutor(normalizedAction))
+          void Promise.resolve(executeHostMediaAction(normalizedAction))
             .then((result) => {
               if (ws.readyState !== WebSocket.OPEN) return;
               if (result && result.ok) {
@@ -4616,5 +4606,4 @@ module.exports = {
   },
   ensureSelfSignedCert,
   createOsClipboardPoller,
-  setHostMediaActionExecutor,
 };

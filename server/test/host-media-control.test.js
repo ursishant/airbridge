@@ -17,13 +17,9 @@ const {
   normalizeHostMediaAction,
   buildHostMediaCommand,
   createHostMediaController,
-} = require('../lib/hostMediaControl');
-const {
-  server,
-  stateStore,
-  BOOT_HOST_SECRET,
   setHostMediaActionExecutor,
-} = require('../index');
+} = require('../lib/hostMediaControl');
+const { server, stateStore, BOOT_HOST_SECRET } = require('../index');
 
 after(async () => {
   setHostMediaActionExecutor(null);
