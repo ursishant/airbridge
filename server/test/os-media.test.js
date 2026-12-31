@@ -6,16 +6,23 @@ const {
   MIN_POLL_INTERVAL_MS,
   clampVolume,
   normalizeMediaAction,
+  normalizeSeekPositionMs,
+  normalizePlayerId,
   probeOsMediaCapabilities,
+  buildListPlayersArgs,
   buildMediaCommandArgs,
+  buildMediaSeekArgs,
   buildVolumeSetArgs,
   buildVolumeMuteArgs,
   buildMediaStateArgs,
   buildVolumeStateArgs,
+  parsePlayerListOutput,
+  parseMediaStateDetails,
   parseMediaStateOutput,
   parseTabVolumeOutput,
   parsePactlVolumeOutput,
   parsePactlMuteOutput,
+  mediaStateSignature,
   createOsMediaController,
   createOsMediaPoller,
 } = require('../lib/osMedia');
@@ -295,5 +302,206 @@ describe('osMedia helpers and OS adapter argument formatting', () => {
     assert.equal(broadcasts[broadcasts.length - 1].payload.enabled, false);
 
     poller.stop();
+  });
+
+  it('builds cross-platform seek, list-players, and targeted player commands safely', () => {
+    assert.equal(normalizeSeekPositionMs(45250.4), 45250);
+    assert.equal(normalizeSeekPositionMs(0), 0);
+    assert.equal(normalizeSeekPositionMs(-10), null);
+    assert.equal(normalizeSeekPositionMs(NaN), null);
+    assert.equal(normalizeSeekPositionMs('1000'), null);
+
+    assert.equal(normalizePlayerId(' spotify '), 'spotify');
+    assert.equal(normalizePlayerId(''), null);
+    assert.equal(normalizePlayerId('spotify\nrm -rf'), null);
+
+    // Linux playerctl
+    assert.deepEqual(buildListPlayersArgs('linux'), {
+      file: 'playerctl',
+      args: ['--list-all'],
+    });
+    assert.deepEqual(buildMediaSeekArgs('linux', 45500, 'spotify'), {
+      file: 'playerctl',
+      args: ['--player', 'spotify', 'position', '45.5'],
+    });
+    assert.deepEqual(buildMediaCommandArgs('linux', 'pause', 'vlc'), {
+      file: 'playerctl',
+      args: ['--player', 'vlc', 'pause'],
+    });
+    const linState = buildMediaStateArgs('linux', 'spotify');
+    assert.equal(linState.file, 'playerctl');
+    assert.deepEqual(linState.args.slice(0, 4), [
+      '--player',
+      'spotify',
+      'metadata',
+      '--format',
+    ]);
+    assert.match(linState.args[4], /\{\{position\}\}/);
+    assert.match(linState.args[4], /\{\{mpris:length\}\}/);
+
+    // Windows PowerShell SMTC
+    const winList = buildListPlayersArgs('win32');
+    assert.equal(winList.file, 'powershell.exe');
+    assert.match(winList.args[5], /GetSessions\(\)/);
+
+    const winState = buildMediaStateArgs('win32', 'Spotify.exe');
+    assert.match(winState.args[5], /GetTimelineProperties\(\)/);
+    assert.match(winState.args[5], /IsPlaybackPositionEnabled/);
+    assert.match(winState.args[5], /Spotify\.exe/);
+
+    const winSeek = buildMediaSeekArgs('win32', 12000, 'Spotify.exe');
+    assert.match(
+      winSeek.args[5],
+      /TryChangePlaybackPositionAsync\(\[Int64\]120000000\)/,
+    );
+
+    // macOS AppleScript (strictly allowlisted Spotify and Music)
+    const macList = buildListPlayersArgs('darwin');
+    assert.equal(macList.file, 'osascript');
+    assert.match(macList.args[1], /Spotify/);
+    assert.match(macList.args[1], /Music/);
+
+    const macSeek = buildMediaSeekArgs('darwin', 90000, 'Music');
+    assert.equal(macSeek.file, 'osascript');
+    assert.match(
+      macSeek.args[1],
+      /tell application "Music" to set player position to 90/,
+    );
+
+    assert.equal(buildMediaSeekArgs('darwin', 1000, 'Safari'), null);
+    assert.equal(buildMediaCommandArgs('darwin', 'play', 'Terminal'), null);
+    assert.equal(buildMediaStateArgs('darwin', 'Terminal'), null);
+  });
+
+  it('parses player lists, timeline details, and excludes positionMs drift from signature', () => {
+    assert.deepEqual(
+      parsePlayerListOutput('spotify\nchromium.instance123\nspotify\n\n'),
+      ['spotify', 'chromium.instance123'],
+    );
+
+    // Linux microseconds
+    assert.deepEqual(
+      parseMediaStateDetails('Playing\tSong\tArtist\t45000000\t240000000\n', {
+        timeUnit: 'us',
+      }),
+      {
+        status: 'playing',
+        title: 'Song',
+        artist: 'Artist',
+        positionMs: 45000,
+        durationMs: 240000,
+        canSeek: true,
+      },
+    );
+
+    // Windows / macOS milliseconds with non-seekable live stream
+    assert.deepEqual(
+      parseMediaStateDetails('Playing\tLive Radio\tFM\t12000\t\tfalse\n', {
+        timeUnit: 'ms',
+      }),
+      {
+        status: 'playing',
+        title: 'Live Radio',
+        artist: 'FM',
+        positionMs: 12000,
+        durationMs: null,
+        canSeek: false,
+      },
+    );
+
+    const base = {
+      enabled: true,
+      title: 'Song',
+      artist: 'Artist',
+      status: 'playing',
+      volume: 50,
+      muted: false,
+      positionMs: 10000,
+      durationMs: 180000,
+      canSeek: true,
+      activePlayer: 'spotify',
+      players: ['spotify', 'vlc'],
+      capabilities: { media: true, volume: true, platform: 'linux' },
+    };
+    assert.equal(
+      mediaStateSignature(base),
+      mediaStateSignature({ ...base, positionMs: 12000 }),
+    );
+    assert.notEqual(
+      mediaStateSignature(base),
+      mediaStateSignature({ ...base, activePlayer: 'vlc' }),
+    );
+    assert.notEqual(
+      mediaStateSignature(base),
+      mediaStateSignature({ ...base, durationMs: 200000 }),
+    );
+  });
+
+  it('validates player selection and seek against host-discovered active players', async () => {
+    const calls = [];
+    const positions = { spotify: 10000000, vlc: 5000000 };
+    const titles = { spotify: 'Spotify Track', vlc: 'VLC Movie' };
+
+    const controller = createOsMediaController({
+      platform: 'linux',
+      whichSync: () => '/usr/bin/mock',
+      execFileAsync: async (file, args) => {
+        calls.push({ file, args });
+        if (file === 'playerctl' && args[0] === '--list-all') {
+          return 'spotify\nvlc\n';
+        }
+        if (file === 'playerctl') {
+          let target = 'spotify';
+          let rest = args;
+          if (args[0] === '--player') {
+            target = args[1];
+            rest = args.slice(2);
+          }
+          if (rest[0] === 'metadata') {
+            return `Playing\t${titles[target]}\tArtist\t${positions[target]}\t180000000\n`;
+          }
+          if (rest[0] === 'position') {
+            positions[target] = Math.round(Number(rest[1]) * 1000000);
+            return '';
+          }
+        }
+        return '';
+      },
+      nowFn: () => 1700000000000,
+    });
+
+    const badPlayer = await controller.selectPlayer('evil; rm -rf');
+    assert.equal(badPlayer.ok, false);
+    assert.equal(badPlayer.code, 'INVALID_ARGUMENT');
+    assert.equal(badPlayer.reason, 'unknown_player');
+
+    const badSeek = await controller.seek(-500);
+    assert.equal(badSeek.ok, false);
+    assert.equal(badSeek.code, 'INVALID_ARGUMENT');
+    assert.equal(badSeek.reason, 'invalid_position');
+
+    const switched = await controller.selectPlayer('vlc');
+    assert.equal(switched.ok, true);
+    assert.equal(switched.state.activePlayer, 'vlc');
+    assert.deepEqual(switched.state.players, ['spotify', 'vlc']);
+    assert.equal(switched.state.title, 'VLC Movie');
+    assert.equal(switched.state.positionMs, 5000);
+    assert.equal(switched.state.durationMs, 180000);
+    assert.equal(switched.state.canSeek, true);
+
+    const sought = await controller.seek(65000);
+    assert.equal(sought.ok, true);
+    assert.equal(sought.state.positionMs, 65000);
+    assert.equal(sought.state.activePlayer, 'vlc');
+    assert.ok(
+      calls.some(
+        (c) =>
+          c.file === 'playerctl' &&
+          c.args[0] === '--player' &&
+          c.args[1] === 'vlc' &&
+          c.args[2] === 'position' &&
+          c.args[3] === '65',
+      ),
+    );
   });
 });

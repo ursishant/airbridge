@@ -1642,6 +1642,8 @@
   "tools.mediaUnmute": "Stummschaltung aufheben",
   "tools.mediaMutedShort": "Stumm",
   "tools.mediaVolumeSliderAria": "Host-Lautstärke",
+  "tools.mediaSeekSliderAria": "Wiedergabeposition",
+  "tools.mediaPlayerSelectAria": "Aktiver Medienplayer",
   "ws.mediaErrorDisabled": "Die Medien-Fernsteuerung wurde vom Host deaktiviert",
   "ws.mediaErrorRateLimited": "Zu viele Mediensteuerungs-Anfragen. Bitte kurz warten.",
   "ws.mediaErrorUnavailable": "Diese Medien- oder Lautstärkesteuerung ist auf dem Host nicht verfügbar",

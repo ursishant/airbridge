@@ -2590,6 +2590,8 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         }
 
         case 'media_command':
+        case 'media_seek':
+        case 'media_select_player':
         case 'volume_set':
         case 'volume_mute': {
           if (!allowMediaControlRequest(ws)) {
@@ -2631,7 +2633,21 @@ wss.on('connection', (ws, req, wsAuthContext) => {
               typeof msg.action === 'string'
                 ? msg.action
                 : payloadSource.action;
-            result = await mediaCtrl.executeMediaCommand(action);
+            const rawPlayer =
+              msg.player !== undefined ? msg.player : payloadSource.player;
+            result = await mediaCtrl.executeMediaCommand(action, rawPlayer);
+          } else if (msg.type === 'media_seek') {
+            const rawPos =
+              msg.positionMs !== undefined
+                ? msg.positionMs
+                : payloadSource.positionMs;
+            const rawPlayer =
+              msg.player !== undefined ? msg.player : payloadSource.player;
+            result = await mediaCtrl.seek(rawPos, rawPlayer);
+          } else if (msg.type === 'media_select_player') {
+            const rawPlayer =
+              msg.player !== undefined ? msg.player : payloadSource.player;
+            result = await mediaCtrl.selectPlayer(rawPlayer);
           } else if (msg.type === 'volume_set') {
             const rawVol =
               msg.volume !== undefined

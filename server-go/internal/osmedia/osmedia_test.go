@@ -150,3 +150,128 @@ func TestPollerEnforcesMinInterval(t *testing.T) {
 		t.Fatalf("expected clamped poll interval %v, got %v", MinPollInterval, poller.EffectiveInterval())
 	}
 }
+
+func TestSeekAndPlayerArgsCrossPlatform(t *testing.T) {
+	if ms, ok := NormalizeSeekPositionMs(45250.4); !ok || ms != 45250 {
+		t.Fatalf("unexpected NormalizeSeekPositionMs: %d %v", ms, ok)
+	}
+	if _, ok := NormalizeSeekPositionMs(-10); ok {
+		t.Fatalf("expected negative position to fail")
+	}
+	if _, ok := NormalizeSeekPositionMs(math.NaN()); ok {
+		t.Fatalf("expected NaN position to fail")
+	}
+
+	linList, ok := BuildListPlayersArgs("linux")
+	if !ok || linList.File != "playerctl" || len(linList.Args) != 1 || linList.Args[0] != "--list-all" {
+		t.Fatalf("unexpected linux list players spec: %+v", linList)
+	}
+	linSeek, ok := BuildMediaSeekArgs("linux", 45500, "spotify")
+	if !ok || linSeek.File != "playerctl" || strings.Join(linSeek.Args, " ") != "--player spotify position 45.5" {
+		t.Fatalf("unexpected linux seek spec: %+v", linSeek)
+	}
+	linState, ok := BuildMediaStateArgsForPlayer("linux", "spotify")
+	if !ok || !strings.Contains(linState.Args[4], "{{position}}") || !strings.Contains(linState.Args[4], "{{mpris:length}}") {
+		t.Fatalf("unexpected linux state spec: %+v", linState)
+	}
+
+	winList, ok := BuildListPlayersArgs("windows")
+	if !ok || winList.File != "powershell.exe" || !strings.Contains(winList.Args[5], "GetSessions()") {
+		t.Fatalf("unexpected windows list players spec: %+v", winList)
+	}
+	winState, ok := BuildMediaStateArgsForPlayer("windows", "Spotify.exe")
+	if !ok || !strings.Contains(winState.Args[5], "GetTimelineProperties()") || !strings.Contains(winState.Args[5], "IsPlaybackPositionEnabled") {
+		t.Fatalf("unexpected windows state spec: %+v", winState)
+	}
+	winSeek, ok := BuildMediaSeekArgs("windows", 12000, "Spotify.exe")
+	if !ok || !strings.Contains(winSeek.Args[5], "TryChangePlaybackPositionAsync([Int64]120000000)") {
+		t.Fatalf("unexpected windows seek spec: %+v", winSeek)
+	}
+
+	macSeek, ok := BuildMediaSeekArgs("darwin", 90000, "Music")
+	if !ok || macSeek.File != "osascript" || !strings.Contains(macSeek.Args[1], `tell application "Music" to set player position to 90`) {
+		t.Fatalf("unexpected macOS seek spec: %+v", macSeek)
+	}
+	if _, ok := BuildMediaSeekArgs("darwin", 1000, "Safari"); ok {
+		t.Fatalf("expected non-allowlisted macOS player to be rejected")
+	}
+}
+
+func TestParseDetailsSignatureAndPlayerValidation(t *testing.T) {
+	players := ParsePlayerListOutput("spotify\nvlc\nspotify\n")
+	if len(players) != 2 || players[0] != "spotify" || players[1] != "vlc" {
+		t.Fatalf("unexpected players: %+v", players)
+	}
+
+	d := ParseMediaStateDetails("Playing\tSong\tArtist\t45000000\t240000000\n", true)
+	if d.PositionMs == nil || *d.PositionMs != 45000 || d.DurationMs == nil || *d.DurationMs != 240000 || !d.CanSeek {
+		t.Fatalf("unexpected parsed microseconds details: %+v", d)
+	}
+
+	live := ParseMediaStateDetails("Playing\tLive\tRadio\t12000\t\tfalse\n", false)
+	if live.DurationMs != nil || live.CanSeek {
+		t.Fatalf("expected live stream not seekable: %+v", live)
+	}
+
+	pos1, pos2 := int64(10000), int64(12000)
+	dur := int64(180000)
+	p1, p2 := "spotify", "vlc"
+	st1 := MediaState{
+		Enabled:      true,
+		Title:        "Song",
+		Status:       "playing",
+		PositionMs:   &pos1,
+		DurationMs:   &dur,
+		CanSeek:      true,
+		ActivePlayer: &p1,
+		Players:      []string{"spotify", "vlc"},
+	}
+	st2 := st1
+	st2.PositionMs = &pos2
+	if StateSignature(st1) != StateSignature(st2) {
+		t.Fatalf("expected StateSignature to ignore PositionMs drift")
+	}
+	st3 := st1
+	st3.ActivePlayer = &p2
+	if StateSignature(st1) == StateSignature(st3) {
+		t.Fatalf("expected StateSignature to change when ActivePlayer changes")
+	}
+
+	positions := map[string]int64{"spotify": 10000000, "vlc": 5000000}
+	ctrl := New(Config{
+		GOOS: "linux",
+		LookPath: func(bin string) (string, error) {
+			return "/usr/bin/" + bin, nil
+		},
+		Runner: func(_ context.Context, file string, args ...string) (string, error) {
+			if file == "playerctl" && len(args) > 0 && args[0] == "--list-all" {
+				return "spotify\nvlc\n", nil
+			}
+			if file == "playerctl" && len(args) > 0 {
+				target := "spotify"
+				rest := args
+				if args[0] == "--player" && len(args) >= 3 {
+					target = args[1]
+					rest = args[2:]
+				}
+				if rest[0] == "metadata" {
+					return "Playing\tTrack " + target + "\tArtist\t" + strings.TrimSpace(time.Duration(positions[target]).String()[:0]) + func() string {
+						return ""
+					}() + "5000000\t180000000\n", nil
+				}
+				if rest[0] == "position" {
+					return "", nil
+				}
+			}
+			return "", nil
+		},
+	})
+
+	if _, cmdErr := ctrl.SelectPlayer(context.Background(), "evil; rm -rf"); cmdErr == nil || cmdErr.Code != "INVALID_ARGUMENT" || cmdErr.Reason != "unknown_player" {
+		t.Fatalf("expected unknown_player error, got %+v", cmdErr)
+	}
+	st, cmdErr := ctrl.SelectPlayer(context.Background(), "vlc")
+	if cmdErr != nil || st.ActivePlayer == nil || *st.ActivePlayer != "vlc" {
+		t.Fatalf("expected activePlayer=vlc, got %+v err=%+v", st, cmdErr)
+	}
+}

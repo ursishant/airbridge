@@ -34,6 +34,11 @@ type MediaState struct {
 	Status       string       `json:"status"`
 	Volume       *int         `json:"volume"`
 	Muted        *bool        `json:"muted"`
+	PositionMs   *int64       `json:"positionMs"`
+	DurationMs   *int64       `json:"durationMs"`
+	CanSeek      bool         `json:"canSeek"`
+	ActivePlayer *string      `json:"activePlayer"`
+	Players      []string     `json:"players"`
 	Capabilities Capabilities `json:"capabilities"`
 	UpdatedAt    int64        `json:"updatedAt"`
 }
@@ -87,6 +92,40 @@ func NormalizeMediaAction(raw string) (string, bool) {
 	}
 }
 
+// NormalizeSeekPositionMs validates a non-negative finite millisecond position.
+func NormalizeSeekPositionMs(v float64) (int64, bool) {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, false
+	}
+	return int64(math.Round(v)), true
+}
+
+// NormalizePlayerID trims and validates a player identifier without control characters.
+func NormalizePlayerID(raw string) (string, bool) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" || len([]rune(cleaned)) > 200 {
+		return "", false
+	}
+	if strings.ContainsAny(cleaned, "\r\n\x00") {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func formatSeekSeconds(positionMs int64) string {
+	if positionMs%1000 == 0 {
+		return strconv.FormatInt(positionMs/1000, 10)
+	}
+	s := strconv.FormatFloat(float64(positionMs)/1000.0, 'f', 3, 64)
+	s = strings.TrimRight(s, "0")
+	s = strings.TrimRight(s, ".")
+	return s
+}
+
+func escapePowerShellSingleQuoted(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
+}
+
 // NormalizePlaybackStatus maps platform status strings to playing|paused|stopped|unknown.
 func NormalizePlaybackStatus(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -136,6 +175,19 @@ func ProbeCapabilities(goos string, lookPath LookPathFunc) Capabilities {
 	}
 }
 
+var macAllowlistedPlayers = map[string]bool{
+	"Spotify": true,
+	"Music":   true,
+}
+
+var macActionVerbs = map[string]string{
+	"play":       "play",
+	"pause":      "pause",
+	"play_pause": "playpause",
+	"next":       "next track",
+	"previous":   "previous track",
+}
+
 var macMediaScripts = map[string]string{
 	"play":       "if application \"Spotify\" is running then\ntell application \"Spotify\" to play\nelse if application \"Music\" is running then\ntell application \"Music\" to play\nend if",
 	"pause":      "if application \"Spotify\" is running then\ntell application \"Spotify\" to pause\nelse if application \"Music\" is running then\ntell application \"Music\" to pause\nend if",
@@ -144,31 +196,98 @@ var macMediaScripts = map[string]string{
 	"previous":   "if application \"Spotify\" is running then\ntell application \"Spotify\" to previous track\nelse if application \"Music\" is running then\ntell application \"Music\" to previous track\nend if",
 }
 
-const macMediaStateScript = "if application \"Spotify\" is running then\n" +
-	"  tell application \"Spotify\"\n" +
-	"    set st to player state as string\n" +
-	"    set t to \"\"\n" +
-	"    set a to \"\"\n" +
-	"    try\n" +
-	"      set t to name of current track as string\n" +
-	"      set a to artist of current track as string\n" +
-	"    end try\n" +
-	"    return st & tab & t & tab & a\n" +
-	"  end tell\n" +
+const macListPlayersScript = "set out to \"\"\n" +
+	"if application \"Spotify\" is running then set out to out & \"Spotify\" & linefeed\n" +
+	"if application \"Music\" is running then set out to out & \"Music\" & linefeed\n" +
+	"return out"
+
+func buildMacPlayerStateBlock(appName string, durationInMs bool) string {
+	durExpr := "set durMs to (round (durVal * 1000)) as string"
+	if durationInMs {
+		durExpr = "set durMs to (round durVal) as string"
+	}
+	return fmt.Sprintf("  tell application %q\n", appName) +
+		"    set st to player state as string\n" +
+		"    set t to \"\"\n" +
+		"    set a to \"\"\n" +
+		"    set posMs to \"\"\n" +
+		"    set durMs to \"\"\n" +
+		"    set canSeek to \"false\"\n" +
+		"    try\n" +
+		"      set t to name of current track as string\n" +
+		"      set a to artist of current track as string\n" +
+		"    end try\n" +
+		"    try\n" +
+		"      set posVal to player position\n" +
+		"      if posVal >= 0 then set posMs to (round (posVal * 1000)) as string\n" +
+		"    end try\n" +
+		"    try\n" +
+		"      set durVal to duration of current track\n" +
+		"      if durVal > 0 then\n" +
+		"        " + durExpr + "\n" +
+		"        set canSeek to \"true\"\n" +
+		"      end if\n" +
+		"    end try\n" +
+		"    return st & tab & t & tab & a & tab & posMs & tab & durMs & tab & canSeek\n" +
+		"  end tell"
+}
+
+var macMediaStateScript = "if application \"Spotify\" is running then\n" +
+	buildMacPlayerStateBlock("Spotify", true) + "\n" +
 	"else if application \"Music\" is running then\n" +
-	"  tell application \"Music\"\n" +
-	"    set st to player state as string\n" +
-	"    set t to \"\"\n" +
-	"    set a to \"\"\n" +
-	"    try\n" +
-	"      set t to name of current track as string\n" +
-	"      set a to artist of current track as string\n" +
-	"    end try\n" +
-	"    return st & tab & t & tab & a\n" +
-	"  end tell\n" +
+	buildMacPlayerStateBlock("Music", false) + "\n" +
 	"else\n" +
-	"  return \"stopped\t\t\"\n" +
+	"  return \"stopped\t\t\t\t\tfalse\"\n" +
 	"end if"
+
+func buildMacMediaStateScript(player string) string {
+	switch player {
+	case "Spotify":
+		return "if application \"Spotify\" is running then\n" +
+			buildMacPlayerStateBlock("Spotify", true) + "\n" +
+			"else\n" +
+			"  return \"stopped\t\t\t\t\tfalse\"\n" +
+			"end if"
+	case "Music":
+		return "if application \"Music\" is running then\n" +
+			buildMacPlayerStateBlock("Music", false) + "\n" +
+			"else\n" +
+			"  return \"stopped\t\t\t\t\tfalse\"\n" +
+			"end if"
+	default:
+		return macMediaStateScript
+	}
+}
+
+func buildMacMediaCommandScript(action, player string) (string, bool) {
+	verb, ok := macActionVerbs[action]
+	if !ok {
+		return "", false
+	}
+	if player != "" {
+		if !macAllowlistedPlayers[player] {
+			return "", false
+		}
+		return fmt.Sprintf("if application %q is running then\ntell application %q to %s\nend if", player, player, verb), true
+	}
+	s, ok := macMediaScripts[action]
+	return s, ok
+}
+
+func buildMacMediaSeekScript(positionMs int64, player string) (string, bool) {
+	seconds := formatSeekSeconds(positionMs)
+	if player != "" {
+		if !macAllowlistedPlayers[player] {
+			return "", false
+		}
+		return fmt.Sprintf("if application %q is running then\ntell application %q to set player position to %s\nend if", player, player, seconds), true
+	}
+	return "if application \"Spotify\" is running then\n" +
+		fmt.Sprintf("  tell application \"Spotify\" to set player position to %s\n", seconds) +
+		"else if application \"Music\" is running then\n" +
+		fmt.Sprintf("  tell application \"Music\" to set player position to %s\n", seconds) +
+		"end if", true
+}
 
 const macVolumeStateScript = "set v to get volume settings\nreturn (output volume of v as string) & tab & (output muted of v as string)"
 
@@ -188,16 +307,45 @@ var winMediaMethods = map[string]string{
 	"previous":   "TrySkipPreviousAsync",
 }
 
-const winMediaStateScript = "$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]; " +
+func buildWinSessionSelector(player string) string {
+	if player != "" {
+		escaped := escapePowerShellSingleQuoted(player)
+		return fmt.Sprintf("$target = '%s'; $sess = $mgr.GetSessions() | Where-Object { $_.SourceAppUserModelId -eq $target } | Select-Object -First 1", escaped)
+	}
+	return "$sess = $mgr.GetCurrentSession()"
+}
+
+const winListPlayersScript = "$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]; " +
 	"$mgr = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync().GetAwaiter().GetResult(); " +
-	"$sess = $mgr.GetCurrentSession(); " +
-	"if (-not $sess) { Write-Output \"stopped`t`t\"; exit 0 }; " +
-	"$info = $sess.GetPlaybackInfo(); " +
-	"$props = $sess.TryGetMediaPropertiesAsync().GetAwaiter().GetResult(); " +
-	"$st = if ($info) { [string]$info.PlaybackStatus } else { \"unknown\" }; " +
-	"$t = if ($props -and $props.Title) { ($props.Title -replace \"[`r`n`t]\", \" \") } else { \"\" }; " +
-	"$a = if ($props -and $props.Artist) { ($props.Artist -replace \"[`r`n`t]\", \" \") } else { \"\" }; " +
-	"Write-Output \"$st`t$t`t$a\""
+	"$cur = $mgr.GetCurrentSession(); " +
+	"if ($cur -and $cur.SourceAppUserModelId) { Write-Output $cur.SourceAppUserModelId }; " +
+	"$sessions = $mgr.GetSessions(); " +
+	"if ($sessions) { foreach ($s in $sessions) { if ($s.SourceAppUserModelId) { Write-Output $s.SourceAppUserModelId } } }"
+
+func buildWinMediaStateScript(player string) string {
+	return "$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]; " +
+		"$mgr = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync().GetAwaiter().GetResult(); " +
+		buildWinSessionSelector(player) + "; " +
+		"if (-not $sess) { Write-Output \"stopped`t`t`t`t`tfalse\"; exit 0 }; " +
+		"$info = $sess.GetPlaybackInfo(); " +
+		"$props = $sess.TryGetMediaPropertiesAsync().GetAwaiter().GetResult(); " +
+		"$tl = $sess.GetTimelineProperties(); " +
+		"$st = if ($info) { [string]$info.PlaybackStatus } else { \"unknown\" }; " +
+		"$t = if ($props -and $props.Title) { ($props.Title -replace \"[`r`n`t]\", \" \") } else { \"\" }; " +
+		"$a = if ($props -and $props.Artist) { ($props.Artist -replace \"[`r`n`t]\", \" \") } else { \"\" }; " +
+		"$posMs = if ($tl) { [long][Math]::Max(0, [Math]::Round($tl.Position.TotalMilliseconds)) } else { \"\" }; " +
+		"$durMs = if ($tl -and $tl.EndTime.TotalMilliseconds -gt 0) { [long][Math]::Round($tl.EndTime.TotalMilliseconds) } else { \"\" }; " +
+		"$canSeek = if ($info -and $info.Controls -and $info.Controls.IsPlaybackPositionEnabled -and $durMs -ne \"\") { \"true\" } else { \"false\" }; " +
+		"Write-Output \"$st`t$t`t$a`t$posMs`t$durMs`t$canSeek\""
+}
+
+func buildWinMediaSeekScript(positionMs int64, player string) string {
+	ticks := positionMs * 10000
+	return "$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]; " +
+		"$mgr = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync().GetAwaiter().GetResult(); " +
+		buildWinSessionSelector(player) + "; " +
+		fmt.Sprintf("if ($sess) { $null = $sess.TryChangePlaybackPositionAsync([Int64]%d).GetAwaiter().GetResult() }", ticks)
+}
 
 const winAudioCSharp = `using System;
 using System.Runtime.InteropServices;
@@ -233,23 +381,97 @@ func buildWinAudioScript(callExpr string) string {
 	return "Add-Type -TypeDefinition @'\n" + winAudioCSharp + "\n'@; " + callExpr
 }
 
+// BuildListPlayersArgs returns fixed allowlisted command args for listing active media players.
+func BuildListPlayersArgs(goos string) (CmdSpec, bool) {
+	switch goos {
+	case "darwin":
+		return CmdSpec{File: "osascript", Args: []string{"-e", macListPlayersScript}}, true
+	case "linux":
+		return CmdSpec{File: "playerctl", Args: []string{"--list-all"}}, true
+	case "windows", "win32":
+		return CmdSpec{
+			File: "powershell.exe",
+			Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", winListPlayersScript},
+		}, true
+	default:
+		return CmdSpec{}, false
+	}
+}
+
 // BuildMediaCommandArgs returns fixed allowlisted command args for a media transport action.
 func BuildMediaCommandArgs(goos string, action string) (CmdSpec, bool) {
+	return BuildMediaCommandArgsForPlayer(goos, action, "")
+}
+
+// BuildMediaCommandArgsForPlayer returns fixed allowlisted command args targeting an optional validated player.
+func BuildMediaCommandArgsForPlayer(goos string, action string, player string) (CmdSpec, bool) {
 	norm, ok := NormalizeMediaAction(action)
 	if !ok {
 		return CmdSpec{}, false
 	}
+	targetPlayer := ""
+	if player != "" {
+		var valid bool
+		targetPlayer, valid = NormalizePlayerID(player)
+		if !valid {
+			return CmdSpec{}, false
+		}
+	}
 	switch goos {
 	case "darwin":
-		return CmdSpec{File: "osascript", Args: []string{"-e", macMediaScripts[norm]}}, true
+		script, ok := buildMacMediaCommandScript(norm, targetPlayer)
+		if !ok {
+			return CmdSpec{}, false
+		}
+		return CmdSpec{File: "osascript", Args: []string{"-e", script}}, true
 	case "linux":
+		if targetPlayer != "" {
+			return CmdSpec{File: "playerctl", Args: []string{"--player", targetPlayer, linuxPlayerctlAction[norm]}}, true
+		}
 		return CmdSpec{File: "playerctl", Args: []string{linuxPlayerctlAction[norm]}}, true
 	case "windows", "win32":
 		method := winMediaMethods[norm]
 		script := "$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]; " +
 			"$mgr = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync().GetAwaiter().GetResult(); " +
-			"$sess = $mgr.GetCurrentSession(); " +
+			buildWinSessionSelector(targetPlayer) + "; " +
 			fmt.Sprintf("if ($sess) { $null = $sess.%s().GetAwaiter().GetResult() }", method)
+		return CmdSpec{
+			File: "powershell.exe",
+			Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script},
+		}, true
+	default:
+		return CmdSpec{}, false
+	}
+}
+
+// BuildMediaSeekArgs returns fixed allowlisted command args for seeking playback position in milliseconds.
+func BuildMediaSeekArgs(goos string, positionMs int64, player string) (CmdSpec, bool) {
+	if positionMs < 0 {
+		return CmdSpec{}, false
+	}
+	targetPlayer := ""
+	if player != "" {
+		var valid bool
+		targetPlayer, valid = NormalizePlayerID(player)
+		if !valid {
+			return CmdSpec{}, false
+		}
+	}
+	switch goos {
+	case "darwin":
+		script, ok := buildMacMediaSeekScript(positionMs, targetPlayer)
+		if !ok {
+			return CmdSpec{}, false
+		}
+		return CmdSpec{File: "osascript", Args: []string{"-e", script}}, true
+	case "linux":
+		seconds := formatSeekSeconds(positionMs)
+		if targetPlayer != "" {
+			return CmdSpec{File: "playerctl", Args: []string{"--player", targetPlayer, "position", seconds}}, true
+		}
+		return CmdSpec{File: "playerctl", Args: []string{"position", seconds}}, true
+	case "windows", "win32":
+		script := buildWinMediaSeekScript(positionMs, targetPlayer)
 		return CmdSpec{
 			File: "powershell.exe",
 			Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script},
@@ -329,15 +551,35 @@ func BuildVolumeMuteArgs(goos string, muted *bool) (CmdSpec, bool) {
 
 // BuildMediaStateArgs returns fixed allowlisted command args for reading media metadata.
 func BuildMediaStateArgs(goos string) (CmdSpec, bool) {
+	return BuildMediaStateArgsForPlayer(goos, "")
+}
+
+// BuildMediaStateArgsForPlayer returns fixed allowlisted command args for reading media metadata for an optional player.
+func BuildMediaStateArgsForPlayer(goos string, player string) (CmdSpec, bool) {
+	targetPlayer := ""
+	if player != "" {
+		var valid bool
+		targetPlayer, valid = NormalizePlayerID(player)
+		if !valid {
+			return CmdSpec{}, false
+		}
+	}
 	switch goos {
 	case "darwin":
-		return CmdSpec{File: "osascript", Args: []string{"-e", macMediaStateScript}}, true
+		if targetPlayer != "" && !macAllowlistedPlayers[targetPlayer] {
+			return CmdSpec{}, false
+		}
+		return CmdSpec{File: "osascript", Args: []string{"-e", buildMacMediaStateScript(targetPlayer)}}, true
 	case "linux":
-		return CmdSpec{File: "playerctl", Args: []string{"metadata", "--format", "{{status}}\t{{title}}\t{{artist}}"}}, true
+		format := "{{status}}\t{{title}}\t{{artist}}\t{{position}}\t{{mpris:length}}"
+		if targetPlayer != "" {
+			return CmdSpec{File: "playerctl", Args: []string{"--player", targetPlayer, "metadata", "--format", format}}, true
+		}
+		return CmdSpec{File: "playerctl", Args: []string{"metadata", "--format", format}}, true
 	case "windows", "win32":
 		return CmdSpec{
 			File: "powershell.exe",
-			Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", winMediaStateScript},
+			Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", buildWinMediaStateScript(targetPlayer)},
 		}, true
 	default:
 		return CmdSpec{}, false
@@ -367,22 +609,95 @@ func BuildVolumeStateArgs(goos string) []CmdSpec {
 	}
 }
 
-// ParseMediaStateOutput parses a tab-separated "status\ttitle\tartist" line.
-func ParseMediaStateOutput(stdout string) (status, title, artist string) {
+// ParsePlayerListOutput parses newline-separated active player identifiers.
+func ParsePlayerListOutput(stdout string) []string {
+	if strings.TrimSpace(stdout) == "" {
+		return []string{}
+	}
+	seen := make(map[string]struct{})
+	players := []string{}
+	for _, line := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+		cleaned, ok := NormalizePlayerID(line)
+		if ok {
+			if _, exists := seen[cleaned]; !exists {
+				seen[cleaned] = struct{}{}
+				players = append(players, cleaned)
+			}
+		}
+	}
+	return players
+}
+
+func parseOptionalTimeMs(raw string, divisor float64) *int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	f, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+		return nil
+	}
+	ms := int64(math.Round(f / divisor))
+	return &ms
+}
+
+// ParsedMediaState holds parsed metadata, timeline, and seekability fields.
+type ParsedMediaState struct {
+	Status     string
+	Title      string
+	Artist     string
+	PositionMs *int64
+	DurationMs *int64
+	CanSeek    bool
+}
+
+// ParseMediaStateDetails parses tab-separated status, title, artist, and optional position, duration, canSeek fields.
+func ParseMediaStateDetails(stdout string, microseconds bool) ParsedMediaState {
 	trimmed := strings.TrimSpace(stdout)
 	if trimmed == "" {
-		return "stopped", "", ""
+		return ParsedMediaState{Status: "stopped"}
 	}
 	firstLine := strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n")[0]
 	parts := strings.Split(firstLine, "\t")
-	status = NormalizePlaybackStatus(parts[0])
+	res := ParsedMediaState{
+		Status: NormalizePlaybackStatus(parts[0]),
+	}
 	if len(parts) > 1 {
-		title = truncateRunes(strings.TrimSpace(parts[1]), 200)
+		res.Title = truncateRunes(strings.TrimSpace(parts[1]), 200)
 	}
 	if len(parts) > 2 {
-		artist = truncateRunes(strings.TrimSpace(parts[2]), 200)
+		res.Artist = truncateRunes(strings.TrimSpace(parts[2]), 200)
 	}
-	return status, title, artist
+	divisor := 1.0
+	if microseconds {
+		divisor = 1000.0
+	}
+	if len(parts) > 3 {
+		res.PositionMs = parseOptionalTimeMs(parts[3], divisor)
+	}
+	if len(parts) > 4 {
+		dur := parseOptionalTimeMs(parts[4], divisor)
+		if dur != nil && *dur > 0 {
+			res.DurationMs = dur
+		}
+	}
+	if len(parts) > 5 && strings.TrimSpace(parts[5]) != "" {
+		switch strings.ToLower(strings.TrimSpace(parts[5])) {
+		case "true", "1", "yes":
+			res.CanSeek = res.DurationMs != nil
+		default:
+			res.CanSeek = false
+		}
+	} else {
+		res.CanSeek = res.DurationMs != nil
+	}
+	return res
+}
+
+// ParseMediaStateOutput parses a tab-separated "status\ttitle\tartist" line.
+func ParseMediaStateOutput(stdout string) (status, title, artist string) {
+	d := ParseMediaStateDetails(stdout, false)
+	return d.Status, d.Title, d.Artist
 }
 
 // ParseTabVolumeOutput parses a tab-separated "<volume>\t<muted>" line.
@@ -471,11 +786,13 @@ type Config struct {
 
 // Controller executes OS media and volume operations safely.
 type Controller struct {
-	goos    string
-	caps    Capabilities
-	runner  Runner
-	timeout time.Duration
-	now     func() time.Time
+	goos           string
+	caps           Capabilities
+	runner         Runner
+	timeout        time.Duration
+	now            func() time.Time
+	mu             sync.Mutex
+	selectedPlayer string
 }
 
 // New creates a new OS media Controller.
@@ -517,9 +834,107 @@ func (c *Controller) DisabledState() MediaState {
 		Status:       "stopped",
 		Volume:       nil,
 		Muted:        nil,
+		PositionMs:   nil,
+		DurationMs:   nil,
+		CanSeek:      false,
+		ActivePlayer: nil,
+		Players:      []string{},
 		Capabilities: c.caps,
 		UpdatedAt:    c.now().UnixMilli(),
 	}
+}
+
+func containsPlayer(players []string, target string) bool {
+	for _, p := range players {
+		if p == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Controller) listActivePlayers(ctx context.Context) []string {
+	if !c.caps.Media {
+		return []string{}
+	}
+	spec, ok := BuildListPlayersArgs(c.goos)
+	if !ok {
+		return []string{}
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	out, err := c.runner(cmdCtx, spec.File, spec.Args...)
+	cancel()
+	if err != nil {
+		return []string{}
+	}
+	players := ParsePlayerListOutput(out)
+	if c.goos == "darwin" {
+		filtered := []string{}
+		for _, p := range players {
+			if macAllowlistedPlayers[p] {
+				filtered = append(filtered, p)
+			}
+		}
+		return filtered
+	}
+	return players
+}
+
+func (c *Controller) resolveEffectivePlayer(players []string) (activePlayer *string, targetPlayer string) {
+	c.mu.Lock()
+	sel := c.selectedPlayer
+	if sel != "" && !containsPlayer(players, sel) {
+		c.selectedPlayer = ""
+		sel = ""
+	}
+	c.mu.Unlock()
+
+	if sel != "" {
+		s := sel
+		return &s, sel
+	}
+	if len(players) > 0 {
+		s := players[0]
+		return &s, ""
+	}
+	return nil, ""
+}
+
+func (c *Controller) resolveCommandTargetPlayer(ctx context.Context, rawPlayer *string) (string, *CommandError) {
+	if rawPlayer != nil {
+		norm, ok := NormalizePlayerID(*rawPlayer)
+		if !ok {
+			return "", &CommandError{
+				Code:    "INVALID_ARGUMENT",
+				Reason:  "invalid_player",
+				Message: "Player identifier must be a non-empty string",
+			}
+		}
+		players := c.listActivePlayers(ctx)
+		if !containsPlayer(players, norm) {
+			return "", &CommandError{
+				Code:    "INVALID_ARGUMENT",
+				Reason:  "unknown_player",
+				Message: "Selected media player is not active on this host",
+			}
+		}
+		return norm, nil
+	}
+	c.mu.Lock()
+	sel := c.selectedPlayer
+	c.mu.Unlock()
+	if sel != "" {
+		players := c.listActivePlayers(ctx)
+		if containsPlayer(players, sel) {
+			return sel, nil
+		}
+		c.mu.Lock()
+		if c.selectedPlayer == sel {
+			c.selectedPlayer = ""
+		}
+		c.mu.Unlock()
+	}
+	return "", nil
 }
 
 func (c *Controller) ReadState(ctx context.Context, enabled bool) MediaState {
@@ -529,16 +944,27 @@ func (c *Controller) ReadState(ctx context.Context, enabled bool) MediaState {
 	st := MediaState{
 		Enabled:      true,
 		Status:       "stopped",
+		Players:      []string{},
 		Capabilities: c.caps,
 		UpdatedAt:    c.now().UnixMilli(),
 	}
 	if c.caps.Media {
-		if spec, ok := BuildMediaStateArgs(c.goos); ok {
+		players := c.listActivePlayers(ctx)
+		st.Players = players
+		activePlayer, targetPlayer := c.resolveEffectivePlayer(players)
+		st.ActivePlayer = activePlayer
+		if spec, ok := BuildMediaStateArgsForPlayer(c.goos, targetPlayer); ok {
 			cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
 			out, err := c.runner(cmdCtx, spec.File, spec.Args...)
 			cancel()
 			if err == nil {
-				st.Status, st.Title, st.Artist = ParseMediaStateOutput(out)
+				d := ParseMediaStateDetails(out, c.goos == "linux")
+				st.Status = d.Status
+				st.Title = d.Title
+				st.Artist = d.Artist
+				st.PositionMs = d.PositionMs
+				st.DurationMs = d.DurationMs
+				st.CanSeek = d.CanSeek
 			}
 		}
 	}
@@ -571,6 +997,10 @@ func (c *Controller) ReadState(ctx context.Context, enabled bool) MediaState {
 }
 
 func (c *Controller) ExecuteMediaCommand(ctx context.Context, action string) (MediaState, *CommandError) {
+	return c.ExecuteMediaCommandForPlayer(ctx, action, nil)
+}
+
+func (c *Controller) ExecuteMediaCommandForPlayer(ctx context.Context, action string, rawPlayer *string) (MediaState, *CommandError) {
 	norm, ok := NormalizeMediaAction(action)
 	if !ok {
 		return MediaState{}, &CommandError{
@@ -586,7 +1016,11 @@ func (c *Controller) ExecuteMediaCommand(ctx context.Context, action string) (Me
 			Message: "Media playback control is unavailable on this host",
 		}
 	}
-	spec, ok := BuildMediaCommandArgs(c.goos, norm)
+	targetPlayer, cmdErr := c.resolveCommandTargetPlayer(ctx, rawPlayer)
+	if cmdErr != nil {
+		return MediaState{}, cmdErr
+	}
+	spec, ok := BuildMediaCommandArgsForPlayer(c.goos, norm, targetPlayer)
 	if !ok {
 		return MediaState{}, &CommandError{
 			Code:    "CAPABILITY_UNAVAILABLE",
@@ -604,6 +1038,77 @@ func (c *Controller) ExecuteMediaCommand(ctx context.Context, action string) (Me
 			Message: "Failed to execute host media command",
 		}
 	}
+	return c.ReadState(ctx, true), nil
+}
+
+func (c *Controller) Seek(ctx context.Context, rawPositionMs float64, rawPlayer *string) (MediaState, *CommandError) {
+	positionMs, ok := NormalizeSeekPositionMs(rawPositionMs)
+	if !ok {
+		return MediaState{}, &CommandError{
+			Code:    "INVALID_ARGUMENT",
+			Reason:  "invalid_position",
+			Message: "Seek position must be a non-negative number in milliseconds",
+		}
+	}
+	if !c.caps.Media {
+		return MediaState{}, &CommandError{
+			Code:    "CAPABILITY_UNAVAILABLE",
+			Reason:  "capability_unavailable",
+			Message: "Media playback control is unavailable on this host",
+		}
+	}
+	targetPlayer, cmdErr := c.resolveCommandTargetPlayer(ctx, rawPlayer)
+	if cmdErr != nil {
+		return MediaState{}, cmdErr
+	}
+	spec, ok := BuildMediaSeekArgs(c.goos, positionMs, targetPlayer)
+	if !ok {
+		return MediaState{}, &CommandError{
+			Code:    "CAPABILITY_UNAVAILABLE",
+			Reason:  "capability_unavailable",
+			Message: "Media playback control is unavailable on this host",
+		}
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	_, err := c.runner(cmdCtx, spec.File, spec.Args...)
+	cancel()
+	if err != nil {
+		return MediaState{}, &CommandError{
+			Code:    "EXECUTION_FAILED",
+			Reason:  "execution_failed",
+			Message: "Failed to seek host media playback",
+		}
+	}
+	return c.ReadState(ctx, true), nil
+}
+
+func (c *Controller) SelectPlayer(ctx context.Context, rawPlayer string) (MediaState, *CommandError) {
+	norm, ok := NormalizePlayerID(rawPlayer)
+	if !ok {
+		return MediaState{}, &CommandError{
+			Code:    "INVALID_ARGUMENT",
+			Reason:  "invalid_player",
+			Message: "Player identifier must be a non-empty string",
+		}
+	}
+	if !c.caps.Media {
+		return MediaState{}, &CommandError{
+			Code:    "CAPABILITY_UNAVAILABLE",
+			Reason:  "capability_unavailable",
+			Message: "Media playback control is unavailable on this host",
+		}
+	}
+	players := c.listActivePlayers(ctx)
+	if !containsPlayer(players, norm) {
+		return MediaState{}, &CommandError{
+			Code:    "INVALID_ARGUMENT",
+			Reason:  "unknown_player",
+			Message: "Selected media player is not active on this host",
+		}
+	}
+	c.mu.Lock()
+	c.selectedPlayer = norm
+	c.mu.Unlock()
 	return c.ReadState(ctx, true), nil
 }
 
@@ -673,25 +1178,37 @@ func (c *Controller) SetMute(ctx context.Context, muted *bool) (MediaState, *Com
 	return c.ReadState(ctx, true), nil
 }
 
-// StateSignature returns a comparable signature ignoring UpdatedAt.
+// StateSignature returns a comparable signature ignoring UpdatedAt and PositionMs.
 func StateSignature(st MediaState) string {
+	players := st.Players
+	if players == nil {
+		players = []string{}
+	}
 	type sig struct {
-		Enabled bool         `json:"enabled"`
-		Title   string       `json:"title"`
-		Artist  string       `json:"artist"`
-		Status  string       `json:"status"`
-		Volume  *int         `json:"volume"`
-		Muted   *bool        `json:"muted"`
-		Caps    Capabilities `json:"capabilities"`
+		Enabled      bool         `json:"enabled"`
+		Title        string       `json:"title"`
+		Artist       string       `json:"artist"`
+		Status       string       `json:"status"`
+		Volume       *int         `json:"volume"`
+		Muted        *bool        `json:"muted"`
+		DurationMs   *int64       `json:"durationMs"`
+		CanSeek      bool         `json:"canSeek"`
+		ActivePlayer *string      `json:"activePlayer"`
+		Players      []string     `json:"players"`
+		Caps         Capabilities `json:"capabilities"`
 	}
 	raw, _ := json.Marshal(sig{
-		Enabled: st.Enabled,
-		Title:   st.Title,
-		Artist:  st.Artist,
-		Status:  st.Status,
-		Volume:  st.Volume,
-		Muted:   st.Muted,
-		Caps:    st.Capabilities,
+		Enabled:      st.Enabled,
+		Title:        st.Title,
+		Artist:       st.Artist,
+		Status:       st.Status,
+		Volume:       st.Volume,
+		Muted:        st.Muted,
+		DurationMs:   st.DurationMs,
+		CanSeek:      st.CanSeek,
+		ActivePlayer: st.ActivePlayer,
+		Players:      players,
+		Caps:         st.Capabilities,
 	})
 	return string(raw)
 }
@@ -851,6 +1368,7 @@ func (p *Poller) loop(ctx context.Context) {
 			p.emitIfChanged(MediaState{
 				Enabled:      true,
 				Status:       "stopped",
+				Players:      []string{},
 				Capabilities: p.ctrl.Capabilities(),
 				UpdatedAt:    time.Now().UnixMilli(),
 			})

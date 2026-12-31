@@ -1490,7 +1490,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"payload": st,
 		})
 
-	case "media_command", "volume_set", "volume_mute":
+	case "media_command", "media_seek", "media_select_player", "volume_set", "volume_mute":
 		if !c.allowMediaControlRequest(time.Now()) {
 			h.sendJSON(c, map[string]any{
 				"type":    "media_error",
@@ -1515,6 +1515,36 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			nextState osmedia.MediaState
 			cmdErr    *osmedia.CommandError
 		)
+		extractOptionalPlayer := func() (*string, *osmedia.CommandError) {
+			var top map[string]json.RawMessage
+			_ = json.Unmarshal(raw, &top)
+			var playerRaw json.RawMessage
+			hasPlayer := false
+			if v, ok := top["player"]; ok && string(v) != "null" {
+				playerRaw = v
+				hasPlayer = true
+			} else if len(env.Payload) > 0 {
+				var sub map[string]json.RawMessage
+				if err := json.Unmarshal(env.Payload, &sub); err == nil {
+					if v, ok := sub["player"]; ok && string(v) != "null" {
+						playerRaw = v
+						hasPlayer = true
+					}
+				}
+			}
+			if !hasPlayer {
+				return nil, nil
+			}
+			var s string
+			if err := json.Unmarshal(playerRaw, &s); err != nil {
+				return nil, &osmedia.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_player",
+					Message: "Player identifier must be a non-empty string",
+				}
+			}
+			return &s, nil
+		}
 		switch env.Type {
 		case "media_command":
 			var top struct {
@@ -1529,7 +1559,66 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 				_ = json.Unmarshal(env.Payload, &sub)
 				action = sub.Action
 			}
-			nextState, cmdErr = ctrl.ExecuteMediaCommand(context.Background(), action)
+			playerPtr, pErr := extractOptionalPlayer()
+			if pErr != nil {
+				cmdErr = pErr
+			} else {
+				nextState, cmdErr = ctrl.ExecuteMediaCommandForPlayer(context.Background(), action, playerPtr)
+			}
+
+		case "media_seek":
+			var top map[string]json.RawMessage
+			_ = json.Unmarshal(raw, &top)
+			var posRaw json.RawMessage
+			hasPos := false
+			if v, ok := top["positionMs"]; ok && string(v) != "null" {
+				posRaw = v
+				hasPos = true
+			} else if len(env.Payload) > 0 {
+				var sub map[string]json.RawMessage
+				if err := json.Unmarshal(env.Payload, &sub); err == nil {
+					if v, ok := sub["positionMs"]; ok && string(v) != "null" {
+						posRaw = v
+						hasPos = true
+					}
+				}
+			}
+			var posVal float64
+			if !hasPos {
+				cmdErr = &osmedia.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_position",
+					Message: "Seek position must be a non-negative number in milliseconds",
+				}
+			} else if err := json.Unmarshal(posRaw, &posVal); err != nil {
+				cmdErr = &osmedia.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_position",
+					Message: "Seek position must be a non-negative number in milliseconds",
+				}
+			}
+			if cmdErr == nil {
+				playerPtr, pErr := extractOptionalPlayer()
+				if pErr != nil {
+					cmdErr = pErr
+				} else {
+					nextState, cmdErr = ctrl.Seek(context.Background(), posVal, playerPtr)
+				}
+			}
+
+		case "media_select_player":
+			playerPtr, pErr := extractOptionalPlayer()
+			if pErr != nil {
+				cmdErr = pErr
+			} else if playerPtr == nil {
+				cmdErr = &osmedia.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_player",
+					Message: "Player identifier must be a non-empty string",
+				}
+			} else {
+				nextState, cmdErr = ctrl.SelectPlayer(context.Background(), *playerPtr)
+			}
 
 		case "volume_set":
 			var top struct {

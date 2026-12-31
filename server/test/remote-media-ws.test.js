@@ -123,24 +123,54 @@ describe('Node WebSocket remote media and volume parity', () => {
       artist: 'M83',
       volume: 60,
       muted: false,
+      players: ['spotify', 'vlc'],
+      tracks: {
+        spotify: {
+          status: 'playing',
+          title: 'Midnight City',
+          artist: 'M83',
+          positionUs: 30000000,
+          durationUs: 240000000,
+        },
+        vlc: {
+          status: 'paused',
+          title: 'Podcast Ep 1',
+          artist: 'Host',
+          positionUs: 60000000,
+          durationUs: 3600000000,
+        },
+      },
     };
     const fakeController = createOsMediaController({
       platform: 'linux',
       whichSync: () => '/usr/bin/mock',
       execFileAsync: async (file, args) => {
         executedCalls.push({ file, args });
-        if (file === 'playerctl' && args[0] === 'metadata') {
-          return `${mockState.status}\t${mockState.title}\t${mockState.artist}\n`;
+        if (file === 'playerctl' && args[0] === '--list-all') {
+          return `${mockState.players.join('\n')}\n`;
         }
         if (file === 'playerctl') {
-          if (args[0] === 'pause') mockState.status = 'paused';
-          if (args[0] === 'play') mockState.status = 'playing';
-          if (args[0] === 'play-pause') {
-            mockState.status =
-              mockState.status === 'playing' ? 'paused' : 'playing';
+          let target = mockState.players[0];
+          let rest = args;
+          if (args[0] === '--player') {
+            target = args[1];
+            rest = args.slice(2);
           }
-          if (args[0] === 'next') mockState.title = 'Next Track';
-          if (args[0] === 'previous') mockState.title = 'Previous Track';
+          const track = mockState.tracks[target] || mockState.tracks.spotify;
+          if (rest[0] === 'metadata') {
+            return `${track.status}\t${track.title}\t${track.artist}\t${track.positionUs}\t${track.durationUs}\n`;
+          }
+          if (rest[0] === 'position') {
+            track.positionUs = Math.round(Number(rest[1]) * 1000000);
+            return '';
+          }
+          if (rest[0] === 'pause') track.status = 'paused';
+          if (rest[0] === 'play') track.status = 'playing';
+          if (rest[0] === 'play-pause') {
+            track.status = track.status === 'playing' ? 'paused' : 'playing';
+          }
+          if (rest[0] === 'next') track.title = 'Next Track';
+          if (rest[0] === 'previous') track.title = 'Previous Track';
           return '';
         }
         if (file === 'pactl' && args[0] === 'get-sink-volume') {
@@ -255,6 +285,61 @@ describe('Node WebSocket remote media and volume parity', () => {
       assert.equal(rl.reason, 'rate_limited');
     } finally {
       await closeSocket(client.ws);
+    }
+  });
+
+  it('handles media_seek and media_select_player with validation and broadcasts', async () => {
+    stateStore.getState().roomSettings.allowRemoteMediaControl = true;
+    const c1 = await openClient();
+    const c2 = await openClient();
+    try {
+      // Switch active player to vlc
+      const p1 = c1.waitForNextMessage((m) => m.type === 'media_state_update');
+      const p2 = c2.waitForNextMessage((m) => m.type === 'media_state_update');
+      c1.ws.send(
+        JSON.stringify({ type: 'media_select_player', player: 'vlc' }),
+      );
+      const [s1, s2] = await Promise.all([p1, p2]);
+      assert.equal(s1.payload.activePlayer, 'vlc');
+      assert.deepEqual(s1.payload.players, ['spotify', 'vlc']);
+      assert.equal(s2.payload.title, 'Podcast Ep 1');
+      assert.equal(s2.payload.canSeek, true);
+      assert.equal(s2.payload.durationMs, 3600000);
+
+      // Seek on selected player
+      const seekP = c2.waitForNextMessage(
+        (m) => m.type === 'media_state_update',
+      );
+      c1.ws.send(JSON.stringify({ type: 'media_seek', positionMs: 120000 }));
+      const seekUpdate = await seekP;
+      assert.equal(seekUpdate.payload.positionMs, 120000);
+      assert.equal(seekUpdate.payload.activePlayer, 'vlc');
+
+      // Reject negative positionMs and unknown player
+      const badPosP = c1.waitForNextMessage((m) => m.type === 'media_error');
+      c1.ws.send(JSON.stringify({ type: 'media_seek', positionMs: -10 }));
+      const badPos = await badPosP;
+      assert.equal(badPos.code, 'INVALID_ARGUMENT');
+      assert.equal(badPos.reason, 'invalid_position');
+
+      const badPlayerP = c1.waitForNextMessage((m) => m.type === 'media_error');
+      c1.ws.send(
+        JSON.stringify({ type: 'media_select_player', player: 'nonexistent' }),
+      );
+      const badPlayer = await badPlayerP;
+      assert.equal(badPlayer.code, 'INVALID_ARGUMENT');
+      assert.equal(badPlayer.reason, 'unknown_player');
+
+      // Disabled host rejects seek and select_player with PERMISSION_DENIED
+      stateStore.getState().roomSettings.allowRemoteMediaControl = false;
+      const deniedP = c1.waitForNextMessage((m) => m.type === 'media_error');
+      c1.ws.send(JSON.stringify({ type: 'media_seek', positionMs: 5000 }));
+      const denied = await deniedP;
+      assert.equal(denied.code, 'PERMISSION_DENIED');
+      assert.equal(denied.reason, 'disabled_by_host');
+    } finally {
+      await closeSocket(c1.ws);
+      await closeSocket(c2.ws);
     }
   });
 });

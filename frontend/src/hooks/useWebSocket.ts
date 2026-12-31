@@ -5,15 +5,12 @@ import {
   isFeatureUnavailableResponse,
   type ServerCapabilities,
 } from '../utils/serverCapabilities';
-import {
-  clampVolumePercent,
-  normalizeRemoteMediaState,
-  resolveMediaErrorTranslationKey,
-  type MediaAction,
-  type RemoteMediaState,
+import type {
+  MediaAction,
+  RemoteMediaState,
 } from '../utils/remoteMedia';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
 import { notifyIfHidden, shouldNotifyPeerEvent } from '../utils/desktopNotifications';
 import { sanitizeChatAttachments, type ChatAttachment } from '../utils/chatAttachments';
@@ -1989,16 +1986,22 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'media_state_update': {
-              const normalized = normalizeRemoteMediaState(data.payload ?? data);
-              if (normalized) {
-                setMediaState(normalized);
-              }
+              const rawPayload = data.payload ?? data;
+              void import('../utils/remoteMedia').then(({ normalizeRemoteMediaState }) => {
+                const normalized = normalizeRemoteMediaState(rawPayload);
+                if (normalized) {
+                  setMediaState(normalized);
+                }
+              });
               break;
             }
 
             case 'media_error': {
-              const errKey = resolveMediaErrorTranslationKey(data);
-              showToast(translate(getActiveLocale(), errKey), 'error');
+              const errData = data;
+              void import('../utils/remoteMedia').then(({ resolveMediaErrorTranslationKey }) => {
+                const errKey = resolveMediaErrorTranslationKey(errData);
+                showToast(translate(getActiveLocale(), errKey), 'error');
+              });
               if (
                 data.code === 'PERMISSION_DENIED' ||
                 data.reason === 'disabled_by_host'
@@ -3230,45 +3233,71 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     wsRef.current.send(JSON.stringify({ type: 'media_state_request' }));
   }, [isOfficeLocked]);
 
-  const sendMediaCommand = useCallback(
-    (action: MediaAction): boolean => {
+  const sendMediaPayload = useCallback(
+    (payload: Record<string, unknown>): boolean => {
       if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
         showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
         return false;
-      }
-      wsRef.current.send(JSON.stringify({ type: 'media_command', action }));
-      return true;
-    },
-    [isOfficeLocked, showToast]
-  );
-
-  const setHostVolume = useCallback(
-    (volume: number): boolean => {
-      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
-        return false;
-      }
-      const clamped = clampVolumePercent(volume);
-      wsRef.current.send(JSON.stringify({ type: 'volume_set', volume: clamped }));
-      return true;
-    },
-    [isOfficeLocked, showToast]
-  );
-
-  const setHostMute = useCallback(
-    (muted?: boolean): boolean => {
-      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
-        return false;
-      }
-      const payload: { type: 'volume_mute'; muted?: boolean } = { type: 'volume_mute' };
-      if (typeof muted === 'boolean') {
-        payload.muted = muted;
       }
       wsRef.current.send(JSON.stringify(payload));
       return true;
     },
     [isOfficeLocked, showToast]
+  );
+
+  const sendMediaCommand = useCallback(
+    (action: MediaAction): boolean => sendMediaPayload({ type: 'media_command', action }),
+    [sendMediaPayload]
+  );
+
+  const seekMedia = useCallback(
+    (positionMs: number, player?: string): boolean => {
+      if (!Number.isFinite(positionMs) || positionMs < 0) return false;
+      const p = typeof player === 'string' ? player.trim() : '';
+      return sendMediaPayload(
+        p
+          ? { type: 'media_seek', positionMs: Math.round(positionMs), player: p }
+          : { type: 'media_seek', positionMs: Math.round(positionMs) }
+      );
+    },
+    [sendMediaPayload]
+  );
+
+  const selectMediaPlayer = useCallback(
+    (player: string): boolean => {
+      const cleaned = player.trim();
+      return cleaned ? sendMediaPayload({ type: 'media_select_player', player: cleaned }) : false;
+    },
+    [sendMediaPayload]
+  );
+
+  const setHostVolume = useCallback(
+    (volume: number): boolean =>
+      sendMediaPayload({
+        type: 'volume_set',
+        volume: Number.isFinite(volume) ? Math.max(0, Math.min(100, Math.round(volume))) : 0,
+      }),
+    [sendMediaPayload]
+  );
+
+  const setHostMute = useCallback(
+    (muted?: boolean): boolean =>
+      sendMediaPayload(
+        typeof muted === 'boolean' ? { type: 'volume_mute', muted } : { type: 'volume_mute' }
+      ),
+    [sendMediaPayload]
+  );
+
+  const mediaControls = useMemo(
+    () => ({
+      onRequestMediaState: requestMediaState,
+      onSendMediaCommand: sendMediaCommand,
+      onSeekMedia: seekMedia,
+      onSelectMediaPlayer: selectMediaPlayer,
+      onSetHostVolume: setHostVolume,
+      onSetHostMute: setHostMute,
+    }),
+    [requestMediaState, sendMediaCommand, seekMedia, selectMediaPlayer, setHostVolume, setHostMute]
   );
 
   const updateDeviceName = useCallback((newName: string) => {
@@ -4096,8 +4125,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     pingMac: pingHost,
     pingHost,
     mediaState,
+    mediaControls,
     requestMediaState,
     sendMediaCommand,
+    seekMedia,
+    selectMediaPlayer,
     setHostVolume,
     setHostMute,
     sendChatMessage,

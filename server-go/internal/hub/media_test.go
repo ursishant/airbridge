@@ -202,3 +202,107 @@ func TestHubRemoteMediaParity(t *testing.T) {
 		t.Fatalf("expected CAPABILITY_UNAVAILABLE error, got %+v", unavail)
 	}
 }
+
+func TestHubRemoteMediaSeekAndPlayerSwitch(t *testing.T) {
+	st := state.New()
+	rs := st.RoomSettings()
+	rs.AllowRemoteMediaControl = true
+	st.SetRoomSettings(rs)
+	h := New(st, nil)
+
+	type track struct {
+		status     string
+		title      string
+		artist     string
+		positionUs int64
+		durationUs int64
+	}
+	tracks := map[string]*track{
+		"spotify": {status: "playing", title: "Midnight City", artist: "M83", positionUs: 30000000, durationUs: 240000000},
+		"vlc":     {status: "paused", title: "Podcast Ep 1", artist: "Host", positionUs: 60000000, durationUs: 3600000000},
+	}
+
+	mockCtrl := osmedia.New(osmedia.Config{
+		GOOS: "linux",
+		LookPath: func(bin string) (string, error) {
+			return "/usr/bin/" + bin, nil
+		},
+		Runner: func(_ context.Context, file string, args ...string) (string, error) {
+			if file == "playerctl" && len(args) > 0 && args[0] == "--list-all" {
+				return "spotify\nvlc\n", nil
+			}
+			if file == "playerctl" && len(args) > 0 {
+				target := "spotify"
+				rest := args
+				if args[0] == "--player" && len(args) >= 3 {
+					target = args[1]
+					rest = args[2:]
+				}
+				tr := tracks[target]
+				if tr == nil {
+					tr = tracks["spotify"]
+				}
+				switch rest[0] {
+				case "metadata":
+					return fmt.Sprintf("%s\t%s\t%s\t%d\t%d\n", tr.status, tr.title, tr.artist, tr.positionUs, tr.durationUs), nil
+				case "position":
+					if sec, err := strconv.ParseFloat(rest[1], 64); err == nil {
+						tr.positionUs = int64(sec * 1000000)
+					}
+					return "", nil
+				}
+			}
+			return "", nil
+		},
+	})
+	h.SetMediaHooks(mockCtrl, nil, nil)
+
+	c1 := newTestMediaClient("dev_phone_1", false)
+	c2 := newTestMediaClient("dev_phone_2", false)
+	h.mu.Lock()
+	h.clients[c1] = struct{}{}
+	h.clients[c2] = struct{}{}
+	h.mu.Unlock()
+
+	// Switch player to vlc
+	h.handleMessage(c1, []byte(`{"type":"media_select_player","player":"vlc"}`))
+	u1 := readOutboundJSON(t, c1)
+	u2 := readOutboundJSON(t, c2)
+	p1 := u1["payload"].(map[string]any)
+	p2 := u2["payload"].(map[string]any)
+	if p1["activePlayer"] != "vlc" || p2["title"] != "Podcast Ep 1" || p2["canSeek"] != true {
+		t.Fatalf("unexpected player switch broadcast: %+v", p2)
+	}
+
+	// Seek selected player
+	h.handleMessage(c1, []byte(`{"type":"media_seek","positionMs":120000}`))
+	_ = readOutboundJSON(t, c1)
+	seekMsg := readOutboundJSON(t, c2)
+	seekPayload := seekMsg["payload"].(map[string]any)
+	if seekPayload["positionMs"].(float64) != 120000 || seekPayload["activePlayer"] != "vlc" {
+		t.Fatalf("unexpected seek broadcast: %+v", seekPayload)
+	}
+
+	// Invalid positionMs
+	h.handleMessage(c1, []byte(`{"type":"media_seek","positionMs":-50}`))
+	badPos := readOutboundJSON(t, c1)
+	if badPos["type"] != "media_error" || badPos["code"] != "INVALID_ARGUMENT" || badPos["reason"] != "invalid_position" {
+		t.Fatalf("expected invalid_position error, got %+v", badPos)
+	}
+
+	// Unknown player
+	h.handleMessage(c1, []byte(`{"type":"media_select_player","player":"unknown_app"}`))
+	badPlayer := readOutboundJSON(t, c1)
+	if badPlayer["type"] != "media_error" || badPlayer["code"] != "INVALID_ARGUMENT" || badPlayer["reason"] != "unknown_player" {
+		t.Fatalf("expected unknown_player error, got %+v", badPlayer)
+	}
+
+	// Disabled host rejects media_seek
+	rs.AllowRemoteMediaControl = false
+	st.SetRoomSettings(rs)
+	h.handleMessage(c1, []byte(`{"type":"media_seek","positionMs":5000}`))
+	denied := readOutboundJSON(t, c1)
+	if denied["type"] != "media_error" || denied["code"] != "PERMISSION_DENIED" || denied["reason"] != "disabled_by_host" {
+		t.Fatalf("expected PERMISSION_DENIED error, got %+v", denied)
+	}
+}

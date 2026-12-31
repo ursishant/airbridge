@@ -1642,6 +1642,8 @@
   "tools.mediaUnmute": "Activar audio del anfitrión",
   "tools.mediaMutedShort": "Silencio",
   "tools.mediaVolumeSliderAria": "Nivel de volumen del anfitrión",
+  "tools.mediaSeekSliderAria": "Posición de reproducción",
+  "tools.mediaPlayerSelectAria": "Reproductor multimedia activo",
   "ws.mediaErrorDisabled": "El control multimedia remoto está desactivado por el anfitrión",
   "ws.mediaErrorRateLimited": "Demasiadas solicitudes de control multimedia. Espera un momento.",
   "ws.mediaErrorUnavailable": "Este control de multimedia o volumen no está disponible en el anfitrión",

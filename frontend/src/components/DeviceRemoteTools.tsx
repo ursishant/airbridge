@@ -32,6 +32,8 @@ interface DeviceRemoteToolsProps {
   mediaState?: RemoteMediaState | null;
   onRequestMediaState?: () => void;
   onSendMediaCommand?: (action: MediaAction) => boolean;
+  onSeekMedia?: (positionMs: number, player?: string) => boolean;
+  onSelectMediaPlayer?: (player: string) => boolean;
   onSetHostVolume?: (volume: number) => boolean;
   onSetHostMute?: (muted?: boolean) => boolean;
   onUpdateRoomSettings?: (updates: Partial<RoomSettings>) => Promise<boolean>;
@@ -67,6 +69,8 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   mediaState = null,
   onRequestMediaState,
   onSendMediaCommand,
+  onSeekMedia,
+  onSelectMediaPlayer,
   onSetHostVolume,
   onSetHostMute,
   onUpdateRoomSettings,
@@ -362,6 +366,8 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               mediaState={mediaState}
               onRequestMediaState={onRequestMediaState}
               onSendMediaCommand={onSendMediaCommand}
+              onSeekMedia={onSeekMedia}
+              onSelectMediaPlayer={onSelectMediaPlayer}
               onSetHostVolume={onSetHostVolume}
               onSetHostMute={onSetHostMute}
               onUpdateRoomSettings={onUpdateRoomSettings}

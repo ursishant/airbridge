@@ -1642,6 +1642,8 @@
   "tools.mediaUnmute": "ホストのミュートを解除",
   "tools.mediaMutedShort": "消音",
   "tools.mediaVolumeSliderAria": "ホストの音量レベル",
+  "tools.mediaSeekSliderAria": "再生位置",
+  "tools.mediaPlayerSelectAria": "アクティブなメディアプレーヤー",
   "ws.mediaErrorDisabled": "リモートメディア操作はホストによって無効化されています",
   "ws.mediaErrorRateLimited": "メディア操作リクエストが多すぎます。しばらくお待ちください。",
   "ws.mediaErrorUnavailable": "このメディアまたは音量操作はホストで利用できません",
