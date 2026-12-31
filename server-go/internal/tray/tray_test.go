@@ -512,3 +512,80 @@ func TestPeerRingActionIDBoundsAndDeterminism(t *testing.T) {
 		t.Fatalf("expected bare prefix without target not to match IsPeerRingAction")
 	}
 }
+
+func TestManagerRefreshDisablesHTMLEscaping(t *testing.T) {
+	pr, pw := io.Pipe()
+	rawLines := make(chan string, 4)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		reader := bufio.NewReader(pr)
+		for {
+			line, err := reader.ReadString('\n')
+			if line != "" {
+				rawLines <- line
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	m := New(Config{
+		Snapshot: func() Snapshot {
+			return Snapshot{
+				LANURL:         "http://192.168.1.10:5050",
+				ConnectedPeers: 2,
+				AllowClipboard: true,
+				Peers: []Peer{
+					{ID: "peer_ipad", Name: "Ben & Jerry <iPad>", OS: "iOS"},
+					{ID: "peer_mac", Name: "R&D <Lab> -> Mac", OS: "macOS"},
+				},
+			}
+		},
+	})
+	m.mu.Lock()
+	m.stdin = pw
+	m.mu.Unlock()
+	defer func() {
+		m.Stop()
+		_ = pr.Close()
+		<-readDone
+	}()
+
+	m.Refresh()
+
+	var raw string
+	select {
+	case raw = <-rawLines:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for serialized tray payload")
+	}
+
+	if !strings.HasSuffix(raw, "\n") {
+		t.Fatalf("expected NDJSON line terminated by newline, got %q", raw)
+	}
+	trimmed := strings.TrimSuffix(raw, "\n")
+	if strings.Contains(trimmed, "\n") {
+		t.Fatalf("expected single-line NDJSON payload, got embedded newline: %q", raw)
+	}
+	for _, escaped := range []string{`\u0026`, `\u003c`, `\u003e`} {
+		if strings.Contains(trimmed, escaped) {
+			t.Fatalf("expected HTML escaping disabled, found %q in payload: %s", escaped, trimmed)
+		}
+	}
+	if !strings.Contains(trimmed, "Ring Ben & Jerry <iPad>") {
+		t.Fatalf("expected literal 'Ring Ben & Jerry <iPad>' in payload, got: %s", trimmed)
+	}
+	if !strings.Contains(trimmed, "R&D <Lab> -> Mac (Open Dashboard)") {
+		t.Fatalf("expected literal 'R&D <Lab> -> Mac (Open Dashboard)' in payload, got: %s", trimmed)
+	}
+
+	var decoded UpdateCommand
+	if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
+		t.Fatalf("expected valid JSON payload, unmarshal failed: %v (raw=%s)", err, trimmed)
+	}
+	if decoded.Type != "update" {
+		t.Fatalf("expected update command type, got %q", decoded.Type)
+	}
+}

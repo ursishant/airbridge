@@ -689,3 +689,165 @@ func TestHandleTrayActionRingPeerAndSendClipboard(t *testing.T) {
 		t.Fatalf("expected no connected peers feedback, got shared=%q feedback=%q", sharedClip, feedback)
 	}
 }
+
+func TestTrayRemotePeerFilteringAndOverflow(t *testing.T) {
+	st := state.New()
+	hb := hub.New(st, nil)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		isHost := r.URL.Query().Get("host") == "1"
+		id := r.URL.Query().Get("id")
+		name := r.URL.Query().Get("name")
+		osName := r.URL.Query().Get("os")
+		conn, err := ws.Upgrade(w, r, ws.DefaultMaxSize)
+		if err != nil {
+			return
+		}
+		hb.ServeConn(conn, state.DeviceInfo{ID: id, Name: name, OS: osName}, isHost, map[string]any{
+			"isHost": isHost,
+		})
+	}))
+	t.Cleanup(ts.Close)
+
+	connectClient := func(id, name, osName string, isHost bool) {
+		t.Helper()
+		hostFlag := "0"
+		if isHost {
+			hostFlag = "1"
+		}
+		path := "/ws?host=" + hostFlag + "&id=" + id + "&name=" + strings.ReplaceAll(name, " ", "%20") + "&os=" + osName
+		conn, rem := dialMainTestWS(t, ts.URL, path)
+		_ = waitMainTestWSType(t, conn, rem, "init")
+	}
+
+	buildMenuFromHub := func() tray.UpdateCommand {
+		devs := hb.RemoteDevices()
+		return tray.BuildMenu(tray.Snapshot{
+			LANURL:         "http://192.168.1.10:5050",
+			ConnectedPeers: len(devs),
+			Peers:          buildTrayPeers(devs),
+			AllowClipboard: true,
+		})
+	}
+
+	var (
+		feedback   string
+		sharedClip string
+	)
+	makeDeps := func() trayActionDeps {
+		return trayActionDeps{
+			resolveURLs:        func() (string, string, int) { return "http://192.168.1.10:5050", "", 5050 },
+			openBrowser:        func(string) error { return nil },
+			writeClipboard:     func(string) error { return nil },
+			officeStatus:       func() (bool, string) { return false, "" },
+			devices:            hb.RemoteDevices,
+			connectedCount:     hb.RemoteConnectedCount,
+			sendToDevice:       hb.SendToDevice,
+			hostName:           "Host-Desktop",
+			roomAllowClipboard: func() bool { return true },
+			readHostClipboard:  func() (string, error) { return "clipboard payload", nil },
+			shareClipboardText: func(text string) { sharedClip = text },
+			setFeedback:        func(msg string) { feedback = msg },
+			clearFeedback:      func() { feedback = "" },
+			refresh:            func() {},
+		}
+	}
+
+	// 1. Host-only connections: tooltip shows 0 peers, Connected Peers (0), Send Clipboard disabled.
+	// Use IDs that sort before remote peer IDs to verify host tabs never evict remote peers.
+	connectClient("a_host_1", "HostTab1", "macOS", true)
+	connectClient("a_host_2", "HostTab2", "macOS", true)
+
+	hostOnlyCmd := buildMenuFromHub()
+	if hostOnlyCmd.Tooltip != "AirBridge (0 peers)" {
+		t.Fatalf("expected tooltip 'AirBridge (0 peers)', got %q", hostOnlyCmd.Tooltip)
+	}
+	var peersHeader, sendClip tray.MenuItem
+	for _, it := range hostOnlyCmd.Items {
+		if it.ID == "peers_info" {
+			peersHeader = it
+		}
+		if it.ID == tray.ActionSendClipboardToPeers {
+			sendClip = it
+		}
+		if strings.Contains(it.Label, "HostTab") {
+			t.Fatalf("host tab should never appear in tray menu, found %+v", it)
+		}
+	}
+	if peersHeader.Label != "Connected Peers (0)" {
+		t.Fatalf("expected 'Connected Peers (0)', got %q", peersHeader.Label)
+	}
+	if sendClip.Enabled {
+		t.Fatalf("expected Send Clipboard to Peers disabled with only host tabs connected")
+	}
+
+	handleTrayAction(tray.ActionSendClipboardToPeers, makeDeps())
+	if feedback != "No connected peers" || sharedClip != "" {
+		t.Fatalf("expected 'No connected peers' with host-only tabs, got feedback=%q shared=%q", feedback, sharedClip)
+	}
+	handleTrayAction(tray.PeerRingActionID("a_host_1"), makeDeps())
+	if feedback != "Peer is offline" {
+		t.Fatalf("expected ringing host tab to report 'Peer is offline', got %q", feedback)
+	}
+
+	// 2. Three remote peers + host tabs: all 3 remote peers visible, no overflow item.
+	connectClient("peer_1", "PixelOne", "Android", false)
+	connectClient("peer_2", "StudioMac", "macOS", false)
+	connectClient("peer_3", "iPhoneThree", "iOS", false)
+
+	threeCmd := buildMenuFromHub()
+	if threeCmd.Tooltip != "AirBridge (3 peers)" {
+		t.Fatalf("expected tooltip 'AirBridge (3 peers)', got %q", threeCmd.Tooltip)
+	}
+	peersIdx := -1
+	for i, it := range threeCmd.Items {
+		if it.ID == "peers_info" {
+			peersIdx = i
+		}
+		if strings.Contains(it.Label, "HostTab") {
+			t.Fatalf("host tab should never appear in tray menu, found %+v", it)
+		}
+	}
+	if peersIdx < 0 || threeCmd.Items[peersIdx].Label != "Connected Peers (3)" {
+		t.Fatalf("expected Connected Peers (3) header, got idx=%d item=%+v", peersIdx, threeCmd.Items[max(0, peersIdx)])
+	}
+	gotRows := threeCmd.Items[peersIdx+1 : peersIdx+4]
+	if gotRows[0].Label != "Ring PixelOne" || gotRows[1].Label != "StudioMac (Open Dashboard)" || gotRows[2].Label != "Ring iPhoneThree" {
+		t.Fatalf("expected all 3 remote peers visible, got %+v", gotRows)
+	}
+	if threeCmd.Items[peersIdx+4].Type != "separator" {
+		t.Fatalf("expected separator immediately after 3 remote peers (no overflow), got %+v", threeCmd.Items[peersIdx+4])
+	}
+
+	handleTrayAction(tray.ActionSendClipboardToPeers, makeDeps())
+	if feedback != "Sent clipboard to peers" || sharedClip != "clipboard payload" {
+		t.Fatalf("expected clipboard sent with remote peers connected, got feedback=%q shared=%q", feedback, sharedClip)
+	}
+	handleTrayAction(tray.PeerRingActionID("peer_1"), makeDeps())
+	if feedback != "Ringing PixelOne..." {
+		t.Fatalf("expected ringing remote peer feedback, got %q", feedback)
+	}
+	handleTrayAction(tray.PeerRingActionID("a_host_1"), makeDeps())
+	if feedback != "Peer is offline" {
+		t.Fatalf("expected ringing host tab to still report 'Peer is offline', got %q", feedback)
+	}
+
+	// 3. Four remote peers + host tabs: 3 remote peers visible + "+1 more in AirBridge..." overflow.
+	connectClient("peer_4", "TabletFour", "Android", false)
+
+	fourCmd := buildMenuFromHub()
+	peersIdx = -1
+	for i, it := range fourCmd.Items {
+		if it.ID == "peers_info" {
+			peersIdx = i
+			break
+		}
+	}
+	if fourCmd.Items[peersIdx].Label != "Connected Peers (4)" {
+		t.Fatalf("expected Connected Peers (4), got %q", fourCmd.Items[peersIdx].Label)
+	}
+	overflow := fourCmd.Items[peersIdx+4]
+	if overflow.ID != "open_dashboard" || overflow.Label != "+1 more in AirBridge..." {
+		t.Fatalf("expected '+1 more in AirBridge...' overflow item, got %+v", overflow)
+	}
+}

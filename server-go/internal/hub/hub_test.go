@@ -1428,3 +1428,108 @@ func TestOnClientsChangedFiresOnJoinIdentifyAndLeave(t *testing.T) {
 	waitChanged("leave")
 	<-done
 }
+
+func TestRemoteDevicesAndCountExcludeHostClients(t *testing.T) {
+	h := New(state.New(), nil)
+
+	hostTab1 := &client{
+		isHost: true,
+		info: state.DeviceInfo{
+			ID:       "a_host_1",
+			Name:     "Host Dashboard Tab 1",
+			OS:       "macOS",
+			LastSeen: 1000,
+		},
+	}
+	hostTab1Dup := &client{
+		isHost: true,
+		info: state.DeviceInfo{
+			ID:       "a_host_1",
+			Name:     "Host Dashboard Tab 2",
+			OS:       "macOS",
+			LastSeen: 1500,
+		},
+	}
+	hostTab2 := &client{
+		isHost: true,
+		info: state.DeviceInfo{
+			ID:       "a_host_2",
+			Name:     "Host Secondary Window",
+			OS:       "macOS",
+			LastSeen: 2000,
+		},
+	}
+
+	h.clients[hostTab1] = struct{}{}
+	h.clients[hostTab1Dup] = struct{}{}
+	h.clients[hostTab2] = struct{}{}
+
+	// Host-only connections: remote queries return 0/empty while existing methods remain unchanged.
+	if got := h.RemoteConnectedCount(); got != 0 {
+		t.Fatalf("expected RemoteConnectedCount() == 0 for host-only clients, got %d", got)
+	}
+	if got := h.RemoteDevices(); len(got) != 0 {
+		t.Fatalf("expected RemoteDevices() empty for host-only clients, got %+v", got)
+	}
+	if got := h.ConnectedCount(); got != 2 {
+		t.Fatalf("expected ConnectedCount() == 2 for host-only clients, got %d", got)
+	}
+	if got := h.Devices(); len(got) != 2 {
+		t.Fatalf("expected Devices() len == 2 for host-only clients, got %+v", got)
+	}
+
+	// Mixed host and remote connections (with duplicate remote device ID to verify deduplication & sorting).
+	remoteOld := &client{
+		isHost: false,
+		info: state.DeviceInfo{
+			ID:       "peer_b",
+			Name:     "iPad Old",
+			OS:       "iOS",
+			LastSeen: 1200,
+		},
+	}
+	remoteNew := &client{
+		isHost: false,
+		info: state.DeviceInfo{
+			ID:       "peer_b",
+			Name:     "Ben & Jerry <iPad>",
+			OS:       "iOS",
+			LastSeen: 2500,
+		},
+	}
+	remoteA := &client{
+		isHost: false,
+		info: state.DeviceInfo{
+			ID:       "peer_a",
+			Name:     "Pixel 9",
+			OS:       "Android",
+			LastSeen: 1800,
+		},
+	}
+
+	h.clients[remoteOld] = struct{}{}
+	h.clients[remoteNew] = struct{}{}
+	h.clients[remoteA] = struct{}{}
+
+	if got := h.RemoteConnectedCount(); got != 2 {
+		t.Fatalf("expected RemoteConnectedCount() == 2, got %d", got)
+	}
+	remoteDevs := h.RemoteDevices()
+	if len(remoteDevs) != 2 {
+		t.Fatalf("expected 2 remote devices, got %d: %+v", len(remoteDevs), remoteDevs)
+	}
+	if remoteDevs[0].ID != "peer_a" || remoteDevs[1].ID != "peer_b" {
+		t.Fatalf("unexpected remote device order: %+v", remoteDevs)
+	}
+	if remoteDevs[1].Name != "Ben & Jerry <iPad>" || remoteDevs[1].LastSeen != 2500 {
+		t.Fatalf("expected peer_b to keep highest LastSeen remote client, got %+v", remoteDevs[1])
+	}
+
+	// Existing methods still include host clients.
+	if got := h.ConnectedCount(); got != 4 {
+		t.Fatalf("expected ConnectedCount() == 4, got %d", got)
+	}
+	if got := h.Devices(); len(got) != 4 {
+		t.Fatalf("expected Devices() len == 4, got %d", len(got))
+	}
+}

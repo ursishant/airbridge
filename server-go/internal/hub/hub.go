@@ -361,6 +361,20 @@ func (h *Hub) ConnectedCount() int {
 	return len(seen)
 }
 
+// RemoteConnectedCount returns the number of unique connected non-host devices.
+func (h *Hub) RemoteConnectedCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	seen := make(map[string]struct{}, len(h.clients))
+	for c := range h.clients {
+		if c.isHost {
+			continue
+		}
+		seen[c.info.ID] = struct{}{}
+	}
+	return len(seen)
+}
+
 func (h *Hub) ActiveClientCount() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -425,6 +439,20 @@ func (h *Hub) Devices() []state.DeviceInfo {
 	h.mu.RLock()
 	infos := make([]state.DeviceInfo, 0, len(h.clients))
 	for c := range h.clients {
+		infos = append(infos, c.info)
+	}
+	h.mu.RUnlock()
+	return sortedDevices(liveDevicesByID(infos))
+}
+
+// RemoteDevices returns deduplicated, sorted info for connected non-host devices.
+func (h *Hub) RemoteDevices() []state.DeviceInfo {
+	h.mu.RLock()
+	infos := make([]state.DeviceInfo, 0, len(h.clients))
+	for c := range h.clients {
+		if c.isHost {
+			continue
+		}
 		infos = append(infos, c.info)
 	}
 	h.mu.RUnlock()
