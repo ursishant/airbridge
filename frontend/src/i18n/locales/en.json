@@ -1646,5 +1646,17 @@
   "ws.mediaErrorRateLimited": "Too many media control requests. Please wait a moment.",
   "ws.mediaErrorUnavailable": "This media or volume control is unavailable on the host",
   "ws.mediaErrorInvalid": "Invalid media or volume command",
-  "ws.mediaErrorFailed": "Failed to update host media or volume"
+  "ws.mediaErrorFailed": "Failed to update host media or volume",
+  "shareDownload.filterFilesPlaceholder": "Filter files by name or path...",
+  "shareDownload.filterFilesAria": "Filter files in shared folder",
+  "shareDownload.selectAllVisible": "Select all",
+  "shareDownload.clearSelection": "Clear",
+  "shareDownload.selectedFilesSummary": "{count} selected · {size}",
+  "shareDownload.downloadSelectedCount": "Download Selected ({count})",
+  "shareDownload.downloadAllZip": "Download All (ZIP)",
+  "shareDownload.manifestTruncatedNotice": "Showing the first {shown} of {total} files. Use Download All (ZIP) to download the complete folder.",
+  "shareDownload.manifestTruncatedNoticeShort": "Showing the first {shown} files. Use Download All (ZIP) to download the complete folder.",
+  "shareDownload.noMatchingFiles": "No files match your filter.",
+  "shareDownload.selectFileAria": "Select {name}",
+  "shareDownload.folderFilesRegionAria": "Files in shared folder"
 }

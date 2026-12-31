@@ -2,13 +2,16 @@ package httpapi
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,8 +31,10 @@ func (s *Server) registerShareRoutes() {
 	s.mux.HandleFunc("GET /api/share/{token}/meta", s.handleShareMeta)
 	s.mux.HandleFunc("POST /api/share/{token}/verify", s.handleShareVerify)
 	s.mux.HandleFunc("GET /api/share/{token}/encrypted-header", s.handleShareEncryptedHeader)
+	s.mux.HandleFunc("HEAD /api/share/{token}/encrypted-header", s.handleShareEncryptedHeader)
 	s.mux.HandleFunc("GET /api/share/{token}/download", s.handleShareDownload)
 	s.mux.HandleFunc("HEAD /api/share/{token}/download", s.handleShareDownload)
+	s.mux.HandleFunc("POST /api/share/{token}/download-selected", s.handleShareDownloadSelected)
 	s.mux.HandleFunc("GET /api/share/{token}/preview", s.handleSharePreview)
 	s.mux.HandleFunc("HEAD /api/share/{token}/preview", s.handleSharePreview)
 	s.mux.HandleFunc("GET /api/share/{token}/events", s.handleShareEvents)
@@ -780,6 +785,54 @@ func (s *Server) handleShareMeta(w http.ResponseWriter, r *http.Request) {
 	if meta.RequiresPIN {
 		meta.Verified = s.checkShareAccess(r, link)
 	}
+	if meta.Mode == "send" && meta.Verified {
+		hasDir := false
+		for _, item := range meta.Items {
+			if item.IsDirectory {
+				hasDir = true
+				break
+			}
+		}
+		if hasDir {
+			store, release := s.acquireStore()
+			permit := s.sec.FilePermitSnapshot(false, "")
+			allEntries := make([]share.ManifestEntry, 0)
+			for _, item := range meta.Items {
+				if !item.IsDirectory {
+					continue
+				}
+				plan, planErr := store.PlanFolderZipFiltered(item.RelPath, permit)
+				if planErr != nil {
+					continue
+				}
+				for _, e := range plan.Entries {
+					sub, status, _ := normalizeShareSubPath(e.ArchiveName)
+					if status != 0 {
+						continue
+					}
+					allEntries = append(allEntries, share.ManifestEntry{
+						Path:      sub,
+						Name:      path.Base(sub),
+						Size:      e.Size,
+						ItemIndex: item.Index,
+					})
+				}
+			}
+			release()
+			slices.SortFunc(allEntries, func(a, b share.ManifestEntry) int {
+				if a.ItemIndex != b.ItemIndex {
+					return cmp.Compare(a.ItemIndex, b.ItemIndex)
+				}
+				return cmp.Compare(a.Path, b.Path)
+			})
+			truncated := len(allEntries) > share.MaxManifestEntries
+			if truncated {
+				allEntries = allEntries[:share.MaxManifestEntries]
+			}
+			meta.Entries = &allEntries
+			meta.ManifestTruncated = &truncated
+		}
+	}
 	if meta.Mode == "receive" && s.state.RoomSettings().RequireReceiveReview {
 		meta.AutoAccept = false
 	}
@@ -1159,6 +1212,75 @@ func writeSSEFrame(w http.ResponseWriter, payload map[string]any) bool {
 	return true
 }
 
+func hasHiddenSegment(rel string) bool {
+	for _, seg := range strings.Split(rel, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeShareSubPath(raw string) (string, int, string) {
+	normalized := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if normalized == "" {
+		return "", http.StatusBadRequest, "File path is required"
+	}
+	if strings.ContainsRune(normalized, '\x00') || strings.HasPrefix(normalized, "/") {
+		return "", http.StatusForbidden, "Access denied: Invalid path"
+	}
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return "", http.StatusForbidden, "Access denied: Invalid path"
+		}
+	}
+	if hasHiddenSegment(normalized) {
+		return "", http.StatusForbidden, "Forbidden"
+	}
+	clean := strings.TrimPrefix(path.Clean(normalized), "/")
+	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", http.StatusForbidden, "Access denied: Invalid path"
+	}
+	if hasHiddenSegment(clean) {
+		return "", http.StatusForbidden, "Forbidden"
+	}
+	return clean, 0, ""
+}
+
+func (s *Server) openShareFolderChild(
+	store *vault.Store,
+	parent share.LinkItem,
+	rawSubPath string,
+) (*os.File, os.FileInfo, string, string, int, string) {
+	subPath, status, errMsg := normalizeShareSubPath(rawSubPath)
+	if status != 0 {
+		return nil, nil, "", "", status, errMsg
+	}
+	parentRel := share.NormalizeCanonicalRelPath(parent.RelPath)
+	combinedRel := subPath
+	if parentRel != "" {
+		combinedRel = parentRel + "/" + subPath
+	}
+	if parentRel != "" && !strings.HasPrefix(combinedRel, parentRel+"/") {
+		return nil, nil, "", "", http.StatusForbidden, "Access denied: path outside shared folder"
+	}
+	if !s.sec.IsPermittedForFile(combinedRel, false, "") {
+		return nil, nil, "", "", http.StatusForbidden, "Access denied: targeted file is restricted"
+	}
+	f, info, baseName, err := store.OpenFile(combinedRel)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrIsDir):
+			return nil, nil, "", "", http.StatusBadRequest, "Requested path must be a regular file"
+		case errors.Is(err, vault.ErrNotFound):
+			return nil, nil, "", "", http.StatusNotFound, "The requested file is no longer available"
+		default:
+			return nil, nil, "", "", http.StatusForbidden, "Access denied: Invalid path"
+		}
+	}
+	return f, info, combinedRel, baseName, 0, ""
+}
+
 func (s *Server) handleShareEncryptedHeader(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !isLoopbackRequest(r) && !s.sec.AllowRate("enc_hdr", ip, 30, time.Minute) {
@@ -1193,7 +1315,28 @@ func (s *Server) handleShareEncryptedHeader(w http.ResponseWriter, r *http.Reque
 
 	store, release := s.acquireStore()
 	defer release()
-	prefix, err := share.ReadABENC2HeaderPrefixForPath(store, target.RelPath, target.Name, target.IsDirectory)
+
+	targetRelPath := target.RelPath
+	targetName := target.Name
+	targetIsDir := target.IsDirectory
+
+	if r.URL.Query().Has("path") {
+		if !target.IsDirectory {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Sub-path access is only supported for shared folders", "status": "bad_request"})
+			return
+		}
+		f, _, combinedRel, baseName, status, errMsg := s.openShareFolderChild(store, target, r.URL.Query().Get("path"))
+		if status != 0 {
+			writeJSON(w, status, map[string]string{"error": errMsg})
+			return
+		}
+		_ = f.Close()
+		targetRelPath = combinedRel
+		targetName = baseName
+		targetIsDir = false
+	}
+
+	prefix, err := share.ReadABENC2HeaderPrefixForPath(store, targetRelPath, targetName, targetIsDir)
 	if err != nil {
 		switch {
 		case errors.Is(err, share.ErrIsDir), errors.Is(err, share.ErrCorruptHdr):
@@ -1208,10 +1351,13 @@ func (s *Server) handleShareEncryptedHeader(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.Itoa(len(prefix)))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(prefix)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(prefix)
+	}
 }
 
 func (s *Server) handleSharePreview(w http.ResponseWriter, r *http.Request) {
@@ -1250,6 +1396,33 @@ func (s *Server) handleSharePreview(w http.ResponseWriter, r *http.Request) {
 	if itemIdx != nil {
 		target = items[*itemIdx]
 	}
+
+	store, release := s.acquireStore()
+	defer release()
+
+	if r.URL.Query().Has("path") {
+		if !target.IsDirectory {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"status": "bad_request", "error": "Sub-path preview is only supported for shared folders"})
+			return
+		}
+		f, info, _, baseName, status, errMsg := s.openShareFolderChild(store, target, r.URL.Query().Get("path"))
+		if status != 0 {
+			writeJSON(w, status, map[string]string{"error": errMsg})
+			return
+		}
+		defer f.Close()
+		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(baseName)), ".abenc") {
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "preview_disabled", "error": "Encrypted files cannot be previewed inline"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "sandbox")
+		w.Header().Set("Content-Disposition", `inline; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
+		http.ServeContent(w, r, baseName, info.ModTime(), f)
+		return
+	}
+
 	if target.IsDirectory {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"status": "bad_request", "error": "Folders cannot be previewed inline"})
 		return
@@ -1259,8 +1432,6 @@ func (s *Server) handleSharePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	store, release := s.acquireStore()
-	defer release()
 	f, info, baseName, err := store.OpenFile(target.RelPath)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
@@ -1302,6 +1473,47 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 
 	store, release := s.acquireStore()
 	defer release()
+
+	if r.URL.Query().Has("path") {
+		if link.IsBundle && len(items) > 1 && itemIdx == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"status": "bad_request", "error": "Specify an item index to download a file inside a bundle folder"})
+			return
+		}
+		if len(items) == 0 {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
+			return
+		}
+		parent := items[0]
+		if itemIdx != nil {
+			parent = items[*itemIdx]
+		}
+		if !parent.IsDirectory {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"status": "bad_request", "error": "Sub-path downloads are only supported for shared folders"})
+			return
+		}
+		f, info, _, baseName, status, errMsg := s.openShareFolderChild(store, parent, r.URL.Query().Get("path"))
+		if status != 0 {
+			writeJSON(w, status, map[string]string{"error": errMsg})
+			return
+		}
+		defer f.Close()
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
+			http.ServeContent(w, r, baseName, info.ModTime(), f)
+			return
+		}
+		consumed, ok := s.consumeShareDownload(w, tok)
+		if !ok {
+			return
+		}
+		tw := &trackingResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
+		tw.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
+		tw.Header().Set("Cache-Control", "no-store")
+		http.ServeContent(tw, r, baseName, info.ModTime(), f)
+		completed := tw.writeErr == nil && r.Context().Err() == nil && tw.statusCode < 400
+		s.finishShareDownload(consumed.ID, completed)
+		return
+	}
 
 	// Full bundle download (multi-item ZIP)
 	if itemIdx == nil && link.IsBundle && len(items) > 1 {
@@ -1366,6 +1578,123 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(tw, r, baseName, info.ModTime(), f)
 	completed := tw.writeErr == nil && r.Context().Err() == nil && tw.statusCode < 400
 	s.finishShareDownload(consumed.ID, completed)
+}
+
+func (s *Server) handleShareDownloadSelected(w http.ResponseWriter, r *http.Request) {
+	tok := r.PathValue("token")
+	link, ok := s.validateShareAccess(w, r, shareGuardOptions{requireSendMode: true})
+	if !ok {
+		return
+	}
+	if !requireJSONContentType(w, r) {
+		return
+	}
+
+	var body struct {
+		Paths     []string `json:"paths"`
+		Item      *int     `json:"item"`
+		ItemIndex *int     `json:"itemIndex"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"status": "bad_request", "error": "Invalid JSON body"})
+		return
+	}
+
+	items := link.Items()
+	itemIdx, ok := parseRequestedItemIndex(r, len(items))
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"status": "bad_request", "error": "Invalid item index"})
+		return
+	}
+	if itemIdx == nil {
+		bodyIdx := body.Item
+		if bodyIdx == nil {
+			bodyIdx = body.ItemIndex
+		}
+		if bodyIdx != nil {
+			if *bodyIdx < 0 || *bodyIdx >= len(items) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"status": "bad_request", "error": "Invalid item index"})
+				return
+			}
+			v := *bodyIdx
+			itemIdx = &v
+		}
+	}
+	if link.IsBundle && len(items) > 1 && itemIdx == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"status": "bad_request", "error": "Specify an item index to download selected files from a bundle folder"})
+		return
+	}
+
+	if !link.AutoAccept {
+		approvalTok := extractShareApprovalToken(r)
+		if !s.shares.VerifyApprovalToken(approvalTok, link.ID, clientIP(r), "download", itemIdx) {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error":     "Host approval required before downloading",
+				"status":    "approval_required",
+				"errorCode": "SHARE_APPROVAL_REQUIRED",
+			})
+			return
+		}
+	}
+
+	if len(items) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
+		return
+	}
+	target := items[0]
+	if itemIdx != nil {
+		target = items[*itemIdx]
+	}
+	if !target.IsDirectory {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"status": "bad_request", "error": "Selective downloads are only supported for shared folders"})
+		return
+	}
+
+	if len(body.Paths) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"status": "bad_request", "error": "Provide a non-empty array of file paths to download"})
+		return
+	}
+	if len(body.Paths) > share.MaxSelectiveDownloadPaths {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"status": "bad_request", "error": fmt.Sprintf("Cannot select more than %d files per download", share.MaxSelectiveDownloadPaths)})
+		return
+	}
+
+	store, release := s.acquireStore()
+	defer release()
+
+	vaultPaths := make([]string, 0, len(body.Paths))
+	seen := make(map[string]struct{}, len(body.Paths))
+	for _, rawSub := range body.Paths {
+		f, _, combinedRel, _, status, errMsg := s.openShareFolderChild(store, target, rawSub)
+		if status != 0 {
+			writeJSON(w, status, map[string]string{"error": errMsg})
+			return
+		}
+		_ = f.Close()
+		if _, dup := seen[combinedRel]; dup {
+			continue
+		}
+		seen[combinedRel] = struct{}{}
+		vaultPaths = append(vaultPaths, combinedRel)
+	}
+
+	plan, err := store.PlanBatchPaths(vaultPaths)
+	if err != nil {
+		if errors.Is(err, vault.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The requested file is no longer available"})
+			return
+		}
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid path"})
+		return
+	}
+	if len(plan.Entries) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"status": "bad_request", "error": "No valid files selected"})
+		return
+	}
+
+	s.serveSharePlannedZip(w, r, store, tok, plan, func(share.Link) string {
+		return target.Name + "-selected"
+	})
 }
 
 func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {

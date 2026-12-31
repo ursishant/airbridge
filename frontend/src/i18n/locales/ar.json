@@ -1646,5 +1646,17 @@
   "ws.mediaErrorRateLimited": "طلبات تحكم كثيرة جدًا. يرجى الانتظار لحظة.",
   "ws.mediaErrorUnavailable": "هذا التحكم في الوسائط أو الصوت غير متوفر على المضيف",
   "ws.mediaErrorInvalid": "أمر وسائط أو صوت غير صالح",
-  "ws.mediaErrorFailed": "فشل تحديث وسائط أو صوت المضيف"
+  "ws.mediaErrorFailed": "فشل تحديث وسائط أو صوت المضيف",
+  "shareDownload.filterFilesPlaceholder": "تصفية الملفات حسب الاسم أو المسار...",
+  "shareDownload.filterFilesAria": "تصفية الملفات في المجلد المشترك",
+  "shareDownload.selectAllVisible": "تحديد الكل",
+  "shareDownload.clearSelection": "مسح",
+  "shareDownload.selectedFilesSummary": "تم تحديد {count} · {size}",
+  "shareDownload.downloadSelectedCount": "تنزيل المحدد ({count})",
+  "shareDownload.downloadAllZip": "تنزيل الكل (ZIP)",
+  "shareDownload.manifestTruncatedNotice": "يتم عرض أول {shown} من أصل {total} ملف. استخدم تنزيل الكل (ZIP) لتنزيل المجلد بالكامل.",
+  "shareDownload.manifestTruncatedNoticeShort": "يتم عرض أول {shown} ملف. استخدم تنزيل الكل (ZIP) لتنزيل المجلد بالكامل.",
+  "shareDownload.noMatchingFiles": "لا توجد ملفات تطابق عامل التصفية.",
+  "shareDownload.selectFileAria": "تحديد {name}",
+  "shareDownload.folderFilesRegionAria": "الملفات في المجلد المشترك"
 }

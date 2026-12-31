@@ -1646,5 +1646,17 @@
   "ws.mediaErrorRateLimited": "媒体控制请求过于频繁，请稍候再试。",
   "ws.mediaErrorUnavailable": "主机不支持此媒体或音量控制功能",
   "ws.mediaErrorInvalid": "无效的媒体或音量指令",
-  "ws.mediaErrorFailed": "更新主机媒体或音量失败"
+  "ws.mediaErrorFailed": "更新主机媒体或音量失败",
+  "shareDownload.filterFilesPlaceholder": "按文件名或路径筛选...",
+  "shareDownload.filterFilesAria": "筛选共享文件夹中的文件",
+  "shareDownload.selectAllVisible": "全选",
+  "shareDownload.clearSelection": "清除",
+  "shareDownload.selectedFilesSummary": "已选 {count} 项 · {size}",
+  "shareDownload.downloadSelectedCount": "下载所选 ({count})",
+  "shareDownload.downloadAllZip": "全部下载 (ZIP)",
+  "shareDownload.manifestTruncatedNotice": "显示前 {shown} 个文件（共 {total} 个）。使用“全部下载 (ZIP)”获取完整文件夹。",
+  "shareDownload.manifestTruncatedNoticeShort": "显示前 {shown} 个文件。使用“全部下载 (ZIP)”获取完整文件夹。",
+  "shareDownload.noMatchingFiles": "没有符合筛选条件的文件。",
+  "shareDownload.selectFileAria": "选择 {name}",
+  "shareDownload.folderFilesRegionAria": "共享文件夹中的文件"
 }

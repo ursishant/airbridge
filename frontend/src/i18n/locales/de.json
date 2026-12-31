@@ -1646,5 +1646,17 @@
   "ws.mediaErrorRateLimited": "Zu viele Mediensteuerungs-Anfragen. Bitte kurz warten.",
   "ws.mediaErrorUnavailable": "Diese Medien- oder Lautstärkesteuerung ist auf dem Host nicht verfügbar",
   "ws.mediaErrorInvalid": "Ungültiger Medien- oder Lautstärkebefehl",
-  "ws.mediaErrorFailed": "Host-Medien oder Lautstärke konnten nicht aktualisiert werden"
+  "ws.mediaErrorFailed": "Host-Medien oder Lautstärke konnten nicht aktualisiert werden",
+  "shareDownload.filterFilesPlaceholder": "Dateien nach Name oder Pfad filtern...",
+  "shareDownload.filterFilesAria": "Dateien im geteilten Ordner filtern",
+  "shareDownload.selectAllVisible": "Alle auswählen",
+  "shareDownload.clearSelection": "Leeren",
+  "shareDownload.selectedFilesSummary": "{count} ausgewählt · {size}",
+  "shareDownload.downloadSelectedCount": "Auswahl herunterladen ({count})",
+  "shareDownload.downloadAllZip": "Alle herunterladen (ZIP)",
+  "shareDownload.manifestTruncatedNotice": "Es werden die ersten {shown} von {total} Dateien angezeigt. Nutze Alle herunterladen (ZIP) für den vollständigen Ordner.",
+  "shareDownload.manifestTruncatedNoticeShort": "Es werden die ersten {shown} Dateien angezeigt. Nutze Alle herunterladen (ZIP) für den vollständigen Ordner.",
+  "shareDownload.noMatchingFiles": "Keine Dateien entsprechen dem Filter.",
+  "shareDownload.selectFileAria": "{name} auswählen",
+  "shareDownload.folderFilesRegionAria": "Dateien im geteilten Ordner"
 }

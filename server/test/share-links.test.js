@@ -7803,4 +7803,314 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
       }
     }
   });
+
+  it('exposes bounded folder manifest in /meta, supports single-file ?path= download/preview/encrypted-header, selective ZIP, and blocks traversal/symlinks/targeted files', async () => {
+    const folderName = `manifest-album-${Date.now()}`;
+    const folderAbs = path.join(UPLOADS_DIR, folderName);
+    const subDir = path.join(folderAbs, 'day1');
+    const outsideDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'airbridge-manifest-outside-'),
+    );
+    const outsideSecret = path.join(outsideDir, 'outside.txt');
+    const bigFolderName = `manifest-big-${Date.now()}`;
+    const bigFolderAbs = path.join(UPLOADS_DIR, bigFolderName);
+
+    fs.mkdirSync(subDir, { recursive: true });
+    fs.writeFileSync(path.join(folderAbs, 'zeta.txt'), 'zeta-body');
+    fs.writeFileSync(path.join(folderAbs, 'alpha.txt'), 'alpha-body');
+    fs.writeFileSync(path.join(subDir, 'sunset.txt'), 'sunset-body');
+    fs.writeFileSync(path.join(folderAbs, '.hidden.txt'), 'secret-hidden');
+    fs.writeFileSync(path.join(folderAbs, 'private.txt'), 'targeted-secret');
+    fs.writeFileSync(outsideSecret, 'outside-secret');
+
+    // Valid minimal ABENC2 header file inside the shared folder
+    const metaCipher = Buffer.alloc(24, 0xaa);
+    const abencBuf = Buffer.alloc(42 + metaCipher.length + 16);
+    Buffer.from('ABENC2', 'ascii').copy(abencBuf, 0);
+    abencBuf.writeUInt32BE(metaCipher.length, 38);
+    metaCipher.copy(abencBuf, 42);
+    fs.writeFileSync(path.join(subDir, 'secret.txt.abenc'), abencBuf);
+
+    let symlinkCreated = true;
+    try {
+      fs.symlinkSync(
+        outsideSecret,
+        path.join(folderAbs, 'evil-link.txt'),
+        'file',
+      );
+    } catch (err) {
+      if (err.code === 'EPERM' || err.code === 'EACCES') symlinkCreated = false;
+      else throw err;
+    }
+
+    // Mark private.txt as a targeted private file
+    stateStore.setTargetedFile(`${folderName}/private.txt`, {
+      recipientIds: ['dev-only-alice'],
+    });
+
+    try {
+      await withServer(async (url) => {
+        const hostHeaders = {
+          'Content-Type': 'application/json',
+          'x-airbridge-host-token': BOOT_HOST_SECRET,
+        };
+
+        // 1. Open shared folder link: GET /meta returns sorted flat entries excluding hidden, symlink, targeted
+        const createRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: hostHeaders,
+          body: JSON.stringify({
+            path: folderName,
+            expiresIn: '1h',
+            autoAccept: true,
+          }),
+        });
+        assert.equal(createRes.status, 201);
+        const created = await createRes.json();
+
+        const metaRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/meta`,
+        );
+        assert.equal(metaRes.status, 200);
+        const meta = await metaRes.json();
+        assert.equal(meta.manifestTruncated, false);
+        assert.ok(Array.isArray(meta.entries));
+        assert.deepEqual(
+          meta.entries.map((e) => e.path),
+          ['alpha.txt', 'day1/secret.txt.abenc', 'day1/sunset.txt', 'zeta.txt'],
+        );
+        assert.equal(meta.entries[2].name, 'sunset.txt');
+        assert.equal(meta.entries[2].size, Buffer.byteLength('sunset-body'));
+        assert.equal(meta.entries[2].itemIndex, 0);
+
+        // 2. Single-file GET/HEAD /download?path=, /preview?path=, /encrypted-header?path=
+        const headDl = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/download?path=${encodeURIComponent('day1/sunset.txt')}`,
+          { method: 'HEAD' },
+        );
+        assert.equal(headDl.status, 200);
+        assert.equal(
+          Number(headDl.headers.get('content-length')),
+          Buffer.byteLength('sunset-body'),
+        );
+
+        const getDl = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/download?path=${encodeURIComponent('day1/sunset.txt')}`,
+        );
+        assert.equal(getDl.status, 200);
+        assert.equal(await getDl.text(), 'sunset-body');
+
+        const previewRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/preview?path=${encodeURIComponent('alpha.txt')}`,
+        );
+        assert.equal(previewRes.status, 200);
+        assert.equal(await previewRes.text(), 'alpha-body');
+
+        const previewAbenc = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/preview?path=${encodeURIComponent('day1/secret.txt.abenc')}`,
+        );
+        assert.equal(previewAbenc.status, 403);
+
+        const headEnc = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/encrypted-header?path=${encodeURIComponent('day1/secret.txt.abenc')}`,
+          { method: 'HEAD' },
+        );
+        assert.equal(headEnc.status, 200);
+        assert.equal(
+          Number(headEnc.headers.get('content-length')),
+          42 + metaCipher.length,
+        );
+
+        const getEnc = await fetch(
+          `${url}/api/share/${encodeURIComponent(created.token)}/encrypted-header?path=${encodeURIComponent('day1/secret.txt.abenc')}`,
+        );
+        assert.equal(getEnc.status, 200);
+        const encBytes = Buffer.from(await getEnc.arrayBuffer());
+        assert.equal(encBytes.length, 42 + metaCipher.length);
+        assert.equal(encBytes.subarray(0, 6).toString('ascii'), 'ABENC2');
+
+        // 3. Traversal, absolute, hidden, symlink, and targeted private paths rejected (400 or 403)
+        const badPaths = [
+          '../outside.txt',
+          '/etc/passwd',
+          '.hidden.txt',
+          'private.txt',
+          'day1',
+        ];
+        if (symlinkCreated) badPaths.push('evil-link.txt');
+
+        for (const bad of badPaths) {
+          const dlBad = await fetch(
+            `${url}/api/share/${encodeURIComponent(created.token)}/download?path=${encodeURIComponent(bad)}`,
+          );
+          assert.ok(
+            dlBad.status === 400 || dlBad.status === 403,
+            `Expected 400/403 for /download?path=${bad}, got ${dlBad.status}`,
+          );
+          const pvBad = await fetch(
+            `${url}/api/share/${encodeURIComponent(created.token)}/preview?path=${encodeURIComponent(bad)}`,
+          );
+          assert.ok(
+            pvBad.status === 400 || pvBad.status === 403,
+            `Expected 400/403 for /preview?path=${bad}, got ${pvBad.status}`,
+          );
+          const selBad = await fetch(
+            `${url}/api/share/${encodeURIComponent(created.token)}/download-selected`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ paths: [bad] }),
+            },
+          );
+          assert.ok(
+            selBad.status === 400 || selBad.status === 403,
+            `Expected 400/403 for /download-selected [${bad}], got ${selBad.status}`,
+          );
+        }
+
+        // 4. Selective ZIP download with maxDownloads=1 consumes 1 quota and contains only selected files
+        const quotaCreate = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: hostHeaders,
+          body: JSON.stringify({
+            path: folderName,
+            expiresIn: '1h',
+            autoAccept: true,
+            maxDownloads: 1,
+          }),
+        });
+        assert.equal(quotaCreate.status, 201);
+        const quotaLink = await quotaCreate.json();
+
+        // Preview disabled for download-limited link
+        const pvLimited = await fetch(
+          `${url}/api/share/${encodeURIComponent(quotaLink.token)}/preview?path=${encodeURIComponent('alpha.txt')}`,
+        );
+        assert.equal(pvLimited.status, 403);
+
+        // Reject >500 paths before consuming quota
+        const tooManyRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(quotaLink.token)}/download-selected`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              paths: Array.from({ length: 501 }, () => 'alpha.txt'),
+            }),
+          },
+        );
+        assert.equal(tooManyRes.status, 400);
+
+        // Download 2 selected files as a custom ZIP
+        const selRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(quotaLink.token)}/download-selected`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ paths: ['alpha.txt', 'day1/sunset.txt'] }),
+          },
+        );
+        assert.equal(selRes.status, 200);
+        assert.ok(
+          String(selRes.headers.get('content-type') || '').includes(
+            'application/zip',
+          ),
+        );
+        const zipBuf = Buffer.from(await selRes.arrayBuffer());
+        assert.equal(zipBuf.subarray(0, 2).toString('ascii'), 'PK');
+        assert.ok(zipBuf.includes(Buffer.from('alpha-body')));
+        assert.ok(zipBuf.includes(Buffer.from('sunset-body')));
+        assert.ok(!zipBuf.includes(Buffer.from('zeta-body')));
+
+        // Link should now be exhausted (1 quota consumed)
+        const afterMeta = await fetch(
+          `${url}/api/share/${encodeURIComponent(quotaLink.token)}/meta`,
+        );
+        assert.equal(afterMeta.status, 410);
+
+        // 5. PIN-protected folder omits entries before verification and includes them after
+        const pinCreate = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: hostHeaders,
+          body: JSON.stringify({
+            path: folderName,
+            expiresIn: '1h',
+            autoAccept: true,
+            requirePin: true,
+            pin: '2468',
+          }),
+        });
+        assert.equal(pinCreate.status, 201);
+        const pinLink = await pinCreate.json();
+
+        const lockedMetaRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(pinLink.token)}/meta`,
+        );
+        assert.equal(lockedMetaRes.status, 200);
+        const lockedMeta = await lockedMetaRes.json();
+        assert.equal(lockedMeta.verified, false);
+        assert.equal(lockedMeta.entries, undefined);
+        assert.equal(lockedMeta.manifestTruncated, undefined);
+
+        const verifyRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(pinLink.token)}/verify`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pin: '2468' }),
+          },
+        );
+        assert.equal(verifyRes.status, 200);
+        const verifiedData = await verifyRes.json();
+        assert.equal(verifiedData.verified, true);
+
+        const unlockedMetaRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(pinLink.token)}/meta`,
+          {
+            headers: { 'x-airbridge-share-access': verifiedData.accessToken },
+          },
+        );
+        assert.equal(unlockedMetaRes.status, 200);
+        const unlockedMeta = await unlockedMetaRes.json();
+        assert.equal(unlockedMeta.verified, true);
+        assert.equal(unlockedMeta.manifestTruncated, false);
+        assert.equal(unlockedMeta.entries.length, 4);
+
+        // 6. Folder with >500 files caps manifest at 500 with manifestTruncated: true
+        fs.mkdirSync(bigFolderAbs, { recursive: true });
+        for (let i = 0; i < 505; i++) {
+          fs.writeFileSync(
+            path.join(bigFolderAbs, `file-${String(i).padStart(4, '0')}.txt`),
+            'x',
+          );
+        }
+        const bigCreate = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: hostHeaders,
+          body: JSON.stringify({
+            path: bigFolderName,
+            expiresIn: '1h',
+            autoAccept: true,
+          }),
+        });
+        assert.equal(bigCreate.status, 201);
+        const bigLink = await bigCreate.json();
+
+        const bigMetaRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(bigLink.token)}/meta`,
+        );
+        assert.equal(bigMetaRes.status, 200);
+        const bigMeta = await bigMetaRes.json();
+        assert.equal(bigMeta.manifestTruncated, true);
+        assert.equal(bigMeta.entries.length, 500);
+        assert.equal(bigMeta.entries[0].path, 'file-0000.txt');
+        assert.equal(bigMeta.entries[499].path, 'file-0499.txt');
+      });
+    } finally {
+      stateStore.targetedFiles.delete(`${folderName}/private.txt`);
+      fs.rmSync(folderAbs, { recursive: true, force: true });
+      fs.rmSync(bigFolderAbs, { recursive: true, force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
 });

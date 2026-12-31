@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useId } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useId, useMemo } from 'react';
 import { LazyMotion, m } from 'framer-motion';
 import {
   Download,
@@ -29,6 +29,7 @@ import {
   XCircle,
   Copy,
   Check,
+  Search,
 } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
@@ -100,6 +101,13 @@ interface ShareMetaItem {
   fileCount: number | null;
 }
 
+interface ShareManifestEntry {
+  path: string;
+  name: string;
+  size: number;
+  itemIndex: number;
+}
+
 interface ShareMeta {
   mode: 'send' | 'receive';
   name: string;
@@ -108,6 +116,8 @@ interface ShareMeta {
   size: number;
   fileCount: number | null;
   items: ShareMetaItem[];
+  entries?: ShareManifestEntry[];
+  manifestTruncated?: boolean;
   expiresAt: number;
   requirePin: boolean;
   maxDownloads?: number | null;
@@ -128,6 +138,8 @@ interface PendingApprovalState {
   requestId: string;
   action: 'download' | 'upload';
   itemIndex: number | null;
+  subPath?: string | null;
+  selectedPaths?: string[] | null;
   label: string;
 }
 
@@ -145,6 +157,7 @@ interface SharePreviewTarget {
   name: string;
   size: number;
   itemIndex: number | null;
+  path?: string | null;
 }
 
 const loadMotionFeatures = () => import('../motionFeatures').then((mod) => mod.default);
@@ -205,6 +218,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const [unlockedBundleItems, setUnlockedBundleItems] = useState<Record<number, string>>({});
   const [isPreflighting, setIsPreflighting] = useState(false);
   const [downloadError, setDownloadError] = useState('');
+  const [manifestFilter, setManifestFilter] = useState('');
+  const [selectedManifestKeys, setSelectedManifestKeys] = useState<string[]>([]);
+  const [isDownloadingSelected, setIsDownloadingSelected] = useState(false);
 
   const [pendingApproval, setPendingApproval] = useState<PendingApprovalState | null>(null);
   const [approvedDecrypt, setApprovedDecrypt] = useState<ApprovedDecryptState | null>(null);
@@ -214,14 +230,24 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const pendingDecryptPassphraseRef = useRef('');
 
   const buildDownloadUrl = useCallback(
-    (itemIndex: number | null, approvalToken?: string) =>
-      buildShareEndpointUrl(token, 'download', { accessToken, approvalToken, itemIndex }),
+    (itemIndex: number | null, approvalToken?: string, subPath?: string | null) =>
+      buildShareEndpointUrl(token, 'download', {
+        accessToken,
+        approvalToken,
+        itemIndex,
+        path: subPath,
+      }),
     [accessToken, token]
   );
 
   const buildEncryptedHeaderUrl = useCallback(
-    (itemIndex: number | null, approvalToken?: string) =>
-      buildShareEndpointUrl(token, 'encrypted-header', { accessToken, approvalToken, itemIndex }),
+    (itemIndex: number | null, approvalToken?: string, subPath?: string | null) =>
+      buildShareEndpointUrl(token, 'encrypted-header', {
+        accessToken,
+        approvalToken,
+        itemIndex,
+        path: subPath,
+      }),
     [accessToken, token]
   );
 
@@ -384,6 +410,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     setUploadCanceled(false);
     setSkippedHiddenCount(0);
     setUploadError('');
+    setManifestFilter('');
+    setSelectedManifestKeys([]);
+    setIsDownloadingSelected(false);
   }
 
   useEffect(() => {
@@ -494,12 +523,28 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             }
 
             if (verifyRes.ok && verifyData.verified) {
-              if (typeof verifyData.accessToken === 'string') {
-                setAccessToken(verifyData.accessToken);
+              const verifiedToken =
+                typeof verifyData.accessToken === 'string' ? verifyData.accessToken : '';
+              if (verifiedToken) {
+                setAccessToken(verifiedToken);
               }
               setVerified(true);
               setPinError('');
               setPinErrorIsFallback(false);
+              const refreshHeaders: Record<string, string> = { Accept: 'application/json' };
+              if (verifiedToken) {
+                refreshHeaders['x-airbridge-share-access'] = verifiedToken;
+              }
+              const refreshedRes = await fetch(
+                serverUrl(`/api/share/${encodeURIComponent(token)}/meta`),
+                { headers: refreshHeaders, signal: controller.signal }
+              ).catch(() => null);
+              if (!cancelled && refreshedRes && refreshedRes.ok) {
+                const refreshedMeta = (await refreshedRes.json().catch(() => null)) as ShareMeta | null;
+                if (!cancelled && refreshedMeta) {
+                  setMeta(refreshedMeta);
+                }
+              }
             } else if (verifyRes.status === 429) {
               const resolved = translateShareError(
                 locale,
@@ -755,8 +800,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const buildPreviewUrl = useCallback(
-    (itemIndex: number | null) =>
-      buildShareEndpointUrl(token, 'preview', { accessToken, itemIndex }),
+    (itemIndex: number | null, subPath?: string | null) =>
+      buildShareEndpointUrl(token, 'preview', { accessToken, itemIndex, path: subPath }),
     [accessToken, token]
   );
 
@@ -771,8 +816,9 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         autoAccept: meta.autoAccept,
         singleUse: meta.singleUse,
         maxDownloads: meta.maxDownloads,
-        isDirectory:
-          previewTarget.itemIndex !== null
+        isDirectory: previewTarget.path
+          ? false
+          : previewTarget.itemIndex !== null
             ? Boolean(meta.items[previewTarget.itemIndex]?.isDirectory)
             : meta.isDirectory,
         name: previewTarget.name,
@@ -785,9 +831,11 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
   const activePreviewTarget = canPreviewOpenTarget ? previewTarget : null;
   const previewKind = activePreviewTarget ? getPreviewKind(activePreviewTarget.name) : 'unknown';
-  const previewMediaUrl = activePreviewTarget ? buildPreviewUrl(activePreviewTarget.itemIndex) : '';
+  const previewMediaUrl = activePreviewTarget
+    ? buildPreviewUrl(activePreviewTarget.itemIndex, activePreviewTarget.path)
+    : '';
   const previewKey = activePreviewTarget
-    ? `${activePreviewTarget.itemIndex ?? 'single'}:${activePreviewTarget.name}:${activePreviewTarget.size}:${previewKind}:${accessToken}`
+    ? `${activePreviewTarget.itemIndex ?? 'single'}:${activePreviewTarget.path ?? ''}:${activePreviewTarget.name}:${activePreviewTarget.size}:${previewKind}:${accessToken}`
     : null;
 
   const [prevPreviewKey, setPrevPreviewKey] = useState<string | null>(previewKey);
@@ -835,13 +883,20 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   };
 
   const triggerBrowserDownload = useCallback(
-    async (itemIndex: number | null, approvalToken?: string) => {
+    async (
+      itemIndex: number | null,
+      approvalToken?: string,
+      subPath?: string | null,
+      customDownloadName?: string
+    ) => {
       if (!meta || isPreflighting) return;
       if (meta.singleUse && downloadStarted) return;
 
-      const url = buildDownloadUrl(itemIndex, approvalToken);
+      const url = buildDownloadUrl(itemIndex, approvalToken, subPath);
       let downloadName = meta.isDirectory || meta.isBundle ? `${meta.name}.zip` : meta.name;
-      if (itemIndex !== null && meta.items[itemIndex]) {
+      if (subPath) {
+        downloadName = customDownloadName || subPath.split('/').pop() || meta.name;
+      } else if (itemIndex !== null && meta.items[itemIndex]) {
         const chosen = meta.items[itemIndex];
         downloadName = chosen.isDirectory ? `${chosen.name}.zip` : chosen.name;
       }
@@ -914,6 +969,109 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       }
     },
     [buildDownloadUrl, downloadStarted, isPreflighting, locale, meta, t, token]
+  );
+
+  const triggerSelectiveZipDownload = useCallback(
+    async (paths: string[], itemIndex: number | null, approvalToken?: string) => {
+      if (!meta || isDownloadingSelected || isPreflighting || paths.length === 0) return;
+      if (meta.singleUse && downloadStarted) return;
+
+      const url = buildShareEndpointUrl(token, 'download-selected', {
+        accessToken,
+        approvalToken,
+        itemIndex,
+      });
+      const folderName =
+        itemIndex !== null && meta.items[itemIndex] ? meta.items[itemIndex].name : meta.name;
+      const downloadName = `${folderName}-selected.zip`;
+
+      setIsDownloadingSelected(true);
+      setDownloadError('');
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          Accept: 'application/zip, application/json',
+        };
+        if (accessToken) headers['x-airbridge-share-access'] = accessToken;
+        if (approvalToken) headers['x-airbridge-share-approval'] = approvalToken;
+
+        const res = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            paths,
+            ...(itemIndex !== null ? { item: itemIndex } : {}),
+          }),
+        });
+
+        if (res.status === 401) {
+          setPreviewTarget(null);
+          setMeta((prev) => (prev ? { ...prev, requirePin: true } : prev));
+          setVerified(false);
+          setAccessToken('');
+          setPinError(t('shareDownload.pinRequiredToDownload'));
+          setPinErrorIsFallback(false);
+          return;
+        }
+
+        if (res.status === 403) {
+          setApprovalFeedback(t('shareDownload.hostApprovalRequired'));
+          setApprovalFeedbackIsFallback(false);
+          return;
+        }
+
+        if (res.status === 410 || res.status === 404) {
+          const errBody = await res.json().catch(() => ({}));
+          const resolved = translateShareError(
+            locale,
+            errBody.errorCode,
+            { waitSeconds: errBody.waitSeconds ?? '' },
+            errBody.error,
+            'shareDownload.linkInactive'
+          );
+          if (res.status === 410) {
+            setPreviewTarget(null);
+            setMeta(null);
+            setErrorState({
+              status: (errBody.status as ShareErrorStatus) || 'expired',
+              message: resolved.text,
+              mode: resolveShareErrorMode(errBody.mode, meta.mode, errBody.error || resolved.text),
+              isFallback: resolved.isFallback,
+            });
+          } else {
+            setDownloadError(resolved.text);
+          }
+          return;
+        }
+
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          setDownloadError(
+            typeof errBody.error === 'string' && errBody.error
+              ? errBody.error
+              : t('shareDownload.downloadStartFailed')
+          );
+          return;
+        }
+
+        const blob = await res.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        setUnlockedFilename('');
+        setDownloadStarted(downloadName);
+        const linkEl = document.createElement('a');
+        linkEl.href = objectUrl;
+        linkEl.download = downloadName;
+        document.body.appendChild(linkEl);
+        linkEl.click();
+        linkEl.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      } catch {
+        setDownloadError(t('shareDownload.downloadNetworkError'));
+      } finally {
+        setIsDownloadingSelected(false);
+      }
+    },
+    [accessToken, downloadStarted, isDownloadingSelected, isPreflighting, locale, meta, t, token]
   );
 
   const pickAndDecryptShareTarget = async ({
@@ -1156,6 +1314,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
       if (data.status === 'approved' && typeof data.approvalToken === 'string') {
         const action = pendingApproval.action;
         const itemIdx = pendingApproval.itemIndex;
+        const subPath = pendingApproval.subPath ?? null;
+        const selectedPaths = pendingApproval.selectedPaths ?? null;
         const label = pendingApproval.label;
         setPendingApproval(null);
         setApprovalFeedback('');
@@ -1168,8 +1328,10 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             label,
             itemIndex: itemIdx,
           });
+        } else if (selectedPaths && selectedPaths.length > 0) {
+          void triggerSelectiveZipDownload(selectedPaths, itemIdx, data.approvalToken);
         } else {
-          void triggerBrowserDownload(itemIdx, data.approvalToken);
+          void triggerBrowserDownload(itemIdx, data.approvalToken, subPath, subPath ? label : undefined);
         }
         return true;
       }
@@ -1196,7 +1358,7 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
 
       return false;
     },
-    [pendingApproval, accessToken, locale, token, executeGuestUpload, setPassphrase, t, triggerBrowserDownload]
+    [pendingApproval, accessToken, locale, token, executeGuestUpload, setPassphrase, t, triggerBrowserDownload, triggerSelectiveZipDownload]
   );
 
   useVisibilityAwarePoll({
@@ -1285,10 +1447,25 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
         return;
       }
 
-      if (typeof data.accessToken === 'string') {
-        setAccessToken(data.accessToken);
+      const verifiedToken = typeof data.accessToken === 'string' ? data.accessToken : '';
+      if (verifiedToken) {
+        setAccessToken(verifiedToken);
       }
       setVerified(true);
+
+      const refreshHeaders: Record<string, string> = { Accept: 'application/json' };
+      if (verifiedToken) {
+        refreshHeaders['x-airbridge-share-access'] = verifiedToken;
+      }
+      const refreshedRes = await fetch(serverUrl(`/api/share/${encodeURIComponent(token)}/meta`), {
+        headers: refreshHeaders,
+      }).catch(() => null);
+      if (refreshedRes && refreshedRes.ok) {
+        const refreshedMeta = (await refreshedRes.json().catch(() => null)) as ShareMeta | null;
+        if (refreshedMeta) {
+          setMeta(refreshedMeta);
+        }
+      }
     } catch {
       setPinError(t('shareDownload.pinVerifyNetworkError'));
       setPinErrorIsFallback(false);
@@ -1300,6 +1477,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
   const requestHostApproval = async (opts: {
     action: 'download' | 'upload';
     itemIndex: number | null;
+    subPath?: string | null;
+    selectedPaths?: string[] | null;
     label: string;
     fileNames?: string[];
     totalSize?: number;
@@ -1373,8 +1552,15 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             label: opts.label,
             itemIndex: opts.itemIndex,
           });
+        } else if (opts.selectedPaths && opts.selectedPaths.length > 0) {
+          await triggerSelectiveZipDownload(opts.selectedPaths, opts.itemIndex, data.approvalToken);
         } else {
-          await triggerBrowserDownload(opts.itemIndex, data.approvalToken);
+          await triggerBrowserDownload(
+            opts.itemIndex,
+            data.approvalToken,
+            opts.subPath ?? null,
+            opts.subPath ? opts.label : undefined
+          );
         }
       } else if (data.requestId) {
         setPreviewTarget(null);
@@ -1382,6 +1568,8 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
           requestId: data.requestId,
           action: opts.action,
           itemIndex: opts.itemIndex,
+          subPath: opts.subPath ?? null,
+          selectedPaths: opts.selectedPaths ?? null,
           label: opts.label,
         });
       }
@@ -1394,22 +1582,116 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     }
   };
 
-  const handleDownloadAction = (itemIndex: number | null = null) => {
+  const handleDownloadAction = (
+    itemIndex: number | null = null,
+    subPath: string | null = null,
+    customName?: string
+  ) => {
     if (!meta || (meta.singleUse && Boolean(downloadStarted))) return;
     setApprovalFeedback('');
     setApprovalFeedbackIsFallback(false);
     setDownloadError('');
     if (meta.autoAccept) {
-      void triggerBrowserDownload(itemIndex);
+      void triggerBrowserDownload(itemIndex, undefined, subPath, customName);
       return;
     }
-    const label =
-      itemIndex !== null && meta.items[itemIndex]
+    const label = subPath
+      ? customName || subPath.split('/').pop() || meta.name
+      : itemIndex !== null && meta.items[itemIndex]
         ? meta.items[itemIndex].name
         : meta.isBundle
           ? t('shareDownload.downloadAllCountLabel', { count: meta.items.length })
           : meta.name;
-    void requestHostApproval({ action: 'download', itemIndex, label });
+    void requestHostApproval({ action: 'download', itemIndex, subPath, label });
+  };
+
+  const manifestEntries = useMemo(
+    () => (meta && Array.isArray(meta.entries) ? meta.entries : []),
+    [meta]
+  );
+
+  const hasFolderManifest = Boolean(
+    meta && verified && meta.mode === 'send' && manifestEntries.length > 0
+  );
+
+  const filteredManifestEntries = useMemo(() => {
+    const q = manifestFilter.trim().toLowerCase();
+    if (!q) return manifestEntries;
+    return manifestEntries.filter(
+      (entry) =>
+        entry.path.toLowerCase().includes(q) || entry.name.toLowerCase().includes(q)
+    );
+  }, [manifestEntries, manifestFilter]);
+
+  const manifestKey = (entry: ShareManifestEntry) => `${entry.itemIndex}:${entry.path}`;
+
+  const selectedManifestKeySet = useMemo(
+    () => new Set(selectedManifestKeys),
+    [selectedManifestKeys]
+  );
+
+  const selectedManifestEntries = useMemo(
+    () => manifestEntries.filter((entry) => selectedManifestKeySet.has(manifestKey(entry))),
+    [manifestEntries, selectedManifestKeySet]
+  );
+
+  const selectedManifestTotalSize = useMemo(
+    () => selectedManifestEntries.reduce((sum, entry) => sum + entry.size, 0),
+    [selectedManifestEntries]
+  );
+
+  const toggleManifestEntry = (entry: ShareManifestEntry) => {
+    const key = manifestKey(entry);
+    setSelectedManifestKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const handleToggleSelectAllVisible = () => {
+    const visibleKeys = filteredManifestEntries.map(manifestKey);
+    const allVisibleSelected =
+      visibleKeys.length > 0 && visibleKeys.every((k) => selectedManifestKeySet.has(k));
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleKeys);
+      setSelectedManifestKeys((prev) => prev.filter((k) => !visibleSet.has(k)));
+    } else {
+      setSelectedManifestKeys((prev) => {
+        const next = new Set(prev);
+        for (const k of visibleKeys) next.add(k);
+        return [...next];
+      });
+    }
+  };
+
+  const handleDownloadSelectedManifest = () => {
+    if (!meta || selectedManifestEntries.length === 0) return;
+    if (meta.singleUse && Boolean(downloadStarted)) return;
+    setApprovalFeedback('');
+    setApprovalFeedbackIsFallback(false);
+    setDownloadError('');
+
+    const targetItemIndex = meta.isBundle ? selectedManifestEntries[0].itemIndex : null;
+    const paths = selectedManifestEntries
+      .filter((e) => !meta.isBundle || e.itemIndex === targetItemIndex)
+      .map((e) => e.path);
+    if (paths.length === 0) return;
+
+    if (meta.autoAccept) {
+      void triggerSelectiveZipDownload(paths, targetItemIndex);
+      return;
+    }
+    const label = t('shareDownload.filesWithSizeLabel', {
+      count: paths.length,
+      size: formatByteCount(selectedManifestTotalSize),
+    });
+    void requestHostApproval({
+      action: 'download',
+      itemIndex: targetItemIndex,
+      selectedPaths: paths,
+      label,
+      fileNames: paths,
+      totalSize: selectedManifestTotalSize,
+    });
   };
 
   const handleUploadAction = () => {
@@ -3007,6 +3289,204 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                     </div>
                   )}
 
+                  {hasFolderManifest && !isBundle && (
+                    <div className="space-y-2.5" data-testid="share-folder-manifest">
+                      {meta.manifestTruncated && (
+                        <div
+                          className="rounded-xl px-3 py-2.5 flex items-start gap-2 text-xs leading-relaxed"
+                          style={{
+                            background: 'var(--surface)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-secondary)',
+                          }}
+                          data-testid="share-manifest-truncated-notice"
+                        >
+                          <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                          <span>
+                            {typeof meta.fileCount === 'number' && meta.fileCount > manifestEntries.length
+                              ? t('shareDownload.manifestTruncatedNotice', {
+                                  shown: manifestEntries.length,
+                                  total: meta.fileCount,
+                                })
+                              : t('shareDownload.manifestTruncatedNoticeShort', {
+                                  shown: manifestEntries.length,
+                                })}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <div className="relative flex-1 min-w-0">
+                          <Search
+                            className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                            style={{ color: 'var(--text-tertiary)' }}
+                            aria-hidden="true"
+                          />
+                          <input
+                            type="search"
+                            value={manifestFilter}
+                            onChange={(e) => setManifestFilter(e.target.value)}
+                            placeholder={t('shareDownload.filterFilesPlaceholder')}
+                            aria-label={t('shareDownload.filterFilesAria')}
+                            data-testid="share-manifest-filter"
+                            className="w-full h-9 pl-8 pr-3 rounded-xl text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                            style={{
+                              background: 'var(--surface)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={handleToggleSelectAllVisible}
+                            disabled={filteredManifestEntries.length === 0}
+                            data-testid="share-manifest-select-all"
+                            className="ab-btn ab-btn-ghost h-9 px-2.5 text-xs shrink-0"
+                          >
+                            {t('shareDownload.selectAllVisible')}
+                          </button>
+                          {selectedManifestEntries.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedManifestKeys([])}
+                              data-testid="share-manifest-clear-selection"
+                              className="ab-btn ab-btn-ghost h-9 px-2.5 text-xs shrink-0"
+                            >
+                              {t('shareDownload.clearSelection')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {selectedManifestEntries.length > 0 && (
+                        <div
+                          className="text-[11px] font-mono tabular-nums px-1"
+                          style={{ color: 'var(--text-secondary)' }}
+                          data-testid="share-manifest-selection-summary"
+                        >
+                          {t('shareDownload.selectedFilesSummary', {
+                            count: selectedManifestEntries.length,
+                            size: formatByteCount(selectedManifestTotalSize),
+                          })}
+                        </div>
+                      )}
+
+                      <div
+                        role="region"
+                        tabIndex={0}
+                        aria-label={t('shareDownload.folderFilesRegionAria')}
+                        data-testid="share-manifest-list"
+                        className="rounded-xl overflow-hidden divide-y max-h-72 overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                        style={{
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        {filteredManifestEntries.length === 0 ? (
+                          <div
+                            className="px-3.5 py-6 text-center text-xs"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            {t('shareDownload.noMatchingFiles')}
+                          </div>
+                        ) : (
+                          filteredManifestEntries.map((entry, idx) => {
+                            const key = manifestKey(entry);
+                            const isChecked = selectedManifestKeySet.has(key);
+                            const dirEnd = entry.path.lastIndexOf('/');
+                            const parentDir = dirEnd > 0 ? entry.path.slice(0, dirEnd) : '';
+                            const entryCanPreview = canPreviewSharedItem({
+                              mode: meta.mode,
+                              verified,
+                              autoAccept: meta.autoAccept,
+                              singleUse: meta.singleUse,
+                              maxDownloads: meta.maxDownloads,
+                              isDirectory: false,
+                              name: entry.name,
+                            });
+                            return (
+                              <div
+                                key={key}
+                                className="px-3 py-2 flex items-center justify-between gap-2.5"
+                                style={{ borderColor: 'var(--border)' }}
+                                data-testid={`share-manifest-entry-${idx}`}
+                              >
+                                <label className="min-w-0 flex items-center gap-2.5 flex-1 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => toggleManifestEntry(entry)}
+                                    aria-label={t('shareDownload.selectFileAria', { name: entry.path })}
+                                    data-testid={`share-manifest-checkbox-${idx}`}
+                                    className="w-4 h-4 rounded accent-[var(--accent)] shrink-0 cursor-pointer"
+                                  />
+                                  {renderGuestFileIcon(entry.name)}
+                                  <div className="min-w-0">
+                                    <div
+                                      className="text-xs font-medium truncate"
+                                      style={{ color: 'var(--text-primary)' }}
+                                      title={entry.path}
+                                    >
+                                      {entry.name}
+                                    </div>
+                                    <div
+                                      className="text-[11px] font-mono tabular-nums truncate"
+                                      style={{ color: 'var(--text-tertiary)' }}
+                                    >
+                                      {parentDir ? `${parentDir}/ · ` : ''}
+                                      {formatByteCount(entry.size)}
+                                    </div>
+                                  </div>
+                                </label>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {entryCanPreview && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openPreviewTarget({
+                                          name: entry.name,
+                                          size: entry.size,
+                                          itemIndex: null,
+                                          path: entry.path,
+                                        })
+                                      }
+                                      className="ab-btn ab-btn-ghost h-8 px-2.5 text-[11px] shrink-0"
+                                      aria-label={t('fileTransfer.previewItemAria', { name: entry.name })}
+                                      data-testid={`share-manifest-preview-${idx}`}
+                                    >
+                                      <Eye className="w-3 h-3" aria-hidden="true" />
+                                      <span>{t('common.preview')}</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      isRequestingAccess ||
+                                      isPreflighting ||
+                                      isDownloadingSelected ||
+                                      isSingleUseCompleted
+                                    }
+                                    onClick={() =>
+                                      handleDownloadAction(null, entry.path, entry.name)
+                                    }
+                                    className="ab-btn ab-btn-ghost h-8 px-2.5 text-[11px] shrink-0"
+                                    aria-label={t('shareDownload.downloadItemAria', { name: entry.name })}
+                                    data-testid={`share-manifest-download-${idx}`}
+                                  >
+                                    <Download className="w-3 h-3" aria-hidden="true" />
+                                    <span className="hidden sm:inline">{t('filePreview.download')}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   {isBundle && hasEncryptedBundleItems ? (
                     <div className="flex flex-col gap-2.5 pt-1">
                       <div
@@ -3038,6 +3518,63 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                           {t('shareDownload.downloadRawEncryptedArchive')}
                         </button>
                       </div>
+                    </div>
+                  ) : hasFolderManifest && !isBundle ? (
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      {selectedManifestEntries.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={
+                            isRequestingAccess ||
+                            isPreflighting ||
+                            isDownloadingSelected ||
+                            isSingleUseCompleted
+                          }
+                          onClick={handleDownloadSelectedManifest}
+                          data-testid="share-download-selected"
+                          className="ab-btn ab-btn-primary flex-1 h-11 px-3 text-sm whitespace-nowrap"
+                        >
+                          {isRequestingAccess || isDownloadingSelected ? (
+                            <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>
+                            {t('shareDownload.downloadSelectedCount', {
+                              count: selectedManifestEntries.length,
+                            })}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={
+                          isRequestingAccess ||
+                          isPreflighting ||
+                          isDownloadingSelected ||
+                          isSingleUseCompleted
+                        }
+                        onClick={() => handleDownloadAction(null)}
+                        data-testid="share-download-all-zip"
+                        className={`ab-btn ${
+                          selectedManifestEntries.length > 0 ? 'ab-btn-ghost' : 'ab-btn-primary'
+                        } flex-1 h-11 px-3 text-sm whitespace-nowrap`}
+                      >
+                        {isRequestingAccess || isPreflighting ? (
+                          <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+                        ) : isSingleUseCompleted ? (
+                          <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isPreflighting
+                            ? t('common.loading')
+                            : isSingleUseCompleted
+                              ? t('shareDownload.downloadStarted')
+                              : t('shareDownload.downloadAllZip')}
+                        </span>
+                      </button>
                     </div>
                   ) : (
                     <button
@@ -3184,7 +3721,13 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
                       type="button"
                       disabled={isRequestingAccess || isPreflighting || isSingleUseCompleted}
                       aria-busy={isRequestingAccess || isPreflighting || undefined}
-                      onClick={() => handleDownloadAction(activePreviewTarget.itemIndex)}
+                      onClick={() =>
+                        handleDownloadAction(
+                          activePreviewTarget.itemIndex,
+                          activePreviewTarget.path ?? null,
+                          activePreviewTarget.name
+                        )
+                      }
                       data-testid="share-preview-download-btn"
                       className="apple-press flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#0B0D11] text-xs font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                     >

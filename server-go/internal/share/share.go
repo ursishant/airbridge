@@ -25,14 +25,16 @@ const (
 	ABENC2FixedPrefixLen = ABENC2HeaderBytes + 4
 	ABENC2MaxPrefixLen   = ABENC2FixedPrefixLen + ABENC2MaxMetaBytes + ABENC2GCMTagBytes
 
-	MaxBundleItems      = 500
-	MaxPendingPerLink   = 50
-	MaxShareUploadFiles = 200
-	PendingRequestTTL   = 2 * time.Minute
-	ApprovalGrantTTL    = 5 * time.Minute
-	MaxSSEPerToken      = 20
-	MaxSSEPerIP         = 15
-	MaxSSETotal         = 200
+	MaxBundleItems            = 500
+	MaxManifestEntries        = 500
+	MaxSelectiveDownloadPaths = 500
+	MaxPendingPerLink         = 50
+	MaxShareUploadFiles       = 200
+	PendingRequestTTL         = 2 * time.Minute
+	ApprovalGrantTTL          = 5 * time.Minute
+	MaxSSEPerToken            = 20
+	MaxSSEPerIP               = 15
+	MaxSSETotal               = 200
 )
 
 var (
@@ -195,30 +197,39 @@ func (l Link) clone() Link {
 	return cp
 }
 
+type ManifestEntry struct {
+	Path      string `json:"path"`
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
+	ItemIndex int    `json:"itemIndex"`
+}
+
 type PublicMeta struct {
-	Token              string     `json:"token"`
-	Mode               string     `json:"mode"`
-	Name               string     `json:"name"`
-	IsDirectory        bool       `json:"isDirectory"`
-	Size               int64      `json:"size"`
-	FileCount          *int       `json:"fileCount"`
-	Items              []LinkItem `json:"items"`
-	IsBundle           bool       `json:"isBundle"`
-	RequiresPIN        bool       `json:"requiresPin"`
-	RequirePIN         bool       `json:"requirePin"`
-	Verified           bool       `json:"verified"`
-	AutoAccept         bool       `json:"autoAccept"`
-	SingleUse          bool       `json:"singleUse"`
-	MaxDownloads       any        `json:"maxDownloads"`
-	DownloadCount      int        `json:"downloadCount"`
-	UploadCount        int        `json:"uploadCount"`
-	RemainingDownloads int        `json:"remainingDownloads"`
-	ExpiresIn          string     `json:"expiresIn"`
-	ExpiresAt          int64      `json:"expiresAt"`
-	Expired            bool       `json:"expired"`
-	Exhausted          bool       `json:"exhausted"`
-	Revoked            bool       `json:"revoked"`
-	HTTPSPort          *int       `json:"httpsPort"`
+	Token              string           `json:"token"`
+	Mode               string           `json:"mode"`
+	Name               string           `json:"name"`
+	IsDirectory        bool             `json:"isDirectory"`
+	Size               int64            `json:"size"`
+	FileCount          *int             `json:"fileCount"`
+	Items              []LinkItem       `json:"items"`
+	Entries            *[]ManifestEntry `json:"entries,omitempty"`
+	ManifestTruncated  *bool            `json:"manifestTruncated,omitempty"`
+	IsBundle           bool             `json:"isBundle"`
+	RequiresPIN        bool             `json:"requiresPin"`
+	RequirePIN         bool             `json:"requirePin"`
+	Verified           bool             `json:"verified"`
+	AutoAccept         bool             `json:"autoAccept"`
+	SingleUse          bool             `json:"singleUse"`
+	MaxDownloads       any              `json:"maxDownloads"`
+	DownloadCount      int              `json:"downloadCount"`
+	UploadCount        int              `json:"uploadCount"`
+	RemainingDownloads int              `json:"remainingDownloads"`
+	ExpiresIn          string           `json:"expiresIn"`
+	ExpiresAt          int64            `json:"expiresAt"`
+	Expired            bool             `json:"expired"`
+	Exhausted          bool             `json:"exhausted"`
+	Revoked            bool             `json:"revoked"`
+	HTTPSPort          *int             `json:"httpsPort"`
 }
 
 type CreateOptions struct {

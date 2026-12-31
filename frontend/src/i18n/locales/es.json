@@ -1646,5 +1646,17 @@
   "ws.mediaErrorRateLimited": "Demasiadas solicitudes de control multimedia. Espera un momento.",
   "ws.mediaErrorUnavailable": "Este control de multimedia o volumen no está disponible en el anfitrión",
   "ws.mediaErrorInvalid": "Comando de multimedia o volumen no válido",
-  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión"
+  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión",
+  "shareDownload.filterFilesPlaceholder": "Filtrar archivos por nombre o ruta...",
+  "shareDownload.filterFilesAria": "Filtrar archivos en la carpeta compartida",
+  "shareDownload.selectAllVisible": "Seleccionar todo",
+  "shareDownload.clearSelection": "Limpiar",
+  "shareDownload.selectedFilesSummary": "{count} seleccionados · {size}",
+  "shareDownload.downloadSelectedCount": "Descargar seleccionados ({count})",
+  "shareDownload.downloadAllZip": "Descargar todo (ZIP)",
+  "shareDownload.manifestTruncatedNotice": "Mostrando los primeros {shown} de {total} archivos. Usa Descargar todo (ZIP) para obtener la carpeta completa.",
+  "shareDownload.manifestTruncatedNoticeShort": "Mostrando los primeros {shown} archivos. Usa Descargar todo (ZIP) para obtener la carpeta completa.",
+  "shareDownload.noMatchingFiles": "Ningún archivo coincide con tu filtro.",
+  "shareDownload.selectFileAria": "Seleccionar {name}",
+  "shareDownload.folderFilesRegionAria": "Archivos en la carpeta compartida"
 }

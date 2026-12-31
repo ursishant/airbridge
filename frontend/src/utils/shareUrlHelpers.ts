@@ -1,11 +1,12 @@
 import { serverUrl } from './serverUrl.ts';
 
-export type ShareEndpoint = 'download' | 'encrypted-header' | 'preview';
+export type ShareEndpoint = 'download' | 'download-selected' | 'encrypted-header' | 'preview';
 
 export interface ShareEndpointUrlOptions {
   accessToken?: string;
   approvalToken?: string;
   itemIndex?: number | null;
+  path?: string | null;
 }
 
 export function buildShareEndpointUrl(
@@ -18,6 +19,9 @@ export function buildShareEndpointUrl(
   if (options.approvalToken) params.set('approval', options.approvalToken);
   if (options.itemIndex !== undefined && options.itemIndex !== null) {
     params.set('item', String(options.itemIndex));
+  }
+  if (typeof options.path === 'string' && options.path.trim().length > 0) {
+    params.set('path', options.path.trim());
   }
 
   const query = params.toString();

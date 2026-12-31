@@ -1646,5 +1646,17 @@
   "ws.mediaErrorRateLimited": "メディア操作リクエストが多すぎます。しばらくお待ちください。",
   "ws.mediaErrorUnavailable": "このメディアまたは音量操作はホストで利用できません",
   "ws.mediaErrorInvalid": "無効なメディアまたは音量コマンドです",
-  "ws.mediaErrorFailed": "ホストのメディアまたは音量の更新に失敗しました"
+  "ws.mediaErrorFailed": "ホストのメディアまたは音量の更新に失敗しました",
+  "shareDownload.filterFilesPlaceholder": "ファイル名またはパスで絞り込み...",
+  "shareDownload.filterFilesAria": "共有フォルダ内のファイルを絞り込み",
+  "shareDownload.selectAllVisible": "すべて選択",
+  "shareDownload.clearSelection": "クリア",
+  "shareDownload.selectedFilesSummary": "{count} 件選択中 · {size}",
+  "shareDownload.downloadSelectedCount": "選択したファイルをダウンロード ({count})",
+  "shareDownload.downloadAllZip": "すべてダウンロード (ZIP)",
+  "shareDownload.manifestTruncatedNotice": "{total} 件中最初の {shown} 件を表示しています。フォルダ全体を取得するには「すべてダウンロード (ZIP)」を使用してください。",
+  "shareDownload.manifestTruncatedNoticeShort": "最初の {shown} 件を表示しています。フォルダ全体を取得するには「すべてダウンロード (ZIP)」を使用してください。",
+  "shareDownload.noMatchingFiles": "一致するファイルがありません。",
+  "shareDownload.selectFileAria": "{name} を選択",
+  "shareDownload.folderFilesRegionAria": "共有フォルダ内のファイル"
 }

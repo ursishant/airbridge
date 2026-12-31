@@ -94,6 +94,36 @@ describe('buildShareEndpointUrl', () => {
     );
   });
 
+  it('supports path query parameter and download-selected endpoint', () => {
+    assert.equal(
+      buildShareEndpointUrl('tok-abc', 'download', {
+        accessToken: 'acc-1',
+        path: 'sub/photo 1.jpg',
+      }),
+      'http://192.168.1.42:5050/api/share/tok-abc/download?access=acc-1&path=sub%2Fphoto+1.jpg'
+    );
+    assert.equal(
+      buildShareEndpointUrl('tok-abc', 'preview', {
+        itemIndex: 0,
+        path: 'notes/readme.txt',
+      }),
+      'http://192.168.1.42:5050/api/share/tok-abc/preview?item=0&path=notes%2Freadme.txt'
+    );
+    assert.equal(
+      buildShareEndpointUrl('tok-abc', 'download-selected', {
+        accessToken: 'acc-1',
+        approvalToken: 'app-2',
+      }),
+      'http://192.168.1.42:5050/api/share/tok-abc/download-selected?access=acc-1&approval=app-2'
+    );
+    assert.equal(
+      buildShareEndpointUrl('tok-abc', 'download', {
+        path: '   ',
+      }),
+      'http://192.168.1.42:5050/api/share/tok-abc/download'
+    );
+  });
+
   it('resolves against the current server origin', () => {
     Object.defineProperty(globalThis, 'window', {
       configurable: true,

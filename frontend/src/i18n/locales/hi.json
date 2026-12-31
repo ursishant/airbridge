@@ -1646,5 +1646,17 @@
   "ws.mediaErrorRateLimited": "बहुत अधिक मीडिया नियंत्रण अनुरोध। कृपया थोड़ी देर प्रतीक्षा करें।",
   "ws.mediaErrorUnavailable": "यह मीडिया या वॉल्यूम नियंत्रण होस्ट पर उपलब्ध नहीं है",
   "ws.mediaErrorInvalid": "अमान्य मीडिया या वॉल्यूम कमांड",
-  "ws.mediaErrorFailed": "होस्ट मीडिया या वॉल्यूम अपडेट करने में विफल"
+  "ws.mediaErrorFailed": "होस्ट मीडिया या वॉल्यूम अपडेट करने में विफल",
+  "shareDownload.filterFilesPlaceholder": "नाम या पथ से फ़ाइलें फ़िल्टर करें...",
+  "shareDownload.filterFilesAria": "साझा फ़ोल्डर में फ़ाइलें फ़िल्टर करें",
+  "shareDownload.selectAllVisible": "सभी चुनें",
+  "shareDownload.clearSelection": "साफ़ करें",
+  "shareDownload.selectedFilesSummary": "{count} चयनित · {size}",
+  "shareDownload.downloadSelectedCount": "चयनित डाउनलोड करें ({count})",
+  "shareDownload.downloadAllZip": "सभी डाउनलोड करें (ZIP)",
+  "shareDownload.manifestTruncatedNotice": "{total} में से पहली {shown} फ़ाइलें दिखाई जा रही हैं। पूरा फ़ोल्डर डाउनलोड करने के लिए सभी डाउनलोड करें (ZIP) का उपयोग करें।",
+  "shareDownload.manifestTruncatedNoticeShort": "पहली {shown} फ़ाइलें दिखाई जा रही हैं। पूरा फ़ोल्डर डाउनलोड करने के लिए सभी डाउनलोड करें (ZIP) का उपयोग करें।",
+  "shareDownload.noMatchingFiles": "आपके फ़िल्टर से कोई फ़ाइल मेल नहीं खाती।",
+  "shareDownload.selectFileAria": "{name} चुनें",
+  "shareDownload.folderFilesRegionAria": "साझा फ़ोल्डर में फ़ाइलें"
 }

@@ -5,12 +5,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -922,5 +925,259 @@ func TestShareDownloadCompletedEventsAndEphemeralPurge(t *testing.T) {
 	}
 	if _, statErr := os.Stat(revPath); !os.IsNotExist(statErr) {
 		t.Fatalf("expected ephemeral file to be deleted on revoke, statErr=%v", statErr)
+	}
+}
+
+func TestShareFolderManifestSingleFileAndSelectiveZip(t *testing.T) {
+	srv, upDir, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
+
+	folderDir := filepath.Join(upDir, "album")
+	subDir := filepath.Join(folderDir, "day1")
+	_ = os.MkdirAll(subDir, 0o755)
+	_ = os.WriteFile(filepath.Join(folderDir, "zeta.txt"), []byte("zeta-body"), 0o644)
+	_ = os.WriteFile(filepath.Join(folderDir, "alpha.txt"), []byte("alpha-body"), 0o644)
+	_ = os.WriteFile(filepath.Join(subDir, "sunset.txt"), []byte("sunset-body"), 0o644)
+	_ = os.WriteFile(filepath.Join(folderDir, ".hidden.txt"), []byte("hidden-body"), 0o644)
+	_ = os.WriteFile(filepath.Join(folderDir, "private.txt"), []byte("targeted-body"), 0o644)
+
+	// Minimal valid ABENC2 file inside subfolder
+	metaCipher := bytes.Repeat([]byte{0xaa}, 24)
+	abenc := make([]byte, 42+len(metaCipher)+16)
+	copy(abenc[:6], "ABENC2")
+	binary.BigEndian.PutUint32(abenc[38:42], uint32(len(metaCipher)))
+	copy(abenc[42:], metaCipher)
+	_ = os.WriteFile(filepath.Join(subDir, "secret.txt.abenc"), abenc, 0o644)
+
+	// Symlink escaping vault
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "outside.txt")
+	_ = os.WriteFile(outsideFile, []byte("outside-secret"), 0o644)
+	symlinkOK := os.Symlink(outsideFile, filepath.Join(folderDir, "evil-link.txt")) == nil
+
+	// Mark private.txt as targeted private file
+	sec.SetTargetedFile("album/private.txt", security.TargetedMeta{RecipientIDs: []string{"dev-only-alice"}})
+
+	// 1. Create open shared folder link and verify GET /meta manifest
+	res := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"album","autoAccept":true}`)
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create folder share status = %d, want 201", res.StatusCode)
+	}
+	var created map[string]any
+	_ = json.NewDecoder(res.Body).Decode(&created)
+	res.Body.Close()
+	tok, _ := created["token"].(string)
+
+	mRes, err := http.Get(srv.URL + "/api/share/" + tok + "/meta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta struct {
+		Entries           []share.ManifestEntry `json:"entries"`
+		ManifestTruncated *bool                 `json:"manifestTruncated"`
+	}
+	_ = json.NewDecoder(mRes.Body).Decode(&meta)
+	mRes.Body.Close()
+	if meta.ManifestTruncated == nil || *meta.ManifestTruncated {
+		t.Fatalf("expected manifestTruncated=false, got %v", meta.ManifestTruncated)
+	}
+	wantPaths := []string{"alpha.txt", "day1/secret.txt.abenc", "day1/sunset.txt", "zeta.txt"}
+	if len(meta.Entries) != len(wantPaths) {
+		t.Fatalf("entries len = %d (%+v), want %d", len(meta.Entries), meta.Entries, len(wantPaths))
+	}
+	for i, wp := range wantPaths {
+		if meta.Entries[i].Path != wp {
+			t.Fatalf("entry[%d].Path = %q, want %q", i, meta.Entries[i].Path, wp)
+		}
+	}
+	if meta.Entries[2].Name != "sunset.txt" || meta.Entries[2].Size != int64(len("sunset-body")) || meta.Entries[2].ItemIndex != 0 {
+		t.Fatalf("unexpected entry[2]: %+v", meta.Entries[2])
+	}
+
+	// 2. Single-file GET/HEAD /download?path=, /preview?path=, /encrypted-header?path=
+	headReq, _ := http.NewRequest(http.MethodHead, srv.URL+"/api/share/"+tok+"/download?path="+url.QueryEscape("day1/sunset.txt"), nil)
+	headRes, err := http.DefaultClient.Do(headReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headRes.Body.Close()
+	if headRes.StatusCode != http.StatusOK {
+		t.Fatalf("HEAD /download?path= status = %d, want 200", headRes.StatusCode)
+	}
+
+	dlRes, err := http.Get(srv.URL + "/api/share/" + tok + "/download?path=" + url.QueryEscape("day1/sunset.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlBody, _ := io.ReadAll(dlRes.Body)
+	dlRes.Body.Close()
+	if dlRes.StatusCode != http.StatusOK || string(dlBody) != "sunset-body" {
+		t.Fatalf("GET /download?path= status=%d body=%q", dlRes.StatusCode, string(dlBody))
+	}
+
+	pvRes, err := http.Get(srv.URL + "/api/share/" + tok + "/preview?path=" + url.QueryEscape("alpha.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pvBody, _ := io.ReadAll(pvRes.Body)
+	pvRes.Body.Close()
+	if pvRes.StatusCode != http.StatusOK || string(pvBody) != "alpha-body" {
+		t.Fatalf("GET /preview?path= status=%d body=%q", pvRes.StatusCode, string(pvBody))
+	}
+
+	pvAbenc, _ := http.Get(srv.URL + "/api/share/" + tok + "/preview?path=" + url.QueryEscape("day1/secret.txt.abenc"))
+	pvAbenc.Body.Close()
+	if pvAbenc.StatusCode != http.StatusForbidden {
+		t.Fatalf("GET /preview .abenc status = %d, want 403", pvAbenc.StatusCode)
+	}
+
+	headEncReq, _ := http.NewRequest(http.MethodHead, srv.URL+"/api/share/"+tok+"/encrypted-header?path="+url.QueryEscape("day1/secret.txt.abenc"), nil)
+	headEncRes, err := http.DefaultClient.Do(headEncReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headEncRes.Body.Close()
+	if headEncRes.StatusCode != http.StatusOK {
+		t.Fatalf("HEAD /encrypted-header?path= status = %d, want 200", headEncRes.StatusCode)
+	}
+
+	getEncRes, err := http.Get(srv.URL + "/api/share/" + tok + "/encrypted-header?path=" + url.QueryEscape("day1/secret.txt.abenc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encBytes, _ := io.ReadAll(getEncRes.Body)
+	getEncRes.Body.Close()
+	if getEncRes.StatusCode != http.StatusOK || len(encBytes) != 42+len(metaCipher) || string(encBytes[:6]) != "ABENC2" {
+		t.Fatalf("GET /encrypted-header?path= status=%d len=%d", getEncRes.StatusCode, len(encBytes))
+	}
+
+	// 3. Reject traversal, absolute, hidden, symlink, targeted, and directory paths (400 or 403)
+	badPaths := []string{"../outside.txt", "/etc/passwd", ".hidden.txt", "private.txt", "day1"}
+	if symlinkOK {
+		badPaths = append(badPaths, "evil-link.txt")
+	}
+	for _, bad := range badPaths {
+		r1, _ := http.Get(srv.URL + "/api/share/" + tok + "/download?path=" + url.QueryEscape(bad))
+		r1.Body.Close()
+		if r1.StatusCode != http.StatusBadRequest && r1.StatusCode != http.StatusForbidden {
+			t.Fatalf("/download?path=%q status = %d, want 400 or 403", bad, r1.StatusCode)
+		}
+		r2, _ := http.Get(srv.URL + "/api/share/" + tok + "/preview?path=" + url.QueryEscape(bad))
+		r2.Body.Close()
+		if r2.StatusCode != http.StatusBadRequest && r2.StatusCode != http.StatusForbidden {
+			t.Fatalf("/preview?path=%q status = %d, want 400 or 403", bad, r2.StatusCode)
+		}
+		payload, _ := json.Marshal(map[string]any{"paths": []string{bad}})
+		r3, _ := http.Post(srv.URL+"/api/share/"+tok+"/download-selected", "application/json", bytes.NewReader(payload))
+		r3.Body.Close()
+		if r3.StatusCode != http.StatusBadRequest && r3.StatusCode != http.StatusForbidden {
+			t.Fatalf("/download-selected [%q] status = %d, want 400 or 403", bad, r3.StatusCode)
+		}
+	}
+
+	// 4. Selective ZIP download with maxDownloads=1 consumes 1 quota and contains only selected files
+	qRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"album","autoAccept":true,"maxDownloads":1}`)
+	var qCreated map[string]any
+	_ = json.NewDecoder(qRes.Body).Decode(&qCreated)
+	qRes.Body.Close()
+	qTok, _ := qCreated["token"].(string)
+
+	// Reject >500 paths before consuming quota
+	tooMany := make([]string, 501)
+	for i := range tooMany {
+		tooMany[i] = "alpha.txt"
+	}
+	tooManyBody, _ := json.Marshal(map[string]any{"paths": tooMany})
+	tmRes, _ := http.Post(srv.URL+"/api/share/"+qTok+"/download-selected", "application/json", bytes.NewReader(tooManyBody))
+	tmRes.Body.Close()
+	if tmRes.StatusCode != http.StatusBadRequest {
+		t.Fatalf("download-selected >500 paths status = %d, want 400", tmRes.StatusCode)
+	}
+
+	selRes, err := http.Post(srv.URL+"/api/share/"+qTok+"/download-selected", "application/json", strings.NewReader(`{"paths":["alpha.txt","day1/sunset.txt"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zipBytes, _ := io.ReadAll(selRes.Body)
+	selRes.Body.Close()
+	if selRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST /download-selected status = %d, want 200", selRes.StatusCode)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatalf("invalid ZIP from /download-selected: %v", err)
+	}
+	if len(zr.File) != 2 {
+		t.Fatalf("ZIP entry count = %d, want 2", len(zr.File))
+	}
+
+	// Exhausted after 1 selective ZIP download
+	afterMeta, _ := http.Get(srv.URL + "/api/share/" + qTok + "/meta")
+	afterMeta.Body.Close()
+	if afterMeta.StatusCode != http.StatusGone {
+		t.Fatalf("expected 410 after consuming quota via /download-selected, got %d", afterMeta.StatusCode)
+	}
+
+	// 5. PIN-protected folder omits entries before verification and includes them after
+	pinRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"album","autoAccept":true,"requirePin":true,"pin":"2468"}`)
+	var pinCreated map[string]any
+	_ = json.NewDecoder(pinRes.Body).Decode(&pinCreated)
+	pinRes.Body.Close()
+	pinTok, _ := pinCreated["token"].(string)
+
+	lockedRes, _ := http.Get(srv.URL + "/api/share/" + pinTok + "/meta")
+	var lockedRaw map[string]any
+	_ = json.NewDecoder(lockedRes.Body).Decode(&lockedRaw)
+	lockedRes.Body.Close()
+	if _, hasEntries := lockedRaw["entries"]; hasEntries {
+		t.Fatalf("expected entries omitted before PIN verification, got %v", lockedRaw["entries"])
+	}
+
+	vRes, _ := http.Post(srv.URL+"/api/share/"+pinTok+"/verify", "application/json", strings.NewReader(`{"pin":"2468"}`))
+	var vData map[string]any
+	_ = json.NewDecoder(vRes.Body).Decode(&vData)
+	vRes.Body.Close()
+	accessTok, _ := vData["accessToken"].(string)
+
+	unlockedReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+pinTok+"/meta", nil)
+	unlockedReq.Header.Set("x-airbridge-share-access", accessTok)
+	unlockedRes, _ := http.DefaultClient.Do(unlockedReq)
+	var unlockedMeta struct {
+		Verified bool                  `json:"verified"`
+		Entries  []share.ManifestEntry `json:"entries"`
+	}
+	_ = json.NewDecoder(unlockedRes.Body).Decode(&unlockedMeta)
+	unlockedRes.Body.Close()
+	if !unlockedMeta.Verified || len(unlockedMeta.Entries) != 4 {
+		t.Fatalf("expected verified=true and 4 entries after PIN, got verified=%v len=%d", unlockedMeta.Verified, len(unlockedMeta.Entries))
+	}
+
+	// 6. Folder with >500 files returns 500 entries and manifestTruncated=true
+	bigDir := filepath.Join(upDir, "big-album")
+	_ = os.MkdirAll(bigDir, 0o755)
+	for i := 0; i < 505; i++ {
+		_ = os.WriteFile(filepath.Join(bigDir, fmt.Sprintf("file-%04d.txt", i)), []byte("x"), 0o644)
+	}
+	bigCreate := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"big-album","autoAccept":true}`)
+	var bigCreated map[string]any
+	_ = json.NewDecoder(bigCreate.Body).Decode(&bigCreated)
+	bigCreate.Body.Close()
+	bigTok, _ := bigCreated["token"].(string)
+
+	bigMetaRes, _ := http.Get(srv.URL + "/api/share/" + bigTok + "/meta")
+	var bigMeta struct {
+		Entries           []share.ManifestEntry `json:"entries"`
+		ManifestTruncated *bool                 `json:"manifestTruncated"`
+	}
+	_ = json.NewDecoder(bigMetaRes.Body).Decode(&bigMeta)
+	bigMetaRes.Body.Close()
+	if bigMeta.ManifestTruncated == nil || !*bigMeta.ManifestTruncated {
+		t.Fatalf("expected manifestTruncated=true for >500 files, got %v", bigMeta.ManifestTruncated)
+	}
+	if len(bigMeta.Entries) != share.MaxManifestEntries {
+		t.Fatalf("entries len = %d, want %d", len(bigMeta.Entries), share.MaxManifestEntries)
+	}
+	if bigMeta.Entries[0].Path != "file-0000.txt" || bigMeta.Entries[499].Path != "file-0499.txt" {
+		t.Fatalf("unexpected deterministic ordering: first=%q last=%q", bigMeta.Entries[0].Path, bigMeta.Entries[499].Path)
 	}
 }
