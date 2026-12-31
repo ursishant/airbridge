@@ -3,6 +3,8 @@ import { X, Folder, FolderOpen, Image as ImageIcon, FileText, Pencil, Check, Ale
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
+import { ShortcutKeyBadge } from './ShortcutKeyBadge';
+import { useIncomingModalShortcuts } from '../hooks/useIncomingModalShortcuts';
 import { useTranslation } from '../i18n';
 import { formatByteCount } from '../utils/formatDuration';
 import type {
@@ -32,16 +34,6 @@ interface IncomingTransferModalProps {
 
 function isImagePath(filePath: string): boolean {
   return /\.(png|jpe?g|gif|webp|avif|bmp|heic|svg)$/i.test(filePath);
-}
-
-const EDITABLE_TARGET_SELECTOR =
-  'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
-const LINK_TARGET_SELECTOR = 'a[href], [role="link"]';
-const BUTTON_TARGET_SELECTOR = 'button, [role="button"]';
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || Boolean(target.closest(EDITABLE_TARGET_SELECTOR));
 }
 
 export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
@@ -319,45 +311,13 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
     }
   };
 
-  const handleDeclineRef = useRef(handleDecline);
-  const handleAcceptRef = useRef(handleAccept);
-
-  useEffect(() => {
-    handleDeclineRef.current = handleDecline;
-    handleAcceptRef.current = handleAccept;
+  useIncomingModalShortcuts({
+    enabled: !isSubmitting && !isEditingFolder && editingPath === null,
+    canAccept: acceptedCount > 0,
+    acceptButtonRef,
+    onAccept: handleAccept,
+    onEscape: handleDecline,
   });
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.repeat) return;
-      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-      if (isSubmitting || isEditingFolder || editingPath !== null) return;
-      if (isEditableTarget(e.target)) return;
-
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        void handleDeclineRef.current();
-        return;
-      }
-
-      if (e.key === 'Enter') {
-        if (acceptedCount === 0) return;
-        const target = e.target instanceof HTMLElement ? e.target : null;
-        if (target) {
-          if (target.closest(LINK_TARGET_SELECTOR)) return;
-          const button = target.closest(BUTTON_TARGET_SELECTOR);
-          if (button && button !== acceptButtonRef.current) return;
-        }
-        e.preventDefault();
-        void handleAcceptRef.current();
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [acceptedCount, editingPath, isEditingFolder, isSubmitting]);
 
   return (
     <AccessibleModal
@@ -665,12 +625,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
           className="inline-flex items-center gap-2 rounded-lg border border-black/15 dark:border-[#242428] bg-transparent px-4 py-2 text-xs font-medium text-[#334155] dark:text-zinc-300 hover:border-black/25 dark:hover:border-zinc-700 hover:bg-black/[0.04] dark:hover:bg-zinc-800/60 hover:text-[#0F1115] dark:hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
         >
           <span>{t('incomingTransfer.decline')}</span>
-          <kbd
-            aria-hidden="true"
-            className="hidden sm:inline-flex items-center rounded border border-black/15 dark:border-white/20 bg-black/[0.04] dark:bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
-          >
+          <ShortcutKeyBadge className="border-black/15 dark:border-white/20 bg-black/[0.04] dark:bg-white/[0.08]">
             Esc
-          </kbd>
+          </ShortcutKeyBadge>
         </button>
         <button
           ref={acceptButtonRef}
@@ -686,12 +643,9 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
               : t('incomingTransfer.accept', { count: acceptedCount })}
           </span>
           {!isSubmitting && (
-            <kbd
-              aria-hidden="true"
-              className="hidden sm:inline-flex items-center rounded border border-white/25 dark:border-black/20 bg-white/15 dark:bg-black/10 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none"
-            >
+            <ShortcutKeyBadge className="border-white/25 dark:border-black/20 bg-white/15 dark:bg-black/10">
               Enter
-            </kbd>
+            </ShortcutKeyBadge>
           )}
         </button>
       </div>
