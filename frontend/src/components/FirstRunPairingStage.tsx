@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { m, useReducedMotion } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -53,6 +53,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
   showToast,
 }) => {
   const { t } = useTranslation();
+  const copyLinkDescId = useId();
   const shouldReduceMotion = Boolean(useReducedMotion());
   const [activeTab, setActiveTab] = useState<PairingMethodTab>('qr');
   const {
@@ -266,7 +267,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                     type="button"
                     onClick={handleCopy}
                     disabled={!linkToCopy}
-                    aria-label={t('pairing.copyJoinLink')}
+                    aria-describedby={copyLinkDescId}
                     title={t('pairing.copyJoinLink')}
                     className="apple-press shrink-0 inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11px] font-semibold transition-colors disabled:opacity-40"
                     style={
@@ -287,6 +288,9 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                       </>
                     )}
                   </button>
+                  <span id={copyLinkDescId} className="sr-only">
+                    {t('pairing.copyJoinLink')}
+                  </span>
                 </div>
 
                 {useMdns && fallbackIpPort && (

@@ -120,6 +120,11 @@ function IncomingFolderHarness({ folderPickerEnabled, pickMode }) {
 
   const handlePickFolder = async (initialPath) => {
     setPickCalls((prev) => [...prev, initialPath ?? '']);
+    if (pickMode === 'deferred') {
+      return await new Promise((resolve) => {
+        window.__resolveFolderPick = resolve;
+      });
+    }
     if (pickMode === 'cancel') {
       return { ok: true, cancelled: true };
     }
@@ -375,7 +380,14 @@ async function run() {
         waitUntil: 'domcontentloaded',
       });
 
-      await page.getByRole('button', { name: 'Browse for destination folder' }).waitFor({ state: 'visible' });
+      const browseBtn = page.getByRole('button', { name: 'Browse', exact: true });
+      await browseBtn.waitFor({ state: 'visible' });
+      assert.equal(await browseBtn.getAttribute('aria-label'), null);
+      const browseDesc = await browseBtn.evaluate((el) => {
+        const id = el.getAttribute('aria-describedby');
+        return id ? document.getElementById(id)?.textContent?.trim() || '' : '';
+      });
+      assert.equal(browseDesc, 'Browse for destination folder');
       assert.equal(await page.getByText('Conflict', { exact: true }).count(), 1);
 
       if (captureScreenshots) {
@@ -383,7 +395,7 @@ async function run() {
         await page.screenshot({ path: '/tmp/incoming-transfer-folder-picker.png' });
       }
 
-      await page.getByRole('button', { name: 'Browse for destination folder' }).click();
+      await browseBtn.click();
       await page.getByText('~/Desktop/DesignDrop', { exact: true }).waitFor({ state: 'visible' });
       await page.getByText('Conflict', { exact: true }).waitFor({ state: 'hidden' });
 
@@ -402,7 +414,7 @@ async function run() {
         waitUntil: 'domcontentloaded',
       });
 
-      await page.getByRole('button', { name: 'Browse for destination folder' }).click();
+      await page.getByRole('button', { name: 'Browse', exact: true }).click();
       await page.waitForFunction(
         () => JSON.parse(document.querySelector('[data-testid="pick-calls-json"]')?.textContent || '[]').length === 1
       );
@@ -422,10 +434,57 @@ async function run() {
       });
 
       await page.getByRole('button', { name: 'Override folder' }).waitFor({ state: 'visible' });
-      assert.equal(await page.getByRole('button', { name: 'Browse for destination folder' }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Browse', exact: true }).count(), 0);
 
       await page.close();
       console.log('PASS: IncomingTransferModal hides Browse when folderPicker is false');
+    }
+
+    // 6b. IncomingTransferModal: Browse keeps focus with aria-busy and aria-disabled while picking and blocks duplicate clicks
+    {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await page.goto(`${baseUrl}/__save_folder_picker_harness?view=incoming&folderPicker=true&pickMode=deferred`, {
+        waitUntil: 'domcontentloaded',
+      });
+
+      const browseBtn = page.getByRole('button', { name: 'Browse', exact: true });
+      await browseBtn.waitFor({ state: 'visible' });
+      await browseBtn.focus();
+      await browseBtn.click();
+
+      const browsingBtn = page.getByRole('button', { name: 'Browsing...', exact: true });
+      await browsingBtn.waitFor({ state: 'visible' });
+      assert.equal(await browsingBtn.getAttribute('aria-busy'), 'true');
+      assert.equal(await browsingBtn.getAttribute('aria-disabled'), 'true');
+      assert.equal(
+        await browsingBtn.evaluate((el) => el.hasAttribute('disabled')),
+        false,
+        'Busy Browse button must remain focusable (not natively disabled)'
+      );
+      assert.equal(
+        await browsingBtn.evaluate((el) => document.activeElement === el),
+        true,
+        'Keyboard focus must remain on Browse button during folder selection'
+      );
+
+      // Duplicate click while picking must be ignored
+      await browsingBtn.click({ force: true });
+      assert.deepEqual(
+        JSON.parse(await page.getByTestId('pick-calls-json').textContent()),
+        ['~/Downloads/AirBridge'],
+        'Duplicate Browse click while picking must be blocked'
+      );
+
+      // Resolve picker and verify busy attributes clear
+      await page.evaluate(() => {
+        window.__resolveFolderPick?.({ ok: true, cancelled: true });
+      });
+      await browseBtn.waitFor({ state: 'visible' });
+      assert.equal(await browseBtn.getAttribute('aria-busy'), null);
+      assert.equal(await browseBtn.getAttribute('aria-disabled'), null);
+
+      await page.close();
+      console.log('PASS: IncomingTransferModal Browse preserves focus with aria-busy/aria-disabled and blocks duplicate clicks');
     }
 
     // 7. SecurityTabPanel: expanded absolute server downloadsDir preserves active preset highlight

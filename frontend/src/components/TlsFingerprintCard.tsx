@@ -30,6 +30,7 @@ import {
   type TlsVisualIconKey,
 } from '../utils/tlsVisualFingerprint';
 import { useTranslation } from '../i18n';
+import { LiveStatusRegion } from './LiveStatusRegion';
 
 const ICON_COMPONENTS: Record<TlsVisualIconKey, LucideIcon> = {
   shield: Shield,
@@ -84,6 +85,8 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
 }) => {
   const { t } = useTranslation();
   const hexPanelId = useId();
+  const copyDescId = useId();
+  const gridDescId = useId();
   const [showHex, setShowHex] = useState(defaultShowHex);
   const [internalCopied, setInternalCopied] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -107,6 +110,7 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
   }
 
   const isCopied = controlledCopied !== undefined ? controlledCopied : internalCopied;
+  const shouldAnnounceInternally = !onCopy && !onCopied;
 
   const handleCopy = async () => {
     if (onCopy) {
@@ -159,7 +163,7 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
             type="button"
             data-testid="tls-fingerprint-copy"
             onClick={() => void handleCopy()}
-            aria-label={t('officeSecurity.copyTlsFingerprint')}
+            aria-describedby={copyDescId}
             className="ab-btn ab-btn-ghost ab-target-min px-2 py-1 min-h-[24px] rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
           >
             {isCopied ? (
@@ -178,6 +182,9 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
               </>
             )}
           </button>
+          <span id={copyDescId} className="sr-only">
+            {t('officeSecurity.copyTlsFingerprint')}
+          </span>
         </div>
       </div>
 
@@ -187,6 +194,7 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
           dir="ltr"
           role="img"
           aria-label={t('tlsFingerprint.visualGridAriaLabel')}
+          aria-describedby={gridDescId}
           data-testid="tls-fingerprint-grid"
           className="grid grid-cols-4 gap-1 p-1.5 rounded-lg border shrink-0"
           style={{
@@ -210,6 +218,9 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
             );
           })}
         </div>
+        <span id={gridDescId} dir="ltr" className="sr-only">
+          {trimmedFingerprint}
+        </span>
 
         <div className="min-w-0 flex-1 space-y-2 text-start">
           <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
@@ -249,6 +260,17 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
             {trimmedFingerprint}
           </span>
         </div>
+      )}
+
+      {shouldAnnounceInternally && (
+        <LiveStatusRegion
+          politeness="polite"
+          visuallyHidden
+          active={internalCopied}
+          data-testid="tls-fingerprint-copy-status"
+        >
+          {t('officeSecurity.tlsFingerprintCopied')}
+        </LiveStatusRegion>
       )}
     </div>
   );

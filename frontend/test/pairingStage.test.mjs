@@ -38,6 +38,7 @@ const params = new URLSearchParams(window.location.search);
 const mode = params.get('mode') || 'stage';
 const theme = params.get('theme') || 'dark';
 const tlsEnabled = params.get('tls') !== '0' && params.get('httpOnly') !== '1';
+const customFingerprint = params.get('fp') || 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99';
 const hostToken = params.get('hostToken') || '';
 if (hostToken) {
   sessionStorage.setItem('airbridge_host_token', hostToken);
@@ -58,7 +59,7 @@ const serverInfo = {
   mdnsUrl: 'http://airbridge.local:5050',
   mdnsHttpsUrl: tlsEnabled ? 'https://airbridge.local:5443' : undefined,
   mdnsActive: true,
-  tlsFingerprint: tlsEnabled ? 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99' : undefined,
+  tlsFingerprint: tlsEnabled ? customFingerprint : undefined,
   isHost: true,
   allIps: [
     { interface: 'en0', address: '192.168.1.42', isWifi: true },
@@ -281,6 +282,30 @@ try {
   // 1. Test FirstRunPairingStage (dark mode)
   await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=stage&theme=dark`, { waitUntil: 'networkidle' });
 
+  // Verify QR tab copy button exposes visible text as accessible name and context via aria-describedby (WCAG 2.5.3)
+  await page.evaluate(() => {
+    window.__copiedTexts = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text) => {
+          window.__copiedTexts.push(text);
+        },
+      },
+    });
+  });
+  const qrCopyBtn = page.getByRole('button', { name: 'Copy', exact: true });
+  await qrCopyBtn.waitFor({ state: 'visible' });
+  assert.equal(await qrCopyBtn.getAttribute('aria-label'), null, 'QR tab copy button must not use static aria-label');
+  const qrCopyDescText = await qrCopyBtn.evaluate((el) => {
+    const id = el.getAttribute('aria-describedby');
+    return id ? document.getElementById(id)?.textContent?.trim() || '' : '';
+  });
+  assert.equal(qrCopyDescText, 'Copy join link');
+  await qrCopyBtn.click();
+  const qrCopiedBtn = page.getByRole('button', { name: 'Copied!', exact: true });
+  await qrCopiedBtn.waitFor({ state: 'visible' });
+
   // Switch to 6-Digit Code tab
   await page.getByRole('tab', { name: '6-Digit Code' }).click();
   await page.getByTestId('first-run-pairing-code').waitFor({ state: 'visible' });
@@ -298,6 +323,29 @@ try {
   assert.equal(await fpToggle.getAttribute('aria-expanded'), 'false');
   assert.equal(await fpToggle.getAttribute('aria-controls'), null);
   assert.equal(await page.getByTestId('tls-fingerprint-hex').count(), 0);
+
+  // Verify 4x4 visual grid exposes unique certificate fingerprint via aria-describedby while hex panel is collapsed (WCAG 1.1.1)
+  const fpGridDescA = await fpGrid.evaluate((el) => {
+    const id = el.getAttribute('aria-describedby');
+    return id ? document.getElementById(id)?.textContent?.trim() || '' : '';
+  });
+  assert.equal(fpGridDescA, 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99');
+
+  // Verify TlsFingerprintCard inside FirstRunPairingStage (which provides onCopied toast) omits internal live region
+  assert.equal(
+    await page.getByTestId('tls-fingerprint-copy-status').count(),
+    0,
+    'TlsFingerprintCard must not render internal LiveStatusRegion when onCopied is provided'
+  );
+
+  // Verify TlsFingerprintCard copy button uses visible text as accessible name and aria-describedby for context
+  const fpCopyPre = page.getByTestId('tls-fingerprint-copy');
+  assert.equal(await fpCopyPre.getAttribute('aria-label'), null);
+  const fpCopyDesc = await fpCopyPre.evaluate((el) => {
+    const id = el.getAttribute('aria-describedby');
+    return id ? document.getElementById(id)?.textContent?.trim() || '' : '';
+  });
+  assert.equal(fpCopyDesc, 'Copy TLS fingerprint');
 
   await fpToggle.click();
   const fpHex = page.getByTestId('tls-fingerprint-hex');
@@ -531,9 +579,73 @@ try {
   await page.getByRole('button', { name: /HTTPS \(PWA\)/i }).click();
   await page.getByTestId('tls-fingerprint-grid').waitFor({ state: 'visible' });
   assert.equal(await page.getByTestId('tls-fingerprint-grid').locator('[data-testid="tls-fingerprint-cell"]').count(), 16);
+
+  // Verify copying join link and TLS fingerprint inside DevicePairingQR populate role="status" live regions (WCAG 4.1.3)
+  await page.evaluate(() => {
+    window.__copiedTexts = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text) => {
+          window.__copiedTexts.push(text);
+        },
+      },
+    });
+  });
+  const modalCopyButtons = page.locator('[role="dialog"] button', { hasText: /^Copy$/ });
+  await modalCopyButtons.first().click();
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('[data-testid="pairing-modal-link-copied-status"]');
+      return (
+        el &&
+        el.getAttribute('role') === 'status' &&
+        el.getAttribute('aria-live') === 'polite' &&
+        el.classList.contains('sr-only') &&
+        (el.textContent || '').includes('Pairing link copied')
+      );
+    },
+    null,
+    { timeout: 1500 }
+  );
+
+  await page.getByTestId('tls-fingerprint-copy').click();
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('[data-testid="tls-fingerprint-copy-status"]');
+      return (
+        el &&
+        el.getAttribute('role') === 'status' &&
+        el.getAttribute('aria-live') === 'polite' &&
+        el.classList.contains('sr-only') &&
+        (el.textContent || '').includes('Copied TLS SHA-256 fingerprint')
+      );
+    },
+    null,
+    { timeout: 1500 }
+  );
+
   await page.getByTestId('tls-fingerprint-toggle').click();
   await page.getByTestId('tls-fingerprint-hex').waitFor({ state: 'visible' });
   assert.equal((await page.getByTestId('tls-fingerprint-hex').textContent())?.trim(), 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99');
+
+  // Verify distinct certificate produces distinct aria-describedby fingerprint text while hex panel is collapsed
+  const secondFingerprint = '11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00';
+  await page.goto(
+    `${baseUrl}/pairing-stage-harness.html?mode=security-remote&theme=dark&fp=${encodeURIComponent(secondFingerprint)}`,
+    { waitUntil: 'domcontentloaded' }
+  );
+  const secondGrid = page.getByTestId('tls-fingerprint-grid');
+  await secondGrid.waitFor({ state: 'visible' });
+  assert.equal(await page.getByTestId('tls-fingerprint-hex').count(), 0);
+  const fpGridDescB = await secondGrid.evaluate((el) => {
+    const id = el.getAttribute('aria-describedby');
+    return id ? document.getElementById(id)?.textContent?.trim() || '' : '';
+  });
+  assert.equal(fpGridDescB, secondFingerprint);
+  assert.notEqual(fpGridDescB, fpGridDescA, 'Distinct certificates must expose distinct aria-describedby fingerprint text');
+  await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=modal&theme=dark`, { waitUntil: 'domcontentloaded' });
+  await page.getByTestId('pairing-modal-code-value').waitFor({ state: 'visible' });
 
   if (SCREENSHOT_DIR) {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'device-pairing-modal-dark.png') });

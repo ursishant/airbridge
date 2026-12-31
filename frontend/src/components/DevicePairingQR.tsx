@@ -1,6 +1,6 @@
 import { serverUrl } from '../utils/serverUrl';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
-import React, { useState, useId } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   X,
@@ -60,6 +60,15 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   const { t } = useTranslation();
   const titleId = useId();
   const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   const isHost = Boolean(serverInfo?.isHost);
   const canUseQrJoinTickets = isCapabilitySupported(serverInfo?.capabilities, 'qrJoinTickets');
@@ -118,7 +127,13 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
     const success = await copyToClipboard(currentUrl);
     if (success) {
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = setTimeout(() => {
+        setCopied(false);
+        copiedTimerRef.current = null;
+      }, 2000);
     }
   };
 
@@ -344,6 +359,14 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 )}
               </button>
             </div>
+            <LiveStatusRegion
+              politeness="polite"
+              visuallyHidden
+              active={copied}
+              data-testid="pairing-modal-link-copied-status"
+            >
+              {t('pairing.linkCopied')}
+            </LiveStatusRegion>
 
             {useHttps && serverInfo?.tlsFingerprint && (
               <TlsFingerprintCard
