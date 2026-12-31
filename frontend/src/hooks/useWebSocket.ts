@@ -2414,6 +2414,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           return;
         }
         setIsConnected(false);
+        setMediaState(null);
         markDirectoryOffline();
         wsRef.current = null;
         prevOnlinePeerIdsRef.current.clear();

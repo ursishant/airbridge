@@ -8,6 +8,7 @@ import {
   SkipForward,
   Volume2,
   VolumeX,
+  WifiOff,
 } from 'lucide-react';
 import type { RoomSettings } from '../hooks/useWebSocket';
 import {
@@ -15,6 +16,14 @@ import {
   type MediaAction,
   type RemoteMediaState,
 } from '../utils/remoteMedia';
+import {
+  VOLUME_DEBOUNCE_MS,
+  VOLUME_RECONCILE_TIMEOUT_MS,
+  resolveActiveDraftVolume,
+  resolvePrimaryPlaybackAction,
+  resolveRemoteMediaCardState,
+  type VolumeDraftState,
+} from '../utils/remoteMediaCardState';
 import { useTranslation } from '../i18n';
 
 interface RemoteMediaCardProps {
@@ -31,8 +40,6 @@ interface RemoteMediaCardProps {
   onUpdateRoomSettings?: (updates: Partial<RoomSettings>) => Promise<boolean>;
 }
 
-const VOLUME_DEBOUNCE_MS = 100;
-
 export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   isConnected,
   isHost,
@@ -48,10 +55,31 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
 }) => {
   const { t } = useTranslation();
   const volumeSliderId = useId();
-  const [draftVolume, setDraftVolume] = useState<number | null>(null);
+  const [volumeDraft, setVolumeDraft] = useState<VolumeDraftState | null>(null);
+  const [prevIsConnected, setPrevIsConnected] = useState(isConnected);
   const [togglingSetting, setTogglingSetting] = useState(false);
   const debounceTimerRef = useRef<number | null>(null);
+  const reconcileTimerRef = useRef<number | null>(null);
   const pendingVolumeRef = useRef<number | null>(null);
+  const isDraggingRef = useRef(false);
+  const latestMediaStateRef = useRef<RemoteMediaState | null>(mediaState);
+
+  if (prevIsConnected !== isConnected) {
+    setPrevIsConnected(isConnected);
+    if (!isConnected) {
+      setVolumeDraft(null);
+    }
+  }
+
+  const cardState = resolveRemoteMediaCardState({
+    isConnected,
+    allowRemoteMediaControl,
+    mediaState,
+  });
+
+  useEffect(() => {
+    latestMediaStateRef.current = mediaState;
+  }, [mediaState]);
 
   useEffect(() => {
     if (isConnected && allowRemoteMediaControl && onRequestMediaState) {
@@ -60,41 +88,104 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   }, [isConnected, allowRemoteMediaControl, onRequestMediaState]);
 
   useEffect(() => {
+    if (cardState !== 'ready') {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (reconcileTimerRef.current !== null) {
+        window.clearTimeout(reconcileTimerRef.current);
+        reconcileTimerRef.current = null;
+      }
+      pendingVolumeRef.current = null;
+      isDraggingRef.current = false;
+    }
+  }, [cardState]);
+
+  useEffect(() => {
     return () => {
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current);
       }
+      if (reconcileTimerRef.current !== null) {
+        window.clearTimeout(reconcileTimerRef.current);
+      }
     };
   }, []);
 
+  const scheduleReconciliation = () => {
+    if (reconcileTimerRef.current !== null) {
+      window.clearTimeout(reconcileTimerRef.current);
+    }
+    reconcileTimerRef.current = window.setTimeout(() => {
+      reconcileTimerRef.current = null;
+      if (!isDraggingRef.current && pendingVolumeRef.current === null) {
+        setVolumeDraft(null);
+      }
+    }, VOLUME_RECONCILE_TIMEOUT_MS);
+  };
+
+  const commitVolume = (value: number, dragging: boolean) => {
+    pendingVolumeRef.current = null;
+    onSetHostVolume?.(value);
+    setVolumeDraft({
+      value,
+      baselineMediaState: latestMediaStateRef.current,
+      sent: true,
+      isDragging: dragging,
+    });
+    scheduleReconciliation();
+  };
+
+  const handleVolumePointerDown = () => {
+    isDraggingRef.current = true;
+    setVolumeDraft((prev) => (prev ? { ...prev, isDragging: true } : prev));
+  };
+
   const flushPendingVolume = () => {
+    isDraggingRef.current = false;
     if (debounceTimerRef.current !== null) {
       window.clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
     if (pendingVolumeRef.current !== null) {
-      const next = pendingVolumeRef.current;
-      pendingVolumeRef.current = null;
-      onSetHostVolume?.(next);
+      commitVolume(pendingVolumeRef.current, false);
+      return;
     }
-    setDraftVolume(null);
+    setVolumeDraft((prev) => {
+      if (!prev) return null;
+      if (prev.sent && latestMediaStateRef.current !== prev.baselineMediaState) {
+        if (reconcileTimerRef.current !== null) {
+          window.clearTimeout(reconcileTimerRef.current);
+          reconcileTimerRef.current = null;
+        }
+        return null;
+      }
+      return { ...prev, isDragging: false };
+    });
   };
 
   const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const clamped = clampVolumePercent(Number(e.target.value));
-    setDraftVolume(clamped);
     pendingVolumeRef.current = clamped;
+    setVolumeDraft({
+      value: clamped,
+      baselineMediaState: mediaState,
+      sent: false,
+      isDragging: isDraggingRef.current,
+    });
     if (debounceTimerRef.current !== null) {
       window.clearTimeout(debounceTimerRef.current);
+    }
+    if (reconcileTimerRef.current !== null) {
+      window.clearTimeout(reconcileTimerRef.current);
+      reconcileTimerRef.current = null;
     }
     debounceTimerRef.current = window.setTimeout(() => {
       debounceTimerRef.current = null;
       if (pendingVolumeRef.current !== null) {
-        const val = pendingVolumeRef.current;
-        pendingVolumeRef.current = null;
-        onSetHostVolume?.(val);
+        commitVolume(pendingVolumeRef.current, isDraggingRef.current);
       }
-      setDraftVolume(null);
     }, VOLUME_DEBOUNCE_MS);
   };
 
@@ -110,36 +201,48 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
     }
   };
 
-  const isPlaying = mediaState?.status === 'playing';
-  const isPaused = mediaState?.status === 'paused';
-  const hasCapabilities = Boolean(mediaState?.capabilities);
-  const canControlMedia = hasCapabilities
-    ? Boolean(mediaState?.capabilities.media)
-    : true;
-  const canControlVolume = hasCapabilities
-    ? Boolean(mediaState?.capabilities.volume)
-    : true;
-  const neitherAvailable = hasCapabilities && !canControlMedia && !canControlVolume;
+  const activeDraftVolume = resolveActiveDraftVolume({
+    cardState,
+    volumeDraft,
+    mediaState,
+  });
+
+  const playbackStatus = mediaState?.status ?? 'unknown';
+  const isPlaying = playbackStatus === 'playing';
+  const isPaused = playbackStatus === 'paused';
+  const isStopped = playbackStatus === 'stopped';
+  const isUnknownStatus = playbackStatus === 'unknown';
+  const canControlMedia = Boolean(mediaState?.capabilities.media);
+  const canControlVolume = Boolean(mediaState?.capabilities.volume);
 
   const displayedVolume =
-    draftVolume !== null
-      ? draftVolume
+    activeDraftVolume !== null
+      ? activeDraftVolume
       : typeof mediaState?.volume === 'number'
       ? mediaState.volume
-      : 50;
+      : null;
   const isMuted = Boolean(mediaState?.muted);
+  const primaryPlaybackAction = resolvePrimaryPlaybackAction(playbackStatus);
+  const primaryPlaybackLabel = isPlaying
+    ? t('tools.mediaPause')
+    : isUnknownStatus
+    ? t('tools.mediaPlayPause')
+    : t('tools.mediaPlay');
 
   const statusLabel = isPlaying
     ? t('tools.mediaStatusPlaying')
     : isPaused
     ? t('tools.mediaStatusPaused')
-    : t('tools.mediaStatusStopped');
+    : isStopped
+    ? t('tools.mediaStatusStopped')
+    : null;
 
   return (
     <div
       className="p-4 space-y-3"
       style={{ borderColor: 'var(--border)' }}
       data-testid="remote-media-card"
+      data-card-state={cardState}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -147,7 +250,7 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
             className="w-5 h-5 shrink-0"
             style={{
               color:
-                isConnected && allowRemoteMediaControl
+                cardState === 'ready' || cardState === 'syncing'
                   ? 'var(--accent)'
                   : 'var(--text-tertiary)',
             }}
@@ -198,7 +301,24 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
         )}
       </div>
 
-      {!allowRemoteMediaControl ? (
+      {cardState === 'offline' ? (
+        <div
+          className="rounded-xl px-3.5 py-3 flex items-center gap-2.5 text-xs"
+          style={{
+            background: 'var(--surface-alt)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-secondary)',
+          }}
+          data-testid="remote-media-offline-notice"
+        >
+          <WifiOff
+            className="w-4 h-4 shrink-0"
+            style={{ color: 'var(--text-tertiary)' }}
+            aria-hidden="true"
+          />
+          <span>{t('tools.mediaOfflineNotice')}</span>
+        </div>
+      ) : cardState === 'disabled' ? (
         <div
           className="rounded-xl px-3.5 py-3 flex items-center gap-2.5 text-xs"
           style={{
@@ -215,7 +335,51 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
               : t('tools.mediaDisabledPeerNotice', { host: hostLabel })}
           </span>
         </div>
-      ) : neitherAvailable ? (
+      ) : cardState === 'syncing' ? (
+        <div
+          className="space-y-3"
+          role="status"
+          aria-label={t('tools.mediaSyncing')}
+          data-testid="remote-media-syncing-skeleton"
+        >
+          <div
+            className="rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ab-skeleton-pulse"
+            style={{
+              background: 'var(--surface-alt)',
+              border: '1px solid var(--border)',
+            }}
+            aria-hidden="true"
+          >
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div
+                className="h-4 w-36 rounded"
+                style={{ background: 'var(--border)' }}
+              />
+              <div
+                className="h-3 w-24 rounded"
+                style={{ background: 'var(--border)' }}
+              />
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div className="h-9 w-9 rounded-lg" style={{ background: 'var(--border)' }} />
+              <div className="h-9 w-9 rounded-lg" style={{ background: 'var(--border)' }} />
+              <div className="h-9 w-9 rounded-lg" style={{ background: 'var(--border)' }} />
+            </div>
+          </div>
+          <div
+            className="rounded-xl p-3 flex items-center gap-3 ab-skeleton-pulse"
+            style={{
+              background: 'var(--surface-alt)',
+              border: '1px solid var(--border)',
+            }}
+            aria-hidden="true"
+          >
+            <div className="h-9 w-9 rounded-lg shrink-0" style={{ background: 'var(--border)' }} />
+            <div className="flex-1 h-2 rounded-full" style={{ background: 'var(--border)' }} />
+            <div className="h-4 w-10 rounded shrink-0" style={{ background: 'var(--border)' }} />
+          </div>
+        </div>
+      ) : cardState === 'unavailable' ? (
         <div
           className="rounded-xl px-3.5 py-3 text-xs"
           style={{
@@ -247,19 +411,21 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
                   >
                     {mediaState?.title || t('tools.mediaNothingPlaying')}
                   </p>
-                  <span
-                    className="text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0"
-                    style={{
-                      background: isPlaying
-                        ? 'color-mix(in srgb, var(--success) 16%, transparent)'
-                        : 'var(--surface)',
-                      color: isPlaying ? 'var(--success)' : 'var(--text-secondary)',
-                      border: '1px solid var(--border)',
-                    }}
-                    data-testid="remote-media-status-badge"
-                  >
-                    {statusLabel}
-                  </span>
+                  {statusLabel && (
+                    <span
+                      className="text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-md shrink-0"
+                      style={{
+                        background: isPlaying
+                          ? 'color-mix(in srgb, var(--success) 16%, transparent)'
+                          : 'var(--surface)',
+                        color: isPlaying ? 'var(--success)' : 'var(--text-secondary)',
+                        border: '1px solid var(--border)',
+                      }}
+                      data-testid="remote-media-status-badge"
+                    >
+                      {statusLabel}
+                    </span>
+                  )}
                 </div>
                 {mediaState?.artist && (
                   <p
@@ -286,16 +452,10 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    onSendMediaCommand?.(isPlaying ? 'pause' : 'play')
-                  }
+                  onClick={() => onSendMediaCommand?.(primaryPlaybackAction)}
                   disabled={!isConnected || !onSendMediaCommand}
-                  aria-label={
-                    isPlaying ? t('tools.mediaPause') : t('tools.mediaPlay')
-                  }
-                  title={
-                    isPlaying ? t('tools.mediaPause') : t('tools.mediaPlay')
-                  }
+                  aria-label={primaryPlaybackLabel}
+                  title={primaryPlaybackLabel}
                   data-testid="remote-media-play-pause"
                   className="ab-btn ab-btn-primary h-9 w-9 p-0 justify-center"
                 >
@@ -358,23 +518,40 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
                   min={0}
                   max={100}
                   step={1}
-                  value={displayedVolume}
-                  disabled={!isConnected || !onSetHostVolume}
+                  value={displayedVolume ?? 0}
+                  disabled={!isConnected || !onSetHostVolume || displayedVolume === null}
+                  onPointerDown={handleVolumePointerDown}
                   onChange={handleVolumeChange}
                   onPointerUp={flushPendingVolume}
+                  onPointerCancel={flushPendingVolume}
                   onKeyUp={flushPendingVolume}
                   onBlur={flushPendingVolume}
-                  aria-valuetext={`${displayedVolume}%`}
+                  aria-valuetext={displayedVolume === null ? '--' : `${displayedVolume}%`}
                   data-testid="remote-media-volume-slider"
-                  className="w-full h-2 rounded-lg cursor-pointer accent-[var(--accent)] disabled:opacity-50"
+                  className="w-full h-2 rounded-lg cursor-pointer accent-[var(--accent)] disabled:opacity-50 disabled:cursor-not-allowed"
                 />
-                <span
-                  className="text-xs font-mono tabular-nums w-10 text-end shrink-0"
-                  style={{ color: 'var(--text-secondary)' }}
-                  data-testid="remote-media-volume-value"
-                >
-                  {isMuted ? t('tools.mediaMutedShort') : `${displayedVolume}%`}
-                </span>
+                <div className="flex items-center justify-end gap-2 shrink-0">
+                  <span
+                    className="text-xs font-mono tabular-nums min-w-[2.5rem] text-end shrink-0"
+                    style={{ color: 'var(--text-secondary)' }}
+                    data-testid="remote-media-volume-value"
+                  >
+                    {isMuted
+                      ? t('tools.mediaMutedShort')
+                      : displayedVolume === null
+                      ? '--'
+                      : `${displayedVolume}%`}
+                  </span>
+                  {activeDraftVolume !== null && (
+                    <span
+                      className="text-[11px] font-mono shrink-0"
+                      style={{ color: 'var(--text-tertiary)' }}
+                      data-testid="remote-media-volume-syncing"
+                    >
+                      {t('tools.mediaSyncing')}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
           )}
