@@ -10,6 +10,7 @@ const {
   deleteHierarchicalKeys,
   renameHierarchicalKeys,
 } = require('./pathMapUtils');
+const { normalizePersistedRemoteCommands } = require('./remoteCommands');
 
 const MAX_PERSISTED_KNOWN_DEVICE_IPS = 1000;
 const MAX_IPS_PER_DEVICE = 16;
@@ -389,7 +390,9 @@ class StateStore {
         collisionPolicy: DEFAULT_COLLISION_POLICY,
         requireReceiveReview: false,
         allowRemoteMediaControl: false,
+        allowRemoteHostCommands: false,
       },
+      remoteCommands: [],
       networkSettings: {
         ...DEFAULT_NETWORK_SETTINGS,
         interfacePatterns: [],
@@ -1075,6 +1078,15 @@ class StateStore {
           this.state.roomSettings.allowRemoteMediaControl =
             parsed.roomSettings.allowRemoteMediaControl;
         }
+        if (typeof parsed.roomSettings.allowRemoteHostCommands === 'boolean') {
+          this.state.roomSettings.allowRemoteHostCommands =
+            parsed.roomSettings.allowRemoteHostCommands;
+        }
+      }
+      if (Array.isArray(parsed.remoteCommands)) {
+        this.state.remoteCommands = normalizePersistedRemoteCommands(
+          parsed.remoteCommands,
+        );
       }
       if (
         parsed.networkSettings &&
@@ -1490,7 +1502,13 @@ class StateStore {
         allowRemoteMediaControl: Boolean(
           this.state.roomSettings?.allowRemoteMediaControl,
         ),
+        allowRemoteHostCommands: Boolean(
+          this.state.roomSettings?.allowRemoteHostCommands,
+        ),
       },
+      remoteCommands: normalizePersistedRemoteCommands(
+        this.state.remoteCommands,
+      ),
       networkSettings: normalizeNetworkSettings(this.state.networkSettings),
       hostClipboardSync: normalizeHostClipboardSync(
         this.state.hostClipboardSync,

@@ -22,6 +22,15 @@ const (
 	MaxChatTextBytes   = 16384
 	MaxChatAttachments = 20
 	MaxClipboardBytes  = 256 * 1024
+
+	MaxRemoteCommands       = 50
+	MaxRemoteCommandLabel   = 64
+	MaxRemoteCommandLength  = 512
+	MaxRemoteCommandArgs    = 32
+	MaxRemoteCommandArgLen  = 512
+	MinRemoteCommandTimeout = 1000
+	MaxRemoteCommandTimeout = 60000
+	DefRemoteCommandTimeout = 15000
 )
 
 var (
@@ -97,6 +106,24 @@ type RoomSettings struct {
 	CollisionPolicy         string `json:"collisionPolicy"`
 	RequireReceiveReview    bool   `json:"requireReceiveReview"`
 	AllowRemoteMediaControl bool   `json:"allowRemoteMediaControl"`
+	AllowRemoteHostCommands bool   `json:"allowRemoteHostCommands"`
+}
+
+// RemoteCommand defines a host-configured allowlisted desktop command.
+type RemoteCommand struct {
+	ID               string   `json:"id"`
+	Label            string   `json:"label"`
+	Command          string   `json:"command"`
+	Args             []string `json:"args"`
+	ConfirmBeforeRun bool     `json:"confirmBeforeRun"`
+	TimeoutMs        int      `json:"timeoutMs"`
+}
+
+// RedactedRemoteCommand is the peer-visible view of a remote command without raw paths or arguments.
+type RedactedRemoteCommand struct {
+	ID               string `json:"id"`
+	Label            string `json:"label"`
+	ConfirmBeforeRun bool   `json:"confirmBeforeRun"`
 }
 
 type HostClipboardSyncPolicy struct {
@@ -114,6 +141,7 @@ func DefaultRoomSettings() RoomSettings {
 		CollisionPolicy:         "auto_suffix",
 		RequireReceiveReview:    false,
 		AllowRemoteMediaControl: false,
+		AllowRemoteHostCommands: false,
 	}
 }
 
@@ -160,6 +188,7 @@ type Store struct {
 	hostClipboardSync HostClipboardSyncPolicy
 	networkSettings   netinfo.NetworkSettings
 	vaultDestination  string
+	remoteCommands    []RemoteCommand
 }
 
 func DefaultHostClipboardSyncPolicy() HostClipboardSyncPolicy {
@@ -176,6 +205,7 @@ func New() *Store {
 		roomSettings:      DefaultRoomSettings(),
 		networkSettings:   netinfo.DefaultNetworkSettings(),
 		hostClipboardSync: DefaultHostClipboardSyncPolicy(),
+		remoteCommands:    []RemoteCommand{},
 	}
 }
 
@@ -248,6 +278,142 @@ func (s *Store) SetVaultDestination(dir string) {
 	s.mu.Lock()
 	s.vaultDestination = strings.TrimSpace(dir)
 	s.mu.Unlock()
+}
+
+func stripControlRunes(in string) string {
+	var b strings.Builder
+	b.Grow(len(in))
+	for _, r := range in {
+		if (r >= 0x00 && r <= 0x1f) || (r >= 0x7f && r <= 0x9f) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func hasControlOrNullRunes(in string) bool {
+	for _, r := range in {
+		if r == 0x00 || (r >= 0x01 && r <= 0x1f) || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func ClampRemoteCommandTimeout(ms int) int {
+	if ms < MinRemoteCommandTimeout {
+		if ms <= 0 {
+			return DefRemoteCommandTimeout
+		}
+		return MinRemoteCommandTimeout
+	}
+	if ms > MaxRemoteCommandTimeout {
+		return MaxRemoteCommandTimeout
+	}
+	return ms
+}
+
+func cloneRemoteCommand(c RemoteCommand) RemoteCommand {
+	args := make([]string, len(c.Args))
+	copy(args, c.Args)
+	c.Args = args
+	return c
+}
+
+func NormalizeRemoteCommands(in []RemoteCommand) []RemoteCommand {
+	out := make([]RemoteCommand, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, item := range in {
+		if len(out) >= MaxRemoteCommands {
+			break
+		}
+		id := strings.TrimSpace(item.ID)
+		if id == "" || len(id) > 64 || hasControlOrNullRunes(id) {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		label := truncateRunes(strings.TrimSpace(stripControlRunes(item.Label)), MaxRemoteCommandLabel)
+		if label == "" {
+			continue
+		}
+		cmd := strings.TrimSpace(item.Command)
+		if cmd == "" || len(cmd) > MaxRemoteCommandLength || hasControlOrNullRunes(cmd) {
+			continue
+		}
+		if len(item.Args) > MaxRemoteCommandArgs {
+			continue
+		}
+		validArgs := true
+		cleanArgs := make([]string, 0, len(item.Args))
+		for _, a := range item.Args {
+			if len(a) > MaxRemoteCommandArgLen || hasControlOrNullRunes(a) {
+				validArgs = false
+				break
+			}
+			cleanArgs = append(cleanArgs, a)
+		}
+		if !validArgs {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, RemoteCommand{
+			ID:               id,
+			Label:            label,
+			Command:          cmd,
+			Args:             cleanArgs,
+			ConfirmBeforeRun: item.ConfirmBeforeRun,
+			TimeoutMs:        ClampRemoteCommandTimeout(item.TimeoutMs),
+		})
+	}
+	return out
+}
+
+func RedactRemoteCommands(in []RemoteCommand) []RedactedRemoteCommand {
+	out := make([]RedactedRemoteCommand, 0, len(in))
+	for _, item := range in {
+		out = append(out, RedactedRemoteCommand{
+			ID:               item.ID,
+			Label:            item.Label,
+			ConfirmBeforeRun: item.ConfirmBeforeRun,
+		})
+	}
+	return out
+}
+
+func (s *Store) RemoteCommands() []RemoteCommand {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]RemoteCommand, len(s.remoteCommands))
+	for i, c := range s.remoteCommands {
+		out[i] = cloneRemoteCommand(c)
+	}
+	return out
+}
+
+func (s *Store) SetRemoteCommands(cmds []RemoteCommand) []RemoteCommand {
+	norm := NormalizeRemoteCommands(cmds)
+	s.mu.Lock()
+	s.remoteCommands = norm
+	s.mu.Unlock()
+	out := make([]RemoteCommand, len(norm))
+	for i, c := range norm {
+		out[i] = cloneRemoteCommand(c)
+	}
+	return out
+}
+
+func (s *Store) GetRemoteCommand(id string) (RemoteCommand, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, c := range s.remoteCommands {
+		if c.ID == id {
+			return cloneRemoteCommand(c), true
+		}
+	}
+	return RemoteCommand{}, false
 }
 
 func (s *Store) ClipboardHistory() []ClipboardItem {

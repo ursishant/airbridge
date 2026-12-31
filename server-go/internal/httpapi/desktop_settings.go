@@ -37,6 +37,11 @@ type LifecycleController interface {
 
 func (s *Server) registerDesktopSettingsRoutes() {
 	s.mux.HandleFunc("POST /api/office/room-settings", s.handleOfficeRoomSettings)
+	s.mux.HandleFunc("GET /api/office/remote-commands", s.handleOfficeRemoteCommandsList)
+	s.mux.HandleFunc("POST /api/office/remote-commands", s.handleOfficeRemoteCommandsCreate)
+	s.mux.HandleFunc("PATCH /api/office/remote-commands", s.handleOfficeRemoteCommandsReorder)
+	s.mux.HandleFunc("PATCH /api/office/remote-commands/{id}", s.handleOfficeRemoteCommandsUpdate)
+	s.mux.HandleFunc("DELETE /api/office/remote-commands/{id}", s.handleOfficeRemoteCommandsDelete)
 	s.mux.HandleFunc("POST /api/vault/destination", s.handleVaultDestination)
 	s.mux.HandleFunc("POST /api/vault/pick-folder", s.handleVaultPickFolder)
 	s.mux.HandleFunc("POST /api/open-in-finder", s.handleOpenInFinder)
@@ -153,6 +158,12 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 		var b bool
 		if err := json.Unmarshal(v, &b); err == nil {
 			cur.AllowRemoteMediaControl = b
+		}
+	}
+	if v, ok := raw["allowRemoteHostCommands"]; ok {
+		var b bool
+		if err := json.Unmarshal(v, &b); err == nil {
+			cur.AllowRemoteHostCommands = b
 		}
 	}
 

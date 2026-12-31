@@ -116,6 +116,7 @@ const DEFAULT_ROOM_SETTINGS = {
   collisionPolicy: 'auto_suffix',
   requireReceiveReview: false,
   allowRemoteMediaControl: false,
+  allowRemoteHostCommands: false,
 };
 
 function getOsDisplayForPlatform({ isWindows, isLinux }) {

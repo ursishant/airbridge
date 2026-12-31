@@ -6,6 +6,7 @@ const {
 } = require('../lib/collisionPolicy');
 const {
   isHostRequest,
+  isLoopbackAddress,
   recordFailedPinAttempt,
   resetPinAttempts,
   getPinLockoutInfo,
@@ -37,6 +38,12 @@ const {
   getSecurityEvents,
 } = require('../middleware/auth');
 const { getLocalCertInfo } = require('../security');
+const {
+  MAX_REMOTE_COMMANDS,
+  validateNewRemoteCommand,
+  validatePatchRemoteCommand,
+  redactRemoteCommands,
+} = require('../lib/remoteCommands');
 
 const MAX_DEVICE_ID_LENGTH = 128;
 const MAX_DEVICE_NAME_LENGTH = 64;
@@ -1149,6 +1156,7 @@ function createOfficeRouter(options) {
         collisionPolicy: 'auto_suffix',
         requireReceiveReview: false,
         allowRemoteMediaControl: false,
+        allowRemoteHostCommands: false,
       };
     }
 
@@ -1161,6 +1169,7 @@ function createOfficeRouter(options) {
       collisionPolicy,
       requireReceiveReview,
       allowRemoteMediaControl,
+      allowRemoteHostCommands,
     } = req.body || {};
 
     if (typeof roomName === 'string') {
@@ -1188,6 +1197,8 @@ function createOfficeRouter(options) {
       state.roomSettings.requireReceiveReview = requireReceiveReview;
     if (typeof allowRemoteMediaControl === 'boolean')
       state.roomSettings.allowRemoteMediaControl = allowRemoteMediaControl;
+    if (typeof allowRemoteHostCommands === 'boolean')
+      state.roomSettings.allowRemoteHostCommands = allowRemoteHostCommands;
 
     if (collisionPolicy !== undefined) {
       if (!isValidCollisionPolicy(collisionPolicy)) {
@@ -1374,6 +1385,175 @@ function createOfficeRouter(options) {
       success: true,
       removed: rawDeviceId,
       roomDirectory,
+    });
+  });
+
+  function requireVerifiedHostForRemoteCommands(req, res) {
+    const remoteIp = getNormalizedRemoteAddress(req);
+    if (!isLoopbackAddress(remoteIp) || !isHostRequest(req, true)) {
+      recordSecurityEvent('remote_command_unauthorized', {
+        ip: remoteIp || 'unknown',
+        detail: `Blocked non-host ${req.method} ${req.originalUrl || req.path}`,
+      });
+      res.status(403).json({
+        error: 'Only the host machine can manage remote commands',
+      });
+      return false;
+    }
+    return true;
+  }
+
+  function broadcastRemoteCommandsUpdated(state) {
+    const enabled = Boolean(state.roomSettings?.allowRemoteHostCommands);
+    broadcast({
+      type: 'remote_commands_updated',
+      enabled,
+      commands: enabled ? redactRemoteCommands(state.remoteCommands || []) : [],
+    });
+  }
+
+  // Host-only remote command registry CRUD
+  router.get('/remote-commands', (req, res) => {
+    if (!requireVerifiedHostForRemoteCommands(req, res)) return;
+    const state = stateStore.getState();
+    const commands = Array.isArray(state.remoteCommands)
+      ? state.remoteCommands
+      : [];
+    return res.json({
+      enabled: Boolean(state.roomSettings?.allowRemoteHostCommands),
+      commands,
+    });
+  });
+
+  router.post('/remote-commands', async (req, res) => {
+    if (!requireVerifiedHostForRemoteCommands(req, res)) return;
+    const state = stateStore.getState();
+    if (!Array.isArray(state.remoteCommands)) {
+      state.remoteCommands = [];
+    }
+    if (state.remoteCommands.length >= MAX_REMOTE_COMMANDS) {
+      return res.status(400).json({
+        error: `Maximum of ${MAX_REMOTE_COMMANDS} remote commands reached`,
+      });
+    }
+    const { entry, error } = validateNewRemoteCommand(req.body);
+    if (error) {
+      return res.status(400).json({ error });
+    }
+    state.remoteCommands.push(entry);
+    await stateStore.save();
+    recordSecurityEvent('remote_command_created', {
+      ip: getNormalizedRemoteAddress(req) || 'unknown',
+      detail: `Host created remote command id=${entry.id} label=${entry.label.slice(0, 40)}`,
+    });
+    broadcastRemoteCommandsUpdated(state);
+    return res.status(201).json({
+      success: true,
+      command: entry,
+      commands: state.remoteCommands,
+    });
+  });
+
+  router.patch('/remote-commands', async (req, res) => {
+    if (!requireVerifiedHostForRemoteCommands(req, res)) return;
+    const { order } = req.body || {};
+    if (
+      !Array.isArray(order) ||
+      order.some((id) => typeof id !== 'string' || !id.trim())
+    ) {
+      return res.status(400).json({
+        error: 'order must be an array of command IDs',
+      });
+    }
+    const state = stateStore.getState();
+    const existing = Array.isArray(state.remoteCommands)
+      ? state.remoteCommands
+      : [];
+    const byId = new Map(existing.map((entry) => [entry.id, entry]));
+    const seen = new Set();
+    const reordered = [];
+    for (const id of order) {
+      const entry = byId.get(id);
+      if (!entry || seen.has(id)) continue;
+      seen.add(id);
+      reordered.push(entry);
+    }
+    for (const entry of existing) {
+      if (!seen.has(entry.id)) {
+        reordered.push(entry);
+      }
+    }
+    state.remoteCommands = reordered;
+    await stateStore.save();
+    recordSecurityEvent('remote_command_reordered', {
+      ip: getNormalizedRemoteAddress(req) || 'unknown',
+      detail: `Host reordered ${reordered.length} remote commands`,
+    });
+    broadcastRemoteCommandsUpdated(state);
+    return res.json({
+      success: true,
+      commands: state.remoteCommands,
+    });
+  });
+
+  router.patch('/remote-commands/:id', async (req, res) => {
+    if (!requireVerifiedHostForRemoteCommands(req, res)) return;
+    const rawId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const state = stateStore.getState();
+    if (!Array.isArray(state.remoteCommands)) {
+      state.remoteCommands = [];
+    }
+    const idx = state.remoteCommands.findIndex(
+      (item) => item && item.id === rawId,
+    );
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Remote command not found' });
+    }
+    const { entry, error } = validatePatchRemoteCommand(
+      state.remoteCommands[idx],
+      req.body,
+    );
+    if (error) {
+      return res.status(400).json({ error });
+    }
+    state.remoteCommands[idx] = entry;
+    await stateStore.save();
+    recordSecurityEvent('remote_command_updated', {
+      ip: getNormalizedRemoteAddress(req) || 'unknown',
+      detail: `Host updated remote command id=${entry.id} label=${entry.label.slice(0, 40)}`,
+    });
+    broadcastRemoteCommandsUpdated(state);
+    return res.json({
+      success: true,
+      command: entry,
+      commands: state.remoteCommands,
+    });
+  });
+
+  router.delete('/remote-commands/:id', async (req, res) => {
+    if (!requireVerifiedHostForRemoteCommands(req, res)) return;
+    const rawId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const state = stateStore.getState();
+    if (!Array.isArray(state.remoteCommands)) {
+      state.remoteCommands = [];
+    }
+    const idx = state.remoteCommands.findIndex(
+      (item) => item && item.id === rawId,
+    );
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Remote command not found' });
+    }
+    const [removed] = state.remoteCommands.splice(idx, 1);
+    await stateStore.save();
+    recordSecurityEvent('remote_command_deleted', {
+      ip: getNormalizedRemoteAddress(req) || 'unknown',
+      detail: `Host deleted remote command id=${removed.id} label=${removed.label.slice(0, 40)}`,
+    });
+    broadcastRemoteCommandsUpdated(state);
+    return res.json({
+      success: true,
+      deletedId: removed.id,
+      commands: state.remoteCommands,
     });
   });
 

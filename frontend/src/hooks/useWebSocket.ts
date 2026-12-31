@@ -275,6 +275,7 @@ export interface RoomSettings {
   collisionPolicy?: CollisionPolicy;
   requireReceiveReview?: boolean;
   allowRemoteMediaControl?: boolean;
+  allowRemoteHostCommands?: boolean;
 }
 
 export interface HostClipboardSyncPolicy {
@@ -1480,6 +1481,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               } else if (nextDownloadsDir) {
                 setServerInfo((prev) => prev ? { ...prev, downloadsDir: nextDownloadsDir } : prev);
               }
+              break;
+            }
+
+            case 'remote_commands_updated': {
+              window.dispatchEvent(new Event('ab:rc'));
               break;
             }
 

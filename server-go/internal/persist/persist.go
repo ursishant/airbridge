@@ -29,6 +29,7 @@ type Snapshot struct {
 	NetworkSettings   *netinfo.NetworkSettings         `json:"networkSettings,omitempty"`
 	HostClipboardSync *state.HostClipboardSyncPolicy   `json:"hostClipboardSync,omitempty"`
 	VaultDestination  string                           `json:"vaultDestination,omitempty"`
+	RemoteCommands    []state.RemoteCommand            `json:"remoteCommands,omitempty"`
 }
 
 // ConfigSnapshot holds small, durability-critical control-plane state persisted
@@ -42,6 +43,7 @@ type ConfigSnapshot struct {
 	NetworkSettings   *netinfo.NetworkSettings         `json:"networkSettings,omitempty"`
 	HostClipboardSync *state.HostClipboardSyncPolicy   `json:"hostClipboardSync,omitempty"`
 	VaultDestination  string                           `json:"vaultDestination,omitempty"`
+	RemoteCommands    []state.RemoteCommand            `json:"remoteCommands,omitempty"`
 }
 
 // HistorySnapshot holds high-frequency clipboard and chat history persisted
@@ -62,6 +64,7 @@ func (s Snapshot) Config() ConfigSnapshot {
 		NetworkSettings:   s.NetworkSettings,
 		HostClipboardSync: s.HostClipboardSync,
 		VaultDestination:  s.VaultDestination,
+		RemoteCommands:    s.RemoteCommands,
 	}
 }
 
@@ -87,6 +90,7 @@ func BuildConfigSnapshot(st *state.Store, sec *security.Manager, sh *share.Store
 		NetworkSettings:   &ns,
 		HostClipboardSync: &hc,
 		VaultDestination:  st.VaultDestination(),
+		RemoteCommands:    st.RemoteCommands(),
 	}
 }
 
@@ -122,6 +126,7 @@ var persistedConfigKeys = []string{
 	"networkSettings",
 	"hostClipboardSync",
 	"vaultDestination",
+	"remoteCommands",
 }
 
 func hasPersistedConfigKeys(rawMap map[string]json.RawMessage) bool {
@@ -247,6 +252,7 @@ func Load(dataDir string) (Snapshot, bool, error) {
 		snap.NetworkSettings = cfgSnap.NetworkSettings
 		snap.HostClipboardSync = cfgSnap.HostClipboardSync
 		snap.VaultDestination = cfgSnap.VaultDestination
+		snap.RemoteCommands = state.NormalizeRemoteCommands(cfgSnap.RemoteCommands)
 	}
 	if hasHist {
 		snap.Clipboard = histSnap.Clipboard
@@ -277,6 +283,7 @@ func Load(dataDir string) (Snapshot, bool, error) {
 		snap.NetworkSettings = legacySnap.NetworkSettings
 		snap.HostClipboardSync = legacySnap.HostClipboardSync
 		snap.VaultDestination = legacySnap.VaultDestination
+		snap.RemoteCommands = state.NormalizeRemoteCommands(legacySnap.RemoteCommands)
 		_ = SaveConfig(dataDir, snap.Config())
 	}
 	if !hasHist {

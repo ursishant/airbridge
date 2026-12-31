@@ -125,6 +125,7 @@ const {
 const { createInfoRouter, createServerInfoBuilder } = require('./routes/info');
 const { createNetworkSettingsRouter } = require('./routes/networkSettings');
 const { createOfficeRouter } = require('./routes/office');
+const { createRemoteCommandsRouter } = require('./routes/remoteCommands');
 const {
   createChatRouter,
   filterChatHistoryForClient,
@@ -3316,6 +3317,14 @@ app.use(
     onOfficeSecurityUpdated: () => {
       trayController.scheduleRefresh();
     },
+  }),
+);
+
+app.use(
+  '/api/remote-commands',
+  requireOfficeAuth,
+  createRemoteCommandsRouter({
+    stateStore,
   }),
 );
 

@@ -505,6 +505,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/clipboard/{id}", s.handleClipboardDelete)
 	s.mux.HandleFunc("POST /api/clipboard/clear", s.handleClipboardClear)
 
+	s.mux.HandleFunc("GET /api/remote-commands", s.handlePeerRemoteCommandsList)
+	s.mux.HandleFunc("POST /api/remote-commands/{id}/run", s.handlePeerRemoteCommandRun)
+
 	s.registerPhase3Routes()
 	s.registerPhase4Routes()
 	s.registerPhase5Routes()
@@ -691,6 +694,7 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"folderPicker":       true,
 		"openUrl":            true,
 		"remoteMediaControl": true,
+		"remoteHostCommands": true,
 	}
 }
 

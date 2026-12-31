@@ -112,6 +112,9 @@ func main() {
 		if strings.TrimSpace(snap.VaultDestination) != "" {
 			st.SetVaultDestination(snap.VaultDestination)
 		}
+		if len(snap.RemoteCommands) > 0 {
+			st.SetRemoteCommands(snap.RemoteCommands)
+		}
 	}
 
 	// Restore persisted vaultDestination on boot unless AIRBRIDGE_UPLOADS_DIR is explicitly set.

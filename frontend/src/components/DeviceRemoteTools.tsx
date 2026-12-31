@@ -15,6 +15,7 @@ import { requestHostAction } from '../utils/hostActions';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { normalizeHandoffUrl } from '../utils/urlLinks';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
+import { RemoteCommandsCard } from './RemoteCommandsCard';
 import { RemoteMediaCard } from './RemoteMediaCard';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
@@ -111,6 +112,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     serverInfo?.capabilities,
     'remoteMediaControl'
   );
+  const supportsRemoteHostCommands = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'remoteHostCommands'
+  );
   const canUpdateRoomSettings = isCapabilitySupported(
     serverInfo?.capabilities,
     'roomSettings'
@@ -118,6 +123,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const allowRemoteMediaControl = Boolean(
     roomSettings?.allowRemoteMediaControl ??
       serverInfo?.roomSettings?.allowRemoteMediaControl
+  );
+  const allowRemoteHostCommands = Boolean(
+    roomSettings?.allowRemoteHostCommands ??
+      serverInfo?.roomSettings?.allowRemoteHostCommands
   );
 
   const cleanDevices = deduplicateDevices(devices);
@@ -365,6 +374,19 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               onSetHostVolume={onSetHostVolume}
               onSetHostMute={onSetHostMute}
               onUpdateRoomSettings={onUpdateRoomSettings}
+            />
+          )}
+
+          {supportsRemoteHostCommands && (
+            <RemoteCommandsCard
+              isConnected={isConnected}
+              isHost={isHost}
+              hostLabel={hostLabel}
+              hostPlatform={serverInfo?.platform}
+              allowRemoteHostCommands={allowRemoteHostCommands}
+              canUpdateRoomSettings={canUpdateRoomSettings}
+              onUpdateRoomSettings={onUpdateRoomSettings}
+              showToast={showToast}
             />
           )}
 
