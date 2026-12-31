@@ -135,17 +135,18 @@ async function maybeScreenshot(page, filename) {
 }
 
 async function assertZeroAxeViolations(page, label) {
+  // Wait for CSS/WAAPI and Framer Motion opacity fades on modal panels and backdrops
+  await page.evaluate(async () => {
+    await Promise.all(
+      document.getAnimations({ subtree: true }).map((anim) => anim.finished.catch(() => {}))
+    );
+  });
   await page.waitForFunction(
     () => {
-      const animated = document.querySelectorAll(
+      const nodes = document.querySelectorAll(
         '[role="dialog"], [role="alertdialog"], .ab-modal-backdrop'
       );
-      for (const el of animated) {
-        if (window.getComputedStyle(el).opacity !== '1') {
-          return false;
-        }
-      }
-      return true;
+      return Array.from(nodes).every((el) => getComputedStyle(el).opacity === '1');
     },
     undefined,
     { timeout: 5000 }
