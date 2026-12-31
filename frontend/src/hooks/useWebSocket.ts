@@ -3234,7 +3234,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
 
   const sendWsFrame = useCallback(
     (frame: Record<string, unknown>, notifyIfOffline = true): boolean => {
-      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      if (isOfficeLocked || wsRef.current?.readyState !== WebSocket.OPEN) {
         if (notifyIfOffline) {
           showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
         }
@@ -3267,14 +3267,15 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   );
 
   useEffect(() => {
+    const eventName = 'airbridge_remote_input_send';
     const handleSend = (ev: Event) => {
       const detail = (ev as CustomEvent<{ frame?: Record<string, unknown>; notifyIfOffline?: boolean }>).detail;
       if (detail?.frame) {
         sendWsFrame(detail.frame, detail.notifyIfOffline !== false);
       }
     };
-    window.addEventListener('airbridge_remote_input_send', handleSend);
-    return () => window.removeEventListener('airbridge_remote_input_send', handleSend);
+    window.addEventListener(eventName, handleSend);
+    return () => window.removeEventListener(eventName, handleSend);
   }, [sendWsFrame]);
 
   const updateDeviceName = useCallback((newName: string) => {
