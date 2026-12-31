@@ -146,3 +146,23 @@ export function getPwaInstallBannerSubtitleKey(
   }
   return options.isMobile ? 'app.installBannerSubtitle' : 'app.installBannerDesktopSubtitle';
 }
+
+export type PwaInstallOutcome = 'accepted' | 'dismissed' | 'unavailable' | 'error';
+
+export async function promptPwaInstall(
+  deferredPrompt: Pick<BeforeInstallPromptEvent, 'prompt' | 'userChoice'> | null,
+  clearDeferredPrompt: () => void,
+): Promise<PwaInstallOutcome> {
+  if (!deferredPrompt) {
+    return 'unavailable';
+  }
+  try {
+    await deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    return outcome === 'accepted' ? 'accepted' : 'dismissed';
+  } catch {
+    return 'error';
+  } finally {
+    clearDeferredPrompt();
+  }
+}

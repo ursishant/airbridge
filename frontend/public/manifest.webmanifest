@@ -10,7 +10,7 @@
   "background_color": "#020617",
   "theme_color": "#0f172a",
   "launch_handler": {
-    "client_mode": "focus-existing"
+    "client_mode": "navigate-existing"
   },
   "icons": [
     {

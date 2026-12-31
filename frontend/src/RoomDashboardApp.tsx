@@ -117,6 +117,7 @@ import {
   isIosSafariBrowser,
   isStandaloneDisplayMode,
   persistPwaInstallDismissed,
+  promptPwaInstall,
   readPwaInstallDismissed,
   resolvePwaInstallBannerMode,
   type BeforeInstallPromptEvent,
@@ -1531,16 +1532,14 @@ const RoomDashboardContent: React.FC = () => {
   }, []);
 
   const handleInstallPwa = async () => {
-    if (!deferredPrompt) {
-      const hintKey = getPwaInstallHintKey({ isAndroid, isIos: isIosDevice() });
-      showToast(t(hintKey), 'info');
-      return;
-    }
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
+    const outcome = await promptPwaInstall(deferredPrompt, () => setDeferredPrompt(null));
     if (outcome === 'accepted') {
       showToast(t('app.airbridgeInstalled'), 'success');
-      setDeferredPrompt(null);
+      return;
+    }
+    if (outcome === 'unavailable' || outcome === 'error') {
+      const hintKey = getPwaInstallHintKey({ isAndroid, isIos: isIosDevice() });
+      showToast(t(hintKey), 'info');
     }
   };
 

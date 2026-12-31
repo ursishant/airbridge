@@ -10,6 +10,7 @@ import {
   isIosSafariBrowser,
   isStandaloneDisplayMode,
   persistPwaInstallDismissed,
+  promptPwaInstall,
   readPwaInstallDismissed,
   resolvePwaInstallBannerMode,
 } from '../src/utils/pwaInstall.ts';
@@ -232,10 +233,101 @@ describe('PWA install eligibility and helpers', () => {
     }
   });
 
-  it('configures manifest.webmanifest with focus-existing launch_handler and no orientation lock', () => {
+  it('clears deferredPrompt after accepted and dismissed install prompts', async () => {
+    let acceptedCleared = 0;
+    const acceptedOutcome = await promptPwaInstall(
+      {
+        prompt: async () => {},
+        userChoice: Promise.resolve({ outcome: 'accepted' }),
+      },
+      () => {
+        acceptedCleared += 1;
+      },
+    );
+    assert.equal(acceptedOutcome, 'accepted');
+    assert.equal(acceptedCleared, 1);
+
+    let deferredPrompt: {
+      prompt: () => Promise<void>;
+      userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+    } | null = {
+      prompt: async () => {},
+      userChoice: Promise.resolve({ outcome: 'dismissed' }),
+    };
+    let dismissedCleared = 0;
+    const dismissedOutcome = await promptPwaInstall(deferredPrompt, () => {
+      dismissedCleared += 1;
+      deferredPrompt = null;
+    });
+    assert.equal(dismissedOutcome, 'dismissed');
+    assert.equal(dismissedCleared, 1);
+    assert.equal(deferredPrompt, null);
+    assert.equal(
+      resolvePwaInstallBannerMode({
+        hasDeferredPrompt: Boolean(deferredPrompt),
+        isStandalone: false,
+        isDismissed: false,
+        isIosSafari: false,
+      }),
+      'hidden',
+    );
+
+    const retryOutcome = await promptPwaInstall(deferredPrompt, () => {
+      dismissedCleared += 1;
+    });
+    assert.equal(retryOutcome, 'unavailable');
+    assert.equal(dismissedCleared, 1);
+  });
+
+  it('catches install prompt errors and still clears deferredPrompt', async () => {
+    let syncErrorCleared = 0;
+    const syncErrorOutcome = await promptPwaInstall(
+      {
+        prompt: () => {
+          throw new Error('InvalidStateError: prompt already used');
+        },
+        userChoice: Promise.resolve({ outcome: 'dismissed' }),
+      },
+      () => {
+        syncErrorCleared += 1;
+      },
+    );
+    assert.equal(syncErrorOutcome, 'error');
+    assert.equal(syncErrorCleared, 1);
+
+    let rejectedPromptCleared = 0;
+    const rejectedPromptOutcome = await promptPwaInstall(
+      {
+        prompt: async () => {
+          throw new Error('NotAllowedError');
+        },
+        userChoice: Promise.resolve({ outcome: 'dismissed' }),
+      },
+      () => {
+        rejectedPromptCleared += 1;
+      },
+    );
+    assert.equal(rejectedPromptOutcome, 'error');
+    assert.equal(rejectedPromptCleared, 1);
+
+    let rejectedChoiceCleared = 0;
+    const rejectedChoiceOutcome = await promptPwaInstall(
+      {
+        prompt: async () => {},
+        userChoice: Promise.reject(new Error('userChoice rejected')),
+      },
+      () => {
+        rejectedChoiceCleared += 1;
+      },
+    );
+    assert.equal(rejectedChoiceOutcome, 'error');
+    assert.equal(rejectedChoiceCleared, 1);
+  });
+
+  it('configures manifest.webmanifest with navigate-existing launch_handler and no orientation lock', () => {
     const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as Record<string, unknown>;
 
-    assert.deepEqual(manifest.launch_handler, { client_mode: 'focus-existing' });
+    assert.deepEqual(manifest.launch_handler, { client_mode: 'navigate-existing' });
     assert.equal('orientation' in manifest, false, 'manifest.webmanifest must not lock orientation');
     assert.ok(manifest.share_target && typeof manifest.share_target === 'object');
     assert.equal((manifest.share_target as Record<string, unknown>).action, '/share-target');
