@@ -1646,5 +1646,6 @@
   "ws.mediaErrorRateLimited": "Demasiadas solicitudes de control multimedia. Espera un momento.",
   "ws.mediaErrorUnavailable": "Este control de multimedia o volumen no está disponible en el anfitrión",
   "ws.mediaErrorInvalid": "Comando de multimedia o volumen no válido",
-  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión"
+  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión",
+  "ws.mediaErrorNoPlayer": "No se encontró ningún reproductor multimedia activo en el anfitrión. Abre un reproductor multimedia e inténtalo de nuevo."
 }

@@ -1646,5 +1646,6 @@
   "ws.mediaErrorRateLimited": "طلبات تحكم كثيرة جدًا. يرجى الانتظار لحظة.",
   "ws.mediaErrorUnavailable": "هذا التحكم في الوسائط أو الصوت غير متوفر على المضيف",
   "ws.mediaErrorInvalid": "أمر وسائط أو صوت غير صالح",
-  "ws.mediaErrorFailed": "فشل تحديث وسائط أو صوت المضيف"
+  "ws.mediaErrorFailed": "فشل تحديث وسائط أو صوت المضيف",
+  "ws.mediaErrorNoPlayer": "لم يتم العثور على مشغل وسائط نشط على المضيف. افتح مشغل وسائط وحاول مرة أخرى."
 }

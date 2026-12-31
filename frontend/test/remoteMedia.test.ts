@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { SUPPORTED_LOCALES } from '../src/i18n/locale.ts';
 import {
   clampVolumePercent,
   normalizePlaybackStatus,
@@ -62,6 +66,14 @@ describe('remoteMedia frontend utilities and capability gating', () => {
       'ws.mediaErrorUnavailable'
     );
     assert.equal(
+      resolveMediaErrorTranslationKey({ code: 'NO_ACTIVE_PLAYER' }),
+      'ws.mediaErrorNoPlayer'
+    );
+    assert.equal(
+      resolveMediaErrorTranslationKey({ reason: 'no_active_player' }),
+      'ws.mediaErrorNoPlayer'
+    );
+    assert.equal(
       resolveMediaErrorTranslationKey({ code: 'INVALID_ARGUMENT' }),
       'ws.mediaErrorInvalid'
     );
@@ -69,6 +81,26 @@ describe('remoteMedia frontend utilities and capability gating', () => {
       resolveMediaErrorTranslationKey({ code: 'EXECUTION_FAILED' }),
       'ws.mediaErrorFailed'
     );
+  });
+
+  it('defines ws.mediaErrorNoPlayer across all supported locale files', () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const localesDir = path.resolve(testDir, '../src/i18n/locales');
+
+    for (const locale of SUPPORTED_LOCALES) {
+      const catalog = JSON.parse(
+        fs.readFileSync(path.join(localesDir, `${locale}.json`), 'utf8')
+      ) as Record<string, unknown>;
+      assert.equal(
+        typeof catalog['ws.mediaErrorNoPlayer'],
+        'string',
+        `${locale}.json must define ws.mediaErrorNoPlayer`
+      );
+      assert.ok(
+        (catalog['ws.mediaErrorNoPlayer'] as string).trim().length > 0,
+        `${locale}.json ws.mediaErrorNoPlayer must be non-empty`
+      );
+    }
   });
 
   it('gates remoteMediaControl capability via ServerCapabilities contract', () => {

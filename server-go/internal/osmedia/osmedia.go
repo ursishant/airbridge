@@ -3,6 +3,7 @@ package osmedia
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os/exec"
@@ -136,15 +137,52 @@ func ProbeCapabilities(goos string, lookPath LookPathFunc) Capabilities {
 	}
 }
 
-var macMediaScripts = map[string]string{
-	"play":       "if application \"Spotify\" is running then\ntell application \"Spotify\" to play\nelse if application \"Music\" is running then\ntell application \"Music\" to play\nend if",
-	"pause":      "if application \"Spotify\" is running then\ntell application \"Spotify\" to pause\nelse if application \"Music\" is running then\ntell application \"Music\" to pause\nend if",
-	"play_pause": "if application \"Spotify\" is running then\ntell application \"Spotify\" to playpause\nelse if application \"Music\" is running then\ntell application \"Music\" to playpause\nend if",
-	"next":       "if application \"Spotify\" is running then\ntell application \"Spotify\" to next track\nelse if application \"Music\" is running then\ntell application \"Music\" to next track\nend if",
-	"previous":   "if application \"Spotify\" is running then\ntell application \"Spotify\" to previous track\nelse if application \"Music\" is running then\ntell application \"Music\" to previous track\nend if",
+const macSelectTargetAppSnippet = "set targetApp to \"\"\n" +
+	"if application \"Spotify\" is running then\n" +
+	"  try\n" +
+	"    tell application \"Spotify\"\n" +
+	"      if (player state as string) is \"playing\" then set targetApp to \"Spotify\"\n" +
+	"    end tell\n" +
+	"  end try\n" +
+	"end if\n" +
+	"if targetApp is \"\" then\n" +
+	"  if application \"Music\" is running then\n" +
+	"    try\n" +
+	"      tell application \"Music\"\n" +
+	"        if (player state as string) is \"playing\" then set targetApp to \"Music\"\n" +
+	"      end tell\n" +
+	"    end try\n" +
+	"  end if\n" +
+	"end if\n" +
+	"if targetApp is \"\" then\n" +
+	"  if application \"Spotify\" is running then\n" +
+	"    set targetApp to \"Spotify\"\n" +
+	"  else if application \"Music\" is running then\n" +
+	"    set targetApp to \"Music\"\n" +
+	"  end if\n" +
+	"end if\n"
+
+func buildMacMediaCommandScript(verb string) string {
+	return macSelectTargetAppSnippet +
+		"if targetApp is \"Spotify\" then\n" +
+		"  tell application \"Spotify\" to " + verb + "\n" +
+		"else if targetApp is \"Music\" then\n" +
+		"  tell application \"Music\" to " + verb + "\n" +
+		"else\n" +
+		"  error \"NO_ACTIVE_PLAYER\"\n" +
+		"end if"
 }
 
-const macMediaStateScript = "if application \"Spotify\" is running then\n" +
+var macMediaScripts = map[string]string{
+	"play":       buildMacMediaCommandScript("play"),
+	"pause":      buildMacMediaCommandScript("pause"),
+	"play_pause": buildMacMediaCommandScript("playpause"),
+	"next":       buildMacMediaCommandScript("next track"),
+	"previous":   buildMacMediaCommandScript("previous track"),
+}
+
+const macMediaStateScript = macSelectTargetAppSnippet +
+	"if targetApp is \"Spotify\" then\n" +
 	"  tell application \"Spotify\"\n" +
 	"    set st to player state as string\n" +
 	"    set t to \"\"\n" +
@@ -155,7 +193,7 @@ const macMediaStateScript = "if application \"Spotify\" is running then\n" +
 	"    end try\n" +
 	"    return st & tab & t & tab & a\n" +
 	"  end tell\n" +
-	"else if application \"Music\" is running then\n" +
+	"else if targetApp is \"Music\" then\n" +
 	"  tell application \"Music\"\n" +
 	"    set st to player state as string\n" +
 	"    set t to \"\"\n" +
@@ -249,7 +287,7 @@ func BuildMediaCommandArgs(goos string, action string) (CmdSpec, bool) {
 		script := "$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]; " +
 			"$mgr = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync().GetAwaiter().GetResult(); " +
 			"$sess = $mgr.GetCurrentSession(); " +
-			fmt.Sprintf("if ($sess) { $null = $sess.%s().GetAwaiter().GetResult() }", method)
+			fmt.Sprintf("if ($sess) { $null = $sess.%s().GetAwaiter().GetResult() } else { [Console]::Error.WriteLine('NO_ACTIVE_PLAYER'); exit 1 }", method)
 		return CmdSpec{
 			File: "powershell.exe",
 			Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script},
@@ -454,10 +492,34 @@ func truncateRunes(s string, max int) string {
 	return string(r[:max])
 }
 
-func defaultRunner(ctx context.Context, file string, args ...string) (string, error) {
+func newCommand(ctx context.Context, file string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, file, args...)
+	configureHiddenProcess(cmd)
+	return cmd
+}
+
+func defaultRunner(ctx context.Context, file string, args ...string) (string, error) {
+	cmd := newCommand(ctx, file, args...)
 	out, err := cmd.Output()
 	return string(out), err
+}
+
+func isNoActivePlayerError(out string, err error) bool {
+	if err == nil {
+		return false
+	}
+	parts := []string{out, err.Error()}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+		parts = append(parts, string(exitErr.Stderr))
+	}
+	combined := strings.Join(parts, "\n")
+	if strings.Contains(combined, "NO_ACTIVE_PLAYER") {
+		return true
+	}
+	lower := strings.ToLower(combined)
+	return strings.Contains(lower, "no players found") ||
+		strings.Contains(lower, "no player could handle this command")
 }
 
 // Config configures a Controller.
@@ -595,9 +657,16 @@ func (c *Controller) ExecuteMediaCommand(ctx context.Context, action string) (Me
 		}
 	}
 	cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
-	_, err := c.runner(cmdCtx, spec.File, spec.Args...)
+	out, err := c.runner(cmdCtx, spec.File, spec.Args...)
 	cancel()
 	if err != nil {
+		if isNoActivePlayerError(out, err) {
+			return MediaState{}, &CommandError{
+				Code:    "NO_ACTIVE_PLAYER",
+				Reason:  "no_active_player",
+				Message: "No active media player found on this host",
+			}
+		}
 		return MediaState{}, &CommandError{
 			Code:    "EXECUTION_FAILED",
 			Reason:  "execution_failed",

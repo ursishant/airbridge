@@ -105,19 +105,57 @@ function probeOsMediaCapabilities({
 }
 
 // Fixed AppleScript snippets for macOS media transport and state.
+const MAC_SELECT_TARGET_APP_SNIPPET = [
+  'set targetApp to ""',
+  'if application "Spotify" is running then',
+  '  try',
+  '    tell application "Spotify"',
+  '      if (player state as string) is "playing" then set targetApp to "Spotify"',
+  '    end tell',
+  '  end try',
+  'end if',
+  'if targetApp is "" then',
+  '  if application "Music" is running then',
+  '    try',
+  '      tell application "Music"',
+  '        if (player state as string) is "playing" then set targetApp to "Music"',
+  '      end tell',
+  '    end try',
+  '  end if',
+  'end if',
+  'if targetApp is "" then',
+  '  if application "Spotify" is running then',
+  '    set targetApp to "Spotify"',
+  '  else if application "Music" is running then',
+  '    set targetApp to "Music"',
+  '  end if',
+  'end if',
+].join('\n');
+
+function buildMacMediaCommandScript(verb) {
+  return [
+    MAC_SELECT_TARGET_APP_SNIPPET,
+    'if targetApp is "Spotify" then',
+    `  tell application "Spotify" to ${verb}`,
+    'else if targetApp is "Music" then',
+    `  tell application "Music" to ${verb}`,
+    'else',
+    '  error "NO_ACTIVE_PLAYER"',
+    'end if',
+  ].join('\n');
+}
+
 const MAC_MEDIA_SCRIPTS = {
-  play: 'if application "Spotify" is running then\ntell application "Spotify" to play\nelse if application "Music" is running then\ntell application "Music" to play\nend if',
-  pause:
-    'if application "Spotify" is running then\ntell application "Spotify" to pause\nelse if application "Music" is running then\ntell application "Music" to pause\nend if',
-  play_pause:
-    'if application "Spotify" is running then\ntell application "Spotify" to playpause\nelse if application "Music" is running then\ntell application "Music" to playpause\nend if',
-  next: 'if application "Spotify" is running then\ntell application "Spotify" to next track\nelse if application "Music" is running then\ntell application "Music" to next track\nend if',
-  previous:
-    'if application "Spotify" is running then\ntell application "Spotify" to previous track\nelse if application "Music" is running then\ntell application "Music" to previous track\nend if',
+  play: buildMacMediaCommandScript('play'),
+  pause: buildMacMediaCommandScript('pause'),
+  play_pause: buildMacMediaCommandScript('playpause'),
+  next: buildMacMediaCommandScript('next track'),
+  previous: buildMacMediaCommandScript('previous track'),
 };
 
 const MAC_MEDIA_STATE_SCRIPT = [
-  'if application "Spotify" is running then',
+  MAC_SELECT_TARGET_APP_SNIPPET,
+  'if targetApp is "Spotify" then',
   '  tell application "Spotify"',
   '    set st to player state as string',
   '    set t to ""',
@@ -128,7 +166,7 @@ const MAC_MEDIA_STATE_SCRIPT = [
   '    end try',
   '    return st & tab & t & tab & a',
   '  end tell',
-  'else if application "Music" is running then',
+  'else if targetApp is "Music" then',
   '  tell application "Music"',
   '    set st to player state as string',
   '    set t to ""',
@@ -170,7 +208,7 @@ function buildWinMediaCommandScript(action) {
     '$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]',
     '$mgr = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync().GetAwaiter().GetResult()',
     '$sess = $mgr.GetCurrentSession()',
-    `if ($sess) { $null = $sess.${method}().GetAwaiter().GetResult() }`,
+    `if ($sess) { $null = $sess.${method}().GetAwaiter().GetResult() } else { [Console]::Error.WriteLine('NO_ACTIVE_PLAYER'); exit 1 }`,
   ].join('; ');
 }
 
@@ -442,6 +480,23 @@ function parsePactlMuteOutput(stdout) {
   return null;
 }
 
+function isNoActivePlayerError(err) {
+  if (!err || typeof err !== 'object') return false;
+  const parts = [err.message, err.stderr, err.stdout]
+    .map((part) => (Buffer.isBuffer(part) ? part.toString('utf8') : part))
+    .filter((part) => typeof part === 'string' && part.length > 0);
+  if (parts.length === 0) return false;
+  const combined = parts.join('\n');
+  if (combined.includes('NO_ACTIVE_PLAYER')) {
+    return true;
+  }
+  const lower = combined.toLowerCase();
+  return (
+    lower.includes('no players found') ||
+    lower.includes('no player could handle this command')
+  );
+}
+
 function defaultExecFileAsync(
   file,
   args,
@@ -597,7 +652,15 @@ function createOsMediaController({
       await execFileAsync(cmd.file, cmd.args, timeoutMs);
       const state = await readState({ enabled: true });
       return { ok: true, state };
-    } catch {
+    } catch (err) {
+      if (isNoActivePlayerError(err)) {
+        return {
+          ok: false,
+          code: 'NO_ACTIVE_PLAYER',
+          reason: 'no_active_player',
+          message: 'No active media player found on this host',
+        };
+      }
       return {
         ok: false,
         code: 'EXECUTION_FAILED',

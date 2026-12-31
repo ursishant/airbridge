@@ -296,4 +296,113 @@ describe('osMedia helpers and OS adapter argument formatting', () => {
 
     poller.stop();
   });
+
+  it('prefers playing macOS players over paused ones and errors with NO_ACTIVE_PLAYER when idle', () => {
+    const stateScript = buildMediaStateArgs('darwin').args[1];
+    const playingIdx = stateScript.indexOf(
+      'if (player state as string) is "playing" then set targetApp to "Music"',
+    );
+    const fallbackIdx = stateScript.indexOf(
+      'else if application "Music" is running then',
+    );
+    assert.ok(
+      playingIdx !== -1 && fallbackIdx !== -1 && playingIdx < fallbackIdx,
+    );
+    assert.equal(stateScript.includes('NO_ACTIVE_PLAYER'), false);
+    assert.ok(stateScript.includes('stopped\t\t'));
+
+    for (const action of ['play', 'pause', 'play_pause', 'next', 'previous']) {
+      const cmdScript = buildMediaCommandArgs('darwin', action).args[1];
+      const cmdPlayingIdx = cmdScript.indexOf(
+        'if (player state as string) is "playing" then set targetApp to "Music"',
+      );
+      const cmdFallbackIdx = cmdScript.indexOf(
+        'else if application "Music" is running then',
+      );
+      assert.ok(
+        cmdPlayingIdx !== -1 &&
+          cmdFallbackIdx !== -1 &&
+          cmdPlayingIdx < cmdFallbackIdx,
+      );
+      assert.ok(cmdScript.includes('error "NO_ACTIVE_PLAYER"'));
+    }
+  });
+
+  it('adds a missing-session NO_ACTIVE_PLAYER branch to Windows transport scripts only', () => {
+    for (const action of ['play', 'pause', 'play_pause', 'next', 'previous']) {
+      const script = buildMediaCommandArgs('win32', action).args[5];
+      assert.ok(
+        script.includes(
+          "else { [Console]::Error.WriteLine('NO_ACTIVE_PLAYER'); exit 1 }",
+        ),
+      );
+    }
+
+    const stateScript = buildMediaStateArgs('win32').args[5];
+    assert.equal(stateScript.includes('NO_ACTIVE_PLAYER'), false);
+  });
+
+  it('maps macOS, Windows, and Linux missing-player failures to NO_ACTIVE_PLAYER', async () => {
+    const cases = [
+      {
+        platform: 'darwin',
+        bin: 'osascript',
+        err: Object.assign(new Error('Command failed'), {
+          stderr: 'execution error: NO_ACTIVE_PLAYER (-2700)\n',
+        }),
+        wantCode: 'NO_ACTIVE_PLAYER',
+        wantReason: 'no_active_player',
+      },
+      {
+        platform: 'win32',
+        bin: 'powershell.exe',
+        err: Object.assign(new Error('Command failed'), {
+          stderr: 'NO_ACTIVE_PLAYER\r\n',
+        }),
+        wantCode: 'NO_ACTIVE_PLAYER',
+        wantReason: 'no_active_player',
+      },
+      {
+        platform: 'linux',
+        bin: 'playerctl',
+        err: Object.assign(new Error('Command failed'), {
+          stderr: 'No players found\n',
+        }),
+        wantCode: 'NO_ACTIVE_PLAYER',
+        wantReason: 'no_active_player',
+      },
+      {
+        platform: 'linux',
+        bin: 'playerctl',
+        err: new Error('No player could handle this command'),
+        wantCode: 'NO_ACTIVE_PLAYER',
+        wantReason: 'no_active_player',
+      },
+      {
+        platform: 'linux',
+        bin: 'playerctl',
+        err: Object.assign(new Error('Command failed'), {
+          stderr: 'GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown\n',
+        }),
+        wantCode: 'EXECUTION_FAILED',
+        wantReason: 'execution_failed',
+      },
+    ];
+
+    for (const tc of cases) {
+      const controller = createOsMediaController({
+        platform: tc.platform,
+        whichSync: (bin) => (bin === tc.bin ? `/usr/bin/${bin}` : null),
+        execFileAsync: async () => {
+          throw tc.err;
+        },
+        nowFn: () => 1700000000000,
+      });
+
+      const res = await controller.executeMediaCommand('play');
+      assert.equal(res.ok, false);
+      assert.equal(res.code, tc.wantCode);
+      assert.equal(res.reason, tc.wantReason);
+    }
+  });
 });

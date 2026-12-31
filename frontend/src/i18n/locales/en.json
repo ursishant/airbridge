@@ -1646,5 +1646,6 @@
   "ws.mediaErrorRateLimited": "Too many media control requests. Please wait a moment.",
   "ws.mediaErrorUnavailable": "This media or volume control is unavailable on the host",
   "ws.mediaErrorInvalid": "Invalid media or volume command",
-  "ws.mediaErrorFailed": "Failed to update host media or volume"
+  "ws.mediaErrorFailed": "Failed to update host media or volume",
+  "ws.mediaErrorNoPlayer": "No active media player found on the host. Open a media player and try again."
 }
