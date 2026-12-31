@@ -276,40 +276,249 @@ func psSingleQuote(s string) string {
 const macLSRegisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 // MacFocusOrOpenScript returns a bash script (expecting the target URL as $1)
-// that focuses an existing Chrome, Brave, Edge, or Safari window displaying the
-// URL, or opens a single-instance browser window using an isolated Chromium
-// profile without spawning duplicate app instances.
+// that focuses an existing Chrome, Brave, Edge, or Safari window displaying
+// AirBridge (across HTTP, HTTPS, localhost, 127.0.0.1, LAN IP, and mDNS
+// hostnames), or opens a browser window/tab cleanly without spawning duplicate
+// standalone app instances.
 func MacFocusOrOpenScript() string {
 	return `URL="${1:-}"
 if [ -z "$URL" ]; then
   exit 1
 fi
+URL="${URL%/}"
+
+parse_info_json() {
+  awk '
+BEGIN { buf = "" }
+{ buf = buf $0 "\n" }
+END {
+  n = length(buf)
+  i = 1
+  depth = 0
+  expect_val = 0
+  cur_key = ""
+  in_all_ips = 0
+  all_ips_depth = 0
+  while (i <= n) {
+    c = substr(buf, i, 1)
+    if (c == " " || c == "\t" || c == "\r" || c == "\n") { i++; continue }
+    if (c == "{") {
+      depth++
+      if (expect_val && cur_key != "") {
+        obj_key[depth] = cur_key
+        expect_val = 0
+        cur_key = ""
+      } else {
+        obj_key[depth] = ""
+      }
+      i++; continue
+    }
+    if (c == "}") {
+      delete obj_key[depth]
+      depth--
+      if (depth < 0) depth = 0
+      expect_val = 0
+      cur_key = ""
+      i++; continue
+    }
+    if (c == "[") {
+      if (expect_val && cur_key == "allIps" && depth == 1) {
+        in_all_ips = 1
+        all_ips_depth = depth
+      }
+      expect_val = 0
+      cur_key = ""
+      i++; continue
+    }
+    if (c == "]") {
+      if (in_all_ips && depth == all_ips_depth) in_all_ips = 0
+      expect_val = 0
+      cur_key = ""
+      i++; continue
+    }
+    if (c == ":") { expect_val = 1; i++; continue }
+    if (c == ",") { expect_val = 0; cur_key = ""; i++; continue }
+    if (c == "\"") {
+      i++
+      val = ""
+      while (i <= n) {
+        ch = substr(buf, i, 1)
+        if (ch == "\\" && i < n) {
+          val = val substr(buf, i + 1, 1)
+          i += 2
+          continue
+        }
+        if (ch == "\"") { i++; break }
+        val = val ch
+        i++
+      }
+      if (expect_val) {
+        if (depth == 1) {
+          if (cur_key == "primaryIp" || cur_key == "localHostname" || cur_key == "url" || cur_key == "httpsUrl" || cur_key == "mdnsUrl" || cur_key == "mdnsHttpsUrl") {
+            print cur_key "=" val
+          }
+        } else if (in_all_ips && cur_key == "address") {
+          print "allIp=" val
+        }
+        expect_val = 0
+        cur_key = ""
+      } else if (in_all_ips && depth == all_ips_depth) {
+        print "allIp=" val
+      } else {
+        cur_key = val
+      }
+      continue
+    }
+    tok = ""
+    while (i <= n) {
+      ch = substr(buf, i, 1)
+      if (ch == " " || ch == "\t" || ch == "\r" || ch == "\n" || ch == "," || ch == "}" || ch == "]") break
+      tok = tok ch
+      i++
+    }
+    if (expect_val) {
+      if (depth == 1 && (cur_key == "port" || cur_key == "httpsPort")) {
+        print cur_key "=" tok
+      }
+      expect_val = 0
+      cur_key = ""
+    }
+  }
+}
+'
+}
+
+MATCH_URLS=()
+add_match_url() {
+  local candidate="${1%/}"
+  [ -n "$candidate" ] || return 0
+  local existing
+  if [ "${#MATCH_URLS[@]}" -gt 0 ]; then
+    for existing in "${MATCH_URLS[@]}"; do
+      if [ "$existing" = "$candidate" ]; then
+        return 0
+      fi
+    done
+  fi
+  MATCH_URLS+=("$candidate")
+}
+
+add_host_urls() {
+  local host="$1"
+  local http_p="$2"
+  local https_p="$3"
+  [ -n "$host" ] || return 0
+  if [ -n "$http_p" ]; then
+    add_match_url "http://${host}:${http_p}"
+    if [ "$http_p" = "80" ]; then
+      add_match_url "http://${host}"
+    fi
+  fi
+  if [ -n "$https_p" ]; then
+    add_match_url "https://${host}:${https_p}"
+    if [ "$https_p" = "443" ]; then
+      add_match_url "https://${host}"
+    fi
+  fi
+}
+
+add_match_url "$URL"
+
+URL_SCHEME=""
+URL_REST=""
+case "$URL" in
+  http://*)
+    URL_SCHEME="http"
+    URL_REST="${URL#http://}"
+    ;;
+  https://*)
+    URL_SCHEME="https"
+    URL_REST="${URL#https://}"
+    ;;
+esac
+URL_AUTHORITY="${URL_REST%%/*}"
+URL_PORT=""
+case "$URL_AUTHORITY" in
+  *:[0-9]*)
+    URL_PORT="${URL_AUTHORITY##*:}"
+    ;;
+esac
+
+HTTP_PORT=""
+HTTPS_PORT="${AIRBRIDGE_HTTPS_PORT:-}"
+if [ "$URL_SCHEME" = "http" ] && [ -n "$URL_PORT" ]; then
+  HTTP_PORT="$URL_PORT"
+elif [ "$URL_SCHEME" = "https" ] && [ -n "$URL_PORT" ] && [ -z "$HTTPS_PORT" ]; then
+  HTTPS_PORT="$URL_PORT"
+fi
+
+INFO_JSON=""
+if [ -n "$HTTP_PORT" ]; then
+  INFO_JSON="$(curl -sf --max-time 1 "http://127.0.0.1:${HTTP_PORT}/api/info" 2>/dev/null || true)"
+elif [ -n "$URL_SCHEME" ]; then
+  INFO_JSON="$(curl -sfk --max-time 1 "${URL}/api/info" 2>/dev/null || true)"
+fi
+
+INFO_HOSTS=()
+if [ -n "$INFO_JSON" ]; then
+  while IFS='=' read -r k v; do
+    [ -n "$k" ] || continue
+    case "$k" in
+      port)
+        case "$v" in ''|*[!0-9]*) ;; *) HTTP_PORT="$v" ;; esac
+        ;;
+      httpsPort)
+        case "$v" in ''|*[!0-9]*) ;; *) if [ "$v" -gt 0 ]; then HTTPS_PORT="$v"; fi ;; esac
+        ;;
+      primaryIp|localHostname|allIp)
+        if [ -n "$v" ]; then
+          INFO_HOSTS+=("$v")
+        fi
+        ;;
+      url|httpsUrl|mdnsUrl|mdnsHttpsUrl)
+        add_match_url "$v"
+        ;;
+    esac
+  done <<EOF
+$(printf '%s' "$INFO_JSON" | parse_info_json)
+EOF
+fi
+
+add_host_urls "localhost" "$HTTP_PORT" "$HTTPS_PORT"
+add_host_urls "127.0.0.1" "$HTTP_PORT" "$HTTPS_PORT"
+add_host_urls "[::1]" "$HTTP_PORT" "$HTTPS_PORT"
+if [ "${#INFO_HOSTS[@]}" -gt 0 ]; then
+  for info_host in "${INFO_HOSTS[@]}"; do
+    add_host_urls "$info_host" "$HTTP_PORT" "$HTTPS_PORT"
+  done
+fi
 
 focus_chromium_browser() {
   local app_name="$1"
-  local target_url="$2"
+  shift
   pgrep -f "${app_name}.app/Contents/MacOS/" >/dev/null 2>&1 || return 1
   local result
-  result="$(osascript - "$app_name" "$target_url" <<'APPLESCRIPT' 2>/dev/null || true
+  result="$(osascript - "$app_name" "$@" <<'APPLESCRIPT' 2>/dev/null || true
 on run argv
   set appName to item 1 of argv
-  set baseURL to item 2 of argv
-  set altURL to ""
-  if baseURL starts with "http://localhost:" then
-    set altURL to "http://127.0.0.1:" & text 18 thru -1 of baseURL
-  end if
+  set matchURLs to items 2 thru -1 of argv
   try
     tell application appName
       repeat with w in windows
         set tabCount to count of tabs of w
         repeat with tIdx from 1 to tabCount
           set tabURL to URL of tab tIdx of w
-          if (tabURL is baseURL) or (tabURL starts with (baseURL & "/")) or (tabURL starts with (baseURL & "?")) or (tabURL starts with (baseURL & "#")) or (altURL is not "" and ((tabURL is altURL) or (tabURL starts with (altURL & "/")) or (tabURL starts with (altURL & "?")) or (tabURL starts with (altURL & "#")))) then
-            set active tab index of w to tIdx
-            set index of w to 1
-            activate
-            return "focused"
-          end if
+          repeat with baseURL in matchURLs
+            set b to baseURL as text
+            if b is not "" then
+              if (tabURL is b) or (tabURL starts with (b & "/")) or (tabURL starts with (b & "?")) or (tabURL starts with (b & "#")) then
+                set active tab index of w to tIdx
+                set index of w to 1
+                activate
+                return "focused"
+              end if
+            end if
+          end repeat
         end repeat
       end repeat
     end tell
@@ -322,27 +531,26 @@ APPLESCRIPT
 }
 
 focus_safari_browser() {
-  local target_url="$1"
   pgrep -f "Safari.app/Contents/MacOS/Safari" >/dev/null 2>&1 || return 1
   local result
-  result="$(osascript - "$target_url" <<'APPLESCRIPT' 2>/dev/null || true
+  result="$(osascript - "$@" <<'APPLESCRIPT' 2>/dev/null || true
 on run argv
-  set baseURL to item 1 of argv
-  set altURL to ""
-  if baseURL starts with "http://localhost:" then
-    set altURL to "http://127.0.0.1:" & text 18 thru -1 of baseURL
-  end if
   try
     tell application "Safari"
       repeat with w in windows
         repeat with t in tabs of w
           set tabURL to URL of t
-          if (tabURL is baseURL) or (tabURL starts with (baseURL & "/")) or (tabURL starts with (baseURL & "?")) or (tabURL starts with (baseURL & "#")) or (altURL is not "" and ((tabURL is altURL) or (tabURL starts with (altURL & "/")) or (tabURL starts with (altURL & "?")) or (tabURL starts with (altURL & "#")))) then
-            set current tab of w to t
-            set index of w to 1
-            activate
-            return "focused"
-          end if
+          repeat with baseURL in argv
+            set b to baseURL as text
+            if b is not "" then
+              if (tabURL is b) or (tabURL starts with (b & "/")) or (tabURL starts with (b & "?")) or (tabURL starts with (b & "#")) then
+                set current tab of w to t
+                set index of w to 1
+                activate
+                return "focused"
+              end if
+            end if
+          end repeat
         end repeat
       end repeat
     end tell
@@ -354,24 +562,35 @@ APPLESCRIPT
   [ "$result" = "focused" ]
 }
 
-if focus_chromium_browser "Google Chrome" "$URL" \
-  || focus_chromium_browser "Brave Browser" "$URL" \
-  || focus_chromium_browser "Microsoft Edge" "$URL" \
-  || focus_safari_browser "$URL"; then
+if focus_chromium_browser "Google Chrome" "${MATCH_URLS[@]}" \
+  || focus_chromium_browser "Brave Browser" "${MATCH_URLS[@]}" \
+  || focus_chromium_browser "Microsoft Edge" "${MATCH_URLS[@]}" \
+  || focus_safari_browser "${MATCH_URLS[@]}"; then
   exit 0
 fi
 
 CHROME_PROFILE="$HOME/Library/Application Support/AirBridge/chrome-profile"
 mkdir -p "$CHROME_PROFILE"
-if [ -d "/Applications/Google Chrome.app" ]; then
-  open -a "/Applications/Google Chrome.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
-elif [ -d "/Applications/Brave Browser.app" ]; then
-  open -a "/Applications/Brave Browser.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
-elif [ -d "/Applications/Microsoft Edge.app" ]; then
-  open -a "/Applications/Microsoft Edge.app" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
-else
-  open "$URL"
+APPS_DIR="${AIRBRIDGE_MAC_APPS_DIR:-/Applications}"
+
+launch_chromium_browser() {
+  local app_name="$1"
+  local app_path="${APPS_DIR}/${app_name}.app"
+  [ -d "$app_path" ] || return 1
+  if pgrep -f "${app_name}.app/Contents/MacOS/" >/dev/null 2>&1; then
+    open -a "$app_path" "$URL"
+  else
+    open -a "$app_path" --args --user-data-dir="$CHROME_PROFILE" --app="$URL" --window-size=1150,820
+  fi
+}
+
+if launch_chromium_browser "Google Chrome" \
+  || launch_chromium_browser "Brave Browser" \
+  || launch_chromium_browser "Microsoft Edge"; then
+  exit 0
 fi
+
+open "$URL"
 `
 }
 
@@ -499,10 +718,160 @@ set -euo pipefail
 ENGINE=%s
 DATA_DIR=%s
 UPLOADS_DIR=%s
-PORT="${PORT:-%d}"
+DEFAULT_PORT=%d
 LOG_DIR="$HOME/Library/Logs/AirBridge"
 mkdir -p "$LOG_DIR" "$DATA_DIR" "$UPLOADS_DIR"
 chmod 700 "$LOG_DIR"
+
+log_error() {
+  printf '[%%s] [launcher] %%s\n' "$(date '+%%Y-%%m-%%d %%H:%%M:%%S')" "$1" >> "$LOG_DIR/airbridge.log"
+}
+
+notify_macos() {
+  local title="$1"
+  local message="$2"
+  osascript - "$title" "$message" <<'APPLESCRIPT' >/dev/null 2>&1 || true
+on run argv
+  set notifTitle to item 1 of argv
+  set notifMsg to item 2 of argv
+  display notification notifMsg with title notifTitle
+end run
+APPLESCRIPT
+}
+
+parse_config_ports() {
+  awk '
+BEGIN { buf = "" }
+{ buf = buf $0 "\n" }
+END {
+  n = length(buf)
+  i = 1
+  depth = 0
+  expect_val = 0
+  cur_key = ""
+  while (i <= n) {
+    c = substr(buf, i, 1)
+    if (c == " " || c == "\t" || c == "\r" || c == "\n") { i++; continue }
+    if (c == "{") {
+      depth++
+      if (expect_val && cur_key != "") {
+        obj_key[depth] = cur_key
+        expect_val = 0
+        cur_key = ""
+      } else {
+        obj_key[depth] = ""
+      }
+      i++; continue
+    }
+    if (c == "}") {
+      delete obj_key[depth]
+      depth--
+      if (depth < 0) depth = 0
+      expect_val = 0
+      cur_key = ""
+      i++; continue
+    }
+    if (c == "[" || c == "]") { expect_val = 0; cur_key = ""; i++; continue }
+    if (c == ":") { expect_val = 1; i++; continue }
+    if (c == ",") { expect_val = 0; cur_key = ""; i++; continue }
+    if (c == "\"") {
+      i++
+      val = ""
+      while (i <= n) {
+        ch = substr(buf, i, 1)
+        if (ch == "\\" && i < n) {
+          val = val substr(buf, i + 1, 1)
+          i += 2
+          continue
+        }
+        if (ch == "\"") { i++; break }
+        val = val ch
+        i++
+      }
+      if (expect_val) {
+        if (depth == 1 && (cur_key == "port" || cur_key == "httpsPort")) {
+          print cur_key "=" val
+        } else if (depth == 2 && obj_key[2] == "networkSettings" && (cur_key == "httpPort" || cur_key == "httpsPort")) {
+          print "networkSettings." cur_key "=" val
+        }
+        expect_val = 0
+        cur_key = ""
+      } else {
+        cur_key = val
+      }
+      continue
+    }
+    tok = ""
+    while (i <= n) {
+      ch = substr(buf, i, 1)
+      if (ch == " " || ch == "\t" || ch == "\r" || ch == "\n" || ch == "," || ch == "}" || ch == "]") break
+      tok = tok ch
+      i++
+    }
+    if (expect_val) {
+      if (depth == 1 && (cur_key == "port" || cur_key == "httpsPort")) {
+        print cur_key "=" tok
+      } else if (depth == 2 && obj_key[2] == "networkSettings" && (cur_key == "httpPort" || cur_key == "httpsPort" || cur_key == "httpsEnabled")) {
+        print "networkSettings." cur_key "=" tok
+      }
+      expect_val = 0
+      cur_key = ""
+    }
+  }
+}
+' "$1"
+}
+
+is_valid_port() {
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+CONFIG_FILE="${DATA_DIR}/config.json"
+CFG_NET_HTTP_PORT=""
+CFG_TOP_PORT=""
+CFG_NET_HTTPS_PORT=""
+CFG_NET_HTTPS_ENABLED=""
+CFG_TOP_HTTPS_PORT=""
+if [ -f "$CONFIG_FILE" ]; then
+  while IFS='=' read -r k v; do
+    [ -n "$k" ] || continue
+    case "$k" in
+      networkSettings.httpPort) CFG_NET_HTTP_PORT="$v" ;;
+      port) CFG_TOP_PORT="$v" ;;
+      networkSettings.httpsPort) CFG_NET_HTTPS_PORT="$v" ;;
+      networkSettings.httpsEnabled) CFG_NET_HTTPS_ENABLED="$v" ;;
+      httpsPort) CFG_TOP_HTTPS_PORT="$v" ;;
+    esac
+  done <<EOF
+$(parse_config_ports "$CONFIG_FILE" 2>/dev/null || true)
+EOF
+fi
+
+if [ -n "${PORT:-}" ]; then
+  RESOLVED_PORT="$PORT"
+elif is_valid_port "$CFG_NET_HTTP_PORT"; then
+  RESOLVED_PORT="$CFG_NET_HTTP_PORT"
+elif is_valid_port "$CFG_TOP_PORT"; then
+  RESOLVED_PORT="$CFG_TOP_PORT"
+else
+  RESOLVED_PORT="$DEFAULT_PORT"
+fi
+PORT="$RESOLVED_PORT"
+
+RESOLVED_HTTPS_PORT=""
+if [ -n "${HTTPS_PORT:-}" ] && is_valid_port "$HTTPS_PORT"; then
+  RESOLVED_HTTPS_PORT="$HTTPS_PORT"
+elif [ "$CFG_NET_HTTPS_ENABLED" != "false" ] && is_valid_port "$CFG_NET_HTTPS_PORT"; then
+  RESOLVED_HTTPS_PORT="$CFG_NET_HTTPS_PORT"
+elif [ "$CFG_NET_HTTPS_ENABLED" != "false" ] && is_valid_port "$CFG_TOP_HTTPS_PORT"; then
+  RESOLVED_HTTPS_PORT="$CFG_TOP_HTTPS_PORT"
+fi
+if [ -n "$RESOLVED_HTTPS_PORT" ]; then
+  export AIRBRIDGE_HTTPS_PORT="$RESOLVED_HTTPS_PORT"
+fi
 
 CLIPBOARD_TEXT=""
 DROP_PATHS=()
@@ -525,17 +894,35 @@ for arg in "$@"; do
   esac
 done
 
-if ! curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
+SERVER_READY=0
+if curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
+  SERVER_READY=1
+else
   AIRBRIDGE_UPLOADS_DIR="$UPLOADS_DIR" \
     AIRBRIDGE_DATA_DIR="$DATA_DIR" \
     AUTO_OPEN=false \
     nohup "$ENGINE" --hidden >> "$LOG_DIR/airbridge.log" 2>&1 &
-  for _ in {1..24}; do
+  MAX_ATTEMPTS="${AIRBRIDGE_STARTUP_ATTEMPTS:-24}"
+  SLEEP_INTERVAL="${AIRBRIDGE_STARTUP_SLEEP:-0.25}"
+  attempt=1
+  while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
     if curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
+      SERVER_READY=1
       break
     fi
-    sleep 0.25
+    sleep "$SLEEP_INTERVAL"
+    attempt=$((attempt + 1))
   done
+fi
+
+if [ "$SERVER_READY" -ne 1 ]; then
+  log_error "AirBridge server failed to respond on port ${PORT} within startup timeout."
+  if [ "${#DROP_PATHS[@]}" -gt 0 ]; then
+    notify_macos "AirBridge Startup Timeout" "AirBridge did not respond on port ${PORT}; ${#DROP_PATHS[@]} dropped item(s) could not be uploaded. Check ~/Library/Logs/AirBridge/airbridge.log."
+  else
+    notify_macos "AirBridge Startup Timeout" "AirBridge did not respond on port ${PORT}. Check ~/Library/Logs/AirBridge/airbridge.log."
+  fi
+  exit 1
 fi
 
 json_escape() {
@@ -555,40 +942,89 @@ curl_form_escape() {
   printf '%%s' "$s"
 }
 
+TOTAL_UPLOADS=0
+FAILED_UPLOADS=0
+FIRST_FAILED_ITEM=""
+
 upload_file_to_airbridge() {
   local abs_path="$1"
   local rel_path="$2"
-  local json_rel
-  local form_abs
+  local json_rel form_abs resp_file http_code curl_rc resp_body
+  TOTAL_UPLOADS=$((TOTAL_UPLOADS + 1))
   json_rel="$(json_escape "$rel_path")"
   form_abs="$(curl_form_escape "$abs_path")"
-  curl -sf -X POST \
+  resp_file="$(mktemp "${TMPDIR:-/tmp}/airbridge-upload.XXXXXX")"
+  http_code=""
+  curl_rc=0
+  http_code="$(curl -sS -o "$resp_file" -w '%%{http_code}' -X POST \
     --form-string "paths=[\"${json_rel}\"]" \
     -F "files=@\"${form_abs}\"" \
-    "http://127.0.0.1:${PORT}/api/upload" >/dev/null 2>&1 || true
+    "http://127.0.0.1:${PORT}/api/upload" 2>>"$resp_file")" || curl_rc=$?
+  resp_body="$(tr '\r\n' ' ' < "$resp_file" | cut -c1-400)"
+  rm -f "$resp_file"
+  case "$http_code" in
+    2[0-9][0-9])
+      if [ "$curl_rc" -eq 0 ]; then
+        return 0
+      fi
+      ;;
+  esac
+  log_error "Upload failed for '${rel_path}' (curl_exit=${curl_rc}, http_status=${http_code:-none}): ${resp_body:-no response body}"
+  FAILED_UPLOADS=$((FAILED_UPLOADS + 1))
+  if [ -z "$FIRST_FAILED_ITEM" ]; then
+    FIRST_FAILED_ITEM="$rel_path"
+  fi
+  return 1
 }
 
 if [ -n "$CLIPBOARD_TEXT" ]; then
   ESCAPED_TEXT="$(json_escape "$CLIPBOARD_TEXT")"
-  curl -sf -X POST \
+  CLIP_RESP_FILE="$(mktemp "${TMPDIR:-/tmp}/airbridge-clip.XXXXXX")"
+  CLIP_RC=0
+  CLIP_HTTP_CODE="$(curl -sS -o "$CLIP_RESP_FILE" -w '%%{http_code}' -X POST \
     -H "Content-Type: application/json" \
     -d "{\"text\":\"${ESCAPED_TEXT}\",\"from\":\"macOS Services\"}" \
-    "http://127.0.0.1:${PORT}/api/clipboard" >/dev/null 2>&1 || true
+    "http://127.0.0.1:${PORT}/api/clipboard" 2>>"$CLIP_RESP_FILE")" || CLIP_RC=$?
+  CLIP_BODY="$(tr '\r\n' ' ' < "$CLIP_RESP_FILE" | cut -c1-400)"
+  rm -f "$CLIP_RESP_FILE"
+  case "$CLIP_HTTP_CODE" in
+    2[0-9][0-9])
+      if [ "$CLIP_RC" -ne 0 ]; then
+        log_error "Clipboard share failed (curl_exit=${CLIP_RC}, http_status=${CLIP_HTTP_CODE:-none}): ${CLIP_BODY:-no response body}"
+        notify_macos "AirBridge Clipboard Error" "Failed to send clipboard text (curl exit ${CLIP_RC}). Check ~/Library/Logs/AirBridge/airbridge.log."
+      fi
+      ;;
+    *)
+      log_error "Clipboard share failed (curl_exit=${CLIP_RC}, http_status=${CLIP_HTTP_CODE:-none}): ${CLIP_BODY:-no response body}"
+      notify_macos "AirBridge Clipboard Error" "Failed to send clipboard text (HTTP ${CLIP_HTTP_CODE:-err}). Check ~/Library/Logs/AirBridge/airbridge.log."
+      ;;
+  esac
 fi
 
 if [ "${#DROP_PATHS[@]}" -gt 0 ]; then
   for item in "${DROP_PATHS[@]}"; do
     if [ -f "$item" ]; then
-      upload_file_to_airbridge "$item" "$(basename "$item")"
+      if ! upload_file_to_airbridge "$item" "$(basename "$item")"; then
+        :
+      fi
     elif [ -d "$item" ]; then
       clean_dir="${item%%/}"
       base_dir="$(basename "$clean_dir")"
       while IFS= read -r -d '' file_path; do
         sub_rel="${file_path#"$clean_dir"/}"
-        upload_file_to_airbridge "$file_path" "${base_dir}/${sub_rel}"
+        if ! upload_file_to_airbridge "$file_path" "${base_dir}/${sub_rel}"; then
+          :
+        fi
       done < <(find "$clean_dir" -type f -print0)
     fi
   done
+  if [ "$FAILED_UPLOADS" -gt 0 ]; then
+    if [ "$FAILED_UPLOADS" -eq 1 ]; then
+      notify_macos "AirBridge Upload Failed" "1 of ${TOTAL_UPLOADS} file failed to upload (${FIRST_FAILED_ITEM}). Check ~/Library/Logs/AirBridge/airbridge.log."
+    else
+      notify_macos "AirBridge Upload Failed" "${FAILED_UPLOADS} of ${TOTAL_UPLOADS} files failed to upload (e.g. ${FIRST_FAILED_ITEM}). Check ~/Library/Logs/AirBridge/airbridge.log."
+    fi
+  fi
 fi
 
 focus_or_open_airbridge() {

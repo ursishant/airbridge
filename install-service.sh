@@ -33,6 +33,10 @@ fi
 
 "$NODE_BIN" "$DIR/bin/airbridge.js" service install "${SERVICE_ARGS[@]}"
 
+if [ "$(uname -s)" = "Darwin" ] && [ -d "$DIR/AirBridge.app" ] && [ -f "$DIR/scripts/build-macos-app-applet.sh" ] && command -v osacompile >/dev/null 2>&1; then
+    bash "$DIR/scripts/build-macos-app-applet.sh" "$DIR/AirBridge.app" >/dev/null 2>&1 || true
+fi
+
 ACTIVE_PORT="${PORT:-}"
 if [ -z "$ACTIVE_PORT" ]; then
     ACTIVE_PORT=$("$NODE_BIN" "$DIR/bin/airbridge.js" service port 2>/dev/null || echo "5050")
