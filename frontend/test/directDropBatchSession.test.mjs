@@ -131,6 +131,18 @@ async function maybeScreenshot(page, filename) {
 }
 
 async function assertZeroAxeViolations(page, label) {
+  await page.waitForFunction(
+    () => {
+      const animated = document.querySelectorAll('.ab-modal, .ab-modal-backdrop');
+      if (animated.length === 0) return true;
+      return Array.from(animated).every((el) => {
+        const style = window.getComputedStyle(el);
+        return Number.parseFloat(style.opacity) >= 0.999;
+      });
+    },
+    undefined,
+    { timeout: 5000 }
+  );
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
