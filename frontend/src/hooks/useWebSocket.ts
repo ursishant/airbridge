@@ -275,6 +275,7 @@ export interface RoomSettings {
   collisionPolicy?: CollisionPolicy;
   requireReceiveReview?: boolean;
   allowRemoteMediaControl?: boolean;
+  allowRemoteInput?: boolean;
 }
 
 export interface HostClipboardSyncPolicy {
@@ -624,6 +625,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     collisionPolicy: 'auto_suffix',
     requireReceiveReview: false,
     allowRemoteMediaControl: false,
+    allowRemoteInput: false,
   };
   const [roomSettings, setRoomSettings] = useState<RoomSettings>(defaultRoomSettings);
   const [mediaState, setMediaState] = useState<RemoteMediaState | null>(null);
@@ -2008,6 +2010,13 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
+            case 'remote_input_state_update':
+            case 'remote_input_ack':
+            case 'remote_input_error': {
+              window.dispatchEvent(new CustomEvent('airbridge_remote_input', { detail: data }));
+              break;
+            }
+
             case 'direct_signal':
             case 'direct_signal_error':
             case 'direct_pipe_offer':
@@ -3223,53 +3232,50 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     }
   }, [showToast]);
 
-  const requestMediaState = useCallback(() => {
-    if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      return;
-    }
-    wsRef.current.send(JSON.stringify({ type: 'media_state_request' }));
-  }, [isOfficeLocked]);
-
-  const sendMediaCommand = useCallback(
-    (action: MediaAction): boolean => {
+  const sendWsFrame = useCallback(
+    (frame: Record<string, unknown>, notifyIfOffline = true): boolean => {
       if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+        if (notifyIfOffline) {
+          showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+        }
         return false;
       }
-      wsRef.current.send(JSON.stringify({ type: 'media_command', action }));
+      wsRef.current.send(JSON.stringify(frame));
       return true;
     },
     [isOfficeLocked, showToast]
+  );
+
+  const requestMediaState = useCallback(() => {
+    sendWsFrame({ type: 'media_state_request' }, false);
+  }, [sendWsFrame]);
+
+  const sendMediaCommand = useCallback(
+    (action: MediaAction): boolean => sendWsFrame({ type: 'media_command', action }),
+    [sendWsFrame]
   );
 
   const setHostVolume = useCallback(
-    (volume: number): boolean => {
-      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
-        return false;
-      }
-      const clamped = clampVolumePercent(volume);
-      wsRef.current.send(JSON.stringify({ type: 'volume_set', volume: clamped }));
-      return true;
-    },
-    [isOfficeLocked, showToast]
+    (volume: number): boolean => sendWsFrame({ type: 'volume_set', volume: clampVolumePercent(volume) }),
+    [sendWsFrame]
   );
 
   const setHostMute = useCallback(
-    (muted?: boolean): boolean => {
-      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
-        return false;
-      }
-      const payload: { type: 'volume_mute'; muted?: boolean } = { type: 'volume_mute' };
-      if (typeof muted === 'boolean') {
-        payload.muted = muted;
-      }
-      wsRef.current.send(JSON.stringify(payload));
-      return true;
-    },
-    [isOfficeLocked, showToast]
+    (muted?: boolean): boolean =>
+      sendWsFrame(typeof muted === 'boolean' ? { type: 'volume_mute', muted } : { type: 'volume_mute' }),
+    [sendWsFrame]
   );
+
+  useEffect(() => {
+    const handleSend = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ frame?: Record<string, unknown>; notifyIfOffline?: boolean }>).detail;
+      if (detail?.frame) {
+        sendWsFrame(detail.frame, detail.notifyIfOffline !== false);
+      }
+    };
+    window.addEventListener('airbridge_remote_input_send', handleSend);
+    return () => window.removeEventListener('airbridge_remote_input_send', handleSend);
+  }, [sendWsFrame]);
 
   const updateDeviceName = useCallback((newName: string) => {
     setDeviceName(newName);

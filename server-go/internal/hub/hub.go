@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/clipimg"
+	"github.com/ursishant/airbridge/server-go/internal/osinput"
 	"github.com/ursishant/airbridge/server-go/internal/osmedia"
 	"github.com/ursishant/airbridge/server-go/internal/state"
 	"github.com/ursishant/airbridge/server-go/internal/ws"
@@ -42,6 +43,8 @@ const (
 	openURLRateLimitWindow      = 10 * time.Second
 	mediaControlRateLimitMax    = 20
 	mediaControlRateLimitWindow = 10 * time.Second
+	remoteInputRateLimitMax     = 20
+	remoteInputRateLimitWindow  = 10 * time.Second
 )
 
 type outboundKind uint8
@@ -59,18 +62,20 @@ type outboundMsg struct {
 }
 
 type client struct {
-	initMu         sync.RWMutex
-	conn           *ws.Conn
-	isHost         bool
-	info           state.DeviceInfo
-	send           chan outboundMsg
-	done           chan struct{}
-	closeOnce      sync.Once
-	unregOnce      sync.Once
-	openURLMu      sync.Mutex
-	openURLTimes   []time.Time
-	mediaCtrlMu    sync.Mutex
-	mediaCtrlTimes []time.Time
+	initMu           sync.RWMutex
+	conn             *ws.Conn
+	isHost           bool
+	info             state.DeviceInfo
+	send             chan outboundMsg
+	done             chan struct{}
+	closeOnce        sync.Once
+	unregOnce        sync.Once
+	openURLMu        sync.Mutex
+	openURLTimes     []time.Time
+	mediaCtrlMu      sync.Mutex
+	mediaCtrlTimes   []time.Time
+	remoteInputMu    sync.Mutex
+	remoteInputTimes []time.Time
 }
 
 func (c *client) allowOpenURLRequest(now time.Time) bool {
@@ -106,6 +111,24 @@ func (c *client) allowMediaControlRequest(now time.Time) bool {
 		return false
 	}
 	c.mediaCtrlTimes = append(kept, now)
+	return true
+}
+
+func (c *client) allowRemoteInputRequest(now time.Time) bool {
+	c.remoteInputMu.Lock()
+	defer c.remoteInputMu.Unlock()
+	cutoff := now.Add(-remoteInputRateLimitWindow)
+	kept := c.remoteInputTimes[:0]
+	for _, ts := range c.remoteInputTimes {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= remoteInputRateLimitMax {
+		c.remoteInputTimes = kept
+		return false
+	}
+	c.remoteInputTimes = append(kept, now)
 	return true
 }
 
@@ -201,6 +224,7 @@ type Hub struct {
 	mediaCtrl              *osmedia.Controller
 	onMediaSettingsChanged func()
 	onMediaStateBroadcast  func(osmedia.MediaState)
+	inputCtrl              *osinput.Controller
 }
 
 // SetMediaHooks attaches an OS media controller and poller callbacks.
@@ -232,6 +256,23 @@ func (h *Hub) activeMediaController() *osmedia.Controller {
 	return osmedia.New(osmedia.Config{})
 }
 
+// SetInputController attaches an OS input controller (or overrides it in tests).
+func (h *Hub) SetInputController(ctrl *osinput.Controller) {
+	h.mu.Lock()
+	h.inputCtrl = ctrl
+	h.mu.Unlock()
+}
+
+func (h *Hub) activeInputController() *osinput.Controller {
+	h.mu.RLock()
+	ctrl := h.inputCtrl
+	h.mu.RUnlock()
+	if ctrl != nil {
+		return ctrl
+	}
+	return osinput.New(osinput.Config{})
+}
+
 // SetClipboardHooks attaches optional OS clipboard sync and history persistence hooks.
 func (h *Hub) SetClipboardHooks(onClientsChanged func(), onPeerClipboard func(text string), onHostClipboard func(text string), onMutated func()) {
 	h.mu.Lock()
@@ -261,6 +302,7 @@ func New(st *state.Store, cs *clipimg.Store) *Hub {
 		writeTimeout:  defaultWriteTimeout,
 		state:         st,
 		clips:         cs,
+		inputCtrl:     osinput.New(osinput.Config{}),
 	}
 }
 
@@ -1617,6 +1659,97 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"type":    "media_state_update",
 			"payload": nextState,
 		})
+
+	case "remote_input_state_request":
+		ctrl := h.activeInputController()
+		rs := h.state.RoomSettings()
+		h.sendJSON(c, map[string]any{
+			"type":    "remote_input_state_update",
+			"payload": ctrl.State(rs.AllowRemoteInput),
+		})
+
+	case "presenter_command", "remote_key_action":
+		if !c.allowRemoteInputRequest(time.Now()) {
+			h.sendJSON(c, map[string]any{
+				"type":    "remote_input_error",
+				"code":    "RATE_LIMITED",
+				"reason":  "rate_limited",
+				"message": "Too many remote input requests. Please wait a moment.",
+			})
+			return
+		}
+		rs := h.state.RoomSettings()
+		if !rs.AllowRemoteInput {
+			h.sendJSON(c, map[string]any{
+				"type":    "remote_input_error",
+				"code":    "PERMISSION_DENIED",
+				"reason":  "disabled_by_host",
+				"message": "Remote input control is disabled by the room host",
+			})
+			return
+		}
+		ctrl := h.activeInputController()
+		if env.Type == "presenter_command" {
+			var top struct {
+				Action string `json:"action"`
+			}
+			_ = json.Unmarshal(raw, &top)
+			action := top.Action
+			if action == "" && len(env.Payload) > 0 {
+				var sub struct {
+					Action string `json:"action"`
+				}
+				_ = json.Unmarshal(env.Payload, &sub)
+				action = sub.Action
+			}
+			executedAction, updatedAt, cmdErr := ctrl.ExecutePresenterCommand(context.Background(), action)
+			if cmdErr != nil {
+				h.sendJSON(c, map[string]any{
+					"type":    "remote_input_error",
+					"code":    cmdErr.Code,
+					"reason":  cmdErr.Reason,
+					"message": cmdErr.Message,
+				})
+				return
+			}
+			h.sendJSON(c, map[string]any{
+				"type": "remote_input_ack",
+				"payload": map[string]any{
+					"action":    executedAction,
+					"updatedAt": updatedAt,
+				},
+			})
+		} else {
+			var top struct {
+				Key string `json:"key"`
+			}
+			_ = json.Unmarshal(raw, &top)
+			key := top.Key
+			if key == "" && len(env.Payload) > 0 {
+				var sub struct {
+					Key string `json:"key"`
+				}
+				_ = json.Unmarshal(env.Payload, &sub)
+				key = sub.Key
+			}
+			executedKey, updatedAt, cmdErr := ctrl.ExecuteKeyAction(context.Background(), key)
+			if cmdErr != nil {
+				h.sendJSON(c, map[string]any{
+					"type":    "remote_input_error",
+					"code":    cmdErr.Code,
+					"reason":  cmdErr.Reason,
+					"message": cmdErr.Message,
+				})
+				return
+			}
+			h.sendJSON(c, map[string]any{
+				"type": "remote_input_ack",
+				"payload": map[string]any{
+					"key":       executedKey,
+					"updatedAt": updatedAt,
+				},
+			})
+		}
 
 	case "direct_signal":
 		var p struct {

@@ -45,6 +45,7 @@ const {
 } = require('./lib/uploadPaths');
 const { createOsClipboardPoller } = require('./lib/osClipboardPoller');
 const { getOsMediaController, createOsMediaPoller } = require('./lib/osMedia');
+const { getOsInputController } = require('./lib/osInput');
 const {
   probeOsClipboardCapabilities,
   formatHostClipboardStatus,
@@ -996,6 +997,10 @@ const allowOpenUrlRequest = createSocketRateLimiter({
   windowMs: 10000,
 });
 const allowMediaControlRequest = createSocketRateLimiter({
+  maxMessages: 20,
+  windowMs: 10000,
+});
+const allowRemoteInputRequest = createSocketRateLimiter({
   maxMessages: 20,
   windowMs: 10000,
 });
@@ -2665,6 +2670,97 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             type: 'media_state_update',
             payload: result.state,
           });
+          break;
+        }
+
+        case 'remote_input_state_request': {
+          const inputCtrl = getOsInputController();
+          const inputEnabled = Boolean(
+            s.roomSettings && s.roomSettings.allowRemoteInput === true,
+          );
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'remote_input_state_update',
+                payload: inputCtrl.buildState({ enabled: inputEnabled }),
+              }),
+            );
+          }
+          break;
+        }
+
+        case 'presenter_command':
+        case 'remote_key_action': {
+          if (!allowRemoteInputRequest(ws)) {
+            ws.send(
+              JSON.stringify({
+                type: 'remote_input_error',
+                code: 'RATE_LIMITED',
+                reason: 'rate_limited',
+                message:
+                  'Too many remote input requests. Please wait a moment.',
+              }),
+            );
+            break;
+          }
+          const inputEnabled = Boolean(
+            s.roomSettings && s.roomSettings.allowRemoteInput === true,
+          );
+          if (!inputEnabled) {
+            ws.send(
+              JSON.stringify({
+                type: 'remote_input_error',
+                code: 'PERMISSION_DENIED',
+                reason: 'disabled_by_host',
+                message: 'Remote input control is disabled by the room host',
+              }),
+            );
+            break;
+          }
+          const inputCtrl = getOsInputController();
+          const payloadSource =
+            msg.payload &&
+            typeof msg.payload === 'object' &&
+            !Array.isArray(msg.payload)
+              ? msg.payload
+              : msg;
+          let result;
+          if (msg.type === 'presenter_command') {
+            const action =
+              typeof msg.action === 'string'
+                ? msg.action
+                : payloadSource.action;
+            result = await inputCtrl.executePresenterCommand(action);
+          } else {
+            const key =
+              typeof msg.key === 'string' ? msg.key : payloadSource.key;
+            result = await inputCtrl.executeKeyAction(key);
+          }
+          if (!result.ok) {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: 'remote_input_error',
+                  code: result.code,
+                  reason: result.reason,
+                  message: result.message,
+                }),
+              );
+            }
+            break;
+          }
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'remote_input_ack',
+                payload: {
+                  ...(result.action ? { action: result.action } : {}),
+                  ...(result.key ? { key: result.key } : {}),
+                  updatedAt: result.updatedAt,
+                },
+              }),
+            );
+          }
           break;
         }
 

@@ -13,6 +13,7 @@ export interface ServerCapabilities {
   folderPicker?: boolean;
   openUrl?: boolean;
   remoteMediaControl?: boolean;
+  remoteInputControl?: boolean;
 }
 
 export type ServerCapabilityKey = keyof ServerCapabilities;

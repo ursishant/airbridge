@@ -116,6 +116,7 @@ const DEFAULT_ROOM_SETTINGS = {
   collisionPolicy: 'auto_suffix',
   requireReceiveReview: false,
   allowRemoteMediaControl: false,
+  allowRemoteInput: false,
 };
 
 function getOsDisplayForPlatform({ isWindows, isLinux }) {
@@ -283,6 +284,22 @@ function createServerInfoBuilder(options) {
         ? connectedCount
         : getUniqueDevices().length,
       directDropSupported: true,
+      capabilities: {
+        qrJoinTickets: true,
+        pairingEvents: true,
+        roomSettings: true,
+        receiveReview: true,
+        vaultDestination: true,
+        networkSettings: true,
+        autostart: true,
+        hostDiagnostics: true,
+        openFirewall: true,
+        openInFinder: true,
+        folderPicker: true,
+        openUrl: true,
+        remoteMediaControl: true,
+        remoteInputControl: true,
+      },
       hostClipboard: resolveHostClipboardStatus(),
       roomSettings: safeState.roomSettings || { ...DEFAULT_ROOM_SETTINGS },
       hostClipboardSync: (() => {

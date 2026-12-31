@@ -3,6 +3,7 @@ import { ExternalLink, Globe, QrCode, Send, WifiOff } from 'lucide-react';
 import { getAsyncActionControlState } from '../utils/aria';
 import type { ConnectedDevice, RingTarget, RoomDirectoryEntry, RoomSettings, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import type { MediaAction, RemoteMediaState } from '../utils/remoteMedia';
+import type { PresenterAction, RemoteInputState, RemoteKeyId } from '../utils/remoteInput';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { buildRingPickerPeers } from '../utils/commandPalette';
 import {
@@ -16,6 +17,7 @@ import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { normalizeHandoffUrl } from '../utils/urlLinks';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { RemoteMediaCard } from './RemoteMediaCard';
+import { RemotePresenterCard } from './RemotePresenterCard';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
 import { getFallbackLang, useTranslation } from '../i18n';
@@ -34,6 +36,12 @@ interface DeviceRemoteToolsProps {
   onSendMediaCommand?: (action: MediaAction) => boolean;
   onSetHostVolume?: (volume: number) => boolean;
   onSetHostMute?: (muted?: boolean) => boolean;
+  onSendRemoteInput?: (frame: Record<string, unknown>, notifyIfOffline?: boolean) => boolean;
+  remoteInputState?: RemoteInputState | null;
+  remoteInputErrorReason?: string | null;
+  onRequestRemoteInputState?: () => void;
+  onSendPresenterCommand?: (action: PresenterAction) => boolean;
+  onSendRemoteKeyAction?: (key: RemoteKeyId) => boolean;
   onUpdateRoomSettings?: (updates: Partial<RoomSettings>) => Promise<boolean>;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onPingMac: () => void;
@@ -69,6 +77,12 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onSendMediaCommand,
   onSetHostVolume,
   onSetHostMute,
+  onSendRemoteInput,
+  remoteInputState = null,
+  remoteInputErrorReason = null,
+  onRequestRemoteInputState,
+  onSendPresenterCommand,
+  onSendRemoteKeyAction,
   onUpdateRoomSettings,
   onRingDevice,
   onPingMac,
@@ -111,6 +125,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     serverInfo?.capabilities,
     'remoteMediaControl'
   );
+  const supportsRemoteInput = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'remoteInputControl'
+  );
   const canUpdateRoomSettings = isCapabilitySupported(
     serverInfo?.capabilities,
     'roomSettings'
@@ -118,6 +136,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const allowRemoteMediaControl = Boolean(
     roomSettings?.allowRemoteMediaControl ??
       serverInfo?.roomSettings?.allowRemoteMediaControl
+  );
+  const allowRemoteInput = Boolean(
+    roomSettings?.allowRemoteInput ??
+      serverInfo?.roomSettings?.allowRemoteInput
   );
 
   const cleanDevices = deduplicateDevices(devices);
@@ -365,6 +387,24 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               onSetHostVolume={onSetHostVolume}
               onSetHostMute={onSetHostMute}
               onUpdateRoomSettings={onUpdateRoomSettings}
+            />
+          )}
+
+          {supportsRemoteInput && (
+            <RemotePresenterCard
+              isConnected={isConnected}
+              isHost={isHost}
+              hostLabel={hostLabel}
+              allowRemoteInput={allowRemoteInput}
+              canUpdateRoomSettings={canUpdateRoomSettings}
+              inputState={remoteInputState}
+              lastErrorReason={remoteInputErrorReason}
+              onSendRemoteInput={onSendRemoteInput}
+              onRequestInputState={onRequestRemoteInputState}
+              onSendPresenterCommand={onSendPresenterCommand}
+              onSendRemoteKeyAction={onSendRemoteKeyAction}
+              onUpdateRoomSettings={onUpdateRoomSettings}
+              showToast={showToast}
             />
           )}
 

@@ -691,6 +691,7 @@ func (s *Server) serverCapabilities() map[string]bool {
 		"folderPicker":       true,
 		"openUrl":            true,
 		"remoteMediaControl": true,
+		"remoteInputControl": true,
 	}
 }
 
