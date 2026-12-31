@@ -5,13 +5,7 @@ import {
   isFeatureUnavailableResponse,
   type ServerCapabilities,
 } from '../utils/serverCapabilities';
-import {
-  clampVolumePercent,
-  normalizeRemoteMediaState,
-  resolveMediaErrorTranslationKey,
-  type MediaAction,
-  type RemoteMediaState,
-} from '../utils/remoteMedia';
+import type { MediaAction, RemoteMediaState } from '../utils/remoteMedia';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { SoundEffects } from '../components/SoundEffects';
@@ -1989,16 +1983,22 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'media_state_update': {
-              const normalized = normalizeRemoteMediaState(data.payload ?? data);
-              if (normalized) {
-                setMediaState(normalized);
-              }
+              const rawPayload = data.payload ?? data;
+              void import('../utils/remoteMedia').then(({ normalizeRemoteMediaState }) => {
+                const normalized = normalizeRemoteMediaState(rawPayload);
+                if (normalized) {
+                  setMediaState(normalized);
+                }
+              });
               break;
             }
 
             case 'media_error': {
-              const errKey = resolveMediaErrorTranslationKey(data);
-              showToast(translate(getActiveLocale(), errKey), 'error');
+              const errPayload = data;
+              void import('../utils/remoteMedia').then(({ resolveMediaErrorTranslationKey }) => {
+                const errKey = resolveMediaErrorTranslationKey(errPayload);
+                showToast(translate(getActiveLocale(), errKey), 'error');
+              });
               if (
                 data.code === 'PERMISSION_DENIED' ||
                 data.reason === 'disabled_by_host'
@@ -3224,32 +3224,31 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   }, [showToast]);
 
   const mediaControls = useMemo(() => {
-    const sendMediaWs = (payload: Record<string, unknown>): boolean => {
-      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
+    const sendMediaWs = (type: string, extra?: Record<string, unknown>, silent = false): boolean => {
+      if (isOfficeLocked || wsRef.current?.readyState !== WebSocket.OPEN) {
+        if (!silent) showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
         return false;
       }
-      wsRef.current.send(JSON.stringify(payload));
+      wsRef.current.send(JSON.stringify({ type, ...extra }));
       return true;
     };
     return {
       requestState: () => {
-        if (!isOfficeLocked && wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'media_state_request' }));
-        }
+        sendMediaWs('media_state_request', undefined, true);
       },
-      sendCommand: (action: MediaAction): boolean =>
-        sendMediaWs({ type: 'media_command', action }),
+      sendCommand: (action: MediaAction): boolean => sendMediaWs('media_command', { action }),
       seek: (positionMs: number): boolean =>
         Number.isFinite(positionMs) && positionMs >= 0
-          ? sendMediaWs({ type: 'media_seek', positionMs: Math.round(positionMs) })
+          ? sendMediaWs('media_seek', { positionMs: Math.round(positionMs) })
           : false,
       selectPlayer: (player: string): boolean =>
-        sendMediaWs({ type: 'media_select_player', player: player.trim() }),
+        sendMediaWs('media_select_player', { player: player.trim() }),
       setVolume: (volume: number): boolean =>
-        sendMediaWs({ type: 'volume_set', volume: clampVolumePercent(volume) }),
+        sendMediaWs('volume_set', {
+          volume: Number.isFinite(volume) ? Math.max(0, Math.min(100, Math.round(volume))) : 0,
+        }),
       setMute: (muted?: boolean): boolean =>
-        sendMediaWs(typeof muted === 'boolean' ? { type: 'volume_mute', muted } : { type: 'volume_mute' }),
+        sendMediaWs('volume_mute', typeof muted === 'boolean' ? { muted } : undefined),
     };
   }, [isOfficeLocked, showToast]);
 

@@ -44,91 +44,61 @@ export const VALID_MEDIA_ACTIONS: ReadonlySet<MediaAction> = new Set([
   'previous',
 ]);
 
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+
 export function clampVolumePercent(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.max(0, Math.min(100, Math.round(value)));
+  return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : 0;
 }
 
 export function normalizePlaybackStatus(raw: unknown): MediaPlaybackStatus {
-  if (typeof raw !== 'string') return 'unknown';
-  const cleaned = raw.trim().toLowerCase();
-  if (cleaned === 'playing' || cleaned === 'paused' || cleaned === 'stopped') {
-    return cleaned;
-  }
-  return 'unknown';
+  const cleaned = str(raw).toLowerCase();
+  return cleaned === 'playing' || cleaned === 'paused' || cleaned === 'stopped'
+    ? cleaned
+    : 'unknown';
 }
 
 export function normalizeRemoteMediaState(raw: unknown): RemoteMediaState | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return null;
-  }
-  const obj = raw as Record<string, unknown>;
-  const rawCaps =
-    obj.capabilities && typeof obj.capabilities === 'object' && !Array.isArray(obj.capabilities)
-      ? (obj.capabilities as Record<string, unknown>)
-      : {};
-
-  const numOrNull = (v: unknown, min: number): number | null =>
-    typeof v === 'number' && Number.isFinite(v) && v >= min ? Math.round(v) : null;
-
-  const players: string[] = [];
-  if (Array.isArray(obj.players)) {
-    for (const item of obj.players) {
-      if (typeof item !== 'string') continue;
-      const cleaned = item.trim().slice(0, 128);
-      if (cleaned && !players.includes(cleaned)) {
-        players.push(cleaned);
-        if (players.length >= 20) break;
-      }
-    }
-  }
-
-  const rawHash = typeof obj.artworkHash === 'string' ? obj.artworkHash.trim().toLowerCase() : '';
+  if (!isObj(raw)) return null;
+  const rawCaps = isObj(raw.capabilities) ? raw.capabilities : {};
+  const num = (v: unknown, min: number): number | null => (isNum(v) && v >= min ? Math.round(v) : null);
+  const players = Array.isArray(raw.players)
+    ? [...new Set(raw.players.map((p) => str(p).slice(0, 128)).filter(Boolean))].slice(0, 20)
+    : [];
+  const rawHash = str(raw.artworkHash).toLowerCase();
 
   return {
-    enabled: Boolean(obj.enabled),
-    title: typeof obj.title === 'string' ? obj.title.trim() : '',
-    artist: typeof obj.artist === 'string' ? obj.artist.trim() : '',
-    status: normalizePlaybackStatus(obj.status),
-    positionMs: numOrNull(obj.positionMs, 0),
-    durationMs: numOrNull(obj.durationMs, 1),
-    canSeek: Boolean(obj.canSeek),
-    activePlayer: typeof obj.activePlayer === 'string' ? obj.activePlayer.trim().slice(0, 128) : '',
+    enabled: Boolean(raw.enabled),
+    title: str(raw.title),
+    artist: str(raw.artist),
+    status: normalizePlaybackStatus(raw.status),
+    positionMs: num(raw.positionMs, 0),
+    durationMs: num(raw.durationMs, 1),
+    canSeek: Boolean(raw.canSeek),
+    activePlayer: str(raw.activePlayer).slice(0, 128),
     players,
     artworkHash: ARTWORK_HASH_RE.test(rawHash) ? rawHash : null,
-    volume:
-      typeof obj.volume === 'number' && Number.isFinite(obj.volume)
-        ? clampVolumePercent(obj.volume)
-        : null,
-    muted: typeof obj.muted === 'boolean' ? obj.muted : null,
+    volume: isNum(raw.volume) ? clampVolumePercent(raw.volume) : null,
+    muted: typeof raw.muted === 'boolean' ? raw.muted : null,
     capabilities: {
       media: Boolean(rawCaps.media),
       volume: Boolean(rawCaps.volume),
       ...(typeof rawCaps.platform === 'string' ? { platform: rawCaps.platform } : {}),
       ...(typeof rawCaps.nowPlaying === 'boolean' ? { nowPlaying: rawCaps.nowPlaying } : {}),
     },
-    updatedAt:
-      typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)
-        ? obj.updatedAt
-        : Date.now(),
+    updatedAt: isNum(raw.updatedAt) ? raw.updatedAt : Date.now(),
   };
 }
 
 export function resolveMediaErrorTranslationKey(err: MediaErrorPayload): TranslationKey {
-  const code = typeof err.code === 'string' ? err.code.trim().toUpperCase() : '';
-  const reason = typeof err.reason === 'string' ? err.reason.trim().toLowerCase() : '';
-
-  if (code === 'PERMISSION_DENIED' || reason === 'disabled_by_host') {
-    return 'ws.mediaErrorDisabled';
-  }
-  if (code === 'RATE_LIMITED' || reason === 'rate_limited') {
-    return 'ws.mediaErrorRateLimited';
-  }
+  const code = str(err.code).toUpperCase();
+  const reason = str(err.reason).toLowerCase();
+  if (code === 'PERMISSION_DENIED' || reason === 'disabled_by_host') return 'ws.mediaErrorDisabled';
+  if (code === 'RATE_LIMITED' || reason === 'rate_limited') return 'ws.mediaErrorRateLimited';
   if (code === 'CAPABILITY_UNAVAILABLE' || reason === 'capability_unavailable') {
     return 'ws.mediaErrorUnavailable';
   }
-  if (code === 'INVALID_ARGUMENT') {
-    return 'ws.mediaErrorInvalid';
-  }
-  return 'ws.mediaErrorFailed';
+  return code === 'INVALID_ARGUMENT' ? 'ws.mediaErrorInvalid' : 'ws.mediaErrorFailed';
 }

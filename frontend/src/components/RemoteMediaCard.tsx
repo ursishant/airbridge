@@ -28,6 +28,7 @@ import {
 import { getAsyncActionControlState } from '../utils/aria';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { useTranslation } from '../i18n';
+import { SwitchTrack } from './AccessibleSwitch';
 
 interface RemoteMediaCardProps {
   isConnected: boolean;
@@ -194,8 +195,13 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
     }, SEEK_DEBOUNCE_MS);
   };
 
+  const hostToggleControlState = getAsyncActionControlState(
+    !isHost || !canUpdateRoomSettings || !onUpdateRoomSettings,
+    togglingSetting
+  );
+
   const handleToggleHostOptIn = async () => {
-    if (!onUpdateRoomSettings || !canUpdateRoomSettings || togglingSetting) return;
+    if (!hostToggleControlState.isInteractive || !onUpdateRoomSettings) return;
     setTogglingSetting(true);
     try {
       await onUpdateRoomSettings({
@@ -247,9 +253,6 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   const artworkAlt = mediaState?.title
     ? t('tools.mediaArtworkAlt', { title: mediaState.title })
     : t('tools.mediaArtworkAltGeneric');
-
-  const hostToggleControlState = getAsyncActionControlState(false, togglingSetting);
-
   if (
     prevSnapshot.allowRemoteMediaControl !== currentSnapshot.allowRemoteMediaControl ||
     prevSnapshot.status !== currentSnapshot.status ||
@@ -328,30 +331,17 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
               }
             }}
             className={`ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2 ${
-              hostToggleControlState.isInteractive ? '' : 'opacity-50 cursor-not-allowed'
-            }`.trim()}
+              hostToggleControlState.isInteractive
+                ? 'cursor-pointer'
+                : 'opacity-50 cursor-not-allowed'
+            }`}
           >
             <span id={hostToggleStateId}>
               {allowRemoteMediaControl
                 ? t('common.enabled')
                 : t('common.disabled')}
             </span>
-            <span
-              aria-hidden="true"
-              className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors duration-150 ${
-                allowRemoteMediaControl
-                  ? 'bg-[var(--switch-track-on-success)]'
-                  : 'bg-[var(--switch-track-off)]'
-              }`}
-            >
-              <span
-                className={`w-3 h-3 rounded-full bg-white shadow-sm transition-transform duration-150 ${
-                  allowRemoteMediaControl
-                    ? 'translate-x-3 rtl:-translate-x-3'
-                    : 'translate-x-0'
-                }`}
-              />
-            </span>
+            <SwitchTrack checked={allowRemoteMediaControl} />
           </button>
         )}
       </div>
