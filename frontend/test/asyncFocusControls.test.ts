@@ -71,4 +71,79 @@ describe('ARIA menu & aria-busy focus-preservation contracts', () => {
     assert.match(src, /aria-disabled=\{ringButtonState\['aria-disabled'\]\}/);
     assert.match(src, /aria-busy=\{ringButtonState\['aria-busy'\]\}/);
   });
+
+  it('AccessibleSwitch defaults to compliant track tokens and exposes busy prop with aria-disabled/aria-busy', () => {
+    const src = readSrc('components/AccessibleSwitch.tsx');
+    assert.match(src, /busy\?:\s*boolean/);
+    assert.match(src, /activeColor\s*=\s*'bg-\[var\(--switch-track-on-success\)\]'/);
+    assert.match(src, /inactiveColor\s*=\s*'bg-\[var\(--switch-track-off\)\]'/);
+    assert.match(src, /getAsyncActionControlState\(disabled,\s*busy\)/);
+    assert.match(src, /disabled=\{controlState\.disabled\}/);
+    assert.match(src, /aria-disabled=\{controlState\['aria-disabled'\]\}/);
+    assert.match(src, /aria-busy=\{controlState\['aria-busy'\]\}/);
+    assert.match(src, /if\s*\(controlState\.isInteractive\)\s*\{\s*onChange\(!checked\);/s);
+  });
+
+  it('Header room permission switches use --switch-track-on-success and preserve focus while savingRoom is active', () => {
+    const src = readSrc('components/Header.tsx');
+    const permSectionMatch = src.match(/\{\/\*\s*Room Permissions[\s\S]*?<\/m\.div>/);
+    assert.ok(permSectionMatch, 'Expected Room Permissions section in Header.tsx');
+    const permSection = permSectionMatch[0];
+
+    assert.match(
+      src,
+      /roomPermControlState\s*=\s*getAsyncActionControlState\(\s*!isHost \|\| !canUpdateRoomSettings,\s*savingRoom\s*\)/s
+    );
+    assert.match(permSection, /disabled=\{roomPermControlState\.disabled\}/);
+    assert.match(permSection, /aria-disabled=\{roomPermControlState\['aria-disabled'\]\}/);
+    assert.match(permSection, /aria-busy=\{roomPermControlState\['aria-busy'\]\}/);
+    assert.match(permSection, /if\s*\(roomPermControlState\.isInteractive\)/);
+    assert.equal(
+      permSection.includes('disabled={!isHost || !canUpdateRoomSettings || savingRoom}'),
+      false,
+      'Room permission switches must not bind native disabled to savingRoom'
+    );
+    assert.match(permSection, /bg-\[var\(--switch-track-on-success\)\]/);
+    assert.equal(
+      permSection.includes("'bg-emerald-500'"),
+      false,
+      'Room permission switch tracks must not hardcode bg-emerald-500'
+    );
+  });
+
+  it('ShareLinkModal passes busy={isBusy} instead of disabled={isBusy} to all 3 AccessibleSwitch controls', () => {
+    const src = readSrc('components/ShareLinkModal.tsx');
+    const switchBlocks = src.match(/<AccessibleSwitch[\s\S]*?\/>/g) || [];
+    assert.equal(switchBlocks.length, 3, 'Expected 3 AccessibleSwitch controls in ShareLinkModal.tsx');
+    for (const block of switchBlocks) {
+      assert.match(block, /busy=\{isBusy\}/, 'ShareLinkModal AccessibleSwitch must pass busy={isBusy}');
+      assert.equal(
+        block.includes('disabled={isBusy}'),
+        false,
+        'ShareLinkModal AccessibleSwitch must not bind native disabled to isBusy'
+      );
+    }
+  });
+
+  it('NetworkTabPanel and SystemAboutTabPanel inherit compliant track tokens and SystemAboutTabPanel preserves focus during autostart toggles', () => {
+    const networkSrc = readSrc('components/NetworkTabPanel.tsx');
+    assert.equal(
+      networkSrc.includes('inactiveColor="bg-black/20 dark:bg-zinc-700"'),
+      false,
+      'NetworkTabPanel HTTPS switch must not override inactiveColor with low-contrast bg-black/20 dark:bg-zinc-700'
+    );
+
+    const systemSrc = readSrc('components/SystemAboutTabPanel.tsx');
+    const switchMatch = systemSrc.match(/<AccessibleSwitch[\s\S]*?\/>/);
+    assert.ok(switchMatch, 'Expected Launch at Startup AccessibleSwitch in SystemAboutTabPanel.tsx');
+    const switchBlock = switchMatch[0];
+
+    assert.equal(
+      switchBlock.includes('inactiveColor="bg-black/20 dark:bg-zinc-700"'),
+      false,
+      'SystemAboutTabPanel Launch at Startup switch must not override inactiveColor with low-contrast bg-black/20 dark:bg-zinc-700'
+    );
+    assert.match(switchBlock, /disabled=\{!autostartSupported\}/);
+    assert.match(switchBlock, /busy=\{autostartLoading \|\| isTogglingAutostart\}/);
+  });
 });

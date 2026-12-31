@@ -1,10 +1,12 @@
 import React from 'react';
 import { INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
+import { getAsyncActionControlState } from '../utils/aria';
 
 export interface AccessibleSwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
+  busy?: boolean;
   id?: string;
   className?: string;
   activeColor?: string;
@@ -30,15 +32,18 @@ export const AccessibleSwitch: React.FC<AccessibleSwitchProps> = ({
   checked,
   onChange,
   disabled = false,
+  busy = false,
   id,
   className = '',
-  activeColor = 'bg-emerald-500',
-  inactiveColor = 'bg-zinc-300 dark:bg-zinc-700',
+  activeColor = 'bg-[var(--switch-track-on-success)]',
+  inactiveColor = 'bg-[var(--switch-track-off)]',
   expandTouchTarget = false,
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledBy,
   'aria-describedby': ariaDescribedBy,
 }) => {
+  const controlState = getAsyncActionControlState(disabled, busy);
+
   return (
     <button
       id={id}
@@ -48,14 +53,16 @@ export const AccessibleSwitch: React.FC<AccessibleSwitchProps> = ({
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
       aria-describedby={ariaDescribedBy}
-      disabled={disabled}
+      disabled={controlState.disabled}
+      aria-disabled={controlState['aria-disabled']}
+      aria-busy={controlState['aria-busy']}
       onClick={() => {
-        if (!disabled) {
+        if (controlState.isInteractive) {
           onChange(!checked);
         }
       }}
-      className={`ab-target-min relative justify-start h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${INTERACTIVE_FOCUS_RING_CLASS} ${
-        disabled ? 'cursor-not-allowed' : 'cursor-pointer'
+      className={`ab-target-min relative justify-start h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${INTERACTIVE_FOCUS_RING_CLASS} ${
+        controlState.isInteractive ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
       } ${checked ? activeColor : inactiveColor} ${
         expandTouchTarget ? 'ab-switch-coarse-hit' : ''
       } ${className}`.trim()}
