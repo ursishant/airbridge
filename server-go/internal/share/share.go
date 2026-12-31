@@ -30,6 +30,8 @@ const (
 	MaxShareUploadFiles = 200
 	PendingRequestTTL   = 2 * time.Minute
 	ApprovalGrantTTL    = 5 * time.Minute
+	DownloadLeaseTTL    = 5 * time.Minute
+	MaxDownloadLeases   = 10000
 	MaxSSEPerToken      = 20
 	MaxSSEPerIP         = 15
 	MaxSSETotal         = 200
@@ -179,7 +181,7 @@ func (l Link) IsExhausted() bool {
 	if l.Mode == "receive" {
 		return l.UploadCount >= l.MaxDownloads
 	}
-	return l.DownloadCount >= l.MaxDownloads
+	return l.CompletedDownloads >= l.MaxDownloads
 }
 
 func (l Link) clone() Link {
@@ -257,13 +259,22 @@ type UpdateResult struct {
 	RevokedChanged      bool
 }
 
+type downloadLease struct {
+	id        uint64
+	expiresAt int64
+	counted   bool
+}
+
 type Store struct {
 	approvalSecret []byte
 
-	mu             sync.Mutex
-	byID           map[string]*Link
-	byToken        map[string]*Link
-	requestsByLink map[string]map[string]*accessRequest
+	mu                 sync.Mutex
+	byID               map[string]*Link
+	byToken            map[string]*Link
+	requestsByLink     map[string]map[string]*accessRequest
+	downloadLeases     map[string]map[string]*downloadLease
+	downloadLeaseCount int
+	nextLeaseID        uint64
 
 	sseMu         sync.Mutex
 	sseByLink     map[string]map[*sseSub]struct{}
@@ -279,6 +290,7 @@ func New() *Store {
 		byID:           make(map[string]*Link),
 		byToken:        make(map[string]*Link),
 		requestsByLink: make(map[string]map[string]*accessRequest),
+		downloadLeases: make(map[string]map[string]*downloadLease),
 		sseByLink:      make(map[string]map[*sseSub]struct{}),
 		sseCountByIP:   make(map[string]int),
 	}
@@ -506,6 +518,7 @@ func (s *Store) UpdateWithMeta(id string, p UpdateParams) (UpdateResult, bool) {
 	if p.Revoked != nil && *p.Revoked && !l.Revoked {
 		l.Revoked = true
 		res.RevokedChanged = true
+		s.clearDownloadLeasesLocked(l.ID)
 	}
 	if p.ExpiresIn != nil {
 		label, mins := ParseExpiresIn(*p.ExpiresIn, 0)
@@ -657,6 +670,7 @@ func (s *Store) Delete(id string) (Link, bool) {
 	if l.Ephemeral && l.Mode == "send" && l.ActiveDownloads > 0 {
 		l.Revoked = true
 		l.purgeRequested = true
+		s.clearDownloadLeasesLocked(id)
 		cp := l.clone()
 		s.mu.Unlock()
 		s.NotifySSE(id, map[string]any{"status": "revoked", "mode": cp.Mode}, true)
@@ -666,41 +680,217 @@ func (s *Store) Delete(id string) (Link, bool) {
 	delete(s.byID, id)
 	delete(s.byToken, l.Token)
 	delete(s.requestsByLink, id)
+	s.clearDownloadLeasesLocked(id)
 	s.mu.Unlock()
 	s.NotifySSE(id, map[string]any{"status": "revoked", "mode": cp.Mode}, true)
 	return cp, true
 }
 
-// BeginDownload increments the active download stream count for linkID.
-func (s *Store) BeginDownload(id string) (Link, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	l, ok := s.byID[id]
-	if !ok {
-		return Link{}, false
+func normalizeLeaseIP(ip string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(ip))
+	trimmed = strings.TrimPrefix(trimmed, "::ffff:")
+	if trimmed == "" {
+		return "anon"
 	}
-	l.ActiveDownloads++
-	return l.clone(), true
+	return trimmed
 }
 
-// FinishDownload decrements the active download stream count for linkID and
-// increments CompletedDownloads when completed is true.
-func (s *Store) FinishDownload(id string, completed bool) (Link, bool) {
+func (s *Store) clearDownloadLeasesLocked(linkID string) {
+	if byIP, ok := s.downloadLeases[linkID]; ok {
+		s.downloadLeaseCount -= len(byIP)
+		if s.downloadLeaseCount < 0 {
+			s.downloadLeaseCount = 0
+		}
+		delete(s.downloadLeases, linkID)
+	}
+}
+
+func (s *Store) pruneExpiredDownloadLeasesLocked(now int64) {
+	for linkID, byIP := range s.downloadLeases {
+		for ip, lease := range byIP {
+			if lease.expiresAt <= now {
+				delete(byIP, ip)
+				s.downloadLeaseCount--
+			}
+		}
+		if len(byIP) == 0 {
+			delete(s.downloadLeases, linkID)
+		}
+	}
+	if s.downloadLeaseCount < 0 {
+		s.downloadLeaseCount = 0
+	}
+}
+
+func (s *Store) getActiveDownloadLeaseLocked(linkID, normIP string, now int64) *downloadLease {
+	byIP, ok := s.downloadLeases[linkID]
+	if !ok {
+		return nil
+	}
+	lease, ok := byIP[normIP]
+	if !ok {
+		return nil
+	}
+	if lease.expiresAt <= now {
+		delete(byIP, normIP)
+		s.downloadLeaseCount--
+		if s.downloadLeaseCount < 0 {
+			s.downloadLeaseCount = 0
+		}
+		if len(byIP) == 0 {
+			delete(s.downloadLeases, linkID)
+		}
+		return nil
+	}
+	if lease.counted {
+		return nil
+	}
+	return lease
+}
+
+func (s *Store) putDownloadLeaseLocked(linkID, normIP string, lease *downloadLease, now int64) {
+	byIP, ok := s.downloadLeases[linkID]
+	if ok {
+		if _, exists := byIP[normIP]; exists {
+			byIP[normIP] = lease
+			return
+		}
+	}
+	if s.downloadLeaseCount >= MaxDownloadLeases {
+		s.pruneExpiredDownloadLeasesLocked(now)
+	}
+	if s.downloadLeaseCount >= MaxDownloadLeases {
+		// Evict an arbitrary oldest-expiring lease to stay bounded.
+		var oldestLink, oldestIP string
+		var oldestExp int64
+		first := true
+		for lid, m := range s.downloadLeases {
+			for ip, l := range m {
+				if first || l.expiresAt < oldestExp {
+					first = false
+					oldestLink = lid
+					oldestIP = ip
+					oldestExp = l.expiresAt
+				}
+			}
+		}
+		if !first {
+			delete(s.downloadLeases[oldestLink], oldestIP)
+			s.downloadLeaseCount--
+			if len(s.downloadLeases[oldestLink]) == 0 {
+				delete(s.downloadLeases, oldestLink)
+			}
+		}
+	}
+	byIP, ok = s.downloadLeases[linkID]
+	if !ok {
+		byIP = make(map[string]*downloadLease)
+		s.downloadLeases[linkID] = byIP
+	}
+	byIP[normIP] = lease
+	s.downloadLeaseCount++
+}
+
+// StartDownload validates a send share link, manages an IP-scoped Range lease
+// without incrementing DownloadCount up front, and increments ActiveDownloads.
+//
+// Quota accounting is completion-only: DownloadCount and CompletedDownloads are
+// incremented in FinishDownload when a 200 OK completes cleanly or a 206 Range
+// response delivering the final byte completes cleanly for an uncounted lease.
+//
+// Known edge case: clients that probe the final byte early (such as media
+// players) can trigger early completion, and simultaneous recipients racing
+// before completion can slightly over-consume before exhaustion is reached.
+func (s *Store) StartDownload(token, clientIP string, isRange bool) (Link, uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	l, ok := s.byID[id]
+	l, ok := s.byToken[token]
 	if !ok {
-		return Link{}, false
+		return Link{}, 0, ErrNotFound
+	}
+	if l.Revoked {
+		return Link{}, 0, ErrRevoked
+	}
+	now := time.Now().UnixMilli()
+	if l.ExpiresAt > 0 && now > l.ExpiresAt {
+		return Link{}, 0, ErrExpired
+	}
+	if l.Mode == "receive" {
+		return Link{}, 0, ErrWrongMode
+	}
+
+	normIP := normalizeLeaseIP(clientIP)
+	if isRange {
+		if existing := s.getActiveDownloadLeaseLocked(l.ID, normIP, now); existing != nil {
+			existing.expiresAt = now + DownloadLeaseTTL.Milliseconds()
+			l.ActiveDownloads++
+			return l.clone(), existing.id, nil
+		}
+	}
+
+	if l.IsExhausted() {
+		return Link{}, 0, ErrExhausted
+	}
+
+	var leaseID uint64
+	if isRange {
+		s.nextLeaseID++
+		leaseID = s.nextLeaseID
+		lease := &downloadLease{
+			id:        leaseID,
+			expiresAt: now + DownloadLeaseTTL.Milliseconds(),
+			counted:   false,
+		}
+		s.putDownloadLeaseLocked(l.ID, normIP, lease, now)
+	}
+	l.ActiveDownloads++
+	return l.clone(), leaseID, nil
+}
+
+// FinishDownload decrements ActiveDownloads and, when completed is true,
+// increments DownloadCount and CompletedDownloads. For Range responses
+// (leaseID != 0), quota is charged at most once per lease and the lease is
+// retired upon counting.
+func (s *Store) FinishDownload(id string, completed bool, leaseID uint64) (updated Link, countedCompletion bool, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, exists := s.byID[id]
+	if !exists {
+		return Link{}, false, false
 	}
 	if l.ActiveDownloads > 0 {
 		l.ActiveDownloads--
 	}
 	if completed {
-		if l.DownloadCount > l.CompletedDownloads || l.DownloadCount == 0 {
+		if leaseID != 0 {
+			if byIP, hasLink := s.downloadLeases[id]; hasLink {
+				for ip, lease := range byIP {
+					if lease.id == leaseID {
+						if !lease.counted {
+							lease.counted = true
+							delete(byIP, ip)
+							s.downloadLeaseCount--
+							if s.downloadLeaseCount < 0 {
+								s.downloadLeaseCount = 0
+							}
+							if len(byIP) == 0 {
+								delete(s.downloadLeases, id)
+							}
+							l.DownloadCount++
+							l.CompletedDownloads++
+							countedCompletion = true
+						}
+						break
+					}
+				}
+			}
+		} else {
+			l.DownloadCount++
 			l.CompletedDownloads++
+			countedCompletion = true
 		}
 	}
-	return l.clone(), true
+	return l.clone(), countedCompletion, true
 }
 
 // RequestPurge marks an ephemeral send link as pending purge.
@@ -726,6 +916,7 @@ func (s *Store) TryClaimPurge(id string) (Link, bool) {
 	}
 	l.purged = true
 	l.purgeRequested = false
+	s.clearDownloadLeasesLocked(id)
 	cp := l.clone()
 	if l.Revoked {
 		delete(s.byID, id)
@@ -735,8 +926,10 @@ func (s *Store) TryClaimPurge(id string) (Link, bool) {
 	return cp, true
 }
 
-// ShouldPurgeOnFinish reports whether an ephemeral link is ready to purge after a download finishes.
-func (s *Store) ShouldPurgeOnFinish(id string) bool {
+// ShouldImmediatePurgeOnFinish reports whether an ephemeral link should bypass
+// the exhaustion purge grace delay and purge immediately when ActiveDownloads
+// reaches zero (due to explicit revocation, link expiry, or an explicit purge request).
+func (s *Store) ShouldImmediatePurgeOnFinish(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	l, ok := s.byID[id]
@@ -744,7 +937,7 @@ func (s *Store) ShouldPurgeOnFinish(id string) bool {
 		return false
 	}
 	expired := l.ExpiresAt > 0 && time.Now().UnixMilli() >= l.ExpiresAt
-	return l.purgeRequested || l.Revoked || l.IsExhausted() || expired
+	return l.purgeRequested || l.Revoked || expired
 }
 
 // ListEphemeralLinks returns all unpurged ephemeral send links currently in the store.
@@ -809,7 +1002,7 @@ func (s *Store) Meta(token string) (PublicMeta, error) {
 	var maxDL any
 	if l.MaxDownloads > 0 {
 		maxDL = l.MaxDownloads
-		used := l.DownloadCount
+		used := l.CompletedDownloads
 		if l.Mode == "receive" {
 			used = l.UploadCount
 		}
@@ -877,18 +1070,28 @@ func (s *Store) ValidateActive(token string) (Link, error) {
 	return l.clone(), nil
 }
 
-// ConsumeDownload atomically validates and increments downloadCount.
-func (s *Store) ConsumeDownload(token string) (Link, error) {
+// ValidateActiveWithLease validates that the link exists and is usable,
+// allowing an exhausted send link when clientIP holds an active uncounted Range lease.
+func (s *Store) ValidateActiveWithLease(token, clientIP string) (Link, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	l, err := s.validateActiveLocked(token)
-	if err != nil {
-		return Link{}, err
+	l, ok := s.byToken[token]
+	if !ok {
+		return Link{}, ErrNotFound
 	}
-	if l.Mode == "receive" {
-		return Link{}, ErrWrongMode
+	if l.Revoked {
+		return Link{}, ErrRevoked
 	}
-	l.DownloadCount++
+	now := time.Now().UnixMilli()
+	if l.ExpiresAt > 0 && now > l.ExpiresAt {
+		return Link{}, ErrExpired
+	}
+	if l.IsExhausted() {
+		if l.Mode == "send" && s.getActiveDownloadLeaseLocked(l.ID, normalizeLeaseIP(clientIP), now) != nil {
+			return l.clone(), nil
+		}
+		return Link{}, ErrExhausted
+	}
 	return l.clone(), nil
 }
 
@@ -971,6 +1174,8 @@ func (s *Store) Restore(links []PersistedLink) {
 	defer s.mu.Unlock()
 	s.byID = make(map[string]*Link, len(links))
 	s.byToken = make(map[string]*Link, len(links))
+	s.downloadLeases = make(map[string]map[string]*downloadLease)
+	s.downloadLeaseCount = 0
 	for _, pl := range links {
 		if pl.ID == "" || pl.Token == "" {
 			continue

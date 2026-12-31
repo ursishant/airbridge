@@ -39,12 +39,21 @@ func (s *Server) registerShareRoutes() {
 }
 
 type shareGuardOptions struct {
-	requireSendMode       bool
-	includeRequirePinHint bool
+	requireSendMode         bool
+	includeRequirePinHint   bool
+	allowExhaustedWithLease bool
 }
 
 func (s *Server) validateShareAccess(w http.ResponseWriter, r *http.Request, opts shareGuardOptions) (share.Link, bool) {
-	link, err := s.shares.ValidateActive(r.PathValue("token"))
+	var (
+		link share.Link
+		err  error
+	)
+	if opts.allowExhaustedWithLease {
+		link, err = s.shares.ValidateActiveWithLease(r.PathValue("token"), clientIP(r))
+	} else {
+		link, err = s.shares.ValidateActive(r.PathValue("token"))
+	}
 	if err != nil {
 		writeShareErr(w, err)
 		return share.Link{}, false
@@ -121,62 +130,130 @@ func shareMaxDownloadsAny(l share.Link) any {
 	return nil
 }
 
-func (s *Server) consumeShareDownload(w http.ResponseWriter, tok string) (share.Link, bool) {
-	consumed, err := s.shares.ConsumeDownload(tok)
+// parseHTTPByteRange validates an HTTP Range header against fileSize before
+// serving or touching share link counters/leases.
+// Returns hasRange=false, ok=true when rangeHeader is empty.
+// Returns hasRange=true, ok=false when the Range header is invalid or unsatisfiable (416).
+func parseHTTPByteRange(rangeHeader string, fileSize int64) (hasRange bool, includesFinalByte bool, ok bool) {
+	raw := strings.TrimSpace(rangeHeader)
+	if raw == "" {
+		return false, false, true
+	}
+	const prefix = "bytes="
+	if !strings.HasPrefix(strings.ToLower(raw), prefix) {
+		return true, false, false
+	}
+	specList := strings.TrimSpace(raw[len(prefix):])
+	if specList == "" || fileSize <= 0 {
+		return true, false, false
+	}
+	parts := strings.Split(specList, ",")
+	satisfiable := 0
+	for _, part := range parts {
+		spec := strings.TrimSpace(part)
+		if spec == "" {
+			return true, false, false
+		}
+		startStr, endStr, found := strings.Cut(spec, "-")
+		if !found {
+			return true, false, false
+		}
+		startStr = strings.TrimSpace(startStr)
+		endStr = strings.TrimSpace(endStr)
+		if startStr == "" {
+			// Suffix byte-range: bytes=-N
+			if endStr == "" || endStr[0] == '+' || endStr[0] == '-' {
+				return true, false, false
+			}
+			suffixLen, err := strconv.ParseInt(endStr, 10, 64)
+			if err != nil || suffixLen <= 0 {
+				return true, false, false
+			}
+			satisfiable++
+			includesFinalByte = true
+			continue
+		}
+		if startStr[0] == '+' || startStr[0] == '-' {
+			return true, false, false
+		}
+		start, err := strconv.ParseInt(startStr, 10, 64)
+		if err != nil || start < 0 {
+			return true, false, false
+		}
+		var end int64
+		if endStr == "" {
+			end = fileSize - 1
+		} else {
+			if endStr[0] == '+' || endStr[0] == '-' {
+				return true, false, false
+			}
+			parsedEnd, err := strconv.ParseInt(endStr, 10, 64)
+			if err != nil || parsedEnd < start {
+				return true, false, false
+			}
+			end = parsedEnd
+			if end >= fileSize {
+				end = fileSize - 1
+			}
+		}
+		if start >= fileSize {
+			continue
+		}
+		satisfiable++
+		if end == fileSize-1 {
+			includesFinalByte = true
+		}
+	}
+	if satisfiable == 0 {
+		return true, false, false
+	}
+	return true, includesFinalByte, true
+}
+
+func (s *Server) startShareDownload(w http.ResponseWriter, r *http.Request, tok string, isRange bool) (share.Link, uint64, bool) {
+	started, leaseID, err := s.shares.StartDownload(tok, clientIP(r), isRange)
 	if err != nil {
 		writeShareErr(w, err)
-		return share.Link{}, false
+		return share.Link{}, 0, false
 	}
-	if activeLink, ok := s.shares.BeginDownload(consumed.ID); ok {
-		consumed = activeLink
-	}
-	s.saveConfigState()
-	maxDL := shareMaxDownloadsAny(consumed)
-	s.hub.Broadcast(map[string]any{
-		"type":               "share_links_updated",
-		"action":             "consumed",
-		"id":                 consumed.ID,
-		"path":               consumed.Path,
-		"downloadCount":      consumed.DownloadCount,
-		"completedDownloads": consumed.CompletedDownloads,
-		"activeDownloads":    consumed.ActiveDownloads,
-		"maxDownloads":       maxDL,
-		"singleUse":          consumed.SingleUse,
-		"ephemeral":          consumed.Ephemeral,
-	})
+	// Cancel any pending ephemeral purge grace timer when a download (including a leased Range request) starts.
+	s.cancelEphemeralPurgeGrace(started.ID)
+	maxDL := shareMaxDownloadsAny(started)
 	s.hub.Broadcast(map[string]any{
 		"type":               "share_links_updated",
 		"action":             "download_started",
-		"id":                 consumed.ID,
-		"path":               consumed.Path,
-		"downloadCount":      consumed.DownloadCount,
-		"completedDownloads": consumed.CompletedDownloads,
-		"activeDownloads":    consumed.ActiveDownloads,
+		"id":                 started.ID,
+		"path":               started.Path,
+		"downloadCount":      started.DownloadCount,
+		"completedDownloads": started.CompletedDownloads,
+		"activeDownloads":    started.ActiveDownloads,
 		"maxDownloads":       maxDL,
-		"singleUse":          consumed.SingleUse,
-		"ephemeral":          consumed.Ephemeral,
+		"singleUse":          started.SingleUse,
+		"ephemeral":          started.Ephemeral,
 	})
-	s.shares.NotifySSE(consumed.ID, map[string]any{
+	s.shares.NotifySSE(started.ID, map[string]any{
 		"status":             "download_started",
 		"mode":               "send",
-		"downloadCount":      consumed.DownloadCount,
-		"completedDownloads": consumed.CompletedDownloads,
-		"activeDownloads":    consumed.ActiveDownloads,
+		"downloadCount":      started.DownloadCount,
+		"completedDownloads": started.CompletedDownloads,
+		"activeDownloads":    started.ActiveDownloads,
 		"maxDownloads":       maxDL,
-		"singleUse":          consumed.SingleUse,
-		"ephemeral":          consumed.Ephemeral,
+		"singleUse":          started.SingleUse,
+		"ephemeral":          started.Ephemeral,
 	}, false)
-	return consumed, true
+	return started, leaseID, true
 }
 
-func (s *Server) finishShareDownload(linkID string, completed bool) {
-	updated, ok := s.shares.FinishDownload(linkID, completed)
+func (s *Server) finishShareDownload(linkID string, completed bool, leaseID uint64) {
+	updated, countedCompletion, ok := s.shares.FinishDownload(linkID, completed, leaseID)
 	if !ok {
 		return
 	}
-	s.saveConfigState()
+	if countedCompletion {
+		s.saveConfigState()
+	}
 	maxDL := shareMaxDownloadsAny(updated)
-	if completed {
+	if countedCompletion {
 		s.hub.Broadcast(map[string]any{
 			"type":               "share_links_updated",
 			"action":             "download_completed",
@@ -200,6 +277,12 @@ func (s *Server) finishShareDownload(linkID string, completed bool) {
 			"ephemeral":          updated.Ephemeral,
 		}, false)
 	}
+	// Explicit revocation or link expiry bypasses the purge grace timer once active streams finish.
+	if s.shares.ShouldImmediatePurgeOnFinish(updated.ID) {
+		s.cancelEphemeralPurgeGrace(updated.ID)
+		s.tryPurgeEphemeralLinkByID(updated.ID)
+		return
+	}
 	if updated.IsExhausted() && updated.ActiveDownloads == 0 {
 		s.shares.NotifySSE(updated.ID, map[string]any{
 			"status":             "exhausted",
@@ -212,13 +295,69 @@ func (s *Server) finishShareDownload(linkID string, completed bool) {
 			"ephemeral":          updated.Ephemeral,
 		}, true)
 		if updated.Ephemeral {
-			s.tryPurgeEphemeralLinkByID(updated.ID)
+			s.scheduleEphemeralPurgeGrace(updated.ID)
 		}
 		return
 	}
-	if s.shares.ShouldPurgeOnFinish(updated.ID) {
-		s.tryPurgeEphemeralLinkByID(updated.ID)
+}
+
+// StopEphemeralTimers cancels all pending ephemeral expiry and purge-grace timers.
+func (s *Server) StopEphemeralTimers() {
+	s.ephemeralMu.Lock()
+	s.ephemeralClosed = true
+	for id, timer := range s.ephemeralTimers {
+		timer.Stop()
+		delete(s.ephemeralTimers, id)
 	}
+	for id, timer := range s.ephemeralGraceTimers {
+		timer.Stop()
+		delete(s.ephemeralGraceTimers, id)
+	}
+	s.ephemeralMu.Unlock()
+}
+
+func (s *Server) cancelEphemeralPurgeGrace(linkID string) {
+	s.ephemeralMu.Lock()
+	if timer, ok := s.ephemeralGraceTimers[linkID]; ok {
+		timer.Stop()
+		delete(s.ephemeralGraceTimers, linkID)
+	}
+	s.ephemeralMu.Unlock()
+}
+
+func (s *Server) scheduleEphemeralPurgeGrace(linkID string) {
+	delay := s.ephemeralPurgeGrace
+	if delay <= 0 {
+		s.cancelEphemeralPurgeGrace(linkID)
+		s.tryPurgeEphemeralLinkByID(linkID)
+		return
+	}
+	s.ephemeralMu.Lock()
+	if s.ephemeralClosed {
+		s.ephemeralMu.Unlock()
+		return
+	}
+	if prev, ok := s.ephemeralGraceTimers[linkID]; ok {
+		prev.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		s.ephemeralMu.Lock()
+		if s.ephemeralClosed || s.ephemeralGraceTimers[linkID] != timer {
+			s.ephemeralMu.Unlock()
+			return
+		}
+		delete(s.ephemeralGraceTimers, linkID)
+		s.ephemeralMu.Unlock()
+
+		cur, exists := s.shares.GetByID(linkID)
+		if !exists || !cur.Ephemeral || cur.Mode != "send" || cur.ActiveDownloads > 0 {
+			return
+		}
+		s.tryPurgeEphemeralLinkByID(linkID)
+	})
+	s.ephemeralGraceTimers[linkID] = timer
+	s.ephemeralMu.Unlock()
 }
 
 func (s *Server) cancelEphemeralExpiry(linkID string) {
@@ -263,6 +402,7 @@ func (s *Server) scheduleEphemeralExpiry(link share.Link) {
 }
 
 func (s *Server) requestEphemeralPurge(linkID string) {
+	s.cancelEphemeralPurgeGrace(linkID)
 	if _, ok := s.shares.RequestPurge(linkID); !ok {
 		return
 	}
@@ -274,6 +414,7 @@ func (s *Server) tryPurgeEphemeralLinkByID(linkID string) {
 	if !ok {
 		return
 	}
+	s.cancelEphemeralPurgeGrace(claimed.ID)
 	s.cancelEphemeralExpiry(claimed.ID)
 	s.purgeEphemeralLink(claimed)
 	s.saveConfigState()
@@ -332,7 +473,7 @@ func (s *Server) serveSharePlannedZip(
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	consumed, ok := s.consumeShareDownload(w, tok)
+	consumed, _, ok := s.startShareDownload(w, r, tok, false)
 	if !ok {
 		return
 	}
@@ -342,8 +483,8 @@ func (s *Server) serveSharePlannedZip(
 	tw.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(zipName(consumed), `"`, "_")+`.zip"`)
 	tw.Header().Set("Cache-Control", "no-store")
 	streamErr := store.StreamPlannedZip(s.rateLimiter.WrapWriter(r.Context(), tw), plan)
-	completed := streamErr == nil && tw.writeErr == nil && r.Context().Err() == nil && tw.statusCode < 400
-	s.finishShareDownload(consumed.ID, completed)
+	completed := streamErr == nil && tw.writeErr == nil && r.Context().Err() == nil && tw.statusCode == http.StatusOK
+	s.finishShareDownload(consumed.ID, completed, 0)
 }
 
 func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
@@ -714,6 +855,7 @@ func (s *Server) handleShareDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Share link not found"})
 		return
 	}
+	s.cancelEphemeralPurgeGrace(deleted.ID)
 	s.cancelEphemeralExpiry(deleted.ID)
 	if deleted.Ephemeral && deleted.Mode == "send" && deleted.ActiveDownloads == 0 {
 		s.purgeEphemeralLink(deleted)
@@ -1277,7 +1419,7 @@ func (s *Server) handleSharePreview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	tok := r.PathValue("token")
-	link, ok := s.validateShareAccess(w, r, shareGuardOptions{requireSendMode: true})
+	link, ok := s.validateShareAccess(w, r, shareGuardOptions{requireSendMode: true, allowExhaustedWithLease: true})
 	if !ok {
 		return
 	}
@@ -1356,7 +1498,13 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, baseName, info.ModTime(), f)
 		return
 	}
-	consumed, ok := s.consumeShareDownload(w, tok)
+	hasRange, includesFinalByte, rangeOK := parseHTTPByteRange(r.Header.Get("Range"), info.Size())
+	if !rangeOK {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", info.Size()))
+		writeJSON(w, http.StatusRequestedRangeNotSatisfiable, map[string]string{"error": "Range Not Satisfiable"})
+		return
+	}
+	started, leaseID, ok := s.startShareDownload(w, r, tok, hasRange)
 	if !ok {
 		return
 	}
@@ -1364,8 +1512,18 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	tw.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(baseName, `"`, "_")+`"`)
 	tw.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(tw, r, baseName, info.ModTime(), f)
-	completed := tw.writeErr == nil && r.Context().Err() == nil && tw.statusCode < 400
-	s.finishShareDownload(consumed.ID, completed)
+	transferOK := tw.writeErr == nil && r.Context().Err() == nil && tw.statusCode < 400
+	countsAsCompletion := false
+	finishLeaseID := uint64(0)
+	if transferOK {
+		if tw.statusCode == http.StatusOK {
+			countsAsCompletion = true
+		} else if tw.statusCode == http.StatusPartialContent && includesFinalByte {
+			countsAsCompletion = true
+			finishLeaseID = leaseID
+		}
+	}
+	s.finishShareDownload(started.ID, countsAsCompletion, finishLeaseID)
 }
 
 func (s *Server) handleShareUpload(w http.ResponseWriter, r *http.Request) {

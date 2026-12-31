@@ -67,9 +67,12 @@ func TestStoreBundleReceiveFilterAndPersistence(t *testing.T) {
 		t.Fatalf("expected 1 path-matched link, got %+v", got)
 	}
 
-	// 5. ConsumeDownload and ConsumeUpload + exhaustion.
-	if _, err := st.ConsumeDownload(bundle.Token); err != nil {
-		t.Fatalf("consume download failed: %v", err)
+	// 5. StartDownload + FinishDownload (completion-only) and ConsumeUpload + exhaustion.
+	if _, _, err := st.StartDownload(bundle.Token, "192.168.1.50", false); err != nil {
+		t.Fatalf("start download failed: %v", err)
+	}
+	if _, counted, ok := st.FinishDownload(bundle.ID, true, 0); !ok || !counted {
+		t.Fatalf("finish download failed: ok=%v counted=%v", ok, counted)
 	}
 	if _, err := st.ConsumeUpload(recv.Token); err != nil {
 		t.Fatalf("consume upload failed: %v", err)
@@ -217,5 +220,56 @@ func TestUpdateWithMetaClearMaxDownloads(t *testing.T) {
 	resSingleOff, ok := st.UpdateWithMeta(link.ID, UpdateParams{SingleUse: &falseVal})
 	if !ok || resSingleOff.Link.MaxDownloads != 0 || resSingleOff.Link.SingleUse {
 		t.Fatalf("expected maxDownloads=0 singleUse=false, got %+v", resSingleOff)
+	}
+}
+
+func TestCompletionOnlyQuotaAndRangeLeaseGrouping(t *testing.T) {
+	st := New()
+	link, err := st.CreateFromOptions(CreateOptions{
+		Mode:       "send",
+		Items:      []LinkItem{{RelPath: "chunked.bin", Name: "chunked.bin", Size: 100}},
+		SingleUse:  true,
+		Ephemeral:  true,
+		AutoAccept: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Aborted 200 OK leaves counters at 0 and link not exhausted.
+	if _, _, err := st.StartDownload(link.Token, "192.168.1.20", false); err != nil {
+		t.Fatalf("start 200 failed: %v", err)
+	}
+	afterAbort, counted, ok := st.FinishDownload(link.ID, false, 0)
+	if !ok || counted || afterAbort.DownloadCount != 0 || afterAbort.CompletedDownloads != 0 || afterAbort.IsExhausted() {
+		t.Fatalf("aborted 200 must not charge quota: counted=%v link=%+v", counted, afterAbort)
+	}
+
+	// Intermediate 206 chunk creates lease without charging quota.
+	_, lease1, err := st.StartDownload(link.Token, "192.168.1.20", true)
+	if err != nil || lease1 == 0 {
+		t.Fatalf("start range chunk 1 failed: lease=%d err=%v", lease1, err)
+	}
+	afterChunk1, counted1, ok := st.FinishDownload(link.ID, false, lease1)
+	if !ok || counted1 || afterChunk1.DownloadCount != 0 || afterChunk1.CompletedDownloads != 0 || afterChunk1.IsExhausted() {
+		t.Fatalf("intermediate chunk must not charge quota: counted=%v link=%+v", counted1, afterChunk1)
+	}
+
+	// Follow-up 206 chunk reuses the same lease and charges once on final-byte completion.
+	_, lease2, err := st.StartDownload(link.Token, "192.168.1.20", true)
+	if err != nil || lease2 != lease1 {
+		t.Fatalf("expected follow-up range to reuse lease %d, got %d err=%v", lease1, lease2, err)
+	}
+	afterFinal, counted2, ok := st.FinishDownload(link.ID, true, lease2)
+	if !ok || !counted2 || afterFinal.DownloadCount != 1 || afterFinal.CompletedDownloads != 1 || !afterFinal.IsExhausted() {
+		t.Fatalf("final chunk must charge exactly 1 completion: counted=%v link=%+v", counted2, afterFinal)
+	}
+
+	// Subsequent download on exhausted single-use link is rejected.
+	if _, _, err := st.StartDownload(link.Token, "192.168.1.20", true); err != ErrExhausted {
+		t.Fatalf("expected ErrExhausted after final completion, got %v", err)
+	}
+	if _, _, err := st.StartDownload(link.Token, "192.168.1.20", false); err != ErrExhausted {
+		t.Fatalf("expected ErrExhausted for full GET after final completion, got %v", err)
 	}
 }

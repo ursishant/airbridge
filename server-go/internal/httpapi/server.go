@@ -92,48 +92,52 @@ type Server struct {
 	tlsStatus      string
 	tlsErrMsg      string
 
-	thumbs          *thumbnails.Service
-	pairingSSE      *pairingSSEBroker
-	ephemeralMu     sync.Mutex
-	ephemeralTimers map[string]*time.Timer
-	mux             *http.ServeMux
-	pubAbs          string
+	thumbs               *thumbnails.Service
+	pairingSSE           *pairingSSEBroker
+	ephemeralMu          sync.Mutex
+	ephemeralClosed      bool
+	ephemeralTimers      map[string]*time.Timer
+	ephemeralGraceTimers map[string]*time.Timer
+	ephemeralPurgeGrace  time.Duration
+	mux                  *http.ServeMux
+	pubAbs               string
 }
 
 type Options struct {
-	State             *state.Store
-	Clips             *clipimg.Store
-	Hub               *hub.Hub
-	Uploads           *uploads.Manager
-	Preflight         *preflight.Manager
-	Security          *security.Manager
-	Shares            *share.Store
-	DirectPipe        *directpipe.Manager
-	OSClip            *osclip.Watcher
-	OnStateChange     func()
-	OnConfigChange    func()
-	OnHistoryChange   func()
-	OnAutostartChange func(enabled bool)
-	OnTrayRefresh     func()
-	ConfigWriter      *persist.Writer
-	Updater           *updater.Updater
-	EmbedFS           fs.FS
-	TLSCertPEM        []byte
-	TLSFingerprint    string
-	TLSValidTo        string
-	TLSStatus         string
-	TLSError          string
-	HTTPSPort         int
-	RateLimiter       *ratelimit.Limiter
-	Lifecycle         LifecycleController
-	AutostartOpts     *autostart.Options
-	DetectNet         func(netinfo.NetworkSettings) netinfo.Info
-	OpenFileManager   func(targetPath string, isDir bool) (string, error)
-	OpenBrowserURL    func(targetURL string) (string, error)
-	OpenFirewall      func() (bool, string, error)
-	PickFolder        func(ctx context.Context, initialPath string) (string, bool, error)
-	UpdateStatus      func() updater.Status
-	RelaunchProcess   func(execPath string, args []string, env []string) error
+	State               *state.Store
+	Clips               *clipimg.Store
+	Hub                 *hub.Hub
+	Uploads             *uploads.Manager
+	Preflight           *preflight.Manager
+	Security            *security.Manager
+	Shares              *share.Store
+	DirectPipe          *directpipe.Manager
+	OSClip              *osclip.Watcher
+	OnStateChange       func()
+	OnConfigChange      func()
+	OnHistoryChange     func()
+	OnAutostartChange   func(enabled bool)
+	OnTrayRefresh       func()
+	ConfigWriter        *persist.Writer
+	Updater             *updater.Updater
+	EmbedFS             fs.FS
+	TLSCertPEM          []byte
+	TLSFingerprint      string
+	TLSValidTo          string
+	TLSStatus           string
+	TLSError            string
+	HTTPSPort           int
+	RateLimiter         *ratelimit.Limiter
+	Lifecycle           LifecycleController
+	AutostartOpts       *autostart.Options
+	DetectNet           func(netinfo.NetworkSettings) netinfo.Info
+	OpenFileManager     func(targetPath string, isDir bool) (string, error)
+	OpenBrowserURL      func(targetURL string) (string, error)
+	OpenFirewall        func() (bool, string, error)
+	PickFolder          func(ctx context.Context, initialPath string) (string, bool, error)
+	UpdateStatus        func() updater.Status
+	RelaunchProcess     func(execPath string, args []string, env []string) error
+	EphemeralPurgeGrace time.Duration
 }
 
 func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Options) *Server {
@@ -179,6 +183,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var pickFld func(context.Context, string) (string, bool, error)
 	var updateStatusFn func() updater.Status
 	var relaunchFn func(string, []string, []string) error
+	var ephemeralPurgeGrace time.Duration
 	if len(opts) > 0 {
 		st = opts[0].State
 		cs = opts[0].Clips
@@ -213,6 +218,16 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		pickFld = opts[0].PickFolder
 		updateStatusFn = opts[0].UpdateStatus
 		relaunchFn = opts[0].RelaunchProcess
+		ephemeralPurgeGrace = opts[0].EphemeralPurgeGrace
+	}
+	if ephemeralPurgeGrace <= 0 {
+		if cfg.EphemeralPurgeGraceSet {
+			ephemeralPurgeGrace = cfg.EphemeralPurgeGrace
+		} else if cfg.EphemeralPurgeGrace > 0 {
+			ephemeralPurgeGrace = cfg.EphemeralPurgeGrace
+		} else {
+			ephemeralPurgeGrace = config.DefaultEphemeralPurgeGrace
+		}
 	}
 	if st == nil {
 		st = state.New()
@@ -237,48 +252,50 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	slot.refs.Store(1)
 
 	s := &Server{
-		cfg:               cfg,
-		storeSlot:         slot,
-		net:               info,
-		state:             st,
-		clips:             cs,
-		hub:               hb,
-		uploads:           up,
-		preflight:         pf,
-		sec:               sec,
-		shares:            sh,
-		direct:            dp,
-		osclip:            oc,
-		onStateChange:     onStateChange,
-		onConfigChange:    onConfigChange,
-		onHistoryChange:   onHistoryChange,
-		onAutostartChange: onAutostartChange,
-		onTrayRefresh:     onTrayRefresh,
-		configWriter:      configWriter,
-		upd:               upd,
-		embedFS:           embedFS,
-		rateLimiter:       rl,
-		lifecycle:         lc,
-		autostartOpts:     autoOpts,
-		detectNetFn:       detectNet,
-		openFileManager:   openFM,
-		openBrowserURL:    openURL,
-		openFirewall:      openFW,
-		pickFolder:        pickFld,
-		updateStatusFn:    updateStatusFn,
-		relaunchFn:        relaunchFn,
-		httpPort:          cfg.Port,
-		httpsPort:         httpsPort,
-		tlsCertPEM:        tlsCertPEM,
-		tlsFingerprint:    tlsFingerprint,
-		tlsValidTo:        tlsValidTo,
-		tlsStatus:         tlsStatus,
-		tlsErrMsg:         tlsErrMsg,
-		thumbs:            thumbnails.New(thumbnails.Options{}),
-		pairingSSE:        newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
-		ephemeralTimers:   make(map[string]*time.Timer),
-		mux:               http.NewServeMux(),
-		pubAbs:            pubAbs,
+		cfg:                  cfg,
+		storeSlot:            slot,
+		net:                  info,
+		state:                st,
+		clips:                cs,
+		hub:                  hb,
+		uploads:              up,
+		preflight:            pf,
+		sec:                  sec,
+		shares:               sh,
+		direct:               dp,
+		osclip:               oc,
+		onStateChange:        onStateChange,
+		onConfigChange:       onConfigChange,
+		onHistoryChange:      onHistoryChange,
+		onAutostartChange:    onAutostartChange,
+		onTrayRefresh:        onTrayRefresh,
+		configWriter:         configWriter,
+		upd:                  upd,
+		embedFS:              embedFS,
+		rateLimiter:          rl,
+		lifecycle:            lc,
+		autostartOpts:        autoOpts,
+		detectNetFn:          detectNet,
+		openFileManager:      openFM,
+		openBrowserURL:       openURL,
+		openFirewall:         openFW,
+		pickFolder:           pickFld,
+		updateStatusFn:       updateStatusFn,
+		relaunchFn:           relaunchFn,
+		httpPort:             cfg.Port,
+		httpsPort:            httpsPort,
+		tlsCertPEM:           tlsCertPEM,
+		tlsFingerprint:       tlsFingerprint,
+		tlsValidTo:           tlsValidTo,
+		tlsStatus:            tlsStatus,
+		tlsErrMsg:            tlsErrMsg,
+		thumbs:               thumbnails.New(thumbnails.Options{}),
+		pairingSSE:           newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
+		ephemeralTimers:      make(map[string]*time.Timer),
+		ephemeralGraceTimers: make(map[string]*time.Timer),
+		ephemeralPurgeGrace:  ephemeralPurgeGrace,
+		mux:                  http.NewServeMux(),
+		pubAbs:               pubAbs,
 	}
 	if s.configWriter == nil && s.onConfigChange == nil && s.onStateChange == nil && s.cfg.DataDir != "" {
 		s.configWriter = persist.NewWriter(0, func() error {

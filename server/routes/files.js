@@ -4382,7 +4382,7 @@ function createFilesRouter(options) {
       }
 
       const parsedRange = rangeHeader
-        ? { start: rangeStart, end: rangeEnd }
+        ? { start: rangeStart, end: rangeEnd, fileSize }
         : null;
       let contentSha256 = !inlineSafe
         ? lookupCachedFileSha256(relFromUploads, stat)

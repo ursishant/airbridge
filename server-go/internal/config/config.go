@@ -10,23 +10,30 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Version is injected at build time via:
 // -ldflags "-X github.com/ursishant/airbridge/server-go/internal/config.Version=1.2.0"
 var Version = "1.2.0"
 
+// DefaultEphemeralPurgeGrace is the default grace window after an ephemeral share
+// link reaches its download limit before deleting its unreferenced vault files.
+const DefaultEphemeralPurgeGrace = 30 * time.Second
+
 // Config holds runtime settings matching the existing Node server environment variables.
 type Config struct {
-	Host       string
-	Port       int
-	HTTPSPort  int
-	UploadsDir string
-	DataDir    string
-	PublicDir  string
-	AutoOpen   bool
-	DisableTLS bool
-	Version    string
+	Host                   string
+	Port                   int
+	HTTPSPort              int
+	UploadsDir             string
+	DataDir                string
+	PublicDir              string
+	AutoOpen               bool
+	DisableTLS             bool
+	EphemeralPurgeGrace    time.Duration
+	EphemeralPurgeGraceSet bool
+	Version                string
 }
 
 type fileConfig struct {
@@ -104,16 +111,27 @@ func load(goos string, getenv func(string) string, userHomeDir func() (string, e
 	}
 	disableTLS := strings.TrimSpace(getenv("DISABLE_HTTPS")) == "1"
 
+	ephemeralPurgeGrace := DefaultEphemeralPurgeGrace
+	ephemeralPurgeGraceSet := false
+	if raw := strings.TrimSpace(getenv("AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 0 {
+			ephemeralPurgeGrace = time.Duration(parsed) * time.Millisecond
+			ephemeralPurgeGraceSet = true
+		}
+	}
+
 	return Config{
-		Host:       host,
-		Port:       port,
-		HTTPSPort:  httpsPort,
-		UploadsDir: uploadsDir,
-		DataDir:    dataDir,
-		PublicDir:  publicDir,
-		AutoOpen:   autoOpen,
-		DisableTLS: disableTLS,
-		Version:    Version,
+		Host:                   host,
+		Port:                   port,
+		HTTPSPort:              httpsPort,
+		UploadsDir:             uploadsDir,
+		DataDir:                dataDir,
+		PublicDir:              publicDir,
+		AutoOpen:               autoOpen,
+		DisableTLS:             disableTLS,
+		EphemeralPurgeGrace:    ephemeralPurgeGrace,
+		EphemeralPurgeGraceSet: ephemeralPurgeGraceSet,
+		Version:                Version,
 	}
 }
 

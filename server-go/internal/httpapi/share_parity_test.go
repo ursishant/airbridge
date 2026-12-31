@@ -22,6 +22,7 @@ import (
 	"github.com/ursishant/airbridge/server-go/internal/hub"
 	"github.com/ursishant/airbridge/server-go/internal/netinfo"
 	"github.com/ursishant/airbridge/server-go/internal/persist"
+	"github.com/ursishant/airbridge/server-go/internal/ratelimit"
 	"github.com/ursishant/airbridge/server-go/internal/security"
 	"github.com/ursishant/airbridge/server-go/internal/share"
 	"github.com/ursishant/airbridge/server-go/internal/state"
@@ -792,8 +793,10 @@ func TestShareDownloadCompletedEventsAndEphemeralPurge(t *testing.T) {
 	hb := hub.New(st, cs)
 	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
 	info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host-mac", LocalHostname: "host-mac.local", OSDisplay: "macOS", IsMac: true}
-	srv := httptest.NewServer(New(cfg, store, info, Options{State: st, Clips: cs, Hub: hb, Uploads: mgr, Security: sec, Shares: sh}).Handler())
+	apiSrv := New(cfg, store, info, Options{State: st, Clips: cs, Hub: hb, Uploads: mgr, Security: sec, Shares: sh, EphemeralPurgeGrace: 40 * time.Millisecond})
+	srv := httptest.NewServer(apiSrv.Handler())
 	t.Cleanup(func() {
+		apiSrv.StopEphemeralTimers()
 		sh.CloseAllSSE()
 		srv.Close()
 	})
@@ -879,8 +882,15 @@ func TestShareDownloadCompletedEventsAndEphemeralPurge(t *testing.T) {
 		t.Fatalf("expected completedDownloads=1, got %v", ev2["completedDownloads"])
 	}
 
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, statErr := os.Stat(file1Path); os.IsNotExist(statErr) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if _, statErr := os.Stat(file1Path); !os.IsNotExist(statErr) {
-		t.Fatalf("expected ephemeral file to be deleted after single-use download, statErr=%v", statErr)
+		t.Fatalf("expected ephemeral file to be deleted after single-use download grace window, statErr=%v", statErr)
 	}
 
 	// 2. Shared file referenced by another active link is NOT deleted on ephemeral purge.
@@ -922,5 +932,328 @@ func TestShareDownloadCompletedEventsAndEphemeralPurge(t *testing.T) {
 	}
 	if _, statErr := os.Stat(revPath); !os.IsNotExist(statErr) {
 		t.Fatalf("expected ephemeral file to be deleted on revoke, statErr=%v", statErr)
+	}
+}
+
+func newEphemeralTestServer(t *testing.T, grace time.Duration, rateLimitBytesPerSec int64) (*httptest.Server, string, *share.Store, *security.Manager) {
+	t.Helper()
+	base := t.TempDir()
+	upDir := filepath.Join(base, "uploads")
+	dataDir := filepath.Join(base, "data")
+	store, err := vault.Open(upDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	cs, err := clipimg.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	mgr, err := uploads.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	st := state.New()
+	sec := security.New()
+	sh := share.New()
+	hb := hub.New(st, cs)
+	rl := ratelimit.New(rateLimitBytesPerSec)
+	cfg := config.Config{Host: "127.0.0.1", Port: 5050, UploadsDir: upDir, DataDir: dataDir, Version: "1.2.0"}
+	info := netinfo.Info{PrimaryIP: "192.168.1.10", AllIPs: []string{"192.168.1.10"}, Hostname: "host-mac", LocalHostname: "host-mac.local", OSDisplay: "macOS", IsMac: true}
+	apiSrv := New(cfg, store, info, Options{
+		State:               st,
+		Clips:               cs,
+		Hub:                 hb,
+		Uploads:             mgr,
+		Security:            sec,
+		Shares:              sh,
+		RateLimiter:         rl,
+		EphemeralPurgeGrace: grace,
+	})
+	srv := httptest.NewServer(apiSrv.Handler())
+	t.Cleanup(func() {
+		apiSrv.StopEphemeralTimers()
+		sh.CloseAllSSE()
+		srv.Close()
+	})
+	return srv, upDir, sh, sec
+}
+
+func TestShareSequentialRangeCompletionAndGraceWindowPurge(t *testing.T) {
+	grace := 150 * time.Millisecond
+	srv, upDir, sh, sec := newEphemeralTestServer(t, grace, 0)
+	hostTok := sec.HostSecret()
+
+	payload := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	filePath := filepath.Join(upDir, "range-ephemeral.bin")
+	if err := os.WriteFile(filePath, []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"range-ephemeral.bin","singleUse":true,"ephemeral":true}`)
+	if cr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", cr.StatusCode)
+	}
+	var created map[string]any
+	_ = json.NewDecoder(cr.Body).Decode(&created)
+	cr.Body.Close()
+	tok, _ := created["token"].(string)
+	linkID, _ := created["id"].(string)
+
+	// Unsatisfiable Range returns 416 without touching link counters.
+	badReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tok+"/download", nil)
+	badReq.Header.Set("Range", "bytes=999-1000")
+	badRes, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badRes.Body.Close()
+	if badRes.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("expected 416 for unsatisfiable range, got %d", badRes.StatusCode)
+	}
+	linkAfter416, _ := sh.GetByID(linkID)
+	if linkAfter416.DownloadCount != 0 || linkAfter416.CompletedDownloads != 0 || linkAfter416.ActiveDownloads != 0 {
+		t.Fatalf("416 must not touch counters: %+v", linkAfter416)
+	}
+
+	// Open SSE stream to observe lifecycle events across sequential Range chunks.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/share/"+tok+"/events", nil)
+	sseReq.Header.Set("Accept", "text/event-stream")
+	sseRes, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseRes.Body.Close()
+	reader := bufio.NewReader(sseRes.Body)
+	_, _ = reader.ReadString('\n')
+	_, _ = reader.ReadString('\n')
+
+	readEvent := func() map[string]any {
+		evLine, err1 := reader.ReadString('\n')
+		dataLine, err2 := reader.ReadString('\n')
+		_, _ = reader.ReadString('\n')
+		if err1 != nil || err2 != nil || strings.TrimSpace(evLine) != "event: status" {
+			t.Fatalf("unexpected SSE frame: %q / %q (errs=%v, %v)", evLine, dataLine, err1, err2)
+		}
+		raw := strings.TrimPrefix(strings.TrimSpace(dataLine), "data: ")
+		var out map[string]any
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			t.Fatalf("invalid SSE JSON %q: %v", raw, err)
+		}
+		return out
+	}
+
+	// Chunk 1: bytes=0-9 (intermediate chunk must NOT increment counters or purge file).
+	r1Req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tok+"/download", nil)
+	r1Req.Header.Set("Range", "bytes=0-9")
+	r1Res, err := http.DefaultClient.Do(r1Req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1Body, _ := io.ReadAll(r1Res.Body)
+	r1Res.Body.Close()
+	if r1Res.StatusCode != http.StatusPartialContent || string(r1Body) != "0123456789" {
+		t.Fatalf("expected 206 '0123456789', got %d %q", r1Res.StatusCode, string(r1Body))
+	}
+	evStart1 := readEvent()
+	if evStart1["status"] != "download_started" {
+		t.Fatalf("expected download_started on chunk 1, got %v", evStart1)
+	}
+	linkMid, _ := sh.GetByID(linkID)
+	if linkMid.DownloadCount != 0 || linkMid.CompletedDownloads != 0 || linkMid.IsExhausted() {
+		t.Fatalf("intermediate 206 chunk must not charge quota or exhaust link: %+v", linkMid)
+	}
+	if _, statErr := os.Stat(filePath); statErr != nil {
+		t.Fatalf("ephemeral file must remain intact between sequential chunks: %v", statErr)
+	}
+
+	// Chunk 2: bytes=10-35 (final byte completes the lease, emits download_completed + exhausted, starts grace timer).
+	r2Req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tok+"/download", nil)
+	r2Req.Header.Set("Range", "bytes=10-35")
+	r2Res, err := http.DefaultClient.Do(r2Req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2Body, _ := io.ReadAll(r2Res.Body)
+	r2Res.Body.Close()
+	if r2Res.StatusCode != http.StatusPartialContent || string(r2Body) != "ABCDEFGHIJKLMNOPQRSTUVWXYZ" {
+		t.Fatalf("expected 206 final chunk, got %d %q", r2Res.StatusCode, string(r2Body))
+	}
+
+	evStart2 := readEvent()
+	evCompleted := readEvent()
+	evExhausted := readEvent()
+	if evStart2["status"] != "download_started" || evCompleted["status"] != "download_completed" || evExhausted["status"] != "exhausted" {
+		t.Fatalf("expected download_started -> download_completed -> exhausted, got %v -> %v -> %v", evStart2["status"], evCompleted["status"], evExhausted["status"])
+	}
+	if evCompleted["downloadCount"] != float64(1) || evCompleted["completedDownloads"] != float64(1) {
+		t.Fatalf("expected downloadCount=1 completedDownloads=1 on final chunk, got %v", evCompleted)
+	}
+
+	// Immediately after final chunk (before grace window elapses), file is still present.
+	if _, statErr := os.Stat(filePath); statErr != nil {
+		t.Fatalf("expected ephemeral file to remain during grace window, got %v", statErr)
+	}
+
+	// Subsequent download attempt is rejected with 410 Gone.
+	r3Req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/share/"+tok+"/download", nil)
+	r3Req.Header.Set("Range", "bytes=0-9")
+	r3Res, err := http.DefaultClient.Do(r3Req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r3Res.Body.Close()
+	if r3Res.StatusCode != http.StatusGone {
+		t.Fatalf("expected 410 Gone after single-use Range completion, got %d", r3Res.StatusCode)
+	}
+
+	// After grace window expires, ephemeral file is purged automatically.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, statErr := os.Stat(filePath); os.IsNotExist(statErr) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, statErr := os.Stat(filePath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected ephemeral file to be purged after grace window, statErr=%v", statErr)
+	}
+}
+
+func TestShareAborted200And206PreserveQuotaAndEphemeralFile(t *testing.T) {
+	srv, upDir, sh, sec := newEphemeralTestServer(t, 50*time.Millisecond, 0)
+	hostTok := sec.HostSecret()
+
+	// Use a multi-megabyte payload so client cancellation aborts mid-transfer reliably.
+	payload := bytes.Repeat([]byte("A"), 8*1024*1024)
+	filePath := filepath.Join(upDir, "abort-ephemeral.bin")
+	if err := os.WriteFile(filePath, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"abort-ephemeral.bin","singleUse":true,"ephemeral":true}`)
+	if cr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", cr.StatusCode)
+	}
+	var created map[string]any
+	_ = json.NewDecoder(cr.Body).Decode(&created)
+	cr.Body.Close()
+	tok, _ := created["token"].(string)
+	linkID, _ := created["id"].(string)
+
+	waitActiveZero := func() {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if cur, ok := sh.GetByID(linkID); ok && cur.ActiveDownloads == 0 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	// 1. Abort a 200 OK download after reading only 1 byte.
+	abortCtx, abortCancel := context.WithCancel(context.Background())
+	req200, _ := http.NewRequestWithContext(abortCtx, http.MethodGet, srv.URL+"/api/share/"+tok+"/download", nil)
+	res200, err := http.DefaultClient.Do(req200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 1)
+	_, _ = io.ReadFull(res200.Body, buf)
+	abortCancel()
+	res200.Body.Close()
+	waitActiveZero()
+
+	cur, _ := sh.GetByID(linkID)
+	if cur.DownloadCount != 0 || cur.CompletedDownloads != 0 || cur.IsExhausted() {
+		t.Fatalf("aborted 200 OK must not increment counters or exhaust link: %+v", cur)
+	}
+	if _, statErr := os.Stat(filePath); statErr != nil {
+		t.Fatalf("aborted 200 OK must not purge ephemeral file: %v", statErr)
+	}
+
+	// 2. Abort a 206 Partial Content final-byte download after reading only 1 byte.
+	abortCtx2, abortCancel2 := context.WithCancel(context.Background())
+	req206, _ := http.NewRequestWithContext(abortCtx2, http.MethodGet, srv.URL+"/api/share/"+tok+"/download", nil)
+	req206.Header.Set("Range", "bytes=0-")
+	res206, err := http.DefaultClient.Do(req206)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadFull(res206.Body, buf)
+	abortCancel2()
+	res206.Body.Close()
+	waitActiveZero()
+
+	cur2, _ := sh.GetByID(linkID)
+	if cur2.DownloadCount != 0 || cur2.CompletedDownloads != 0 || cur2.IsExhausted() {
+		t.Fatalf("aborted 206 Range must not increment counters or exhaust link: %+v", cur2)
+	}
+	if _, statErr := os.Stat(filePath); statErr != nil {
+		t.Fatalf("aborted 206 Range must not purge ephemeral file: %v", statErr)
+	}
+
+	// 3. Clean retry succeeds and completes the download.
+	okRes, err := http.Get(srv.URL + "/api/share/" + tok + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := io.Copy(io.Discard, okRes.Body)
+	okRes.Body.Close()
+	if okRes.StatusCode != http.StatusOK || n != int64(len(payload)) {
+		t.Fatalf("expected clean retry 200 len=%d, got %d len=%d", len(payload), okRes.StatusCode, n)
+	}
+	cur3, _ := sh.GetByID(linkID)
+	if cur3.DownloadCount != 1 || cur3.CompletedDownloads != 1 || !cur3.IsExhausted() {
+		t.Fatalf("expected downloadCount=1 completedDownloads=1 after clean retry: %+v", cur3)
+	}
+}
+
+func TestShareManualRevocationBypassesGraceDelay(t *testing.T) {
+	// Configure a very long grace window (10s) to prove manual revocation bypasses it.
+	srv, upDir, _, sec := newEphemeralTestServer(t, 10*time.Second, 0)
+	hostTok := sec.HostSecret()
+
+	filePath := filepath.Join(upDir, "manual-revoke-grace.txt")
+	if err := os.WriteFile(filePath, []byte("revoke-during-grace"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"manual-revoke-grace.txt","singleUse":true,"ephemeral":true}`)
+	if cr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", cr.StatusCode)
+	}
+	var created map[string]any
+	_ = json.NewDecoder(cr.Body).Decode(&created)
+	cr.Body.Close()
+	tok, _ := created["token"].(string)
+	linkID, _ := created["id"].(string)
+
+	// Complete the single-use download; grace timer (10s) is now pending so file still exists.
+	dlRes, err := http.Get(srv.URL + "/api/share/" + tok + "/download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(dlRes.Body)
+	dlRes.Body.Close()
+	if dlRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", dlRes.StatusCode)
+	}
+	if _, statErr := os.Stat(filePath); statErr != nil {
+		t.Fatalf("expected file to remain during 10s grace window, got %v", statErr)
+	}
+
+	// Manual host revocation (PATCH revoked: true) must cancel the grace timer and purge immediately.
+	patchRes := doHostJSON(t, http.MethodPatch, srv.URL+"/api/share-links/"+linkID, hostTok, `{"revoked":true}`)
+	patchRes.Body.Close()
+	if patchRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 revoking link via PATCH, got %d", patchRes.StatusCode)
+	}
+	if _, statErr := os.Stat(filePath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected manual revocation to bypass 10s grace timer and purge immediately, statErr=%v", statErr)
 	}
 }

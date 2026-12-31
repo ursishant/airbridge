@@ -1006,7 +1006,7 @@ function createShareLinksManagementRouter({
       limit !== null &&
       (link.mode === 'receive'
         ? (link.uploadCount || 0) >= limit
-        : (link.downloadCount || 0) >= limit);
+        : (link.completedDownloads || 0) >= limit);
     const isExpired = Date.now() > link.expiresAt;
     if (link.revoked || isExpired || isExhausted) {
       const inactiveStatus = link.revoked
@@ -2331,17 +2331,27 @@ function createShareLinksPublicRouter({
           res.off?.('finish', onFinish);
           res.off?.('close', settleDownload);
 
-          const completed =
+          const transferSucceeded =
             finished &&
             !aborted &&
             !request.aborted &&
             (typeof res.statusCode !== 'number' || res.statusCode < 400);
-          const { activeDownloads, completedDownloads } = finishShareDownload(
-            link,
-            { completed },
+          const isPartialRange = res.statusCode === 206 && Boolean(rangeInfo);
+          const includesFinalByte = Boolean(
+            rangeInfo &&
+            typeof rangeInfo.fileSize === 'number' &&
+            rangeInfo.fileSize > 0 &&
+            rangeInfo.end === rangeInfo.fileSize - 1,
           );
+          const { activeDownloads, completedDownloads, countedCompletion } =
+            finishShareDownload(link, {
+              completed: transferSucceeded,
+              req: request,
+              isRange: isPartialRange,
+              includesFinalByte,
+            });
 
-          if (completed) {
+          if (countedCompletion) {
             emitShareLinksChanged({
               type: 'share_links_updated',
               action: 'download_completed',
@@ -2366,8 +2376,19 @@ function createShareLinksPublicRouter({
             });
           }
 
+          if (
+            link.ephemeral &&
+            (link.purgeRequested ||
+              link.revoked ||
+              Date.now() > link.expiresAt) &&
+            activeDownloads === 0
+          ) {
+            requestEphemeralPurge(link);
+            return;
+          }
+
           const reachedLimit =
-            downloadLimit !== null && link.downloadCount >= downloadLimit;
+            downloadLimit !== null && completedDownloads >= downloadLimit;
           if (reachedLimit && activeDownloads === 0) {
             notifyShareLinkSubscribers(
               link.id,
@@ -2384,16 +2405,8 @@ function createShareLinksPublicRouter({
               { close: true },
             );
             if (link.ephemeral) {
-              requestEphemeralPurge(link);
+              requestEphemeralPurge(link, { useGrace: true });
             }
-          } else if (
-            link.ephemeral &&
-            (link.purgeRequested ||
-              link.revoked ||
-              Date.now() > link.expiresAt) &&
-            activeDownloads === 0
-          ) {
-            requestEphemeralPurge(link);
           }
         };
         const onFinish = () => {

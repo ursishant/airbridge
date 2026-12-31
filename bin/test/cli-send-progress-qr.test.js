@@ -1771,6 +1771,8 @@ describe('CLI send --qr --wait and --ephemeral flows', () => {
   });
 
   it('blocks with --wait until download finishes, supports --wait-timeout, SIGINT revocation, --json receipt, and polling fallback', async () => {
+    const prevGraceEnv = process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS;
+    process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS = '40';
     const EventEmitter = require('node:events');
     const { clearShareLinks } = require('../../server/security/shareLinks');
 
@@ -1963,6 +1965,11 @@ describe('CLI send --qr --wait and --ephemeral flows', () => {
       assert.equal(jsonOut.receipt.completedDownloads, 1);
       assert.equal(jsonOut.receipt.targetDownloads, 1);
     } finally {
+      if (prevGraceEnv === undefined) {
+        delete process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS;
+      } else {
+        process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS = prevGraceEnv;
+      }
       clearShareLinks();
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));

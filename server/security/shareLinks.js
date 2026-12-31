@@ -2,10 +2,6 @@ const crypto = require('crypto');
 const { verifyPinTimingSafe } = require('./session');
 const { getNormalizedRemoteAddress } = require('./networkOrigin');
 const { normalizeManifestRelativePath } = require('./vaultPaths');
-const {
-  createRangeGrant,
-  insertCommittedRange,
-} = require('../lib/rangeIntervals');
 
 // Dedicated per-boot secret strictly isolated from SESSION_SECRET so share
 // tokens and PIN access grants can never be verified as office_user sessions.
@@ -24,6 +20,7 @@ const MIN_EXPIRY_MS = 60 * 1000;
 const MAX_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_DOWNLOAD_LIMIT = 1000;
 const SHARE_DOWNLOAD_LEASE_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_EPHEMERAL_PURGE_GRACE_MS = 30 * 1000;
 const MAX_ACTIVE_DOWNLOAD_LEASES = 10000;
 const SHARE_PIN_GRANT_TTL_MS = 15 * 60 * 1000;
 const SHARE_APPROVAL_GRANT_TTL_MS = 5 * 60 * 1000;
@@ -40,7 +37,7 @@ const SSE_HEARTBEAT_INTERVAL_MS = 25 * 1000;
 /** @type {Map<string, object>} */
 const shareLinksById = new Map();
 
-/** @type {Map<string, Map<string, { expiresAt: number, committedRanges: Array<[number, number]>, inFlight: Map<number, [number, number]> }>>} */
+/** @type {Map<string, Map<string, { expiresAt: number, counted: boolean }>>} */
 const activeShareDownloadGrantsByLink = new Map();
 
 /** @type {Map<object, { linkId: string, ip: string }>} */
@@ -53,6 +50,9 @@ const sseSubscribersByLinkId = new Map();
 
 /** @type {Map<string, ReturnType<typeof setTimeout>>} */
 const ephemeralExpiryTimers = new Map();
+
+/** @type {Map<string, ReturnType<typeof setTimeout>>} */
+const ephemeralPurgeGraceTimers = new Map();
 
 /** @type {Map<string, number>} */
 const sseConnectionCountByIp = new Map();
@@ -457,6 +457,17 @@ function pruneExpiredDownloadLeases(now = Date.now()) {
   compactLeaseFifoOrder();
 }
 
+function getEphemeralPurgeGraceMs() {
+  const raw = process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS;
+  if (raw !== undefined && String(raw).trim() !== '') {
+    const parsed = Number.parseInt(String(raw).trim(), 10);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return DEFAULT_EPHEMERAL_PURGE_GRACE_MS;
+}
+
 function clearEphemeralExpiryTimer(linkId) {
   const timer = ephemeralExpiryTimers.get(linkId);
   if (timer) {
@@ -465,19 +476,33 @@ function clearEphemeralExpiryTimer(linkId) {
   }
 }
 
-function tryExecuteEphemeralPurge(link, now = Date.now()) {
+function clearEphemeralPurgeGraceTimer(linkId) {
+  const timer = ephemeralPurgeGraceTimers.get(linkId);
+  if (timer) {
+    clearTimeout(timer);
+    ephemeralPurgeGraceTimers.delete(linkId);
+  }
+}
+
+function tryExecuteEphemeralPurge(
+  link,
+  now = Date.now(),
+  { ignoreLeases = false } = {},
+) {
   if (!link || !link.ephemeral || link.mode !== 'send' || link.purged) {
     return false;
   }
   if ((link.activeDownloads || 0) > 0) {
     return false;
   }
-  if (hasAnyActiveDownloadLeaseForLink(link.id, now)) {
+  if (!ignoreLeases && hasAnyActiveDownloadLeaseForLink(link.id, now)) {
     return false;
   }
   link.purged = true;
   link.purgeRequested = false;
+  clearEphemeralPurgeGraceTimer(link.id);
   clearEphemeralExpiryTimer(link.id);
+  clearLeasesForLink(link.id);
   if (typeof link.onEphemeralPurge === 'function') {
     Promise.resolve()
       .then(() => link.onEphemeralPurge(link))
@@ -488,23 +513,71 @@ function tryExecuteEphemeralPurge(link, now = Date.now()) {
   return true;
 }
 
-function requestEphemeralPurge(link) {
+function scheduleEphemeralPurgeGraceTimer(link) {
   if (!link || !link.ephemeral || link.mode !== 'send' || link.purged) {
     return false;
   }
+  const graceMs = getEphemeralPurgeGraceMs();
+  clearEphemeralPurgeGraceTimer(link.id);
+  if (graceMs <= 0) {
+    return tryExecuteEphemeralPurge(link, Date.now(), { ignoreLeases: true });
+  }
+  const linkId = link.id;
+  const timer = setTimeout(() => {
+    if (ephemeralPurgeGraceTimers.get(linkId) !== timer) {
+      return;
+    }
+    ephemeralPurgeGraceTimers.delete(linkId);
+    const current = shareLinksById.get(linkId);
+    if (
+      !current ||
+      !current.ephemeral ||
+      current.mode !== 'send' ||
+      current.purged ||
+      (current.activeDownloads || 0) > 0
+    ) {
+      return;
+    }
+    tryExecuteEphemeralPurge(current, Date.now(), { ignoreLeases: true });
+  }, graceMs);
+  timer.unref?.();
+  ephemeralPurgeGraceTimers.set(linkId, timer);
+  return true;
+}
+
+function requestEphemeralPurge(link, { useGrace = false } = {}) {
+  if (!link || !link.ephemeral || link.mode !== 'send' || link.purged) {
+    return false;
+  }
+  const now = Date.now();
+  if (useGrace && !link.revoked && now <= link.expiresAt) {
+    return scheduleEphemeralPurgeGraceTimer(link);
+  }
   link.purgeRequested = true;
-  return tryExecuteEphemeralPurge(link);
+  clearEphemeralPurgeGraceTimer(link.id);
+  return tryExecuteEphemeralPurge(link, now, {
+    ignoreLeases: Boolean(link.revoked || now > link.expiresAt),
+  });
 }
 
 function checkPendingEphemeralPurges(now = Date.now()) {
   for (const link of shareLinksById.values()) {
     if (!link.ephemeral || link.mode !== 'send' || link.purged) continue;
     const isExpired = link.expiresAt <= now;
+    if (!link.revoked && !isExpired && ephemeralPurgeGraceTimers.has(link.id)) {
+      continue;
+    }
     const isDone =
       link.purgeRequested || link.revoked || isExpired || isLinkExhausted(link);
     if (!isDone) continue;
-    link.purgeRequested = true;
-    tryExecuteEphemeralPurge(link, now);
+    if (link.revoked || isExpired) {
+      clearEphemeralPurgeGraceTimer(link.id);
+      link.purgeRequested = true;
+      tryExecuteEphemeralPurge(link, now, { ignoreLeases: true });
+    } else {
+      link.purgeRequested = true;
+      tryExecuteEphemeralPurge(link, now);
+    }
   }
 }
 
@@ -521,6 +594,7 @@ function scheduleEphemeralExpiryTimer(link) {
       scheduleEphemeralExpiryTimer(current);
       return;
     }
+    clearEphemeralPurgeGraceTimer(current.id);
     requestEphemeralPurge(current);
   }, delayMs);
   timer.unref?.();
@@ -529,25 +603,53 @@ function scheduleEphemeralExpiryTimer(link) {
 
 function beginShareDownload(link) {
   if (!link) return 0;
+  clearEphemeralPurgeGraceTimer(link.id);
   link.activeDownloads = (link.activeDownloads || 0) + 1;
   return link.activeDownloads;
 }
 
-function finishShareDownload(link, { completed = false } = {}) {
-  if (!link) return { activeDownloads: 0, completedDownloads: 0 };
+function finishShareDownload(
+  link,
+  {
+    completed = false,
+    req = null,
+    isRange = false,
+    includesFinalByte = false,
+  } = {},
+) {
+  if (!link) {
+    return {
+      activeDownloads: 0,
+      completedDownloads: 0,
+      countedCompletion: false,
+    };
+  }
   link.activeDownloads = Math.max(0, (link.activeDownloads || 0) - 1);
+  let countedCompletion = false;
   if (completed) {
-    const currentCompleted = link.completedDownloads || 0;
-    const currentStarted = link.downloadCount || 0;
-    if (currentStarted > currentCompleted) {
-      link.completedDownloads = currentCompleted + 1;
-    } else if (currentStarted === 0) {
-      link.completedDownloads = currentCompleted + 1;
+    if (isRange) {
+      if (includesFinalByte) {
+        const ip = getShareDownloadLeaseIp(req);
+        const linkGrants = activeShareDownloadGrantsByLink.get(link.id);
+        const grant = linkGrants ? linkGrants.get(ip) : undefined;
+        if (grant && !grant.counted) {
+          grant.counted = true;
+          deleteDownloadLease(link.id, ip, linkGrants, grant);
+          link.downloadCount = (link.downloadCount || 0) + 1;
+          link.completedDownloads = (link.completedDownloads || 0) + 1;
+          countedCompletion = true;
+        }
+      }
+    } else {
+      link.downloadCount = (link.downloadCount || 0) + 1;
+      link.completedDownloads = (link.completedDownloads || 0) + 1;
+      countedCompletion = true;
     }
   }
   return {
     activeDownloads: link.activeDownloads,
     completedDownloads: link.completedDownloads || 0,
+    countedCompletion,
   };
 }
 
@@ -658,7 +760,7 @@ function hasAnyActiveDownloadLeaseForLink(linkId, now = Date.now()) {
   const linkGrants = activeShareDownloadGrantsByLink.get(linkId);
   if (!linkGrants) return false;
   for (const [ip, grant] of linkGrants.entries()) {
-    if (grant.expiresAt > now) {
+    if (grant.expiresAt > now && !grant.counted) {
       return true;
     }
     linkGrants.delete(ip);
@@ -710,7 +812,7 @@ function isLinkExhausted(rec) {
         : null;
   if (limit === null) return false;
   const used =
-    rec.mode === 'receive' ? rec.uploadCount || 0 : rec.downloadCount || 0;
+    rec.mode === 'receive' ? rec.uploadCount || 0 : rec.completedDownloads || 0;
   return used >= limit;
 }
 
@@ -1379,7 +1481,7 @@ function hasActiveShareDownloadLease(req, linkId, now = Date.now()) {
   const ip = getShareDownloadLeaseIp(req);
   const grant = linkGrants.get(ip);
   if (!grant) return false;
-  if (grant.expiresAt <= now) {
+  if (grant.expiresAt <= now || grant.counted) {
     deleteDownloadLease(linkId, ip, linkGrants, grant);
     return false;
   }
@@ -1387,8 +1489,15 @@ function hasActiveShareDownloadLease(req, linkId, now = Date.now()) {
 }
 
 /**
- * Download quota consumer matching consumeTargetedDownload in server/routes/files.js.
- * Groups parallel non-overlapping HTTP Range requests from the same client into 1 logical download lease.
+ * Validates share-link download access and manages a lightweight IP-scoped
+ * Range lease without charging quota up front. Quota (downloadCount and
+ * completedDownloads) is charged only in finishShareDownload upon clean
+ * completion of a 200 OK response or a 206 Partial Content response that
+ * includes the final byte for an uncounted lease.
+ *
+ * Known edge case: clients that probe the final byte early (such as media
+ * players) can trigger early completion, and simultaneous recipients racing
+ * before completion can slightly over-consume before exhaustion is reached.
  */
 function consumeShareDownload(req, link, range = null) {
   if (!link) return false;
@@ -1399,42 +1508,33 @@ function consumeShareDownload(req, link, range = null) {
       : link.singleUse
         ? 1
         : null;
-  if (limit === null) {
-    link.downloadCount = (link.downloadCount || 0) + 1;
-    return true;
-  }
 
   const now = Date.now();
   const ip = getShareDownloadLeaseIp(req);
   const linkGrants = activeShareDownloadGrantsByLink.get(link.id);
   const grant = linkGrants ? linkGrants.get(ip) : undefined;
 
-  if (grant && grant.expiresAt <= now) {
+  if (grant && (grant.expiresAt <= now || grant.counted)) {
     deleteDownloadLease(link.id, ip, linkGrants, grant);
   } else if (range && grant) {
-    const committed = insertCommittedRange(grant, range.start, range.end);
-    if (committed.ok) {
-      grant.expiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
-      leaseFifoOrder.delete(grant);
-      leaseFifoOrder.set(grant, { linkId: link.id, ip });
-      return true;
-    }
-    if (committed.reason !== 'overlap') {
-      return false;
-    }
+    grant.expiresAt = now + SHARE_DOWNLOAD_LEASE_TTL_MS;
+    leaseFifoOrder.delete(grant);
+    leaseFifoOrder.set(grant, { linkId: link.id, ip });
+    clearEphemeralPurgeGraceTimer(link.id);
+    return true;
   }
 
-  if ((link.downloadCount || 0) >= limit) {
+  if (limit !== null && (link.completedDownloads || 0) >= limit) {
     return false;
   }
 
-  link.downloadCount = (link.downloadCount || 0) + 1;
   if (range) {
-    const nextGrant = createRangeGrant({
+    const nextGrant = {
       expiresAt: now + SHARE_DOWNLOAD_LEASE_TTL_MS,
-    });
-    insertCommittedRange(nextGrant, range.start, range.end);
+      counted: false,
+    };
     setDownloadLease(link.id, ip, nextGrant, now);
+    clearEphemeralPurgeGraceTimer(link.id);
   }
   return true;
 }
@@ -1951,6 +2051,7 @@ function revokeShareLink(
   link.revoked = true;
   link.revokedReason = reason;
   clearLeasesForLink(link.id);
+  clearEphemeralPurgeGraceTimer(link.id);
   clearEphemeralExpiryTimer(link.id);
   const status = reason === 'target_removed' ? 'unavailable' : 'revoked';
   notifyShareLinkSubscribers(link.id, { status }, { close: true });
@@ -2012,6 +2113,7 @@ function invalidateShareLinksForPaths(relPaths, options = {}) {
       link.revoked = true;
       link.revokedReason = 'target_removed';
       clearLeasesForLink(link.id);
+      clearEphemeralPurgeGraceTimer(link.id);
       notifyShareLinkSubscribers(
         link.id,
         { status: 'unavailable' },
@@ -2129,6 +2231,10 @@ function clearShareLinks() {
     clearTimeout(timer);
   }
   ephemeralExpiryTimers.clear();
+  for (const timer of ephemeralPurgeGraceTimers.values()) {
+    clearTimeout(timer);
+  }
+  ephemeralPurgeGraceTimers.clear();
   shareLinksById.clear();
   activeShareDownloadGrantsByLink.clear();
   leaseFifoOrder.clear();

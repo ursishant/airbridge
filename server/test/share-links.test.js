@@ -6507,6 +6507,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         ),
         true,
       );
+      activeLeaseLink.completedDownloads = 1;
 
       // 2. Exhausted link with 1 expired lease + 1 active lease must survive pruneStaleLinks
       const mixedLeaseLink = shareLinksModule.createShareLink({
@@ -6537,6 +6538,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         ),
         true,
       );
+      expiredLeaseLink.completedDownloads = 1;
 
       // Advance 2 minutes and add the second (still-active) lease on mixedLeaseLink
       fakeNow += 2 * 60 * 1000;
@@ -6548,6 +6550,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         ),
         true,
       );
+      mixedLeaseLink.completedDownloads = 2;
       // Also refresh activeLeaseLink so it remains active after +4m
       assert.equal(
         shareLinksModule.consumeShareDownload(
@@ -6600,6 +6603,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
           createdBy: { isHost: true },
         });
         stale.downloadCount = 1;
+        stale.completedDownloads = 1;
         staleIds.push(stale.id);
       }
 
@@ -6771,6 +6775,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         ),
         true,
       );
+      linkExpired.completedDownloads = 1;
 
       // Lease 2 (will be refreshed later): linkRefreshed at t=+10s
       fakeNow += 10_000;
@@ -6782,6 +6787,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         ),
         true,
       );
+      linkRefreshed.completedDownloads = 1;
 
       // Lease 3 (oldest un-refreshed active lease): linkOldestActive at t=+20s
       fakeNow += 10_000;
@@ -6793,6 +6799,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         ),
         true,
       );
+      linkOldestActive.completedDownloads = 1;
 
       // Lease 4: linkMulti at t=+25s
       fakeNow += 5_000;
@@ -6968,6 +6975,7 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
           createdBy: { isHost: true },
         });
         stale.downloadCount = 1;
+        stale.completedDownloads = 1;
       }
 
       // Measure map iteration calls and latency during pruneStaleLinks
@@ -7158,6 +7166,13 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         assert.equal(downloadRes.status, 200);
         const downloaded = Buffer.from(await downloadRes.arrayBuffer());
         assert.deepEqual(downloaded, abenc2Buf);
+        const deadline = Date.now() + 1000;
+        while (
+          getShareLinkById(created.id).downloadCount !== 1 &&
+          Date.now() < deadline
+        ) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
         assert.equal(getShareLinkById(created.id).downloadCount, 1);
 
         // Subsequent header requests now see 410 exhausted
@@ -7578,6 +7593,8 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
   });
 
   it('emits download_started and download_completed SSE/WS events and purges ephemeral vault files on exhaustion, revocation, and expiry', async () => {
+    const prevGraceEnv = process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS;
+    process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS = '40';
     await new Promise((resolve) => mainServer.listen(0, '127.0.0.1', resolve));
     const port = mainServer.address().port;
     const url = `http://127.0.0.1:${port}`;
@@ -7793,6 +7810,11 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
         'Ephemeral file should be purged when share link is revoked',
       );
     } finally {
+      if (prevGraceEnv === undefined) {
+        delete process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS;
+      } else {
+        process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS = prevGraceEnv;
+      }
       ws.close();
       mainServer.closeAllConnections?.();
       await new Promise((resolve) => mainServer.close(resolve));
@@ -7801,6 +7823,345 @@ describe('Scoped Share-via-Link Tokens & Minimal Download API', () => {
           fs.unlinkSync(fp);
         } catch {}
       }
+    }
+  });
+
+  it('completes sequential 206 Range downloads on a single-use ephemeral link, emits exhausted, and purges after grace window', async () => {
+    const prevGraceEnv = process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS;
+    process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS = '150';
+    const filePath = path.join(UPLOADS_DIR, 'range-ephemeral-node.bin');
+    const payload = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+    const waitUntil = async (fn, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (fn()) return true;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      return fn();
+    };
+
+    try {
+      await withServer(async (url) => {
+        fs.writeFileSync(filePath, payload);
+        const createRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            path: 'range-ephemeral-node.bin',
+            singleUse: true,
+            ephemeral: true,
+          }),
+        });
+        assert.equal(createRes.status, 201);
+        const link = await createRes.json();
+
+        const sseEvents = [];
+        const sseDone = new Promise((resolve, reject) => {
+          const req = http.get(
+            `${url}/api/share/${encodeURIComponent(link.token)}/events`,
+            {
+              headers: {
+                Accept: 'text/event-stream',
+                'x-airbridge-simulated-peer': 'true',
+              },
+            },
+            (res) => {
+              let buf = '';
+              res.setEncoding('utf8');
+              res.on('data', (chunk) => {
+                buf += chunk;
+                const blocks = buf.split('\n\n');
+                buf = blocks.pop() || '';
+                for (const block of blocks) {
+                  const line = block
+                    .split('\n')
+                    .find((l) => l.startsWith('data: '));
+                  if (line) sseEvents.push(JSON.parse(line.slice(6)));
+                }
+              });
+              res.on('end', resolve);
+            },
+          );
+          req.on('error', reject);
+        });
+
+        await new Promise((r) => setTimeout(r, 30));
+
+        // Chunk 1 (intermediate): must not increment counters or purge ephemeral file
+        const r1 = await fetch(
+          `${url}/api/share/${encodeURIComponent(link.token)}/download`,
+          {
+            headers: {
+              'x-airbridge-simulated-peer': 'true',
+              Range: 'bytes=0-9',
+            },
+          },
+        );
+        assert.equal(r1.status, 206);
+        assert.equal(await r1.text(), '0123456789');
+        await new Promise((r) => setTimeout(r, 30));
+
+        const recMid = getShareLinkById(link.id);
+        assert.equal(recMid.downloadCount, 0);
+        assert.equal(recMid.completedDownloads, 0);
+        assert.equal(fs.existsSync(filePath), true);
+
+        // Chunk 2 (final byte): records 1 completion, emits download_completed + exhausted, starts grace timer
+        const r2 = await fetch(
+          `${url}/api/share/${encodeURIComponent(link.token)}/download`,
+          {
+            headers: {
+              'x-airbridge-simulated-peer': 'true',
+              Range: 'bytes=10-35',
+            },
+          },
+        );
+        assert.equal(r2.status, 206);
+        assert.equal(await r2.text(), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+        await sseDone;
+
+        assert.deepEqual(
+          sseEvents.map((e) => e.status),
+          [
+            'download_started',
+            'download_started',
+            'download_completed',
+            'exhausted',
+          ],
+        );
+        const recAfter = getShareLinkById(link.id);
+        assert.equal(recAfter.downloadCount, 1);
+        assert.equal(recAfter.completedDownloads, 1);
+
+        // File remains intact during the grace window
+        assert.equal(
+          fs.existsSync(filePath),
+          true,
+          'Ephemeral file should remain present during the purge grace window',
+        );
+
+        // Subsequent download is rejected with 410 Gone
+        const r3 = await fetch(
+          `${url}/api/share/${encodeURIComponent(link.token)}/download`,
+          {
+            headers: {
+              'x-airbridge-simulated-peer': 'true',
+              Range: 'bytes=0-9',
+            },
+          },
+        );
+        assert.equal(r3.status, 410);
+
+        // After the grace window expires, ephemeral file is purged automatically
+        assert.equal(
+          await waitUntil(() => !fs.existsSync(filePath), 2000),
+          true,
+          'Ephemeral file should be purged once the grace window elapses',
+        );
+      });
+    } finally {
+      if (prevGraceEnv === undefined) {
+        delete process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS;
+      } else {
+        process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS = prevGraceEnv;
+      }
+      try {
+        fs.unlinkSync(filePath);
+      } catch {}
+    }
+  });
+
+  it('preserves quota and ephemeral vault file when 200 OK or 206 Range downloads abort mid-stream', async () => {
+    const prevGraceEnv = process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS;
+    process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS = '50';
+    const filePath = path.join(UPLOADS_DIR, 'abort-ephemeral-node.bin');
+    const payload = Buffer.alloc(6 * 1024 * 1024, 0x42);
+
+    const waitUntil = async (fn, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (fn()) return true;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      return fn();
+    };
+
+    const abortDownload = (urlStr, extraHeaders = {}) =>
+      new Promise((resolve) => {
+        const req = http.get(
+          urlStr,
+          {
+            headers: {
+              'x-airbridge-simulated-peer': 'true',
+              ...extraHeaders,
+            },
+          },
+          (res) => {
+            res.once('data', () => {
+              req.destroy();
+              res.destroy();
+              resolve(res.statusCode);
+            });
+          },
+        );
+        req.on('error', () => {
+          // Expected when request is intentionally destroyed mid-stream
+        });
+        req.on('close', () => resolve(null));
+      });
+
+    try {
+      await withServer(async (url) => {
+        fs.writeFileSync(filePath, payload);
+        const createRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            path: 'abort-ephemeral-node.bin',
+            singleUse: true,
+            ephemeral: true,
+          }),
+        });
+        assert.equal(createRes.status, 201);
+        const link = await createRes.json();
+        const dlUrl = `${url}/api/share/${encodeURIComponent(link.token)}/download`;
+
+        // 1. Abort 200 OK mid-stream
+        await abortDownload(dlUrl);
+        assert.equal(
+          await waitUntil(
+            () => getShareLinkById(link.id).activeDownloads === 0,
+          ),
+          true,
+        );
+        let rec = getShareLinkById(link.id);
+        assert.equal(rec.downloadCount, 0);
+        assert.equal(rec.completedDownloads, 0);
+        assert.equal(fs.existsSync(filePath), true);
+
+        // 2. Abort 206 final-byte Range mid-stream
+        await abortDownload(dlUrl, { Range: 'bytes=0-' });
+        assert.equal(
+          await waitUntil(
+            () => getShareLinkById(link.id).activeDownloads === 0,
+          ),
+          true,
+        );
+        rec = getShareLinkById(link.id);
+        assert.equal(rec.downloadCount, 0);
+        assert.equal(rec.completedDownloads, 0);
+        assert.equal(fs.existsSync(filePath), true);
+
+        // 3. Clean retry succeeds and purges after grace window
+        const okRes = await fetch(dlUrl, {
+          headers: { 'x-airbridge-simulated-peer': 'true' },
+        });
+        assert.equal(okRes.status, 200);
+        const buf = Buffer.from(await okRes.arrayBuffer());
+        assert.equal(buf.length, payload.length);
+        assert.equal(
+          await waitUntil(
+            () => getShareLinkById(link.id).completedDownloads === 1,
+          ),
+          true,
+        );
+        assert.equal(getShareLinkById(link.id).downloadCount, 1);
+        assert.equal(
+          await waitUntil(() => !fs.existsSync(filePath), 2000),
+          true,
+        );
+      });
+    } finally {
+      if (prevGraceEnv === undefined) {
+        delete process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS;
+      } else {
+        process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS = prevGraceEnv;
+      }
+      try {
+        fs.unlinkSync(filePath);
+      } catch {}
+    }
+  });
+
+  it('bypasses ephemeral purge grace delay on manual host revocation once activeDownloads reaches zero', async () => {
+    const prevGraceEnv = process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS;
+    process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS = '10000';
+    const filePath = path.join(UPLOADS_DIR, 'revoke-grace-node.txt');
+
+    const waitUntil = async (fn, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (fn()) return true;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      return fn();
+    };
+
+    try {
+      await withServer(async (url) => {
+        fs.writeFileSync(filePath, 'revoke-during-grace-node');
+        const createRes = await fetch(`${url}/api/share-links`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+          body: JSON.stringify({
+            path: 'revoke-grace-node.txt',
+            singleUse: true,
+            ephemeral: true,
+          }),
+        });
+        assert.equal(createRes.status, 201);
+        const link = await createRes.json();
+
+        const dlRes = await fetch(
+          `${url}/api/share/${encodeURIComponent(link.token)}/download`,
+          { headers: { 'x-airbridge-simulated-peer': 'true' } },
+        );
+        assert.equal(dlRes.status, 200);
+        assert.equal(await dlRes.text(), 'revoke-during-grace-node');
+        assert.equal(
+          await waitUntil(
+            () => getShareLinkById(link.id).completedDownloads === 1,
+          ),
+          true,
+        );
+
+        // File stays alive during the 10s grace window
+        assert.equal(fs.existsSync(filePath), true);
+
+        // Manual DELETE revokes the link, cancels the 10s grace timer, and purges immediately
+        const delRes = await fetch(
+          `${url}/api/share-links/${encodeURIComponent(link.id)}`,
+          {
+            method: 'DELETE',
+            headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+          },
+        );
+        assert.equal(delRes.status, 200);
+        assert.equal(
+          await waitUntil(() => !fs.existsSync(filePath), 1000),
+          true,
+          'Manual revocation should cancel grace timer and purge immediately',
+        );
+      });
+    } finally {
+      if (prevGraceEnv === undefined) {
+        delete process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS;
+      } else {
+        process.env.AIRBRIDGE_EPHEMERAL_PURGE_GRACE_MS = prevGraceEnv;
+      }
+      try {
+        fs.unlinkSync(filePath);
+      } catch {}
     }
   });
 });

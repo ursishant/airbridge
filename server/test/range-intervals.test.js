@@ -16,6 +16,7 @@ const {
 } = require('../lib/rangeIntervals');
 const {
   consumeShareDownload,
+  finishShareDownload,
   clearShareLinks,
 } = require('../security/shareLinks');
 
@@ -294,6 +295,8 @@ describe('rangeIntervals', () => {
       id: 'bench-single-use-link',
       singleUse: true,
       downloadCount: 0,
+      completedDownloads: 0,
+      activeDownloads: 0,
     };
 
     const s0 = performance.now();
@@ -307,8 +310,19 @@ describe('rangeIntervals', () => {
     }
     const shareElapsedMs = performance.now() - s0;
 
+    // Quota is completion-only: counters stay 0 until the final chunk finishes cleanly
+    assert.equal(fakeLink.downloadCount, 0);
+    assert.equal(fakeLink.completedDownloads, 0);
+    const settled = finishShareDownload(fakeLink, {
+      completed: true,
+      req: fakeReq,
+      isRange: true,
+      includesFinalByte: true,
+    });
+    assert.equal(settled.countedCompletion, true);
     assert.equal(fakeLink.downloadCount, 1);
-    // Duplicate range anywhere inside the coalesced interval must be rejected
+    assert.equal(fakeLink.completedDownloads, 1);
+    // Subsequent range request after single-use completion must be rejected
     assert.equal(
       consumeShareDownload(fakeReq, fakeLink, {
         start: 1000 * CHUNK_SIZE,
