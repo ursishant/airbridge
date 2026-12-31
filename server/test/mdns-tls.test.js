@@ -507,12 +507,27 @@ describe('TLS certificate .local SANs', () => {
     const x509 = new crypto.X509Certificate(creds.cert);
     assert.equal(x509.subject, 'CN=AirBridge Local');
     assert.equal(x509.issuer, 'CN=AirBridge Local');
-    assert.equal(x509.ca, false);
+    assert.equal(x509.ca, true);
     assert.equal(x509.verify(x509.publicKey), true);
     assert.ok(
       Array.isArray(x509.keyUsage) &&
         x509.keyUsage.includes('1.3.6.1.5.5.7.3.1'),
       `Expected serverAuth EKU in keyUsage: ${JSON.stringify(x509.keyUsage)}`,
+    );
+    // Verify Key Usage extension (OID 2.5.29.15) includes keyCertSign (bit 5 => 0x04)
+    const keyUsageOidDer = Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x0f]);
+    const kuIdx = x509.raw.indexOf(keyUsageOidDer);
+    assert.ok(kuIdx >= 0, 'Expected Key Usage extension OID 2.5.29.15 in DER');
+    const afterOid = x509.raw.subarray(kuIdx + keyUsageOidDer.length);
+    const bitStringIdx = afterOid.indexOf(0x03);
+    assert.ok(
+      bitStringIdx >= 0,
+      'Expected BIT STRING inside Key Usage extension',
+    );
+    const keyUsageByte = afterOid[bitStringIdx + 3];
+    assert.ok(
+      (keyUsageByte & 0x04) !== 0,
+      `Expected keyCertSign bit (0x04) in Key Usage byte 0x${keyUsageByte.toString(16)}`,
     );
 
     const validityDays =
@@ -583,6 +598,92 @@ describe('TLS certificate .local SANs', () => {
     assert.equal(opensslAttempts, 1);
     assert.equal(reloaded.fingerprint256, creds.fingerprint256);
     assert.equal(getTlsStatus().generator, 'in_process_fallback');
+  });
+
+  it('generates CA:TRUE with keyCertSign and serverAuth via OpenSSL and regenerates cached CA:FALSE certs', () => {
+    const tempSslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-openssl-ca-'),
+    );
+    const ips = ['192.168.1.77'];
+    const hostname = 'airbridge-ca-test';
+
+    // 1. Verify OpenSSL generator produces CA:TRUE, keyCertSign, and serverAuth EKU
+    const creds = ensureSelfSignedCert(ips, {
+      sslDir: tempSslDir,
+      hostname,
+    });
+    assert.ok(creds && creds.cert && creds.key);
+    const x509 = new crypto.X509Certificate(creds.cert);
+    assert.equal(x509.ca, true);
+    assert.ok(
+      Array.isArray(x509.keyUsage) &&
+        x509.keyUsage.includes('1.3.6.1.5.5.7.3.1'),
+      `Expected serverAuth EKU in keyUsage: ${JSON.stringify(x509.keyUsage)}`,
+    );
+    const keyUsageOidDer = Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x0f]);
+    const kuIdx = x509.raw.indexOf(keyUsageOidDer);
+    assert.ok(kuIdx >= 0, 'Expected Key Usage extension OID 2.5.29.15 in DER');
+    const afterOid = x509.raw.subarray(kuIdx + keyUsageOidDer.length);
+    const bitStringIdx = afterOid.indexOf(0x03);
+    assert.ok(
+      bitStringIdx >= 0,
+      'Expected BIT STRING inside Key Usage extension',
+    );
+    const keyUsageByte = afterOid[bitStringIdx + 3];
+    assert.ok(
+      (keyUsageByte & 0x04) !== 0,
+      `Expected keyCertSign bit (0x04) in Key Usage byte 0x${keyUsageByte.toString(16)}`,
+    );
+
+    // 2. Overwrite cached cert with a legacy CA:FALSE certificate and verify automatic regeneration
+    const upgradeSslDir = fs.mkdtempSync(
+      path.join(TEST_ROOT_DIR, 'ssl-upgrade-non-ca-'),
+    );
+    const legacyKeyPath = path.join(upgradeSslDir, 'key.pem');
+    const legacyCertPath = path.join(upgradeSslDir, 'cert.pem');
+    const legacySanStr = buildCertSanList(ips, hostname).join(',');
+    execFileSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-keyout',
+        legacyKeyPath,
+        '-out',
+        legacyCertPath,
+        '-days',
+        '825',
+        '-sha256',
+        '-subj',
+        '/CN=AirBridge Local',
+        '-addext',
+        'basicConstraints=critical,CA:FALSE',
+        '-addext',
+        `subjectAltName=${legacySanStr}`,
+      ],
+      { stdio: 'ignore' },
+    );
+    fs.writeFileSync(path.join(upgradeSslDir, 'ips.txt'), legacySanStr);
+    const legacyX509 = new crypto.X509Certificate(
+      fs.readFileSync(legacyCertPath),
+    );
+    assert.equal(legacyX509.ca, false);
+
+    const upgraded = ensureSelfSignedCert(ips, {
+      sslDir: upgradeSslDir,
+      hostname,
+    });
+    assert.ok(upgraded && upgraded.cert);
+    const upgradedX509 = new crypto.X509Certificate(upgraded.cert);
+    assert.equal(upgradedX509.ca, true);
+    assert.notEqual(
+      upgradedX509.fingerprint256,
+      legacyX509.fingerprint256,
+      'Expected cached CA:FALSE certificate to be regenerated on startup',
+    );
   });
 
   it('falls back when openssl exits with an error and when PATH is empty without retrying openssl', () => {
@@ -894,7 +995,7 @@ describe('Async TLS certificate pipeline (ensureSelfSignedCertAsync)', () => {
 
     const x509 = new crypto.X509Certificate(creds.cert);
     assert.equal(x509.subject, 'CN=AirBridge Local');
-    assert.equal(x509.ca, false);
+    assert.equal(x509.ca, true);
     assert.equal(x509.verify(x509.publicKey), true);
     assert.ok((x509.subjectAltName || '').includes('IP Address:192.168.1.77'));
 

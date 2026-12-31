@@ -1216,9 +1216,36 @@ describe('Security & Auth Unit Tests', () => {
           certRes.headers.get('x-certificate-sha256'),
           '11:22:33:44',
         );
+        assert.equal(
+          certRes.headers.get('content-type'),
+          'application/x-x509-ca-cert',
+        );
+        assert.equal(
+          certRes.headers.get('content-disposition'),
+          'inline; filename="airbridge-local-cert.crt"',
+        );
+        assert.equal(certRes.headers.get('cache-control'), 'no-store');
         const certText = await certRes.text();
         assert.ok(certText.includes('BEGIN CERTIFICATE'));
         assert.equal(certText.includes('PRIVATE KEY'), false);
+
+        const certDownloadRes = await fetch(
+          `http://127.0.0.1:${port}/api/office/tls-cert?download=1`,
+        );
+        assert.equal(certDownloadRes.status, 200);
+        assert.equal(
+          certDownloadRes.headers.get('content-type'),
+          'application/x-x509-ca-cert',
+        );
+        assert.equal(
+          certDownloadRes.headers.get('content-disposition'),
+          'attachment; filename="airbridge-local-cert.crt"',
+        );
+        assert.equal(certDownloadRes.headers.get('cache-control'), 'no-store');
+        assert.equal(
+          certDownloadRes.headers.get('x-certificate-sha256'),
+          '11:22:33:44',
+        );
       } finally {
         await new Promise((resolve) => server.close(resolve));
       }

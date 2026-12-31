@@ -65,6 +65,7 @@ export interface TlsFingerprintCardProps {
   fingerprint?: string | null;
   label: string;
   certDownloadHref?: string;
+  onOpenTrustGuide?: () => void;
   onCopy?: () => void | Promise<void>;
   copied?: boolean;
   onCopied?: () => void;
@@ -76,6 +77,7 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
   fingerprint,
   label,
   certDownloadHref,
+  onOpenTrustGuide,
   onCopy,
   copied: controlledCopied,
   onCopied,
@@ -148,12 +150,22 @@ export const TlsFingerprintCard: React.FC<TlsFingerprintCardProps> = ({
           {certDownloadHref && (
             <a
               href={certDownloadHref}
-              download="airbridge-local-cert.pem"
               className="ab-btn ab-btn-ghost ab-target-min px-2 py-1 min-h-[24px] rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
             >
               <Download className="w-3 h-3" aria-hidden="true" />
               <span>{t('pairing.certDownload')}</span>
             </a>
+          )}
+          {onOpenTrustGuide && (
+            <button
+              type="button"
+              data-testid="tls-fingerprint-trust-guide"
+              onClick={onOpenTrustGuide}
+              className="ab-btn ab-btn-ghost ab-target-min px-2 py-1 min-h-[24px] rounded-lg text-[11px] shrink-0 inline-flex items-center gap-1"
+            >
+              <Shield className="w-3 h-3" aria-hidden="true" />
+              <span>{t('tlsTrustGuide.openButton')}</span>
+            </button>
           )}
           <button
             type="button"

@@ -350,16 +350,24 @@ func (s *Server) handleRoomDirectoryDelete(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-func (s *Server) handleTLSCert(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleTLSCert(w http.ResponseWriter, r *http.Request) {
 	s.runtimeMu.RLock()
 	pemBytes := s.tlsCertPEM
+	fingerprint := s.tlsFingerprint
 	s.runtimeMu.RUnlock()
 	if len(pemBytes) == 0 {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "HTTPS is not enabled"})
 		return
 	}
-	w.Header().Set("Content-Type", "application/x-pem-file")
-	w.Header().Set("Content-Disposition", `attachment; filename="airbridge-cert.pem"`)
+	disposition := "inline"
+	if r != nil && r.URL != nil && r.URL.Query().Get("download") == "1" {
+		disposition = "attachment"
+	}
+	if fingerprint != "" {
+		w.Header().Set("X-Certificate-SHA256", fingerprint)
+	}
+	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+	w.Header().Set("Content-Disposition", disposition+`; filename="airbridge-local-cert.crt"`)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(pemBytes)

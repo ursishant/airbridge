@@ -267,16 +267,16 @@ function signSelfSignedCertFromKeyPair(
   );
   const validityDer = derSequence([derTime(notBefore), derTime(notAfter)]);
 
-  // Basic Constraints: critical, CA:FALSE
+  // Basic Constraints: critical, CA:TRUE
   const basicConstraintsExt = derExtension(
     OID_BASIC_CONSTRAINTS,
-    derSequence([]),
+    derSequence([derBoolean(true)]),
     true,
   );
-  // Key Usage: critical, digitalSignature (bit 0) + keyEncipherment (bit 2) => 0xa0 with 5 unused bits
+  // Key Usage: critical, digitalSignature (bit 0) + keyEncipherment (bit 2) + keyCertSign (bit 5) => 0xa4 with 2 unused bits
   const keyUsageExt = derExtension(
     OID_KEY_USAGE,
-    derBitString(Buffer.from([0xa0]), 5),
+    derBitString(Buffer.from([0xa4]), 2),
     true,
   );
   // Extended Key Usage: serverAuth (1.3.6.1.5.5.7.3.1)
@@ -488,6 +488,12 @@ function buildOpensslArgs(keyPath, certPath, sanStr) {
     '-subj',
     `/CN=${CERT_COMMON_NAME}`,
     '-addext',
+    'basicConstraints=critical,CA:TRUE',
+    '-addext',
+    'keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign',
+    '-addext',
+    'extendedKeyUsage=serverAuth',
+    '-addext',
     `subjectAltName=${sanStr}`,
   ];
 }
@@ -519,6 +525,7 @@ function extractCertMetadata(certBuf) {
       fingerprint256: cert.fingerprint256 || null,
       validTo: cert.validTo || null,
       isExpiringSoon,
+      isCa: Boolean(cert.ca),
       certPem: certBuf.toString('utf8'),
     };
   } catch {
@@ -645,7 +652,7 @@ function recordOpensslFailure(opensslEnvKey, opensslErr) {
 
 function validateCachedCertMetadata(certBuf) {
   const certMeta = extractCertMetadata(certBuf);
-  if (!certMeta || certMeta.isExpiringSoon) {
+  if (!certMeta || certMeta.isExpiringSoon || !certMeta.isCa) {
     return null;
   }
   return certMeta;

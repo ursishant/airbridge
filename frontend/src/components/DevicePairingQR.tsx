@@ -34,6 +34,7 @@ import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
 import { TlsFingerprintCard } from './TlsFingerprintCard';
+import { TlsTrustGuideDrawer } from './TlsTrustGuideDrawer';
 import { useTranslation } from '../i18n';
 
 interface DevicePairingQRProps {
@@ -60,6 +61,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   const { t } = useTranslation();
   const titleId = useId();
   const [copied, setCopied] = useState(false);
+  const [showTlsTrustGuide, setShowTlsTrustGuide] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
   const canUseQrJoinTickets = isCapabilitySupported(serverInfo?.capabilities, 'qrJoinTickets');
@@ -123,6 +125,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
   };
 
   return (
+    <>
     <AccessibleModal
       isOpen={isOpen}
       onClose={onClose}
@@ -350,6 +353,7 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
                 fingerprint={serverInfo.tlsFingerprint}
                 label={t('pairing.tlsFingerprint')}
                 certDownloadHref={serverUrl('/api/office/tls-cert')}
+                onOpenTrustGuide={() => setShowTlsTrustGuide(true)}
                 className="mt-2.5"
               />
             )}
@@ -441,5 +445,14 @@ export const DevicePairingQR: React.FC<DevicePairingQRProps> = ({
               {t('common.done')}
             </button>
     </AccessibleModal>
+    {serverInfo?.tlsFingerprint && (
+      <TlsTrustGuideDrawer
+        isOpen={isOpen && showTlsTrustGuide}
+        onClose={() => setShowTlsTrustGuide(false)}
+        fingerprint={serverInfo.tlsFingerprint}
+        certHref={serverUrl('/api/office/tls-cert')}
+      />
+    )}
+    </>
   );
 };

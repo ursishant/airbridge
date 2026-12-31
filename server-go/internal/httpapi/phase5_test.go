@@ -105,9 +105,39 @@ func TestTLSCertPersistAndServeHTTPS(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
+	if got := resp.Header.Get("Content-Type"); got != "application/x-x509-ca-cert" {
+		t.Fatalf("expected Content-Type application/x-x509-ca-cert, got %q", got)
+	}
+	if got := resp.Header.Get("Content-Disposition"); got != `inline; filename="airbridge-local-cert.crt"` {
+		t.Fatalf("expected inline Content-Disposition, got %q", got)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("expected Cache-Control no-store, got %q", got)
+	}
+	if got := resp.Header.Get("X-Certificate-SHA256"); got != b1.Fingerprint {
+		t.Fatalf("expected X-Certificate-SHA256 %q, got %q", b1.Fingerprint, got)
+	}
 	body, _ := io.ReadAll(resp.Body)
 	if !strings.Contains(string(body), "BEGIN CERTIFICATE") {
 		t.Fatalf("expected PEM cert body, got %q", string(body))
+	}
+
+	dlResp, err := client.Get("https://" + ln.Addr().String() + "/api/office/tls-cert?download=1")
+	if err != nil {
+		t.Fatalf("HTTPS GET tls-cert?download=1: %v", err)
+	}
+	defer dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for ?download=1, got %d", dlResp.StatusCode)
+	}
+	if got := dlResp.Header.Get("Content-Disposition"); got != `attachment; filename="airbridge-local-cert.crt"` {
+		t.Fatalf("expected attachment Content-Disposition, got %q", got)
+	}
+	if got := dlResp.Header.Get("Content-Type"); got != "application/x-x509-ca-cert" {
+		t.Fatalf("expected Content-Type application/x-x509-ca-cert on ?download=1, got %q", got)
+	}
+	if got := dlResp.Header.Get("X-Certificate-SHA256"); got != b1.Fingerprint {
+		t.Fatalf("expected X-Certificate-SHA256 %q on ?download=1, got %q", b1.Fingerprint, got)
 	}
 
 	infoResp, err := client.Get("https://" + ln.Addr().String() + "/api/info")

@@ -31,6 +31,7 @@ import { useTranslation } from '../i18n';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { TlsFingerprintCard } from './TlsFingerprintCard';
+import { TlsTrustGuideDrawer } from './TlsTrustGuideDrawer';
 
 type PairingMethodTab = 'qr' | 'code';
 const PAIRING_METHOD_TABS: readonly PairingMethodTab[] = ['qr', 'code'];
@@ -61,6 +62,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
     getPanelProps: getRecoveryPanelProps,
   } = useDisclosure({ defaultOpen: true });
   const [copied, setCopied] = useState(false);
+  const [showTlsTrustGuide, setShowTlsTrustGuide] = useState(false);
 
   const isHost = Boolean(serverInfo?.isHost);
   const hasTlsCert = Boolean(serverInfo?.tlsFingerprint);
@@ -433,12 +435,13 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
             </div>
           )}
 
-          {/* TLS SHA-256 Fingerprint & Cert Download when HTTPS is selected */}
+          {/* TLS SHA-256 Fingerprint & Cert Install when HTTPS is selected */}
           {useHttps && serverInfo?.tlsFingerprint && (
             <TlsFingerprintCard
               fingerprint={serverInfo.tlsFingerprint}
               label={t('pairing.tlsFingerprint')}
               certDownloadHref={serverUrl('/api/office/tls-cert')}
+              onOpenTrustGuide={() => setShowTlsTrustGuide(true)}
               onCopied={() => showToast?.(t('officeSecurity.tlsFingerprintCopied'), 'success')}
             />
           )}
@@ -545,9 +548,10 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
 
                 {/* Tile 2: TLS Certificate (gated on local TLS certificate availability) */}
                 {hasTlsCert ? (
-                  <a
-                    href={serverUrl('/api/office/tls-cert')}
-                    download="airbridge-local-cert.pem"
+                  <button
+                    type="button"
+                    data-testid="first-run-tls-guide-trigger"
+                    onClick={() => setShowTlsTrustGuide(true)}
                     className="apple-press flex items-start gap-3 p-3 rounded-lg border text-start transition-colors group hover:border-[#94A3B8] dark:hover:border-[#3F3F46]"
                     style={{
                       background: 'var(--surface)',
@@ -574,7 +578,7 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
                         {t('pairing.troubleTlsDesc')}
                       </p>
                     </div>
-                  </a>
+                  </button>
                 ) : (
                   <div
                     data-testid="first-run-tls-unavailable"
@@ -611,6 +615,16 @@ export const FirstRunPairingStage: React.FC<FirstRunPairingStageProps> = ({
           </div>
         </div>
       </div>
+
+      {hasTlsCert && (
+        <TlsTrustGuideDrawer
+          isOpen={showTlsTrustGuide}
+          onClose={() => setShowTlsTrustGuide(false)}
+          fingerprint={serverInfo?.tlsFingerprint}
+          certHref={serverUrl('/api/office/tls-cert')}
+          showToast={showToast}
+        />
+      )}
     </section>
   );
 };

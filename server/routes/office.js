@@ -951,7 +951,7 @@ function createOfficeRouter(options) {
   });
 
   // Public certificate endpoint for peer manual pinning/inspection (never returns key.pem)
-  router.get('/tls-cert', (_req, res) => {
+  router.get('/tls-cert', (req, res) => {
     const certInfo =
       typeof getCertInfo === 'function' ? getCertInfo() : getLocalCertInfo();
     if (!certInfo || !certInfo.certPem) {
@@ -959,15 +959,17 @@ function createOfficeRouter(options) {
         .status(404)
         .json({ error: 'Local HTTPS certificate is not initialized' });
     }
+    const forceDownload = req.query?.download === '1';
     if (certInfo.fingerprint256) {
       res.setHeader('X-Certificate-SHA256', certInfo.fingerprint256);
     }
-    res.setHeader('Content-Type', 'application/x-pem-file; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'application/x-x509-ca-cert');
     res.setHeader(
       'Content-Disposition',
-      'attachment; filename="airbridge-local-cert.pem"',
+      `${forceDownload ? 'attachment' : 'inline'}; filename="airbridge-local-cert.crt"`,
     );
-    return res.send(certInfo.certPem);
+    return res.send(Buffer.from(certInfo.certPem, 'utf8'));
   });
 
   // Mint a short-lived scoped download/media grant token so Room PINs are never embedded in file URLs

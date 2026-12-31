@@ -326,8 +326,48 @@ try {
   const copiedTexts = await page.evaluate(() => window.__copiedTexts);
   assert.deepEqual(copiedTexts, ['AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99']);
 
-  const certLinks = await page.locator('a[href*="/api/office/tls-cert"]').count();
-  assert.ok(certLinks >= 2, 'Expected TLS cert download link in both fingerprint card and recovery drawer');
+  const certLink = page.locator('a[href*="/api/office/tls-cert"]').first();
+  assert.equal(
+    await page.locator('a[href*="/api/office/tls-cert"]').count(),
+    1,
+    'Expected inline TLS cert link in fingerprint card'
+  );
+  assert.equal(
+    await certLink.getAttribute('download'),
+    null,
+    'Default TLS cert link must not set the HTML download attribute so mobile Safari processes inline CA certs'
+  );
+
+  // Open OS-aware TLS trust guide drawer from recovery tile and verify tabs, inline link, ?download=1 link, and fingerprint
+  await page.getByTestId('first-run-tls-guide-trigger').click();
+  const trustDrawer = page.getByTestId('tls-trust-guide-drawer');
+  await trustDrawer.waitFor({ state: 'visible' });
+  const installLink = page.getByTestId('tls-trust-guide-install-link');
+  assert.ok((await installLink.getAttribute('href'))?.includes('/api/office/tls-cert'));
+  assert.equal(await installLink.getAttribute('download'), null);
+  const saveFileLink = page.getByTestId('tls-trust-guide-download-link');
+  assert.ok((await saveFileLink.getAttribute('href'))?.includes('/api/office/tls-cert?download=1'));
+  assert.equal(await trustDrawer.getByTestId('tls-fingerprint-card').count(), 1);
+
+  // Switch OS tabs inside the trust guide drawer
+  await page.getByTestId('tls-trust-guide-tab-android').click();
+  await page.getByTestId('tls-trust-guide-panel-android').waitFor({ state: 'visible' });
+  if (SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'tls-trust-guide-android-dark.png') });
+  }
+  await page.getByTestId('tls-trust-guide-tab-ios').click();
+  await page.getByTestId('tls-trust-guide-panel-ios').waitFor({ state: 'visible' });
+  if (SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'tls-trust-guide-ios-dark.png') });
+  }
+
+  // Close drawer and verify opening from TlsFingerprintCard trust action button as well
+  await page.keyboard.press('Escape');
+  await trustDrawer.waitFor({ state: 'hidden' });
+  await page.getByTestId('tls-fingerprint-trust-guide').click();
+  await trustDrawer.waitFor({ state: 'visible' });
+  await page.keyboard.press('Escape');
+  await trustDrawer.waitFor({ state: 'hidden' });
 
   if (SCREENSHOT_DIR) {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'first-run-pairing-6digit-dark.png') });
