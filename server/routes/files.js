@@ -6717,11 +6717,9 @@ function createFilesRouter(options) {
           await fs.promises.mkdir(destFullPath);
         } catch (err) {
           if (err && err.code === 'EEXIST') {
-            return res
-              .status(409)
-              .json({
-                error: 'A file or folder with that name already exists',
-              });
+            return res.status(409).json({
+              error: 'A file or folder with that name already exists',
+            });
           }
           throw err;
         }
