@@ -253,8 +253,120 @@ describe('Node WebSocket remote media and volume parity', () => {
       const rl = await rateLimitPromise;
       assert.equal(rl.code, 'RATE_LIMITED');
       assert.equal(rl.reason, 'rate_limited');
+      assert.equal('ackCommandId' in rl, false);
     } finally {
       await closeSocket(client.ws);
+    }
+  });
+
+  it('echoes optional ackCommandId on media_state_update broadcasts and media_error responses', async () => {
+    stateStore.getState().roomSettings.allowRemoteMediaControl = false;
+    const c1 = await openClient();
+    const c2 = await openClient();
+    try {
+      // PERMISSION_DENIED echoes ackCommandId
+      const deniedPromise = c1.waitForNextMessage(
+        (m) => m.type === 'media_error',
+      );
+      c1.ws.send(
+        JSON.stringify({
+          type: 'media_command',
+          action: 'play_pause',
+          commandId: 1,
+        }),
+      );
+      const denied = await deniedPromise;
+      assert.equal(denied.code, 'PERMISSION_DENIED');
+      assert.equal(denied.ackCommandId, 1);
+
+      stateStore.getState().roomSettings.allowRemoteMediaControl = true;
+
+      // media_command broadcasts ackCommandId to all peers
+      const p1 = c1.waitForNextMessage((m) => m.type === 'media_state_update');
+      const p2 = c2.waitForNextMessage((m) => m.type === 'media_state_update');
+      c1.ws.send(
+        JSON.stringify({
+          type: 'media_command',
+          action: 'play_pause',
+          commandId: 2,
+        }),
+      );
+      const [u1, u2] = await Promise.all([p1, p2]);
+      assert.equal(u1.ackCommandId, 2);
+      assert.equal(u2.ackCommandId, 2);
+      assert.equal(u1.payload.status, 'paused');
+
+      // volume_set broadcasts ackCommandId
+      const v1 = c1.waitForNextMessage((m) => m.type === 'media_state_update');
+      c1.ws.send(
+        JSON.stringify({
+          type: 'volume_set',
+          volume: 72,
+          commandId: 3,
+        }),
+      );
+      const volUpdate = await v1;
+      assert.equal(volUpdate.ackCommandId, 3);
+      assert.equal(volUpdate.payload.volume, 72);
+
+      // volume_mute broadcasts ackCommandId
+      const m1 = c1.waitForNextMessage((m) => m.type === 'media_state_update');
+      c1.ws.send(
+        JSON.stringify({
+          type: 'volume_mute',
+          muted: true,
+          commandId: 4,
+        }),
+      );
+      const muteUpdate = await m1;
+      assert.equal(muteUpdate.ackCommandId, 4);
+      assert.equal(muteUpdate.payload.muted, true);
+
+      // INVALID_ARGUMENT echoes ackCommandId
+      const invalidPromise = c1.waitForNextMessage(
+        (m) => m.type === 'media_error',
+      );
+      c1.ws.send(
+        JSON.stringify({
+          type: 'media_command',
+          action: 'invalid_action',
+          commandId: 5,
+        }),
+      );
+      const invalid = await invalidPromise;
+      assert.equal(invalid.code, 'INVALID_ARGUMENT');
+      assert.equal(invalid.ackCommandId, 5);
+
+      // Exhaust remaining rate limit (5 commands already sent by c1 -> 15 more allowed, 21st rate-limited)
+      for (let i = 0; i < 15; i += 1) {
+        const ack = c1.waitForNextMessage(
+          (m) => m.type === 'media_state_update',
+        );
+        c1.ws.send(
+          JSON.stringify({
+            type: 'volume_set',
+            volume: 40 + i,
+            commandId: 6 + i,
+          }),
+        );
+        const msg = await ack;
+        assert.equal(msg.ackCommandId, 6 + i);
+      }
+
+      const rlPromise = c1.waitForNextMessage((m) => m.type === 'media_error');
+      c1.ws.send(
+        JSON.stringify({
+          type: 'volume_set',
+          volume: 90,
+          commandId: 99,
+        }),
+      );
+      const rl = await rlPromise;
+      assert.equal(rl.code, 'RATE_LIMITED');
+      assert.equal(rl.ackCommandId, 99);
+    } finally {
+      await closeSocket(c1.ws);
+      await closeSocket(c2.ws);
     }
   });
 });

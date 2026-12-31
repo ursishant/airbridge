@@ -5,12 +5,12 @@ import {
   isFeatureUnavailableResponse,
   type ServerCapabilities,
 } from '../utils/serverCapabilities';
-import {
-  clampVolumePercent,
-  normalizeRemoteMediaState,
-  resolveMediaErrorTranslationKey,
-  type MediaAction,
-  type RemoteMediaState,
+import type {
+  MediaAction,
+  MediaSyncInternalRef,
+  RemoteMediaInlineError,
+  RemoteMediaState,
+  RemoteMediaSyncPhase,
 } from '../utils/remoteMedia';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -627,6 +627,38 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   };
   const [roomSettings, setRoomSettings] = useState<RoomSettings>(defaultRoomSettings);
   const [mediaState, setMediaState] = useState<RemoteMediaState | null>(null);
+  const [mediaError, setMediaError] = useState<RemoteMediaInlineError | null>(null);
+  const [isMediaSyncing, setIsMediaSyncing] = useState(false);
+  const mediaSyncRef = useRef<MediaSyncInternalRef & { mod: Promise<typeof import('../utils/remoteMedia')> | null }>({
+    state: null,
+    cmdSeq: 0,
+    errSeq: 0,
+    pendingVol: null,
+    lastVol: null,
+    timer: null,
+    mod: null,
+  });
+  const loadRemoteMedia = useCallback(
+    () => (mediaSyncRef.current.mod ??= import('../utils/remoteMedia')),
+    []
+  );
+  const clearPendingVolumeAck = useCallback(() => {
+    const m = mediaSyncRef.current;
+    if (m.timer !== null) {
+      clearTimeout(m.timer);
+      m.timer = null;
+    }
+    m.pendingVol = null;
+  }, []);
+  const clearMediaSyncState = useCallback(() => {
+    clearPendingVolumeAck();
+    mediaSyncRef.current.lastVol = null;
+    mediaSyncRef.current.state = null;
+    setMediaState(null);
+    setMediaError(null);
+    setIsMediaSyncing(false);
+  }, [clearPendingVolumeAck]);
+  useEffect(() => clearPendingVolumeAck, [clearPendingVolumeAck]);
   const confirmedRoomSettingsRef = useRef<RoomSettings>(defaultRoomSettings);
   const roomSettingsRequestSeqRef = useRef(0);
   const lastConfirmedRoomSettingsSeqRef = useRef(0);
@@ -1475,7 +1507,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                   flushOutboxForDevices(devicesRef.current);
                 }
                 if (data.roomSettings.allowRemoteMediaControl === false) {
-                  setMediaState((prev) => (prev ? { ...prev, enabled: false } : prev));
+                  clearMediaSyncState();
                 }
               } else if (nextDownloadsDir) {
                 setServerInfo((prev) => prev ? { ...prev, downloadsDir: nextDownloadsDir } : prev);
@@ -1988,23 +2020,32 @@ export function useWebSocket(options?: UseWebSocketOptions) {
               break;
             }
 
-            case 'media_state_update': {
-              const normalized = normalizeRemoteMediaState(data.payload ?? data);
-              if (normalized) {
-                setMediaState(normalized);
-              }
-              break;
-            }
-
+            case 'media_state_update':
             case 'media_error': {
-              const errKey = resolveMediaErrorTranslationKey(data);
-              showToast(translate(getActiveLocale(), errKey), 'error');
-              if (
-                data.code === 'PERMISSION_DENIED' ||
-                data.reason === 'disabled_by_host'
-              ) {
-                setMediaState((prev) => (prev ? { ...prev, enabled: false } : prev));
-              }
+              const incoming = data;
+              void loadRemoteMedia().then((mod) => {
+                const cb = {
+                  clearPendingVolumeAck,
+                  setMediaState,
+                  setMediaError,
+                  setIsMediaSyncing,
+                };
+                if (incoming.type === 'media_state_update') {
+                  mod.handleIncomingMediaStateUpdate(
+                    incoming.payload ?? incoming,
+                    incoming.ackCommandId,
+                    mediaSyncRef.current,
+                    cb
+                  );
+                } else {
+                  mod.handleIncomingMediaError(
+                    incoming,
+                    mediaSyncRef.current,
+                    cb,
+                    (errKey) => showToast(translate(getActiveLocale(), errKey), 'error')
+                  );
+                }
+              });
               break;
             }
 
@@ -2414,6 +2455,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           return;
         }
         setIsConnected(false);
+        clearMediaSyncState();
         markDirectoryOffline();
         wsRef.current = null;
         prevOnlinePeerIdsRef.current.clear();
@@ -2519,7 +2561,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       });
       scheduleReconnect();
     }
-  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, flushOutboxForDevices, resetForServerStopping, scheduleReconnect, applyClipboardClear]);
+  }, [isAndroid, isIOS, isMac, myOs, showToast, refreshInfo, applyServerInfo, applyRoomDirectory, applyDevicesSnapshot, markDirectoryOffline, flushOutboxForDevices, resetForServerStopping, scheduleReconnect, applyClipboardClear, clearMediaSyncState, clearPendingVolumeAck, loadRemoteMedia]);
 
   useEffect(() => {
     connectRef.current = connect;
@@ -3227,48 +3269,65 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
       return;
     }
+    setIsMediaSyncing(true);
+    setMediaError(null);
     wsRef.current.send(JSON.stringify({ type: 'media_state_request' }));
   }, [isOfficeLocked]);
 
-  const sendMediaCommand = useCallback(
-    (action: MediaAction): boolean => {
+  const sendMediaPayload = useCallback(
+    (payload: Record<string, unknown>, commandId?: number): boolean => {
       if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
         showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
         return false;
       }
-      wsRef.current.send(JSON.stringify({ type: 'media_command', action }));
-      return true;
-    },
-    [isOfficeLocked, showToast]
-  );
-
-  const setHostVolume = useCallback(
-    (volume: number): boolean => {
-      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
-        return false;
-      }
-      const clamped = clampVolumePercent(volume);
-      wsRef.current.send(JSON.stringify({ type: 'volume_set', volume: clamped }));
-      return true;
-    },
-    [isOfficeLocked, showToast]
-  );
-
-  const setHostMute = useCallback(
-    (muted?: boolean): boolean => {
-      if (isOfficeLocked || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast(translate(getActiveLocale(), 'ws.notConnectedToRoom'), 'error');
-        return false;
-      }
-      const payload: { type: 'volume_mute'; muted?: boolean } = { type: 'volume_mute' };
-      if (typeof muted === 'boolean') {
-        payload.muted = muted;
-      }
+      payload.commandId = commandId ?? ++mediaSyncRef.current.cmdSeq;
       wsRef.current.send(JSON.stringify(payload));
       return true;
     },
     [isOfficeLocked, showToast]
+  );
+
+  const sendMediaCommand = useCallback(
+    (action: MediaAction): boolean => sendMediaPayload({ type: 'media_command', action }),
+    [sendMediaPayload]
+  );
+
+  const setHostVolume = useCallback(
+    (volume: number): boolean => {
+      const clamped = Number.isFinite(volume) ? Math.max(0, Math.min(100, Math.round(volume))) : 0;
+      const m = mediaSyncRef.current;
+      const commandId = m.cmdSeq + 1;
+      if (!sendMediaPayload({ type: 'volume_set', volume: clamped }, commandId)) {
+        return false;
+      }
+      m.cmdSeq = commandId;
+      if (m.pendingVol === null && m.state) {
+        m.lastVol = m.state.volume;
+      }
+      m.pendingVol = { commandId, targetVolume: clamped };
+      if (m.timer !== null) {
+        clearTimeout(m.timer);
+      }
+      m.timer = setTimeout(() => {
+        m.timer = null;
+        if (m.pendingVol?.commandId === commandId) {
+          m.pendingVol = null;
+          const confirmed = m.lastVol;
+          setMediaState((prev) => (prev ? (m.state = { ...prev, volume: confirmed }) : prev));
+        }
+      }, 2000);
+      setMediaState((prev) => (prev ? (m.state = { ...prev, volume: clamped }) : prev));
+      return true;
+    },
+    [sendMediaPayload]
+  );
+
+  const setHostMute = useCallback(
+    (muted?: boolean): boolean =>
+      sendMediaPayload(
+        typeof muted === 'boolean' ? { type: 'volume_mute', muted } : { type: 'volume_mute' }
+      ),
+    [sendMediaPayload]
   );
 
   const updateDeviceName = useCallback((newName: string) => {
@@ -4096,6 +4155,26 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     pingMac: pingHost,
     pingHost,
     mediaState,
+    mediaSync: {
+      state: mediaState,
+      syncPhase: (
+        !roomSettings.allowRemoteMediaControl || mediaState?.enabled === false
+          ? 'disabled'
+          : !isConnected
+          ? 'offline'
+          : isMediaSyncing || mediaState === null
+          ? 'syncing'
+          : !mediaState.capabilities.media && !mediaState.capabilities.volume
+          ? 'unavailable'
+          : 'ready'
+      ) as RemoteMediaSyncPhase,
+      error: mediaError,
+      requestMediaState,
+      sendMediaCommand,
+      setHostVolume,
+      setHostMute,
+    },
+    mediaError,
     requestMediaState,
     sendMediaCommand,
     setHostVolume,

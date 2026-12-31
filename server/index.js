@@ -2592,6 +2592,28 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         case 'media_command':
         case 'volume_set':
         case 'volume_mute': {
+          const payloadSource =
+            msg.payload &&
+            typeof msg.payload === 'object' &&
+            !Array.isArray(msg.payload)
+              ? msg.payload
+              : msg;
+          const rawCommandId =
+            msg.commandId !== undefined
+              ? msg.commandId
+              : payloadSource.commandId;
+          const ackCommandId =
+            typeof rawCommandId === 'number' &&
+            Number.isSafeInteger(rawCommandId) &&
+            rawCommandId > 0
+              ? rawCommandId
+              : typeof rawCommandId === 'string' &&
+                  rawCommandId.trim().length > 0 &&
+                  rawCommandId.trim().length <= 64
+                ? rawCommandId.trim()
+                : undefined;
+          const ackField = ackCommandId !== undefined ? { ackCommandId } : {};
+
           if (!allowMediaControlRequest(ws)) {
             ws.send(
               JSON.stringify({
@@ -2600,6 +2622,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
                 reason: 'rate_limited',
                 message:
                   'Too many media control requests. Please wait a moment.',
+                ...ackField,
               }),
             );
             break;
@@ -2614,17 +2637,12 @@ wss.on('connection', (ws, req, wsAuthContext) => {
                 code: 'PERMISSION_DENIED',
                 reason: 'disabled_by_host',
                 message: 'Remote media control is disabled by the room host',
+                ...ackField,
               }),
             );
             break;
           }
           const mediaCtrl = getOsMediaController();
-          const payloadSource =
-            msg.payload &&
-            typeof msg.payload === 'object' &&
-            !Array.isArray(msg.payload)
-              ? msg.payload
-              : msg;
           let result;
           if (msg.type === 'media_command') {
             const action =
@@ -2655,6 +2673,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
                   code: result.code,
                   reason: result.reason,
                   message: result.message,
+                  ...ackField,
                 }),
               );
             }
@@ -2664,6 +2683,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
           broadcast({
             type: 'media_state_update',
             payload: result.state,
+            ...ackField,
           });
           break;
         }

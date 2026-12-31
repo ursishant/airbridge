@@ -29,6 +29,7 @@ test('discoverUnregisteredBrowserSuites selects the unwired suites and excludes 
     'test/docs-downloads-os-scoping.test.mjs',
     'test/docs-landing-demo.test.mjs',
     'test/hostClipboardPrivacyPill.test.mjs',
+    'test/remoteMediaCard.test.mjs',
     'test/saveFolderPicker.test.mjs',
     'test/systemAboutManualRestart.test.mjs',
   ]);

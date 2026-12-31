@@ -2,7 +2,12 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { ExternalLink, Globe, QrCode, Send, WifiOff } from 'lucide-react';
 import { getAsyncActionControlState } from '../utils/aria';
 import type { ConnectedDevice, RingTarget, RoomDirectoryEntry, RoomSettings, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
-import type { MediaAction, RemoteMediaState } from '../utils/remoteMedia';
+import type {
+  MediaAction,
+  RemoteMediaInlineError,
+  RemoteMediaState,
+  RemoteMediaSyncPhase,
+} from '../utils/remoteMedia';
 import { deduplicateDevices } from '../hooks/useWebSocket';
 import { buildRingPickerPeers } from '../utils/commandPalette';
 import {
@@ -30,6 +35,17 @@ interface DeviceRemoteToolsProps {
   serverInfo?: ServerInfo | null;
   roomSettings?: RoomSettings;
   mediaState?: RemoteMediaState | null;
+  mediaSyncPhase?: RemoteMediaSyncPhase;
+  mediaError?: RemoteMediaInlineError | null;
+  mediaSync?: {
+    state: RemoteMediaState | null;
+    syncPhase: RemoteMediaSyncPhase;
+    error: RemoteMediaInlineError | null;
+    requestMediaState?: () => void;
+    sendMediaCommand?: (action: MediaAction) => boolean;
+    setHostVolume?: (volume: number) => boolean;
+    setHostMute?: (muted?: boolean) => boolean;
+  };
   onRequestMediaState?: () => void;
   onSendMediaCommand?: (action: MediaAction) => boolean;
   onSetHostVolume?: (volume: number) => boolean;
@@ -65,6 +81,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   serverInfo,
   roomSettings,
   mediaState = null,
+  mediaSyncPhase,
+  mediaError = null,
+  mediaSync,
   onRequestMediaState,
   onSendMediaCommand,
   onSetHostVolume,
@@ -359,11 +378,13 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               hostLabel={hostLabel}
               allowRemoteMediaControl={allowRemoteMediaControl}
               canUpdateRoomSettings={canUpdateRoomSettings}
-              mediaState={mediaState}
-              onRequestMediaState={onRequestMediaState}
-              onSendMediaCommand={onSendMediaCommand}
-              onSetHostVolume={onSetHostVolume}
-              onSetHostMute={onSetHostMute}
+              mediaState={mediaSync ? mediaSync.state : mediaState}
+              syncPhase={mediaSync ? mediaSync.syncPhase : mediaSyncPhase}
+              mediaError={mediaSync ? mediaSync.error : mediaError}
+              onRequestMediaState={mediaSync?.requestMediaState ?? onRequestMediaState}
+              onSendMediaCommand={mediaSync?.sendMediaCommand ?? onSendMediaCommand}
+              onSetHostVolume={mediaSync?.setHostVolume ?? onSetHostVolume}
+              onSetHostMute={mediaSync?.setHostMute ?? onSetHostMute}
               onUpdateRoomSettings={onUpdateRoomSettings}
             />
           )}
