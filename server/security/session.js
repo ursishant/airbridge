@@ -257,28 +257,18 @@ function extractVerifiedDeviceToken(req) {
     return cached.result;
   }
 
-  let result = null;
   const cookieToken = getCookie(cookieHeader, DEVICE_TOKEN_COOKIE);
+  const headerToken =
+    typeof deviceTokenHeader === 'string' ? deviceTokenHeader.trim() : '';
+  const bearerToken =
+    typeof authHeader === 'string'
+      ? authHeader.replace(/^Bearer\s+/i, '').trim()
+      : '';
+  // Always verify extracted candidates outside user-controlled presence checks
   const cookieIdentity = verifyDeviceToken(cookieToken);
-  if (cookieIdentity) {
-    result = cookieIdentity;
-  } else {
-    const headerToken =
-      typeof deviceTokenHeader === 'string' ? deviceTokenHeader.trim() : '';
-    if (headerToken) {
-      const headerIdentity = verifyDeviceToken(headerToken);
-      if (headerIdentity) result = headerIdentity;
-    }
-
-    if (!result) {
-      const authStr = typeof authHeader === 'string' ? authHeader : '';
-      const bearerToken = authStr.replace(/^Bearer\s+/i, '').trim();
-      if (bearerToken) {
-        const bearerIdentity = verifyDeviceToken(bearerToken);
-        if (bearerIdentity) result = bearerIdentity;
-      }
-    }
-  }
+  const headerIdentity = verifyDeviceToken(headerToken);
+  const bearerIdentity = verifyDeviceToken(bearerToken);
+  const result = cookieIdentity || headerIdentity || bearerIdentity || null;
 
   verifiedDeviceTokenCache.set(req, {
     cookieHeader,
@@ -326,6 +316,74 @@ function normalizeTokenIp(ip) {
     .trim()
     .toLowerCase()
     .replace(/^::ffff:/, '');
+}
+
+const SHORTCUT_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Issues a scoped iOS Shortcut share token (default 7 days) so users can share
+ * files, text, or URLs from the native Share Sheet without exposing the Room PIN.
+ */
+function issueShortcutToken(
+  ip,
+  deviceId = null,
+  approved = false,
+  ttlMs = SHORTCUT_TOKEN_TTL_MS,
+) {
+  const iat = getIssuedAtForDevice(deviceId);
+  const payload = {
+    sub: 'shortcut_share',
+    ip: normalizeTokenIp(ip) || null,
+    deviceId: deviceId || null,
+    approved: Boolean(approved),
+    authVersion,
+    iat,
+    exp: iat + ttlMs,
+  };
+  return signSessionToken(payload);
+}
+
+/**
+ * Returns true only when the request is a POST targeting the canonical
+ * /api/shortcut-share endpoint where scoped shortcut tokens are permitted.
+ */
+function isShortcutTokenAllowedRoute(req) {
+  if (!req || typeof req !== 'object') return false;
+  const reqMethod = (req.method ? String(req.method) : '').toUpperCase();
+  if (reqMethod !== 'POST') return false;
+
+  const baseUrl = typeof req.baseUrl === 'string' ? req.baseUrl : '';
+  const reqPath = typeof req.path === 'string' ? req.path : '';
+  const rawPath = `${baseUrl}${reqPath}`;
+  if (
+    !rawPath ||
+    !rawPath.startsWith('/') ||
+    rawPath.includes('\0') ||
+    rawPath.includes('\\')
+  ) {
+    return false;
+  }
+
+  const normalizedPath = path.posix.normalize(rawPath);
+  return normalizedPath === '/api/shortcut-share';
+}
+
+/**
+ * Verifies a scoped iOS Shortcut share token and ensures authVersion,
+ * device revocation state, and IP (when bound) match.
+ */
+function verifyShortcutToken(token, clientIp = null) {
+  const payload = verifySessionToken(token);
+  if (!payload || payload.sub !== 'shortcut_share') return null;
+  if (!isCurrentSession(payload)) return null;
+  if (
+    payload.ip &&
+    clientIp &&
+    normalizeTokenIp(payload.ip) !== normalizeTokenIp(clientIp)
+  ) {
+    return null;
+  }
+  return payload;
 }
 
 /**
@@ -715,6 +773,9 @@ module.exports = {
   issueSession,
   issueDownloadToken,
   verifyDownloadToken,
+  issueShortcutToken,
+  verifyShortcutToken,
+  isShortcutTokenAllowedRoute,
   issueDirectPipeToken,
   verifyDirectPipeToken,
   isDownloadTokenAllowedRoute,
