@@ -156,6 +156,183 @@ describe('osMedia helpers and OS adapter argument formatting', () => {
     assert.equal(buildVolumeStateArgs('win32').length, 1);
   });
 
+  it('builds exact macOS AppleScript transport and state scripts', () => {
+    const expectedActions = {
+      play: 'play',
+      pause: 'pause',
+      play_pause: 'playpause',
+      next: 'next track',
+      previous: 'previous track',
+    };
+
+    for (const [action, verb] of Object.entries(expectedActions)) {
+      const cmd = buildMediaCommandArgs('darwin', action);
+      assert.equal(cmd.file, 'osascript');
+      assert.equal(cmd.args.length, 2);
+      assert.equal(cmd.args[0], '-e');
+      assert.match(cmd.args[1], /if \(player state as string\) is "playing"/);
+      assert.match(cmd.args[1], /if \(player state as string\) is "paused"/);
+      assert.match(
+        cmd.args[1],
+        new RegExp(`tell application "Spotify" to ${verb}`),
+      );
+      assert.match(
+        cmd.args[1],
+        new RegExp(`tell application "Music" to ${verb}`),
+      );
+      assert.match(cmd.args[1], /error "NO_ACTIVE_PLAYER" number 1001/);
+    }
+
+    const stateCmd = buildMediaStateArgs('darwin');
+    assert.equal(stateCmd.file, 'osascript');
+    assert.equal(stateCmd.args.length, 2);
+    assert.equal(stateCmd.args[0], '-e');
+    assert.match(stateCmd.args[1], /set bestRank to 0/);
+    assert.match(stateCmd.args[1], /if application "Spotify" is running then/);
+    assert.match(
+      stateCmd.args[1],
+      /if bestRank < 3 and application "Music" is running then/,
+    );
+    assert.match(stateCmd.args[1], /return bestLine/);
+  });
+
+  it('builds exact Windows PowerShell flags across all command and state builders', () => {
+    const expectedPrefix = [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+    ];
+
+    const winPlay = buildMediaCommandArgs('win32', 'play');
+    assert.equal(winPlay.file, 'powershell.exe');
+    assert.deepEqual(winPlay.args.slice(0, 5), expectedPrefix);
+    assert.equal(winPlay.args.length, 6);
+    assert.match(winPlay.args[5], /TryPlayAsync/);
+
+    const winVol = buildVolumeSetArgs('win32', 42);
+    assert.equal(winVol.file, 'powershell.exe');
+    assert.deepEqual(winVol.args.slice(0, 5), expectedPrefix);
+    assert.equal(winVol.args.length, 6);
+    assert.match(winVol.args[5], /\[AbAudio\]::SetVol\(42\)$/);
+
+    const winMuteTrue = buildVolumeMuteArgs('win32', true);
+    assert.equal(winMuteTrue.file, 'powershell.exe');
+    assert.deepEqual(winMuteTrue.args.slice(0, 5), expectedPrefix);
+    assert.equal(winMuteTrue.args.length, 6);
+    assert.match(winMuteTrue.args[5], /\[AbAudio\]::SetMute\(\$true\)$/);
+
+    const winMuteToggle = buildVolumeMuteArgs('win32', null);
+    assert.equal(winMuteToggle.file, 'powershell.exe');
+    assert.deepEqual(winMuteToggle.args.slice(0, 5), expectedPrefix);
+    assert.equal(winMuteToggle.args.length, 6);
+    assert.match(winMuteToggle.args[5], /\[AbAudio\]::ToggleMute\(\)$/);
+
+    const winMediaState = buildMediaStateArgs('win32');
+    assert.equal(winMediaState.file, 'powershell.exe');
+    assert.deepEqual(winMediaState.args.slice(0, 5), expectedPrefix);
+    assert.equal(winMediaState.args.length, 6);
+    assert.match(winMediaState.args[5], /Write-Output "\$st`t\$t`t\$a"$/);
+
+    const winVolState = buildVolumeStateArgs('win32');
+    assert.equal(winVolState.length, 1);
+    assert.equal(winVolState[0].file, 'powershell.exe');
+    assert.deepEqual(winVolState[0].args.slice(0, 5), expectedPrefix);
+    assert.equal(winVolState[0].args.length, 6);
+    assert.match(
+      winVolState[0].args[5],
+      /Write-Output \(\[AbAudio\]::Get\(\)\)$/,
+    );
+  });
+
+  it('returns exact INVALID_ARGUMENT, CAPABILITY_UNAVAILABLE, and EXECUTION_FAILED envelopes for controller commands', async () => {
+    const unavailableCalls = [];
+    const unavailableController = createOsMediaController({
+      platform: 'linux',
+      whichSync: () => null,
+      execFileAsync: async (...args) => {
+        unavailableCalls.push(args);
+        return '';
+      },
+      nowFn: () => 1700000000000,
+    });
+
+    assert.deepEqual(await unavailableController.executeMediaCommand('stop'), {
+      ok: false,
+      code: 'INVALID_ARGUMENT',
+      reason: 'invalid_action',
+      message: 'Unsupported media command action',
+    });
+    assert.deepEqual(await unavailableController.setVolume('50'), {
+      ok: false,
+      code: 'INVALID_ARGUMENT',
+      reason: 'invalid_volume',
+      message: 'Volume must be a number between 0 and 100',
+    });
+    assert.deepEqual(await unavailableController.setMute('yes'), {
+      ok: false,
+      code: 'INVALID_ARGUMENT',
+      reason: 'invalid_mute',
+      message: 'Mute value must be a boolean or omitted to toggle',
+    });
+
+    assert.deepEqual(await unavailableController.executeMediaCommand('play'), {
+      ok: false,
+      code: 'CAPABILITY_UNAVAILABLE',
+      reason: 'capability_unavailable',
+      message: 'Media playback control is unavailable on this host',
+    });
+    assert.deepEqual(await unavailableController.setVolume(50), {
+      ok: false,
+      code: 'CAPABILITY_UNAVAILABLE',
+      reason: 'capability_unavailable',
+      message: 'Volume control is unavailable on this host',
+    });
+    assert.deepEqual(await unavailableController.setMute(true), {
+      ok: false,
+      code: 'CAPABILITY_UNAVAILABLE',
+      reason: 'capability_unavailable',
+      message: 'Volume mute control is unavailable on this host',
+    });
+    assert.deepEqual(await unavailableController.setMute(), {
+      ok: false,
+      code: 'CAPABILITY_UNAVAILABLE',
+      reason: 'capability_unavailable',
+      message: 'Volume mute control is unavailable on this host',
+    });
+    assert.equal(unavailableCalls.length, 0);
+
+    const failingController = createOsMediaController({
+      platform: 'linux',
+      whichSync: (bin) =>
+        bin === 'playerctl' || bin === 'pactl' ? `/usr/bin/${bin}` : null,
+      execFileAsync: async () => {
+        throw new Error('command failed');
+      },
+      nowFn: () => 1700000000000,
+    });
+
+    assert.deepEqual(await failingController.executeMediaCommand('play'), {
+      ok: false,
+      code: 'EXECUTION_FAILED',
+      reason: 'execution_failed',
+      message: 'Failed to execute host media command',
+    });
+    assert.deepEqual(await failingController.setVolume(50), {
+      ok: false,
+      code: 'EXECUTION_FAILED',
+      reason: 'execution_failed',
+      message: 'Failed to update host volume',
+    });
+    assert.deepEqual(await failingController.setMute(false), {
+      ok: false,
+      code: 'EXECUTION_FAILED',
+      reason: 'execution_failed',
+      message: 'Failed to toggle host mute',
+    });
+  });
+
   it('parses media and volume outputs across platforms', () => {
     assert.deepEqual(
       parseMediaStateOutput('Playing\tBohemian Rhapsody\tQueen\n'),

@@ -164,54 +164,40 @@ const MAC_MEDIA_SCRIPTS = {
   previous: buildMacMediaTransportScript('previous track'),
 };
 
+function buildMacAppStateBlock(appName) {
+  return [
+    '  try',
+    `    tell application "${appName}"`,
+    '      set st to player state as string',
+    '      set t to ""',
+    '      set a to ""',
+    '      try',
+    '        set t to name of current track as string',
+    '        set a to artist of current track as string',
+    '      end try',
+    '      set r to 1',
+    '      if st is "playing" then',
+    '        set r to 3',
+    '      else if st is "paused" then',
+    '        set r to 2',
+    '      end if',
+    '      if r > bestRank then',
+    '        set bestRank to r',
+    '        set bestLine to st & tab & t & tab & a',
+    '      end if',
+    '    end tell',
+    '  end try',
+  ];
+}
+
 const MAC_MEDIA_STATE_SCRIPT = [
   'set bestRank to 0',
   'set bestLine to "stopped\t\t"',
   'if application "Spotify" is running then',
-  '  try',
-  '    tell application "Spotify"',
-  '      set st to player state as string',
-  '      set t to ""',
-  '      set a to ""',
-  '      try',
-  '        set t to name of current track as string',
-  '        set a to artist of current track as string',
-  '      end try',
-  '      set r to 1',
-  '      if st is "playing" then',
-  '        set r to 3',
-  '      else if st is "paused" then',
-  '        set r to 2',
-  '      end if',
-  '      if r > bestRank then',
-  '        set bestRank to r',
-  '        set bestLine to st & tab & t & tab & a',
-  '      end if',
-  '    end tell',
-  '  end try',
+  ...buildMacAppStateBlock('Spotify'),
   'end if',
   'if bestRank < 3 and application "Music" is running then',
-  '  try',
-  '    tell application "Music"',
-  '      set st to player state as string',
-  '      set t to ""',
-  '      set a to ""',
-  '      try',
-  '        set t to name of current track as string',
-  '        set a to artist of current track as string',
-  '      end try',
-  '      set r to 1',
-  '      if st is "playing" then',
-  '        set r to 3',
-  '      else if st is "paused" then',
-  '        set r to 2',
-  '      end if',
-  '      if r > bestRank then',
-  '        set bestRank to r',
-  '        set bestLine to st & tab & t & tab & a',
-  '      end if',
-  '    end tell',
-  '  end try',
+  ...buildMacAppStateBlock('Music'),
   'end if',
   'return bestLine',
 ].join('\n');
@@ -445,7 +431,7 @@ const WIN_WORKER_SCRIPT = [
   '}',
 ].join('\n');
 
-function buildWinWorkerSpawnSpec(binary = 'powershell.exe') {
+function buildPowerShellCommand(script, binary = 'powershell.exe') {
   return {
     file: binary,
     args: [
@@ -454,8 +440,14 @@ function buildWinWorkerSpawnSpec(binary = 'powershell.exe') {
       '-ExecutionPolicy',
       'Bypass',
       '-Command',
-      WIN_WORKER_SCRIPT,
+      script,
     ],
+  };
+}
+
+function buildWinWorkerSpawnSpec(binary = 'powershell.exe') {
+  return {
+    ...buildPowerShellCommand(WIN_WORKER_SCRIPT, binary),
     options: {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
@@ -480,17 +472,7 @@ function buildMediaCommandArgs(platform, action) {
     };
   }
   if (platform === 'win32') {
-    return {
-      file: 'powershell.exe',
-      args: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        buildWinMediaCommandScript(normalized),
-      ],
-    };
+    return buildPowerShellCommand(buildWinMediaCommandScript(normalized));
   }
   return null;
 }
@@ -512,17 +494,9 @@ function buildVolumeSetArgs(platform, volume) {
     };
   }
   if (platform === 'win32') {
-    return {
-      file: 'powershell.exe',
-      args: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        buildWinAudioScript(`[AbAudio]::SetVol(${clamped})`),
-      ],
-    };
+    return buildPowerShellCommand(
+      buildWinAudioScript(`[AbAudio]::SetVol(${clamped})`),
+    );
   }
   return null;
 }
@@ -552,17 +526,7 @@ function buildVolumeMuteArgs(platform, muted) {
       explicit === null
         ? '[AbAudio]::ToggleMute()'
         : `[AbAudio]::SetMute($${explicit ? 'true' : 'false'})`;
-    return {
-      file: 'powershell.exe',
-      args: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        buildWinAudioScript(callExpr),
-      ],
-    };
+    return buildPowerShellCommand(buildWinAudioScript(callExpr));
   }
   return null;
 }
@@ -581,17 +545,7 @@ function buildMediaStateArgs(platform) {
     };
   }
   if (platform === 'win32') {
-    return {
-      file: 'powershell.exe',
-      args: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        WIN_MEDIA_STATE_SCRIPT,
-      ],
-    };
+    return buildPowerShellCommand(WIN_MEDIA_STATE_SCRIPT);
   }
   return null;
 }
@@ -619,17 +573,9 @@ function buildVolumeStateArgs(platform) {
   }
   if (platform === 'win32') {
     return [
-      {
-        file: 'powershell.exe',
-        args: [
-          '-NoProfile',
-          '-NonInteractive',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-Command',
-          buildWinAudioScript('Write-Output ([AbAudio]::Get())'),
-        ],
-      },
+      buildPowerShellCommand(
+        buildWinAudioScript('Write-Output ([AbAudio]::Get())'),
+      ),
     ];
   }
   return [];
@@ -1131,6 +1077,86 @@ function createOsMediaController({
     };
   }
 
+  async function runControllerCommand({
+    capability,
+    buildCommand,
+    unavailableMessage,
+    failureMessage,
+    winWorkerRequest = null,
+    detectNoActivePlayer = false,
+  }) {
+    if (!capabilities[capability]) {
+      return {
+        ok: false,
+        code: 'CAPABILITY_UNAVAILABLE',
+        reason: 'capability_unavailable',
+        message: unavailableMessage,
+      };
+    }
+
+    if (winWorker && platform === 'win32' && winWorkerRequest) {
+      try {
+        const resp = await winWorker.send(winWorkerRequest, timeoutMs);
+        if (!resp || resp.ok === false) {
+          if (
+            detectNoActivePlayer &&
+            resp &&
+            (resp.code === 'NO_ACTIVE_PLAYER' ||
+              resp.reason === 'no_active_player')
+          ) {
+            return makeNoActivePlayerError();
+          }
+          return {
+            ok: false,
+            code: (resp && resp.code) || 'EXECUTION_FAILED',
+            reason: (resp && resp.reason) || 'execution_failed',
+            message: (resp && resp.message) || failureMessage,
+          };
+        }
+        const state = await readState({ enabled: true });
+        return { ok: true, state };
+      } catch (err) {
+        if (detectNoActivePlayer && isNoActivePlayerError(platform, err)) {
+          return makeNoActivePlayerError();
+        }
+        return {
+          ok: false,
+          code: 'EXECUTION_FAILED',
+          reason: 'execution_failed',
+          message: failureMessage,
+        };
+      }
+    }
+
+    const cmd = buildCommand();
+    if (!cmd) {
+      return {
+        ok: false,
+        code: 'CAPABILITY_UNAVAILABLE',
+        reason: 'capability_unavailable',
+        message: unavailableMessage,
+      };
+    }
+    try {
+      const out = await runner(cmd.file, cmd.args, timeoutMs);
+      if (detectNoActivePlayer && isNoActivePlayerError(platform, null, out)) {
+        return makeNoActivePlayerError();
+      }
+      const state = await readState({ enabled: true });
+      return { ok: true, state };
+    } catch (err) {
+      if (detectNoActivePlayer && isNoActivePlayerError(platform, err)) {
+        return makeNoActivePlayerError();
+      }
+      return {
+        ok: false,
+        code: 'EXECUTION_FAILED',
+        reason: 'execution_failed',
+        message: failureMessage,
+      };
+    }
+  }
+
   async function executeMediaCommand(action) {
     const normalized = normalizeMediaAction(action);
     if (!normalized) {
@@ -1148,43 +1174,6 @@ function createOsMediaController({
         reason: 'capability_unavailable',
         message: 'Media playback control is unavailable on this host',
       };
-    }
-
-    if (winWorker && platform === 'win32') {
-      try {
-        const resp = await winWorker.send(
-          { op: 'media', action: normalized },
-          timeoutMs,
-        );
-        if (!resp || resp.ok === false) {
-          if (
-            resp &&
-            (resp.code === 'NO_ACTIVE_PLAYER' ||
-              resp.reason === 'no_active_player')
-          ) {
-            return makeNoActivePlayerError();
-          }
-          return {
-            ok: false,
-            code: (resp && resp.code) || 'EXECUTION_FAILED',
-            reason: (resp && resp.reason) || 'execution_failed',
-            message:
-              (resp && resp.message) || 'Failed to execute host media command',
-          };
-        }
-        const state = await readState({ enabled: true });
-        return { ok: true, state };
-      } catch (err) {
-        if (isNoActivePlayerError(platform, err)) {
-          return makeNoActivePlayerError();
-        }
-        return {
-          ok: false,
-          code: 'EXECUTION_FAILED',
-          reason: 'execution_failed',
-          message: 'Failed to execute host media command',
-        };
-      }
     }
 
     if (platform === 'darwin' && hasNowPlaying) {
@@ -1235,33 +1224,14 @@ function createOsMediaController({
       // Fall through to osascript when available and nowplaying-cli was idle or failed
     }
 
-    const cmd = buildMediaCommandArgs(platform, normalized);
-    if (!cmd) {
-      return {
-        ok: false,
-        code: 'CAPABILITY_UNAVAILABLE',
-        reason: 'capability_unavailable',
-        message: 'Media playback control is unavailable on this host',
-      };
-    }
-    try {
-      const out = await runner(cmd.file, cmd.args, timeoutMs);
-      if (isNoActivePlayerError(platform, null, out)) {
-        return makeNoActivePlayerError();
-      }
-      const state = await readState({ enabled: true });
-      return { ok: true, state };
-    } catch (err) {
-      if (isNoActivePlayerError(platform, err)) {
-        return makeNoActivePlayerError();
-      }
-      return {
-        ok: false,
-        code: 'EXECUTION_FAILED',
-        reason: 'execution_failed',
-        message: 'Failed to execute host media command',
-      };
-    }
+    return runControllerCommand({
+      capability: 'media',
+      winWorkerRequest: { op: 'media', action: normalized },
+      buildCommand: () => buildMediaCommandArgs(platform, normalized),
+      unavailableMessage: 'Media playback control is unavailable on this host',
+      failureMessage: 'Failed to execute host media command',
+      detectNoActivePlayer: true,
+    });
   }
 
   async function setVolume(rawVolume) {
@@ -1274,60 +1244,13 @@ function createOsMediaController({
         message: 'Volume must be a number between 0 and 100',
       };
     }
-    if (!capabilities.volume) {
-      return {
-        ok: false,
-        code: 'CAPABILITY_UNAVAILABLE',
-        reason: 'capability_unavailable',
-        message: 'Volume control is unavailable on this host',
-      };
-    }
-    if (winWorker && platform === 'win32') {
-      try {
-        const resp = await winWorker.send(
-          { op: 'volume_set', volume: clamped },
-          timeoutMs,
-        );
-        if (!resp || resp.ok === false) {
-          return {
-            ok: false,
-            code: (resp && resp.code) || 'EXECUTION_FAILED',
-            reason: (resp && resp.reason) || 'execution_failed',
-            message: (resp && resp.message) || 'Failed to update host volume',
-          };
-        }
-        const state = await readState({ enabled: true });
-        return { ok: true, state };
-      } catch {
-        return {
-          ok: false,
-          code: 'EXECUTION_FAILED',
-          reason: 'execution_failed',
-          message: 'Failed to update host volume',
-        };
-      }
-    }
-    const cmd = buildVolumeSetArgs(platform, clamped);
-    if (!cmd) {
-      return {
-        ok: false,
-        code: 'CAPABILITY_UNAVAILABLE',
-        reason: 'capability_unavailable',
-        message: 'Volume control is unavailable on this host',
-      };
-    }
-    try {
-      await runner(cmd.file, cmd.args, timeoutMs);
-      const state = await readState({ enabled: true });
-      return { ok: true, state };
-    } catch {
-      return {
-        ok: false,
-        code: 'EXECUTION_FAILED',
-        reason: 'execution_failed',
-        message: 'Failed to update host volume',
-      };
-    }
+    return runControllerCommand({
+      capability: 'volume',
+      winWorkerRequest: { op: 'volume_set', volume: clamped },
+      buildCommand: () => buildVolumeSetArgs(platform, clamped),
+      unavailableMessage: 'Volume control is unavailable on this host',
+      failureMessage: 'Failed to update host volume',
+    });
   }
 
   async function setMute(rawMuted) {
@@ -1343,66 +1266,14 @@ function createOsMediaController({
         message: 'Mute value must be a boolean or omitted to toggle',
       };
     }
-    if (!capabilities.volume) {
-      return {
-        ok: false,
-        code: 'CAPABILITY_UNAVAILABLE',
-        reason: 'capability_unavailable',
-        message: 'Volume mute control is unavailable on this host',
-      };
-    }
-    if (winWorker && platform === 'win32') {
-      try {
-        const resp = await winWorker.send(
-          {
-            op: 'volume_mute',
-            muted: typeof rawMuted === 'boolean' ? rawMuted : null,
-          },
-          timeoutMs,
-        );
-        if (!resp || resp.ok === false) {
-          return {
-            ok: false,
-            code: (resp && resp.code) || 'EXECUTION_FAILED',
-            reason: (resp && resp.reason) || 'execution_failed',
-            message: (resp && resp.message) || 'Failed to toggle host mute',
-          };
-        }
-        const state = await readState({ enabled: true });
-        return { ok: true, state };
-      } catch {
-        return {
-          ok: false,
-          code: 'EXECUTION_FAILED',
-          reason: 'execution_failed',
-          message: 'Failed to toggle host mute',
-        };
-      }
-    }
-    const cmd = buildVolumeMuteArgs(
-      platform,
-      typeof rawMuted === 'boolean' ? rawMuted : null,
-    );
-    if (!cmd) {
-      return {
-        ok: false,
-        code: 'CAPABILITY_UNAVAILABLE',
-        reason: 'capability_unavailable',
-        message: 'Volume mute control is unavailable on this host',
-      };
-    }
-    try {
-      await runner(cmd.file, cmd.args, timeoutMs);
-      const state = await readState({ enabled: true });
-      return { ok: true, state };
-    } catch {
-      return {
-        ok: false,
-        code: 'EXECUTION_FAILED',
-        reason: 'execution_failed',
-        message: 'Failed to toggle host mute',
-      };
-    }
+    const mutedArg = typeof rawMuted === 'boolean' ? rawMuted : null;
+    return runControllerCommand({
+      capability: 'volume',
+      winWorkerRequest: { op: 'volume_mute', muted: mutedArg },
+      buildCommand: () => buildVolumeMuteArgs(platform, mutedArg),
+      unavailableMessage: 'Volume mute control is unavailable on this host',
+      failureMessage: 'Failed to toggle host mute',
+    });
   }
 
   return {
