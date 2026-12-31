@@ -1646,5 +1646,11 @@
   "ws.mediaErrorRateLimited": "Trop de requêtes de contrôle média. Veuillez patienter.",
   "ws.mediaErrorUnavailable": "Ce contrôle média ou volume est indisponible sur l’hôte",
   "ws.mediaErrorInvalid": "Commande média ou volume invalide",
-  "ws.mediaErrorFailed": "Impossible de mettre à jour le média ou le volume de l’hôte"
+  "ws.mediaErrorFailed": "Impossible de mettre à jour le média ou le volume de l’hôte",
+  "directDrop.modePaused": "En pause · LAN P2P direct",
+  "directDrop.modePausedOffline": "En pause (hors ligne) · LAN P2P direct",
+  "directDrop.modeReconnecting": "Reconnexion · LAN P2P direct",
+  "directDrop.batchSubtitlePaused": "En pause · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitleReconnecting": "Reconnexion... · {done}/{total} · {percent}%",
+  "directDrop.relayNoPauseTooltip": "Le mode relais en direct ne prend pas en charge la pause ou la reprise en cours de fichier"
 }

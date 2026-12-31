@@ -4,10 +4,19 @@ import { isAbortError } from '../src/utils/abortError.ts';
 import {
   attachReceiverChannelHandlers,
   DirectDropTransportRegistry,
+  parseControlFrame,
+  PauseGate,
+  serializeControlFrame,
   streamFileOverDataChannel,
   waitForDataChannelDrain,
 } from '../src/utils/directDropTransport.ts';
 import type { DataChannelLike, FileLike, PeerConnectionLike } from '../src/utils/directDropTransport.ts';
+import {
+  DirectDropStagingStore,
+  type StagingOpfsDirectoryLike,
+  type StagingOpfsFileHandleLike,
+  type StagingStorageManagerLike,
+} from '../src/utils/directDropStaging.ts';
 import { getActiveTransferCount, withTransferGuard } from '../src/utils/transferGuard.ts';
 
 function createMockDataChannel(initialBuffered = 0): DataChannelLike & {
@@ -381,5 +390,273 @@ describe('directDropTransport backpressure and teardown', () => {
     assert.equal(xhrAborted, true);
     assert.equal(chunksRef.current.length, 0);
     assert.equal(registry.get('tx_102'), undefined);
+  });
+
+  it('slices file from startOffset and reports cumulative transferred bytes in streamFileOverDataChannel', async () => {
+    const totalSize = 200 * 1024;
+    const rawBytes = new Uint8Array(totalSize);
+    for (let i = 0; i < totalSize; i += 1) {
+      rawBytes[i] = i % 251;
+    }
+    const file: FileLike = {
+      name: 'resume.bin',
+      size: totalSize,
+      type: 'application/octet-stream',
+      slice(start = 0, end = totalSize) {
+        return { arrayBuffer: async () => rawBytes.slice(start, end).buffer };
+      },
+    };
+
+    const startOffset = 64 * 1024;
+    const dc = createMockDataChannel();
+    const pc = createMockPeerConnection();
+    const ac = new AbortController();
+    const progressValues: number[] = [];
+
+    const res = await streamFileOverDataChannel({
+      pc,
+      dc,
+      file,
+      signal: ac.signal,
+      fileId: 'f_resume',
+      startOffset,
+      onProgress: ({ transferred }) => progressValues.push(transferred),
+    });
+
+    assert.equal(res.bytesSent, totalSize);
+    const metaFrame = JSON.parse(dc.sent[0] as string) as { kind: string; startOffset?: number; size: number };
+    assert.equal(metaFrame.kind, 'meta');
+    assert.equal(metaFrame.startOffset, startOffset);
+    assert.equal(metaFrame.size, totalSize);
+
+    const eofFrame = JSON.parse(dc.sent[dc.sent.length - 1] as string) as { kind: string; fileId?: string };
+    assert.equal(eofFrame.kind, 'eof');
+    assert.equal(eofFrame.fileId, 'f_resume');
+
+    const binaryChunks = dc.sent.slice(1, -1) as Uint8Array[];
+    const sentByteLen = binaryChunks.reduce((sum, c) => sum + c.byteLength, 0);
+    assert.equal(sentByteLen, totalSize - startOffset);
+
+    const reassembled = new Uint8Array(totalSize);
+    reassembled.set(rawBytes.slice(0, startOffset), 0);
+    let cursor = startOffset;
+    for (const chunk of binaryChunks) {
+      reassembled.set(chunk, cursor);
+      cursor += chunk.byteLength;
+    }
+    assert.deepEqual(reassembled, rawBytes);
+    assert.equal(progressValues[progressValues.length - 1], totalSize);
+  });
+
+  it('pauses and resumes streamFileOverDataChannel via PauseGate without losing bytes', async () => {
+    const totalSize = 256 * 1024;
+    const rawBytes = new Uint8Array(totalSize);
+    for (let i = 0; i < totalSize; i += 1) {
+      rawBytes[i] = (i * 7) % 256;
+    }
+    const file: FileLike = {
+      name: 'gated.bin',
+      size: totalSize,
+      type: 'application/octet-stream',
+      slice(start = 0, end = totalSize) {
+        return { arrayBuffer: async () => rawBytes.slice(start, end).buffer };
+      },
+    };
+
+    const dc = createMockDataChannel();
+    const pc = createMockPeerConnection();
+    const ac = new AbortController();
+    const gate = new PauseGate();
+
+    let binaryCount = 0;
+    const origSend = dc.send.bind(dc);
+    dc.send = ((data: string | ArrayBufferView<ArrayBuffer>) => {
+      origSend(data as string);
+      if (typeof data !== 'string') {
+        binaryCount += 1;
+        if (binaryCount === 1) {
+          gate.pause();
+        }
+      }
+    }) as DataChannelLike['send'];
+
+    const streamPromise = streamFileOverDataChannel({
+      pc,
+      dc,
+      file,
+      signal: ac.signal,
+      pauseGate: gate,
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(gate.isPaused, true);
+    assert.equal(binaryCount, 1);
+
+    gate.resume();
+    await streamPromise;
+
+    const binaryChunks = dc.sent.slice(1, -1) as Uint8Array[];
+    const merged = new Uint8Array(binaryChunks.reduce((s, c) => s + c.byteLength, 0));
+    let off = 0;
+    for (const chunk of binaryChunks) {
+      merged.set(chunk, off);
+      off += chunk.byteLength;
+    }
+    assert.deepEqual(merged, rawBytes);
+  });
+
+  it('parses and serializes pause, resume, and resume_ack control frames and preserves staged bytes across DataChannel drop', async () => {
+    assert.deepEqual(
+      parseControlFrame(JSON.parse(serializeControlFrame({ kind: 'pause', fileId: 'f1', reason: 'offline' }))),
+      { kind: 'pause', fileId: 'f1', reason: 'offline' }
+    );
+    assert.deepEqual(
+      parseControlFrame(JSON.parse(serializeControlFrame({ kind: 'resume', fileId: 'f1', reconnect: true }))),
+      { kind: 'resume', fileId: 'f1', reconnect: true }
+    );
+    assert.deepEqual(
+      parseControlFrame(JSON.parse(serializeControlFrame({ kind: 'resume_ack', fileId: 'f1', receivedBytes: 65536 }))),
+      { kind: 'resume_ack', fileId: 'f1', receivedBytes: 65536 }
+    );
+
+    // Mock OPFS storage to test persistent staging across a mid-transfer DataChannel drop
+    const files = new Map<string, Uint8Array>();
+    const makeDir = (): StagingOpfsDirectoryLike => ({
+      async getDirectoryHandle() {
+        return makeDir();
+      },
+      async getFileHandle(name: string): Promise<StagingOpfsFileHandleLike> {
+        if (!files.has(name)) files.set(name, new Uint8Array(0));
+        return {
+          async createWritable(opts) {
+            if (!opts?.keepExistingData) files.set(name, new Uint8Array(0));
+            return {
+              async write(payload) {
+                const cur = files.get(name) ?? new Uint8Array(0);
+                const data =
+                  payload instanceof Uint8Array
+                    ? payload
+                    : payload instanceof ArrayBuffer
+                      ? new Uint8Array(payload)
+                      : payload.data;
+                const pos =
+                  !(payload instanceof Uint8Array) && !(payload instanceof ArrayBuffer)
+                    ? payload.position
+                    : cur.byteLength;
+                const next = new Uint8Array(Math.max(cur.byteLength, pos + data.byteLength));
+                next.set(cur);
+                next.set(data, pos);
+                files.set(name, next);
+              },
+              async close() {},
+            };
+          },
+          async getFile() {
+            return new Blob([new Uint8Array(files.get(name) ?? new Uint8Array(0))]);
+          },
+        };
+      },
+      async removeEntry(name: string) {
+        files.delete(name);
+      },
+    });
+    const storage: StagingStorageManagerLike = {
+      async estimate() {
+        return { quota: 512 * 1024 * 1024, usage: 0 };
+      },
+      async getDirectory() {
+        return makeDir();
+      },
+    };
+
+    const store = new DirectDropStagingStore({ storage, indexedDB: null });
+    const recvChunksRef = { current: [] as ArrayBuffer[] };
+    const staging = await store.getOrCreate({
+      transferId: 'tx_drop_resume',
+      fileId: 'f_drop',
+      expectedSize: 8,
+      recvChunksRef,
+    });
+
+    // Connection 1: receives first 4 bytes, then DataChannel drops
+    const dc1 = createMockDataChannel();
+    const ac1 = new AbortController();
+    let droppedBytes = -1;
+    attachReceiverChannelHandlers({
+      dc: dc1,
+      signal: ac1.signal,
+      recvChunksRef,
+      staging,
+      onOpen: () => {},
+      onMeta: () => {},
+      onProgress: () => {},
+      onComplete: () => {},
+      onTransportError: (err) => {
+        throw new Error(`Unexpected transport error: ${err}`);
+      },
+      onChannelDrop: ({ receivedBytes }) => {
+        droppedBytes = receivedBytes;
+      },
+    });
+
+    dc1.onmessage?.({
+      data: JSON.stringify({ kind: 'meta', name: 'doc.bin', size: 8, mime: 'application/octet-stream', fileId: 'f_drop' }),
+    } as MessageEvent);
+    dc1.onmessage?.({ data: new Uint8Array([10, 20, 30, 40]).buffer } as MessageEvent);
+    dc1.close();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(droppedBytes, 4);
+
+    // Connection 2: sender probes resume, receiver replies resume_ack(4), sender streams remaining 4 bytes
+    const dc2 = createMockDataChannel();
+    const ac2 = new AbortController();
+    let completedBytes: Uint8Array | null = null;
+    attachReceiverChannelHandlers({
+      dc: dc2,
+      signal: ac2.signal,
+      recvChunksRef,
+      staging,
+      onOpen: () => {},
+      onMeta: () => {},
+      onProgress: () => {},
+      onComplete: ({ staging: finished }) => {
+        void finished?.readChunks().then((chunks) => {
+          const merged = new Uint8Array(chunks.reduce((s, c) => s + c.byteLength, 0));
+          let off = 0;
+          for (const c of chunks) {
+            merged.set(new Uint8Array(c), off);
+            off += c.byteLength;
+          }
+          completedBytes = merged;
+        });
+      },
+      onTransportError: (err) => {
+        throw new Error(`Unexpected transport error on reconnect: ${err}`);
+      },
+    });
+
+    dc2.onmessage?.({ data: JSON.stringify({ kind: 'resume', fileId: 'f_drop' }) } as MessageEvent);
+    await new Promise((r) => setTimeout(r, 10));
+    const ack = JSON.parse(dc2.sent[0] as string) as { kind: string; fileId: string; receivedBytes: number };
+    assert.deepEqual(ack, { kind: 'resume_ack', fileId: 'f_drop', receivedBytes: 4 });
+
+    dc2.onmessage?.({
+      data: JSON.stringify({
+        kind: 'meta',
+        name: 'doc.bin',
+        size: 8,
+        mime: 'application/octet-stream',
+        fileId: 'f_drop',
+        startOffset: 4,
+      }),
+    } as MessageEvent);
+    dc2.onmessage?.({ data: new Uint8Array([50, 60, 70, 80]).buffer } as MessageEvent);
+    dc2.onmessage?.({ data: JSON.stringify({ kind: 'eof', fileId: 'f_drop' }) } as MessageEvent);
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.ok(completedBytes);
+    assert.deepEqual(Array.from(completedBytes as Uint8Array), [10, 20, 30, 40, 50, 60, 70, 80]);
+    await store.deleteEntry('tx_drop_resume', 'f_drop');
+    assert.equal(files.size, 0);
   });
 });

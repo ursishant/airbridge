@@ -16,11 +16,14 @@ export interface DirectPipeOffer {
 
 export type DirectDropRole = 'sending' | 'receiving';
 
+export type DirectDropPauseReason = 'user' | 'peer' | 'offline' | 'disconnected';
+
 export type DirectDropPhase =
   | 'idle'
   | 'incoming'
   | 'negotiating'
   | 'transferring_p2p'
+  | 'paused'
   | 'transferring_pipe'
   | 'advancing'
   | 'completed'
@@ -55,6 +58,7 @@ export type DirectDropState =
   | ({ phase: 'incoming'; incomingTransport: 'p2p' | 'pipe' } & DirectDropTransferMeta)
   | ({ phase: 'negotiating' } & DirectDropTransferMeta)
   | ({ phase: 'transferring_p2p' } & DirectDropTransferMeta)
+  | ({ phase: 'paused'; pauseReason: DirectDropPauseReason } & DirectDropTransferMeta)
   | ({ phase: 'transferring_pipe' } & DirectDropTransferMeta)
   | ({ phase: 'advancing'; transport: 'p2p' | 'pipe' } & DirectDropTransferMeta)
   | ({ phase: 'completed'; transport: 'p2p' | 'pipe' } & DirectDropTransferMeta)
@@ -108,6 +112,19 @@ export type DirectDropAction =
   | {
       type: 'P2P_OPEN';
       transferId: string;
+      transferred?: number;
+    }
+  | {
+      type: 'PAUSE_P2P';
+      transferId: string;
+      reason?: DirectDropPauseReason;
+      transferred?: number;
+    }
+  | {
+      type: 'RESUME_P2P';
+      transferId: string;
+      renegotiating?: boolean;
+      transferred?: number;
     }
   | {
       type: 'FALLBACK_TO_PIPE';
@@ -124,6 +141,7 @@ export type DirectDropAction =
       filename: string;
       size: number;
       mime: string;
+      transferred?: number;
     }
   | {
       type: 'PROGRESS';
@@ -174,7 +192,27 @@ export type DirectDropAction =
     };
 
 export function isActiveTransferPhase(phase: DirectDropPhase): boolean {
-  return phase === 'negotiating' || phase === 'transferring_p2p' || phase === 'transferring_pipe';
+  return (
+    phase === 'negotiating' ||
+    phase === 'transferring_p2p' ||
+    phase === 'paused' ||
+    phase === 'transferring_pipe'
+  );
+}
+
+export function isP2PTransferPhase(phase: DirectDropPhase): boolean {
+  return phase === 'transferring_p2p' || phase === 'paused';
+}
+
+export function shouldAutoPauseOnOffline(state: DirectDropState): boolean {
+  return state.phase === 'transferring_p2p';
+}
+
+export function shouldAutoResumeOnOnline(state: DirectDropState): boolean {
+  return (
+    state.phase === 'paused' &&
+    (state.pauseReason === 'offline' || state.pauseReason === 'disconnected')
+  );
 }
 
 export function isTerminalPhase(phase: DirectDropPhase): boolean {
@@ -393,13 +431,47 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
     }
 
     case 'P2P_OPEN': {
-      if (state.phase !== 'negotiating' || state.transferId !== action.transferId) {
+      if (
+        (state.phase !== 'negotiating' && state.phase !== 'paused') ||
+        state.transferId !== action.transferId
+      ) {
         return state;
       }
       return {
         phase: 'transferring_p2p',
         ...extractMeta(state),
-        transferred: 0,
+        transferred: action.transferred ?? state.transferred,
+        speedBps: 0,
+        etaSecs: 0,
+      };
+    }
+
+    case 'PAUSE_P2P': {
+      if (
+        (state.phase !== 'transferring_p2p' && state.phase !== 'paused') ||
+        state.transferId !== action.transferId
+      ) {
+        return state;
+      }
+      const nextReason = action.reason ?? (state.phase === 'paused' ? state.pauseReason : 'user');
+      return {
+        phase: 'paused',
+        pauseReason: nextReason,
+        ...extractMeta(state),
+        transferred: action.transferred ?? state.transferred,
+        speedBps: 0,
+        etaSecs: 0,
+      };
+    }
+
+    case 'RESUME_P2P': {
+      if (state.phase !== 'paused' || state.transferId !== action.transferId) {
+        return state;
+      }
+      return {
+        phase: action.renegotiating ? 'negotiating' : 'transferring_p2p',
+        ...extractMeta(state),
+        transferred: action.transferred ?? state.transferred,
         speedBps: 0,
         etaSecs: 0,
       };
@@ -434,7 +506,9 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
 
     case 'UPDATE_META': {
       if (
-        (state.phase !== 'negotiating' && state.phase !== 'transferring_p2p') ||
+        (state.phase !== 'negotiating' &&
+          state.phase !== 'transferring_p2p' &&
+          state.phase !== 'paused') ||
         state.transferId !== action.transferId
       ) {
         return state;
@@ -444,7 +518,7 @@ export function directDropReducer(state: DirectDropState, action: DirectDropActi
         filename: action.filename,
         size: action.size,
         mime: action.mime,
-        transferred: 0,
+        transferred: action.transferred ?? state.transferred,
         speedBps: 0,
         etaSecs: 0,
       };

@@ -1646,5 +1646,11 @@
   "ws.mediaErrorRateLimited": "メディア操作リクエストが多すぎます。しばらくお待ちください。",
   "ws.mediaErrorUnavailable": "このメディアまたは音量操作はホストで利用できません",
   "ws.mediaErrorInvalid": "無効なメディアまたは音量コマンドです",
-  "ws.mediaErrorFailed": "ホストのメディアまたは音量の更新に失敗しました"
+  "ws.mediaErrorFailed": "ホストのメディアまたは音量の更新に失敗しました",
+  "directDrop.modePaused": "一時停止中 · ダイレクト LAN P2P",
+  "directDrop.modePausedOffline": "一時停止中（オフライン）· ダイレクト LAN P2P",
+  "directDrop.modeReconnecting": "再接続中 · ダイレクト LAN P2P",
+  "directDrop.batchSubtitlePaused": "一時停止中 · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitleReconnecting": "再接続中... · {done}/{total} · {percent}%",
+  "directDrop.relayNoPauseTooltip": "ライブ中継モードではファイル転送途中の一時停止や再開はサポートされていません"
 }

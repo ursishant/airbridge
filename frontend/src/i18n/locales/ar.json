@@ -1646,5 +1646,11 @@
   "ws.mediaErrorRateLimited": "طلبات تحكم كثيرة جدًا. يرجى الانتظار لحظة.",
   "ws.mediaErrorUnavailable": "هذا التحكم في الوسائط أو الصوت غير متوفر على المضيف",
   "ws.mediaErrorInvalid": "أمر وسائط أو صوت غير صالح",
-  "ws.mediaErrorFailed": "فشل تحديث وسائط أو صوت المضيف"
+  "ws.mediaErrorFailed": "فشل تحديث وسائط أو صوت المضيف",
+  "directDrop.modePaused": "متوقف مؤقتًا · LAN P2P مباشر",
+  "directDrop.modePausedOffline": "متوقف مؤقتًا (غير متصل) · LAN P2P مباشر",
+  "directDrop.modeReconnecting": "إعادة الاتصال · LAN P2P مباشر",
+  "directDrop.batchSubtitlePaused": "متوقف مؤقتًا · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitleReconnecting": "جارٍ إعادة الاتصال... · {done}/{total} · {percent}%",
+  "directDrop.relayNoPauseTooltip": "لا يدعم وضع الترحيل المباشر الإيقاف المؤقت أو الاستئناف أثناء نقل الملف"
 }

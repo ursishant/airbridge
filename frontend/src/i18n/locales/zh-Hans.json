@@ -1646,5 +1646,11 @@
   "ws.mediaErrorRateLimited": "媒体控制请求过于频繁，请稍候再试。",
   "ws.mediaErrorUnavailable": "主机不支持此媒体或音量控制功能",
   "ws.mediaErrorInvalid": "无效的媒体或音量指令",
-  "ws.mediaErrorFailed": "更新主机媒体或音量失败"
+  "ws.mediaErrorFailed": "更新主机媒体或音量失败",
+  "directDrop.modePaused": "已暂停 · 局域网 P2P 直连",
+  "directDrop.modePausedOffline": "已暂停（离线）· 局域网 P2P 直连",
+  "directDrop.modeReconnecting": "正在重连 · 局域网 P2P 直连",
+  "directDrop.batchSubtitlePaused": "已暂停 · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitleReconnecting": "正在重连... · {done}/{total} · {percent}%",
+  "directDrop.relayNoPauseTooltip": "实时中继模式不支持文件传输中途暂停或断点续传"
 }

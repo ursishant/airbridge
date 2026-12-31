@@ -6,6 +6,8 @@ import {
   isActiveTransferPhase,
   resolveDirectPipeDone,
   resolveLiveRelayFinalSpeed,
+  shouldAutoPauseOnOffline,
+  shouldAutoResumeOnOnline,
 } from '../src/utils/directDropMachine.ts';
 import type { DirectDropState, DirectPipeOffer } from '../src/utils/directDropMachine.ts';
 import { DirectDropTransportRegistry } from '../src/utils/directDropTransport.ts';
@@ -520,5 +522,80 @@ describe('directDropReducer', () => {
     assert.equal(finalDone.phase, 'completed');
     assert.equal(finalDone.batchIndex, 2);
     assert.equal(finalDone.batchTotal, 2);
+  });
+
+  it('supports PAUSE_P2P and RESUME_P2P exclusively for WebRTC P2P transfers and preserves byte checkpoints', () => {
+    let state = directDropReducer(startSend('tx_p2p_pause', 'dd_p2p_pause'), {
+      type: 'P2P_OPEN',
+      transferId: 'tx_p2p_pause',
+    });
+    state = directDropReducer(state, {
+      type: 'PROGRESS',
+      transferId: 'tx_p2p_pause',
+      transferred: 512 * 1024,
+      speedBps: 1024 * 1024,
+      etaSecs: 0.5,
+      source: 'p2p',
+    });
+    assert.equal(shouldAutoPauseOnOffline(state), true);
+
+    const paused = directDropReducer(state, {
+      type: 'PAUSE_P2P',
+      transferId: 'tx_p2p_pause',
+      reason: 'user',
+    });
+    assert.equal(paused.phase, 'paused');
+    assert.equal(paused.pauseReason, 'user');
+    assert.equal(paused.transferred, 512 * 1024);
+    assert.equal(paused.speedBps, 0);
+    assert.equal(paused.etaSecs, 0);
+    assert.equal(isActiveTransferPhase(paused.phase), true);
+    assert.equal(shouldAutoResumeOnOnline(paused), false);
+
+    // Direct resume on open DataChannel
+    const resumed = directDropReducer(paused, {
+      type: 'RESUME_P2P',
+      transferId: 'tx_p2p_pause',
+    });
+    assert.equal(resumed.phase, 'transferring_p2p');
+    assert.equal(resumed.transferred, 512 * 1024);
+
+    // Offline pause -> online auto-resume -> renegotiate -> P2P_OPEN preserves checkpoint
+    const offlinePaused = directDropReducer(resumed, {
+      type: 'PAUSE_P2P',
+      transferId: 'tx_p2p_pause',
+      reason: 'offline',
+    });
+    assert.equal(offlinePaused.phase, 'paused');
+    assert.equal(shouldAutoResumeOnOnline(offlinePaused), true);
+
+    const renegotiating = directDropReducer(offlinePaused, {
+      type: 'RESUME_P2P',
+      transferId: 'tx_p2p_pause',
+      renegotiating: true,
+    });
+    assert.equal(renegotiating.phase, 'negotiating');
+    assert.equal(renegotiating.transferred, 512 * 1024);
+
+    const reopened = directDropReducer(renegotiating, {
+      type: 'P2P_OPEN',
+      transferId: 'tx_p2p_pause',
+    });
+    assert.equal(reopened.phase, 'transferring_p2p');
+    assert.equal(reopened.transferred, 512 * 1024);
+
+    // Direct Pipe relay transfers strictly ignore PAUSE_P2P
+    const pipeState = directDropReducer(startSend('tx_pipe_nopause', 'dd_pipe_nopause'), {
+      type: 'FALLBACK_TO_PIPE',
+      transferId: 'tx_pipe_nopause',
+    });
+    assert.equal(shouldAutoPauseOnOffline(pipeState), false);
+    const afterPipePause = directDropReducer(pipeState, {
+      type: 'PAUSE_P2P',
+      transferId: 'tx_pipe_nopause',
+      reason: 'user',
+    });
+    assert.equal(afterPipePause, pipeState);
+    assert.equal(afterPipePause.phase, 'transferring_pipe');
   });
 });

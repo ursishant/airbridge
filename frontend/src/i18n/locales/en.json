@@ -1646,5 +1646,11 @@
   "ws.mediaErrorRateLimited": "Too many media control requests. Please wait a moment.",
   "ws.mediaErrorUnavailable": "This media or volume control is unavailable on the host",
   "ws.mediaErrorInvalid": "Invalid media or volume command",
-  "ws.mediaErrorFailed": "Failed to update host media or volume"
+  "ws.mediaErrorFailed": "Failed to update host media or volume",
+  "directDrop.modePaused": "Paused · Direct LAN P2P",
+  "directDrop.modePausedOffline": "Paused (offline) · Direct LAN P2P",
+  "directDrop.modeReconnecting": "Reconnecting · Direct LAN P2P",
+  "directDrop.batchSubtitlePaused": "Paused · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitleReconnecting": "Reconnecting... · {done}/{total} · {percent}%",
+  "directDrop.relayNoPauseTooltip": "Live Relay mode does not support mid-file pause or resume"
 }

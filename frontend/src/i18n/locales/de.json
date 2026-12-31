@@ -1646,5 +1646,11 @@
   "ws.mediaErrorRateLimited": "Zu viele Mediensteuerungs-Anfragen. Bitte kurz warten.",
   "ws.mediaErrorUnavailable": "Diese Medien- oder Lautstärkesteuerung ist auf dem Host nicht verfügbar",
   "ws.mediaErrorInvalid": "Ungültiger Medien- oder Lautstärkebefehl",
-  "ws.mediaErrorFailed": "Host-Medien oder Lautstärke konnten nicht aktualisiert werden"
+  "ws.mediaErrorFailed": "Host-Medien oder Lautstärke konnten nicht aktualisiert werden",
+  "directDrop.modePaused": "Pausiert · Direktes LAN-P2P",
+  "directDrop.modePausedOffline": "Pausiert (offline) · Direktes LAN-P2P",
+  "directDrop.modeReconnecting": "Verbindung wird wiederhergestellt · Direktes LAN-P2P",
+  "directDrop.batchSubtitlePaused": "Pausiert · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitleReconnecting": "Verbinde erneut... · {done}/{total} · {percent}%",
+  "directDrop.relayNoPauseTooltip": "Der Live-Relay-Modus unterstützt kein Pausieren oder Fortsetzen mitten in einer Datei"
 }

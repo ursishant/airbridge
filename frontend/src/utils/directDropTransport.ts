@@ -1,4 +1,5 @@
 import { createAbortError } from './abortError.ts';
+import type { ReceiverStagingEntry } from './directDropStaging.ts';
 
 export const READ_SLAB_BYTES = 1024 * 1024;
 export const DEFAULT_CHUNK_BYTES = 64 * 1024;
@@ -6,6 +7,151 @@ export const MAX_CHUNK_BYTES = 128 * 1024;
 export const HIGH_WATER_BYTES = 4 * 1024 * 1024;
 export const LOW_WATER_BYTES = 1024 * 1024;
 export const PROGRESS_THROTTLE_MS = 100;
+
+export type DirectDropControlFrame =
+  | { kind: 'pause'; fileId?: string; reason?: 'user' | 'offline' }
+  | { kind: 'resume'; fileId?: string; reconnect?: boolean }
+  | { kind: 'resume_ack'; fileId?: string; receivedBytes: number };
+
+export function serializeControlFrame(frame: DirectDropControlFrame): string {
+  return JSON.stringify(frame);
+}
+
+export function parseControlFrame(raw: unknown): DirectDropControlFrame | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const kind = obj.kind;
+  const fileId = typeof obj.fileId === 'string' && obj.fileId.length > 0 ? obj.fileId : undefined;
+  if (kind === 'pause') {
+    const reason = obj.reason === 'offline' ? 'offline' : obj.reason === 'user' ? 'user' : undefined;
+    return { kind: 'pause', ...(fileId ? { fileId } : {}), ...(reason ? { reason } : {}) };
+  }
+  if (kind === 'resume') {
+    const reconnect = typeof obj.reconnect === 'boolean' ? obj.reconnect : undefined;
+    return {
+      kind: 'resume',
+      ...(fileId ? { fileId } : {}),
+      ...(reconnect !== undefined ? { reconnect } : {}),
+    };
+  }
+  if (kind === 'resume_ack') {
+    const receivedBytes =
+      typeof obj.receivedBytes === 'number' && Number.isFinite(obj.receivedBytes)
+        ? Math.max(0, Math.floor(obj.receivedBytes))
+        : 0;
+    return { kind: 'resume_ack', ...(fileId ? { fileId } : {}), receivedBytes };
+  }
+  return null;
+}
+
+export interface PauseGateLike {
+  readonly isPaused: boolean;
+  pause: () => void;
+  resume: () => void;
+  waitUntilResumed: (signal?: AbortSignal) => Promise<void>;
+}
+
+/**
+ * Cooperative pause gate awaited by `streamFileOverDataChannel` before sending each chunk.
+ */
+export class PauseGate implements PauseGateLike {
+  private paused = false;
+  private waiters = new Set<() => void>();
+
+  get isPaused(): boolean {
+    return this.paused;
+  }
+
+  pause(): void {
+    this.paused = true;
+  }
+
+  resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    const pending = [...this.waiters];
+    this.waiters.clear();
+    for (const resolve of pending) {
+      resolve();
+    }
+  }
+
+  waitUntilResumed(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError('P2P transfer aborted'));
+    }
+    if (!this.paused) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      const onResume = () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        this.waiters.delete(onResume);
+        reject(createAbortError('P2P transfer aborted'));
+      };
+      this.waiters.add(onResume);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+}
+
+export function waitForPauseGate(
+  pauseGate: PauseGateLike,
+  dc: Pick<DataChannelLike, 'readyState' | 'addEventListener' | 'removeEventListener'>,
+  signal?: AbortSignal,
+  channelClosedMessage: string = 'P2P channel closed during transfer'
+): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError('P2P transfer aborted'));
+  }
+  if (dc.readyState !== 'open') {
+    return Promise.reject(new Error(channelClosedMessage));
+  }
+  if (!pauseGate.isPaused) {
+    return Promise.resolve();
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const localAbort = new AbortController();
+    const cleanup = () => {
+      dc.removeEventListener('close', onClose);
+      dc.removeEventListener('error', onError);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const settleResolve = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const settleReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!localAbort.signal.aborted) {
+        localAbort.abort();
+      }
+      reject(err);
+    };
+    const onClose = () => settleReject(new Error(channelClosedMessage));
+    const onError = () => settleReject(new Error('P2P channel error during transfer'));
+    const onAbort = () => settleReject(createAbortError('P2P transfer aborted'));
+
+    dc.addEventListener('close', onClose);
+    dc.addEventListener('error', onError);
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    pauseGate.waitUntilResumed(localAbort.signal).then(settleResolve, (err) => {
+      if (!settled) {
+        settleReject(err);
+      }
+    });
+  });
+}
 
 export interface DataChannelLike {
   readyState: RTCDataChannelState;
@@ -104,6 +250,8 @@ export interface StreamFileOptions {
   signal: AbortSignal;
   fileId?: string;
   relativePath?: string;
+  startOffset?: number;
+  pauseGate?: PauseGateLike;
   highWaterBytes?: number;
   lowWaterBytes?: number;
   channelClosedMessage?: string;
@@ -118,12 +266,14 @@ export async function streamFileOverDataChannel({
   signal,
   fileId,
   relativePath,
+  startOffset = 0,
+  pauseGate,
   highWaterBytes = HIGH_WATER_BYTES,
   lowWaterBytes = LOW_WATER_BYTES,
   channelClosedMessage = 'P2P channel closed during transfer',
   onProgress,
   now = () => performance.now(),
-}: StreamFileOptions): Promise<{ speedBps: number }> {
+}: StreamFileOptions): Promise<{ speedBps: number; bytesSent: number }> {
   if (signal.aborted) {
     throw createAbortError('P2P transfer aborted');
   }
@@ -131,10 +281,22 @@ export async function streamFileOverDataChannel({
     throw new Error(channelClosedMessage);
   }
 
+  const clampedStartOffset = Math.max(
+    0,
+    Math.min(file.size, Number.isFinite(startOffset) ? Math.floor(startOffset) : 0)
+  );
   const sctpMax = pc.sctp?.maxMessageSize ?? DEFAULT_CHUNK_BYTES;
   const chunkBytes = sctpMax >= MAX_CHUNK_BYTES ? MAX_CHUNK_BYTES : DEFAULT_CHUNK_BYTES;
   const startedAt = now();
+  let pausedMs = 0;
   let lastUiTick = 0;
+
+  const awaitIfPaused = async () => {
+    if (!pauseGate?.isPaused) return;
+    const pauseStart = now();
+    await waitForPauseGate(pauseGate, dc, signal, channelClosedMessage);
+    pausedMs += Math.max(0, now() - pauseStart);
+  };
 
   dc.bufferedAmountLowThreshold = lowWaterBytes;
   dc.send(
@@ -143,19 +305,26 @@ export async function streamFileOverDataChannel({
       name: file.name,
       ...(relativePath ? { relativePath } : {}),
       ...(fileId ? { fileId } : {}),
+      ...(clampedStartOffset > 0 ? { startOffset: clampedStartOffset } : {}),
       size: file.size,
       mime: file.type || 'application/octet-stream',
     })
   );
 
-  let offset = 0;
+  let offset = clampedStartOffset;
+  let bytesSentThisRun = 0;
   while (offset < file.size) {
     if (signal.aborted) {
       throw createAbortError('P2P transfer aborted');
     }
+    await awaitIfPaused();
     const slabEnd = Math.min(file.size, offset + READ_SLAB_BYTES);
     const slab = new Uint8Array(await file.slice(offset, slabEnd).arrayBuffer());
     for (let pos = 0; pos < slab.byteLength; pos += chunkBytes) {
+      if (signal.aborted) {
+        throw createAbortError('P2P transfer aborted');
+      }
+      await awaitIfPaused();
       if (signal.aborted) {
         throw createAbortError('P2P transfer aborted');
       }
@@ -165,6 +334,7 @@ export async function streamFileOverDataChannel({
       if (dc.bufferedAmount > highWaterBytes) {
         await waitForDataChannelDrain(dc, highWaterBytes, signal, channelClosedMessage);
       }
+      await awaitIfPaused();
       if (signal.aborted) {
         throw createAbortError('P2P transfer aborted');
       }
@@ -173,13 +343,15 @@ export async function streamFileOverDataChannel({
       }
       const sliceEnd = Math.min(slab.byteLength, pos + chunkBytes);
       dc.send(slab.subarray(pos, sliceEnd));
-      offset += sliceEnd - pos;
+      const sentLen = sliceEnd - pos;
+      offset += sentLen;
+      bytesSentThisRun += sentLen;
 
       const tick = now();
       if (onProgress && (tick - lastUiTick >= PROGRESS_THROTTLE_MS || offset >= file.size)) {
         lastUiTick = tick;
-        const elapsedSec = Math.max(0.001, (tick - startedAt) / 1000);
-        const speedBps = offset / elapsedSec;
+        const elapsedSec = Math.max(0.001, (tick - startedAt - pausedMs) / 1000);
+        const speedBps = bytesSentThisRun / elapsedSec;
         onProgress({
           transferred: offset,
           speedBps,
@@ -189,6 +361,7 @@ export async function streamFileOverDataChannel({
     }
   }
 
+  await awaitIfPaused();
   if (signal.aborted) {
     throw createAbortError('P2P transfer aborted');
   }
@@ -197,8 +370,9 @@ export async function streamFileOverDataChannel({
   }
 
   dc.send(JSON.stringify(fileId ? { kind: 'eof', fileId } : { kind: 'eof' }));
-  const totalSec = Math.max(0.001, (now() - startedAt) / 1000);
-  return { speedBps: file.size / totalSec };
+  const totalSec = Math.max(0.001, (now() - startedAt - pausedMs) / 1000);
+  const speedBasis = bytesSentThisRun > 0 ? bytesSentThisRun : file.size;
+  return { speedBps: speedBasis / totalSec, bytesSent: offset };
 }
 
 export interface ReceiverMeta {
@@ -207,6 +381,7 @@ export interface ReceiverMeta {
   mime: string;
   fileId?: string;
   relativePath?: string;
+  startOffset?: number;
 }
 
 export interface AttachReceiverChannelOptions {
@@ -214,11 +389,21 @@ export interface AttachReceiverChannelOptions {
   pc?: PeerConnectionLike | null;
   signal: AbortSignal;
   recvChunksRef: { current: ArrayBuffer[] };
+  staging?: ReceiverStagingEntry | null;
+  initialMeta?: ReceiverMeta | null;
   onOpen: () => void;
   onMeta: (meta: ReceiverMeta) => void;
   onProgress: (progress: { transferred: number; speedBps: number; etaSecs: number }) => void;
-  onComplete: (result: { chunks: ArrayBuffer[]; meta: ReceiverMeta; speedBps: number }) => void;
+  onComplete: (result: {
+    chunks: ArrayBuffer[];
+    staging?: ReceiverStagingEntry;
+    meta: ReceiverMeta;
+    speedBps: number;
+  }) => void;
   onTransportError: (error: string) => void;
+  onChannelDrop?: (info: { error: string; receivedBytes: number }) => void;
+  onPause?: (reason?: 'user' | 'offline') => void;
+  onResume?: (receivedBytes: number) => void;
   now?: () => number;
 }
 
@@ -227,28 +412,54 @@ export function attachReceiverChannelHandlers({
   pc,
   signal,
   recvChunksRef,
+  staging = null,
+  initialMeta = null,
   onOpen,
   onMeta,
   onProgress,
   onComplete,
   onTransportError,
+  onChannelDrop,
+  onPause,
+  onResume,
   now = () => performance.now(),
 }: AttachReceiverChannelOptions): void {
   dc.binaryType = 'arraybuffer';
-  recvChunksRef.current = [];
-  let recvBytes = 0;
+  if (!staging) {
+    recvChunksRef.current = [];
+  }
+  let recvBytes = staging ? staging.receivedBytes : 0;
+  let bytesReceivedThisRun = 0;
   let recvStart = now();
   let lastUiTick = 0;
   let settled = false;
-  let meta: ReceiverMeta = {
-    name: 'download.bin',
-    size: 0,
-    mime: 'application/octet-stream',
-  };
+  let meta: ReceiverMeta = initialMeta
+    ? { ...initialMeta }
+    : {
+        name: 'download.bin',
+        size: 0,
+        mime: 'application/octet-stream',
+      };
 
-  const failIfActive = (error: string) => {
+  const failOrDropIfActive = (error: string) => {
     if (settled || signal.aborted) return;
     settled = true;
+    if (staging && staging.isPersistent && onChannelDrop) {
+      void staging
+        .flush()
+        .catch(() => {})
+        .finally(() => {
+          if (signal.aborted) return;
+          if (!staging.isPersistent) {
+            recvChunksRef.current = [];
+            recvBytes = 0;
+            onTransportError(error);
+            return;
+          }
+          onChannelDrop({ error, receivedBytes: staging.receivedBytes });
+        });
+      return;
+    }
     recvChunksRef.current = [];
     recvBytes = 0;
     onTransportError(error);
@@ -257,15 +468,16 @@ export function attachReceiverChannelHandlers({
   dc.onopen = () => {
     if (settled || signal.aborted) return;
     recvStart = now();
+    bytesReceivedThisRun = 0;
     onOpen();
   };
 
   dc.onclose = () => {
-    failIfActive('Connection closed before transfer finished');
+    failOrDropIfActive('Connection closed before transfer finished');
   };
 
   dc.onerror = () => {
-    failIfActive('P2P connection error during transfer');
+    failOrDropIfActive('P2P connection error during transfer');
   };
 
   if (pc) {
@@ -275,7 +487,7 @@ export function attachReceiverChannelHandlers({
         pc.iceConnectionState === 'disconnected' ||
         pc.iceConnectionState === 'closed'
       ) {
-        failIfActive('Peer disconnected during transfer');
+        failOrDropIfActive('Peer disconnected during transfer');
       }
     };
   }
@@ -284,36 +496,113 @@ export function attachReceiverChannelHandlers({
     if (settled || signal.aborted) return;
     if (typeof ev.data === 'string') {
       try {
-        const msg = JSON.parse(ev.data) as {
+        const raw = JSON.parse(ev.data) as {
           kind?: string;
           name?: string;
           size?: number;
           mime?: string;
           fileId?: string;
           relativePath?: string;
+          startOffset?: number;
+          reason?: 'user' | 'offline';
         };
-        if (msg.kind === 'meta') {
+        if (raw.kind === 'meta') {
           recvStart = now();
+          bytesReceivedThisRun = 0;
+          const startOffset =
+            typeof raw.startOffset === 'number' && Number.isFinite(raw.startOffset)
+              ? Math.max(0, Math.floor(raw.startOffset))
+              : 0;
           meta = {
-            name: msg.name || 'download.bin',
-            size: msg.size || 0,
-            mime: msg.mime || 'application/octet-stream',
-            fileId: msg.fileId,
-            relativePath: msg.relativePath,
+            name: raw.name || 'download.bin',
+            size: raw.size || 0,
+            mime: raw.mime || 'application/octet-stream',
+            fileId: raw.fileId,
+            relativePath: raw.relativePath,
+            startOffset,
           };
+          if (staging) {
+            if (startOffset === 0 && staging.receivedBytes > 0) {
+              void staging.resetToZero();
+              recvBytes = 0;
+            } else {
+              recvBytes = staging.receivedBytes;
+            }
+          } else {
+            recvChunksRef.current = [];
+            recvBytes = 0;
+          }
           onMeta(meta);
-        } else if (msg.kind === 'eof') {
+        } else if (raw.kind === 'pause') {
+          onPause?.(raw.reason);
+        } else if (raw.kind === 'resume') {
+          const targetFileId = raw.fileId || meta.fileId;
+          const sendResumeAck = (confirmedBytes: number) => {
+            if (settled || signal.aborted) return;
+            if (dc.readyState === 'open') {
+              try {
+                dc.send(
+                  serializeControlFrame({
+                    kind: 'resume_ack',
+                    ...(targetFileId ? { fileId: targetFileId } : {}),
+                    receivedBytes: confirmedBytes,
+                  })
+                );
+              } catch {
+                // ignore send errors if channel closed concurrently
+              }
+            }
+            onResume?.(confirmedBytes);
+          };
+          if (staging) {
+            void staging
+              .flush()
+              .catch(() => {})
+              .finally(() => {
+                sendResumeAck(staging.receivedBytes);
+              });
+          } else {
+            sendResumeAck(recvBytes);
+          }
+        } else if (raw.kind === 'eof') {
           settled = true;
           const totalSec = Math.max(0.001, (now() - recvStart) / 1000);
-          const chunks = recvChunksRef.current;
-          recvChunksRef.current = [];
-          recvBytes = 0;
-          const completedMeta = msg.fileId ? { ...meta, fileId: msg.fileId } : meta;
-          onComplete({
-            chunks,
-            meta: completedMeta,
-            speedBps: meta.size / totalSec,
-          });
+          const completedMeta = raw.fileId ? { ...meta, fileId: raw.fileId } : meta;
+          const speedBasis = bytesReceivedThisRun > 0 ? bytesReceivedThisRun : meta.size;
+          const speedBps = speedBasis / totalSec;
+          if (staging) {
+            void staging
+              .flush()
+              .then(() => {
+                if (signal.aborted) return;
+                if (completedMeta.size > 0 && staging.receivedBytes !== completedMeta.size) {
+                  onTransportError(
+                    `Incomplete transfer: received ${staging.receivedBytes} of ${completedMeta.size} bytes`
+                  );
+                  return;
+                }
+                onComplete({
+                  chunks: [],
+                  staging,
+                  meta: completedMeta,
+                  speedBps,
+                });
+              })
+              .catch(() => {
+                if (!signal.aborted) {
+                  onTransportError('Failed to finalize staged transfer');
+                }
+              });
+          } else {
+            const chunks = recvChunksRef.current;
+            recvChunksRef.current = [];
+            recvBytes = 0;
+            onComplete({
+              chunks,
+              meta: completedMeta,
+              speedBps,
+            });
+          }
         }
       } catch {
         // ignore malformed control frames
@@ -322,13 +611,20 @@ export function attachReceiverChannelHandlers({
     }
 
     if (ev.data instanceof ArrayBuffer) {
-      recvChunksRef.current.push(ev.data);
+      if (staging) {
+        void staging.appendChunk(ev.data).catch(() => {
+          failOrDropIfActive('Failed to stage incoming P2P chunk');
+        });
+      } else {
+        recvChunksRef.current.push(ev.data);
+      }
       recvBytes += ev.data.byteLength;
+      bytesReceivedThisRun += ev.data.byteLength;
       const tick = now();
-      if (tick - lastUiTick >= PROGRESS_THROTTLE_MS) {
+      if (tick - lastUiTick >= PROGRESS_THROTTLE_MS || (meta.size > 0 && recvBytes >= meta.size)) {
         lastUiTick = tick;
         const elapsedSec = Math.max(0.001, (tick - recvStart) / 1000);
-        const speedBps = recvBytes / elapsedSec;
+        const speedBps = bytesReceivedThisRun / elapsedSec;
         onProgress({
           transferred: recvBytes,
           speedBps,
@@ -343,6 +639,7 @@ export interface TransferTransportHandle {
   transferId: string;
   controller: AbortController;
   signal: AbortSignal;
+  pauseGate: PauseGate;
   pc: PeerConnectionLike | null;
   dc: DataChannelLike | null;
   xhr: XMLHttpRequest | null;
@@ -376,6 +673,7 @@ export class DirectDropTransportRegistry {
       transferId,
       controller,
       signal: controller.signal,
+      pauseGate: new PauseGate(),
       pc: null,
       dc: null,
       xhr: null,

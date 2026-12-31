@@ -1646,5 +1646,11 @@
   "ws.mediaErrorRateLimited": "Demasiadas solicitudes de control multimedia. Espera un momento.",
   "ws.mediaErrorUnavailable": "Este control de multimedia o volumen no está disponible en el anfitrión",
   "ws.mediaErrorInvalid": "Comando de multimedia o volumen no válido",
-  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión"
+  "ws.mediaErrorFailed": "No se pudo actualizar la reproducción o el volumen del anfitrión",
+  "directDrop.modePaused": "En pausa · LAN P2P directo",
+  "directDrop.modePausedOffline": "En pausa (sin conexión) · LAN P2P directo",
+  "directDrop.modeReconnecting": "Reconectando · LAN P2P directo",
+  "directDrop.batchSubtitlePaused": "En pausa · {done}/{total} · {percent}%",
+  "directDrop.batchSubtitleReconnecting": "Reconectando... · {done}/{total} · {percent}%",
+  "directDrop.relayNoPauseTooltip": "El modo de retransmisión en vivo no admite pausar ni reanudar a mitad de archivo"
 }
