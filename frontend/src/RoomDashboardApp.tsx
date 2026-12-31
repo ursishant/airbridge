@@ -2418,6 +2418,7 @@ const RoomDashboardContent: React.FC = () => {
               onUpdateRoomSettings={updateRoomSettings}
               onUpdateVaultDestination={updateVaultDestination}
               onPickVaultFolder={pickVaultFolder}
+              onUploadFiles={executeUpload}
               files={vaultFilesList}
               vaultStatus={vaultStatus}
               vaultError={vaultError}

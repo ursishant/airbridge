@@ -166,9 +166,10 @@ When Office Room PIN is enabled, all `/api/*` routes require authorization **exc
 | `GET /api/thumbnails/*` | Serves generated image thumbnails for vault entries. |
 | `DELETE /api/files/*`, `POST /api/files/delete` | Deletes a non-symlink file or directory inside the vault. |
 | `POST /api/files/stat` | Returns metadata for up to `500` vault paths. |
+| `POST /api/files/mkdir` | Creates a validated directory inside `os.Root` and broadcasts `vault_changed`. |
 | `POST /api/files/rename` | Renames or moves a vault entry safely inside `os.Root`. |
 | `POST\|DELETE /api/files/bulk-delete` | Deletes multiple paths deepest-first. |
-| `GET /api/folder-manifest`, `GET /api/folder-manifest/*` | Returns recursive folder manifest with `folderName`, `totalBytes`, and `files`. |
+| `GET /api/folder-manifest`, `GET /api/folder-manifest/*` | Returns recursive folder manifest with `folderName`, `totalBytes`, `files`, and `directories`. |
 | `GET /api/download-zip`, `GET /api/download-folder/*`, `POST /api/download-batch-zip` | Streams store-only ZIP archives directly to the client (batch capped at `500` paths). |
 
 ### Uploads

@@ -164,6 +164,80 @@ func (s *Store) StatEntryFiltered(rawRel string, permit func(relPath string) boo
 	}, nil
 }
 
+func isWindowsReservedName(name string) bool {
+	base := name
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
+	}
+	switch strings.ToUpper(base) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateSegmentName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" || name == "." || name == ".." ||
+		strings.ContainsRune(name, '\x00') ||
+		strings.ContainsAny(name, `/\`) ||
+		strings.HasPrefix(name, ".") ||
+		strings.HasSuffix(name, ".") ||
+		len(name) > 255 {
+		return "", ErrInvalidName
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return "", ErrInvalidName
+		}
+	}
+	if isWindowsReservedName(name) {
+		return "", ErrInvalidName
+	}
+	return name, nil
+}
+
+// Mkdir creates a new validated directory inside rawParentRel (or vault root if empty)
+// strictly confined within os.Root.
+func (s *Store) Mkdir(rawParentRel, rawName string) (string, error) {
+	name, err := validateSegmentName(rawName)
+	if err != nil {
+		return "", err
+	}
+
+	var targetClean string
+	if strings.TrimSpace(rawParentRel) != "" {
+		parentClean, parentInfo, err := s.resolveSafeEntry(rawParentRel)
+		if err != nil {
+			return "", err
+		}
+		if !parentInfo.IsDir() {
+			return "", ErrForbidden
+		}
+		targetClean = filepath.Join(parentClean, name)
+	} else {
+		targetClean = name
+	}
+
+	if _, err := s.root.Lstat(targetClean); err == nil {
+		return "", ErrConflict
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", ErrForbidden
+	}
+
+	if err := s.root.Mkdir(targetClean, 0o755); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", ErrConflict
+		}
+		return "", ErrForbidden
+	}
+	s.InvalidateListCache()
+	return filepath.ToSlash(targetClean), nil
+}
+
 // Rename renames a vault entry within its parent directory without escaping os.Root.
 func (s *Store) Rename(rawOldRel, rawNewLeaf string) (string, bool, error) {
 	oldClean, err := normalizeRelPath(rawOldRel)

@@ -243,6 +243,7 @@ const VaultItemActionBarComponent: React.FC<VaultItemActionBarProps> = ({
       onClick={onDelete}
       className="apple-press w-8 h-8 rounded-lg flex items-center justify-center ab-icon-btn-muted transition-colors"
       title={t('common.delete')}
+      aria-label={`${t('common.delete')} ${itemName}`}
     >
       <Trash2 className="w-4 h-4" />
     </button>

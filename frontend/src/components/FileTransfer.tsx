@@ -30,6 +30,7 @@ import { requestHostAction } from '../utils/hostActions';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
 import type { OpenedFolderState } from './FolderBrowser';
+import type { TraversedFile } from '../utils/folderUpload';
 import { ConfirmModal } from './ConfirmModal';
 import { SlidingIndicator } from './SlidingIndicator';
 import { VaultInlineRenameForm, type VaultInlineRenameFormProps } from './VaultInlineRenameForm';
@@ -139,6 +140,7 @@ interface FileTransferProps {
   onUpdateRoomSettings?: (patch: Partial<RoomSettings>) => Promise<boolean>;
   onUpdateVaultDestination?: (destination: string) => Promise<{ ok: boolean; downloadsDir?: string; error?: string }>;
   onPickVaultFolder?: (initialPath?: string) => Promise<PickVaultFolderResult>;
+  onUploadFiles?: (files: TraversedFile[]) => unknown;
   defaultFileView?: 'table' | 'grid';
 }
 
@@ -848,6 +850,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   onUpdateRoomSettings,
   onUpdateVaultDestination,
   onPickVaultFolder,
+  onUploadFiles,
   defaultFileView = 'table',
 }) => {
   const { t, locale } = useTranslation();
@@ -1234,44 +1237,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   const fetchFolderManifest = useCallback(
     async (folder: VaultFileItem, isCancelled?: () => boolean) => {
-      try {
-        const res = await fetch(serverUrl(`/api/folder-manifest/${encodeURIComponent(folder.name)}`), {
-          headers: getAuthHeaders({ Accept: 'application/json' }),
-        });
-        if (isCancelled?.()) return null;
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          const serverError = typeof errData.error === 'string' && errData.error.trim() ? errData.error.trim() : '';
-          showToast(
-            serverError || t('fileTransfer.openFolderFailed'),
-            'error',
-            serverError ? { lang: getFallbackLang(locale, true) } : undefined
-          );
-          return null;
-        }
-        const data = (await res.json()) as {
-          folderName: string;
-          totalBytes: number;
-          files: Array<{ relativePath: string; size: number; url: string }>;
-        };
-        if (isCancelled?.()) return null;
-        return {
-          name: data.folderName || folder.name,
-          archivePath: folder.path,
-          totalBytes: Number.isFinite(Number(data.totalBytes)) ? Number(data.totalBytes) : folder.size || 0,
-          files: (Array.isArray(data.files) ? data.files : []).map((entry) => ({
-            name: entry.relativePath,
-            size: entry.size,
-            path: entry.url,
-            isDirectory: false,
-          })),
-        };
-      } catch {
-        if (!isCancelled?.()) {
-          showToast(t('fileTransfer.loadFolderFailed'), 'error');
-        }
-        return null;
-      }
+      const { loadOpenedFolderState } = await import('../utils/folderManifestLoader');
+      return loadOpenedFolderState(folder, { locale, showToast, t, isCancelled });
     },
     [locale, showToast, t]
   );
@@ -2120,12 +2087,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             decryptTargetPath={decryptTarget?.path ?? null}
             decryptStage={decryptStage}
             decryptProgress={decryptProgress}
+            canUpload={canCreateSnippet}
             onBack={handleCloseFolder}
             onUpdateFolder={setOpenedFolder}
             onDownload={handleSafeDownload}
             onPreviewFile={setPreviewFile}
             onDecryptFile={openDecryptModal}
             onShareFile={openSingleShareModal}
+            onUploadFiles={onUploadFiles}
             activeLinkPaths={activeLinkPaths}
             showToast={showToast}
             onRefreshVault={onRefreshFiles}

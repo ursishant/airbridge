@@ -24,6 +24,7 @@ const (
 
 func (s *Server) registerPhase3Routes() {
 	s.mux.HandleFunc("POST /api/files/stat", s.handleFilesStat)
+	s.mux.HandleFunc("POST /api/files/mkdir", s.handleFilesMkdir)
 	s.mux.HandleFunc("POST /api/files/rename", s.handleFileRename)
 	s.mux.HandleFunc("POST /api/files/bulk-delete", s.handleBulkDelete)
 	s.mux.HandleFunc("DELETE /api/files/bulk-delete", s.handleBulkDelete)
@@ -87,6 +88,113 @@ func (s *Server) handleFilesStat(w http.ResponseWriter, r *http.Request) {
 		results = append(results, st)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+func (s *Server) handleFilesMkdir(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
+	if !s.requireUploadsAllowed(w, r) {
+		return
+	}
+	var body struct {
+		ParentPath string `json:"parentPath"`
+		Name       string `json:"name"`
+		Path       string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+		return
+	}
+
+	parentRel := strings.TrimSpace(body.ParentPath)
+	name := body.Name
+
+	if strings.TrimSpace(name) == "" && strings.TrimSpace(body.Path) != "" {
+		combined := strings.TrimSpace(body.Path)
+		if strings.ContainsRune(combined, '\\') ||
+			strings.ContainsRune(combined, '\x00') ||
+			strings.HasPrefix(combined, "/") ||
+			strings.HasSuffix(combined, "/") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid folder path"})
+			return
+		}
+		parts := strings.Split(combined, "/")
+		for _, seg := range parts {
+			if seg == "" || seg == "." || seg == ".." {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid folder path"})
+				return
+			}
+		}
+		name = parts[len(parts)-1]
+		if parentRel == "" && len(parts) > 1 {
+			parentRel = strings.Join(parts[:len(parts)-1], "/")
+		}
+	}
+
+	store, release := s.acquireStore()
+	defer release()
+
+	normParent := ""
+	if parentRel != "" {
+		var err error
+		normParent, err = vault.NormalizeRelPath(parentRel)
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid parent folder path"})
+			return
+		}
+		st, err := store.StatEntryFiltered(normParent, s.filePermitFunc(r))
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
+			return
+		}
+		if !st.Exists {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Parent folder not found"})
+			return
+		}
+		if !st.IsDirectory {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Parent path is not a directory"})
+			return
+		}
+	}
+
+	createdRel, err := store.Mkdir(normParent, name)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrInvalidName):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid folder name"})
+		case errors.Is(err, vault.ErrNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Parent folder not found"})
+		case errors.Is(err, vault.ErrConflict):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "A file or folder with that name already exists"})
+		default:
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access denied: Invalid folder path"})
+		}
+		return
+	}
+
+	topFolder := createdRel
+	if idx := strings.IndexByte(createdRel, '/'); idx >= 0 {
+		topFolder = createdRel[:idx]
+	}
+	isRootFolder := normParent == ""
+	affectedFolders := []string{}
+	if topFolder != "" {
+		affectedFolders = []string{topFolder}
+	}
+	s.hub.Broadcast(map[string]any{
+		"type":            "vault_changed",
+		"affectedFolders": affectedFolders,
+		"fullRefresh":     isRootFolder,
+	})
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"success":     true,
+		"path":        createdRel,
+		"name":        path.Base(createdRel),
+		"parentPath":  normParent,
+		"isDirectory": true,
+	})
 }
 
 func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {

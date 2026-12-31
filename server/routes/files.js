@@ -848,6 +848,7 @@ function createFilesRouter(options) {
         count: cached.count,
         totalBytes: cached.totalBytes,
         entries: cached.entries,
+        directories: cached.directories || [],
       };
     }
 
@@ -860,7 +861,10 @@ function createFilesRouter(options) {
     entry.promise = (async () => {
       try {
         const ROOT = path.resolve(resolveUploadsDir());
-        const entries = await collectArchiveEntriesAsync(dirPath, '');
+        const directories = [];
+        const entries = await collectArchiveEntriesAsync(dirPath, '', {
+          directories,
+        });
         let totalBytes = 0;
         for (let i = 0; i < entries.length; i++) {
           const e = entries[i];
@@ -871,7 +875,12 @@ function createFilesRouter(options) {
           e.relFromUploads = relFromUploads;
           e.normalizedKey = normalizeGrantTargetKey(relFromUploads);
         }
-        const result = { count: entries.length, totalBytes, entries };
+        const result = {
+          count: entries.length,
+          totalBytes,
+          entries,
+          directories,
+        };
         if (inflightDirStats.get(dirKey) === entry) {
           const nowDone = Date.now();
           pruneExpiredFolderCatalog(nowDone);
@@ -885,6 +894,7 @@ function createFilesRouter(options) {
             count: result.count,
             totalBytes: result.totalBytes,
             entries,
+            directories,
             cachedAt: nowDone,
           });
         }
@@ -5533,22 +5543,65 @@ function createFilesRouter(options) {
       const hasTargeted = Boolean(
         stateStore.targetedFiles && stateStore.targetedFiles.size > 0,
       );
-      const entries =
-        isHost || !hasTargeted || !(await hasTargetedEntriesInDir(dirPath))
-          ? (await getDirectoryStatsAsync(dirPath, dirMtimeMs)).entries
-          : (
-              await collectPermittedArchiveEntriesAsync(
-                dirPath,
-                req,
-                null,
-                dirMtimeMs,
-              )
-            ).permitted;
+      const dirStats = await getDirectoryStatsAsync(dirPath, dirMtimeMs);
+      const allEntries = dirStats.entries || [];
+      const allDirectories = dirStats.directories || [];
+      const needsTargetedFilter =
+        !isHost && hasTargeted && (await hasTargetedEntriesInDir(dirPath));
 
-      if (enforceNonEmpty && !isHost && hasTargeted && entries.length === 0) {
+      let entries = allEntries;
+      let excludedCount = 0;
+      if (needsTargetedFilter) {
+        const scan = await collectPermittedArchiveEntriesAsync(
+          dirPath,
+          req,
+          allEntries,
+          dirMtimeMs,
+        );
+        entries = scan.permitted;
+        excludedCount = scan.excludedCount;
+      }
+
+      if (
+        enforceNonEmpty &&
+        !isHost &&
+        excludedCount > 0 &&
+        entries.length === 0
+      ) {
         return res.status(403).json({
           error:
             'All files in this folder are targeted to specific recipients or expired',
+        });
+      }
+
+      let visibleDirectories = allDirectories;
+      if (
+        needsTargetedFilter &&
+        excludedCount > 0 &&
+        allDirectories.length > 0
+      ) {
+        const addAncestorDirs = (list, targetSet) => {
+          for (const item of list) {
+            const rel = String(item.archiveName || '').replace(/^\/+/, '');
+            let idx = rel.indexOf('/');
+            while (idx > 0) {
+              targetSet.add(rel.slice(0, idx));
+              idx = rel.indexOf('/', idx + 1);
+            }
+          }
+        };
+        const dirsWithAnyFile = new Set();
+        const dirsWithPermittedFile = new Set();
+        addAncestorDirs(allEntries, dirsWithAnyFile);
+        addAncestorDirs(entries, dirsWithPermittedFile);
+        visibleDirectories = allDirectories.filter((d) => {
+          const rel = String(d.archiveName || '').replace(/^\/+/, '');
+          if (!rel) return false;
+          // Hide subdirectories that only contain unpermitted targeted files
+          if (dirsWithAnyFile.has(rel) && !dirsWithPermittedFile.has(rel)) {
+            return false;
+          }
+          return true;
         });
       }
 
@@ -5576,7 +5629,26 @@ function createFilesRouter(options) {
         });
       }
 
-      return res.json({ folderName, totalBytes, files });
+      const directories = [];
+      for (const d of visibleDirectories) {
+        const relFromVault = path
+          .relative(ROOT, d.fullPath)
+          .replace(/\\/g, '/');
+        if (
+          !relFromVault ||
+          relFromVault.startsWith('..') ||
+          path.isAbsolute(relFromVault)
+        )
+          continue;
+        const relativePath = String(d.archiveName || relFromVault).replace(
+          /^\/+/,
+          '',
+        );
+        if (!relativePath || hasHiddenPathSegment(relativePath)) continue;
+        directories.push({ relativePath });
+      }
+
+      return res.json({ folderName, totalBytes, files, directories });
     } catch (err) {
       return res
         .status(500)
@@ -6502,6 +6574,185 @@ function createFilesRouter(options) {
   });
 
   // Inline rename for root files, root folders, and nested folder items
+  router.post(
+    '/files/mkdir',
+    checkUploadAllowedMiddleware,
+    async (req, res) => {
+      try {
+        const body = req.body || {};
+        let rawParentPath =
+          typeof body.parentPath === 'string' ? body.parentPath.trim() : '';
+        let rawName = typeof body.name === 'string' ? body.name : '';
+
+        if (!rawName && typeof body.path === 'string' && body.path.trim()) {
+          const combined = body.path.trim();
+          if (
+            combined.includes('\\') ||
+            combined.includes('\0') ||
+            combined.startsWith('/') ||
+            combined.endsWith('/')
+          ) {
+            return res.status(400).json({ error: 'Invalid folder path' });
+          }
+          const parts = combined.split('/');
+          if (parts.some((seg) => !seg || seg === '.' || seg === '..')) {
+            return res.status(400).json({ error: 'Invalid folder path' });
+          }
+          rawName = parts.pop() || '';
+          if (!rawParentPath && parts.length > 0) {
+            rawParentPath = parts.join('/');
+          }
+        }
+
+        const nameCheck = validateFilenameSegment(rawName, { trim: true });
+        if (!nameCheck.ok) {
+          return res.status(400).json({ error: nameCheck.error });
+        }
+        const folderName = nameCheck.name;
+
+        const ROOT = path.resolve(resolveUploadsDir());
+        const isSimulatedPeer = Boolean(
+          req.headers && req.headers['x-airbridge-simulated-peer'],
+        );
+        const isHost = isHostRequest(req) && !isSimulatedPeer;
+
+        let parentFullPath = ROOT;
+        let parentRel = '';
+
+        if (rawParentPath) {
+          if (
+            rawParentPath.includes('..') ||
+            path.isAbsolute(rawParentPath) ||
+            rawParentPath.includes('\0') ||
+            rawParentPath.includes('\\')
+          ) {
+            return res
+              .status(403)
+              .json({ error: 'Access denied: Invalid parent folder path' });
+          }
+
+          const resolved = await resolveSafeVaultEntry(req, rawParentPath, {
+            alreadyDecoded: true,
+            invalidPathMessage: 'Access denied: Invalid parent folder path',
+            notFoundMessage: 'Parent folder not found',
+            expectedType: 'directory',
+            wrongTypeMessage: 'Parent path is not a directory',
+            symlinkDetailPrefix: 'Mkdir parent blocked',
+          });
+          if (!resolved.ok) {
+            return res.status(resolved.status).json({ error: resolved.error });
+          }
+
+          parentFullPath = path.resolve(resolved.fullPath);
+          parentRel = resolved.relFromUploads;
+
+          if (!parentFullPath.startsWith(ROOT + path.sep)) {
+            return res
+              .status(403)
+              .json({ error: 'Access denied: Invalid parent folder path' });
+          }
+
+          if (!isHost && hasTargetedEntriesForRel(parentRel)) {
+            const { permitted, excludedCount } =
+              await collectPermittedArchiveEntriesAsync(
+                parentFullPath,
+                req,
+                null,
+                resolved.stat.mtimeMs,
+              );
+            if (excludedCount > 0 && permitted.length === 0) {
+              return res.status(403).json({
+                error:
+                  'Forbidden: parent folder contains only restricted targeted files',
+              });
+            }
+          }
+        }
+
+        const destFullPath = path.resolve(parentFullPath, folderName);
+        if (
+          path.dirname(destFullPath) !== parentFullPath ||
+          !destFullPath.startsWith(ROOT + path.sep)
+        ) {
+          return res
+            .status(403)
+            .json({ error: 'Access denied: Invalid folder path' });
+        }
+
+        if (!(await isSafeVaultPathAsync(ROOT, destFullPath))) {
+          recordSecurityEvent('symlink_blocked', {
+            ip: getNormalizedRemoteAddress(req),
+            detail: `Mkdir destination blocked: ${folderName.slice(0, 80)}`,
+          });
+          return res
+            .status(403)
+            .json({ error: 'Forbidden: symbolic links are not allowed' });
+        }
+
+        const createdRel = path
+          .relative(ROOT, destFullPath)
+          .replace(/\\/g, '/');
+        if (!createdRel || hasHiddenPathSegment(createdRel)) {
+          return res
+            .status(400)
+            .json({ error: 'Hidden dot-prefixed names are not allowed' });
+        }
+
+        let exists = false;
+        try {
+          await fs.promises.lstat(destFullPath);
+          exists = true;
+        } catch (err) {
+          if (!err || err.code !== 'ENOENT') {
+            throw err;
+          }
+        }
+        if (exists) {
+          return res
+            .status(409)
+            .json({ error: 'A file or folder with that name already exists' });
+        }
+
+        try {
+          await fs.promises.mkdir(destFullPath);
+        } catch (err) {
+          if (err && err.code === 'EEXIST') {
+            return res
+              .status(409)
+              .json({
+                error: 'A file or folder with that name already exists',
+              });
+          }
+          throw err;
+        }
+
+        const topFolder = getTopFolderFromRelativePath(createdRel, true);
+        const isRootFolder = !parentRel;
+        invalidateCache(isRootFolder ? null : topFolder ? [topFolder] : []);
+
+        if (typeof broadcast === 'function') {
+          broadcast({
+            type: 'vault_changed',
+            affectedFolders: topFolder ? [topFolder] : [],
+            fullRefresh: isRootFolder,
+          });
+        }
+
+        return res.status(201).json({
+          success: true,
+          path: createdRel,
+          name: folderName,
+          parentPath: parentRel,
+          isDirectory: true,
+        });
+      } catch (err) {
+        return res
+          .status(500)
+          .json({ error: err?.message || 'Failed to create folder' });
+      }
+    },
+  );
+
   router.post('/files/rename', async (req, res) => {
     try {
       const body = req.body || {};

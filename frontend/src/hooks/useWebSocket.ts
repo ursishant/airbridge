@@ -1911,7 +1911,7 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'file_deleted': {
-              const deletedFilename = data.filename;
+              const deletedFilename = data.filename || data.path;
               if (deletedFilename) {
                 setRecentUploadedFiles((prev) => prev.filter((f) => f.name !== deletedFilename));
                 window.dispatchEvent(new CustomEvent('airbridge_file_deleted', { detail: { filename: deletedFilename } }));

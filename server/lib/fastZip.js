@@ -135,8 +135,14 @@ function compareArchiveName(a, b) {
 /**
  * Non-blocking async parallel archive entry collector for huge folders.
  */
-async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
+async function collectArchiveEntriesAsync(
+  dirPath,
+  prefixDir = '',
+  options = null,
+) {
   const entries = [];
+  const directories =
+    options && Array.isArray(options.directories) ? options.directories : null;
   const queue = [dirPath];
 
   while (queue.length > 0) {
@@ -158,8 +164,21 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
             name.endsWith('.part')
           )
             continue;
+          if (
+            typeof dirent.isSymbolicLink === 'function' &&
+            dirent.isSymbolicLink()
+          )
+            continue;
           const full = path.join(current, name);
           if (dirent.isDirectory()) {
+            if (directories) {
+              const rel = path.relative(dirPath, full).replace(/\\/g, '/');
+              const archiveName = prefixDir ? `${prefixDir}/${rel}` : rel;
+              directories.push({
+                fullPath: full,
+                archiveName: archiveName.replace(/^\/+/, ''),
+              });
+            }
             queue.push(full);
           } else if (dirent.isFile()) {
             statJobs.push(full);
@@ -175,7 +194,16 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
               } catch {
                 return;
               }
+              if (st.isSymbolicLink()) return;
               if (st.isDirectory()) {
+                if (directories) {
+                  const rel = path.relative(dirPath, full).replace(/\\/g, '/');
+                  const archiveName = prefixDir ? `${prefixDir}/${rel}` : rel;
+                  directories.push({
+                    fullPath: full,
+                    archiveName: archiveName.replace(/^\/+/, ''),
+                  });
+                }
                 queue.push(full);
               } else if (st.isFile()) {
                 const rel = path.relative(dirPath, full).replace(/\\/g, '/');
@@ -194,6 +222,9 @@ async function collectArchiveEntriesAsync(dirPath, prefixDir = '') {
     );
   }
   entries.sort(compareArchiveName);
+  if (directories) {
+    directories.sort(compareArchiveName);
+  }
   return entries;
 }
 

@@ -1085,8 +1085,9 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		s.persistConfig()
 	}
 	s.hub.Broadcast(map[string]any{
-		"type": "file_deleted",
-		"path": normRel,
+		"type":     "file_deleted",
+		"path":     normRel,
+		"filename": normRel,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
