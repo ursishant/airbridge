@@ -20,6 +20,7 @@ import {
 import { SkipLink } from './components/SkipLink';
 import { AirDropRadar } from './components/AirDropRadar';
 import { FileTransfer, type TransferTimingRecord } from './components/FileTransfer';
+import { normalizeVaultDir, prefixUploadRelativePath } from './utils/vaultExplorer';
 import {
   M3AirDropIcon,
   M3ClipboardIcon,
@@ -1033,10 +1034,13 @@ const RoomDashboardContent: React.FC = () => {
     });
   }, [enqueueUpload, deviceName, encryptPassphrase, serverInfo?.skipClientUploadHash]);
 
+  const [currentVaultDir, setCurrentVaultDir] = useState('');
+
   const handleGlobalUpload = useCallback((
     items: TraversedFile[] | FileList | File[],
     _isFromInput = false,
-    explicitTargetIds?: string[]
+    explicitTargetIds?: string[],
+    explicitTargetDir?: string
   ) => {
     if (!items || (items as any).length === 0) return;
 
@@ -1065,11 +1069,25 @@ const RoomDashboardContent: React.FC = () => {
 
     if (normalized.length === 0) return;
 
-    const { shareable, skippedHidden } = partitionHiddenFiles(normalized);
-    if (shareable.length === 0) {
+    const { shareable: rawShareable, skippedHidden } = partitionHiddenFiles(normalized);
+    if (rawShareable.length === 0) {
       showToast(t('app.hiddenFilesBlocked'), 'error');
       return;
     }
+
+    const effectiveTargetDir = normalizeVaultDir(
+      explicitTargetDir !== undefined
+        ? explicitTargetDir
+        : activeTabRef.current === 'files'
+          ? currentVaultDir
+          : ''
+    );
+    const shareable = effectiveTargetDir
+      ? rawShareable.map((item) => ({
+          ...item,
+          relativePath: prefixUploadRelativePath(item.relativePath, effectiveTargetDir),
+        }))
+      : rawShareable;
 
     if (explicitTargetIds && explicitTargetIds.length > 0) {
       setSelectedTargetIds(explicitTargetIds);
@@ -1141,7 +1159,14 @@ const RoomDashboardContent: React.FC = () => {
         'info',
       );
     }
-  }, [isOfficeLocked, serverInfo?.isHost, serverInfo?.availableUploadBytes, roomSettings.allowUploads, instantSend, encryptEnabled, stagedItems.length, selectedTargetIds, dispatchUpload, stageFiles, refreshInfo, handleTabChange, showToast, t]);
+  }, [isOfficeLocked, serverInfo?.isHost, serverInfo?.availableUploadBytes, roomSettings.allowUploads, currentVaultDir, instantSend, encryptEnabled, stagedItems.length, selectedTargetIds, dispatchUpload, stageFiles, refreshInfo, handleTabChange, showToast, t]);
+
+  const handleVaultUploadFiles = useCallback(
+    (files: FileList | File[], targetDir?: string) => {
+      handleGlobalUpload(files, true, undefined, targetDir);
+    },
+    [handleGlobalUpload]
+  );
 
   useEffect(() => {
     stageIncomingFilesRef.current = handleGlobalUpload;
@@ -1557,9 +1582,22 @@ const RoomDashboardContent: React.FC = () => {
     }
   };
 
+  const islandToggleRef = useRef<(() => HTMLElement | null) | null>(null);
+  const setIslandToggle = useCallback((fn: (() => HTMLElement | null) | null) => {
+    islandToggleRef.current = fn;
+  }, []);
+  const getIslandToggle = () => islandToggleRef.current?.() ?? null;
+  const { scheduleFocus } = useFocusTransition();
+
+  const focusMainFallback = () => {
+    focusFallbackElement();
+    return null;
+  };
+
   const handleDismissPwaBanner = () => {
     persistPwaInstallDismissed();
     setIsPwaBannerDismissed(true);
+    scheduleFocus(null, { fallback: focusMainFallback });
   };
 
   const pwaInstallMode = resolvePwaInstallBannerMode({
@@ -1904,7 +1942,6 @@ const RoomDashboardContent: React.FC = () => {
 
   const deviceApproveButtonRef = useRef<HTMLButtonElement | null>(null);
   const shareAcceptButtonRef = useRef<HTMLButtonElement | null>(null);
-  const { scheduleFocus } = useFocusTransition();
 
   const scheduleApprovalFocus = (
     hasMoreCurrent: boolean,
@@ -1914,12 +1951,7 @@ const RoomDashboardContent: React.FC = () => {
   ) => {
     scheduleFocus(
       () => (hasMoreCurrent ? currentRef.current : hasOther ? otherRef.current : null),
-      {
-        fallback: () => {
-          focusFallbackElement();
-          return null;
-        },
-      }
+      { fallback: focusMainFallback }
     );
   };
 
@@ -2019,6 +2051,7 @@ const RoomDashboardContent: React.FC = () => {
         onReconnect={retryConnection}
         onOpenSecuritySettings={() => openOfficeSecuritySettings()}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
+        onIslandToggleTarget={setIslandToggle}
         onUpdateName={updateDeviceName}
         onRingDevice={ringDevice}
         onPingMac={pingHost}
@@ -2603,6 +2636,9 @@ const RoomDashboardContent: React.FC = () => {
               pendingFolderToOpen={pendingFolderToOpen}
               onPendingFolderConsumed={handlePendingFolderConsumed}
               defaultFileView={uiPrefs.defaultFileView || 'table'}
+              currentDir={currentVaultDir}
+              onCurrentDirChange={setCurrentVaultDir}
+              onUploadFiles={handleVaultUploadFiles}
             />
           </m.div>
         )}
@@ -2886,6 +2922,7 @@ const RoomDashboardContent: React.FC = () => {
           <OfficeSecuritySettingsModal
             isOpen={isOfficeSecurityOpen}
             onClose={() => setIsOfficeSecurityOpen(false)}
+            fallbackReturnFocusTarget={getIslandToggle}
             initialTab={officeSecurityInitialTab}
             officeSecurityEnabled={officeSecurityEnabled}
             officePin={officePin}
@@ -2968,6 +3005,7 @@ const RoomDashboardContent: React.FC = () => {
           <NetworkTroubleshooterModal
             isOpen={isDiagnosticsOpen}
             onClose={() => setIsDiagnosticsOpen(false)}
+            fallbackReturnFocusTarget={getIslandToggle}
             isConnected={isConnected}
             connectionState={connectionState}
             lastCloseEvent={lastCloseEvent}
@@ -3007,6 +3045,7 @@ const RoomDashboardContent: React.FC = () => {
           <CommandPaletteModal
             isOpen={isCommandOpen}
             onClose={() => setIsCommandOpen(false)}
+            fallbackReturnFocusTarget={getIslandToggle}
             theme={theme}
             isHost={Boolean(serverInfo?.isHost)}
             files={vaultFilesList}
