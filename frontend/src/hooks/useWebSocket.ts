@@ -5,12 +5,9 @@ import {
   isFeatureUnavailableResponse,
   type ServerCapabilities,
 } from '../utils/serverCapabilities';
-import {
-  clampVolumePercent,
-  normalizeRemoteMediaState,
-  resolveMediaErrorTranslationKey,
-  type MediaAction,
-  type RemoteMediaState,
+import type {
+  MediaAction,
+  RemoteMediaState,
 } from '../utils/remoteMedia';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -1991,16 +1988,22 @@ export function useWebSocket(options?: UseWebSocketOptions) {
             }
 
             case 'media_state_update': {
-              const normalized = normalizeRemoteMediaState(data.payload ?? data);
-              if (normalized) {
-                setMediaState(normalized);
-              }
+              const rawMedia = data.payload ?? data;
+              void import('../utils/remoteMedia').then(({ normalizeRemoteMediaState }) => {
+                const normalized = normalizeRemoteMediaState(rawMedia);
+                if (normalized) {
+                  setMediaState(normalized);
+                }
+              });
               break;
             }
 
             case 'media_error': {
-              const errKey = resolveMediaErrorTranslationKey(data);
-              showToast(translate(getActiveLocale(), errKey), 'error');
+              const mediaErr = data;
+              void import('../utils/remoteMedia').then(({ resolveMediaErrorTranslationKey }) => {
+                const errKey = resolveMediaErrorTranslationKey(mediaErr);
+                showToast(translate(getActiveLocale(), errKey), 'error');
+              });
               if (
                 data.code === 'PERMISSION_DENIED' ||
                 data.reason === 'disabled_by_host'
@@ -3256,7 +3259,11 @@ export function useWebSocket(options?: UseWebSocketOptions) {
   );
 
   const setHostVolume = useCallback(
-    (volume: number): boolean => sendWsFrame({ type: 'volume_set', volume: clampVolumePercent(volume) }),
+    (volume: number): boolean =>
+      sendWsFrame({
+        type: 'volume_set',
+        volume: Number.isFinite(volume) ? Math.max(0, Math.min(100, Math.round(volume))) : 0,
+      }),
     [sendWsFrame]
   );
 
