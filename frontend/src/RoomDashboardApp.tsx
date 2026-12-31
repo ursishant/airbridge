@@ -537,7 +537,8 @@ const RoomDashboardContent: React.FC = () => {
   const [officeSecurityInitialTab, setOfficeSecurityInitialTab] = useState<HostSettingsTabId | undefined>(undefined);
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const islandModalReturnFocusRef = useRef<HTMLElement | null>(null);
-  const restoreIslandFocus = () => {
+  const closeIslandModal = (setOpen: (open: boolean) => void) => () => {
+    setOpen(false);
     const target = islandModalReturnFocusRef.current;
     islandModalReturnFocusRef.current = null;
     if (target) {
@@ -546,18 +547,9 @@ const RoomDashboardContent: React.FC = () => {
       });
     }
   };
-  const closeOfficeSecurity = () => {
-    setIsOfficeSecurityOpen(false);
-    restoreIslandFocus();
-  };
-  const closeDiagnostics = () => {
-    setIsDiagnosticsOpen(false);
-    restoreIslandFocus();
-  };
-  const closeCommandPalette = () => {
-    setIsCommandOpen(false);
-    restoreIslandFocus();
-  };
+  const closeOfficeSecurity = closeIslandModal(setIsOfficeSecurityOpen);
+  const closeDiagnostics = closeIslandModal(setIsDiagnosticsOpen);
+  const closeCommandPalette = closeIslandModal(setIsCommandOpen);
   const openOfficeSecuritySettings = useCallback((initialTab?: HostSettingsTabId) => {
     setOfficeSecurityInitialTab(initialTab);
     setIsOfficeSecurityOpen(true);
@@ -865,6 +857,8 @@ const RoomDashboardContent: React.FC = () => {
   }, []);
   const [encryptPassphrase, setEncryptPassphrase] = useState('');
   const [initialShareTarget, setInitialShareTarget] = useState<'files' | 'text' | null>(null);
+  const pendingDeepLinkShareRef = useRef<ShareQueryState[]>([]);
+  const hasHandledInitialShareRef = useRef(false);
   const isConsumingShareRef = useRef(false);
   const pendingShareRecheckRef = useRef(false);
   const lastShareNoticeRef = useRef<{ key: string; at: number } | null>(null);
@@ -1583,11 +1577,8 @@ const RoomDashboardContent: React.FC = () => {
     setIsPwaBannerDismissed(true);
     requestAnimationFrame(() => {
       const main = document.getElementById('main-content');
-      if (main) {
-        main.focus({ preventScroll: true });
-      } else {
-        focusFallbackElement();
-      }
+      if (main) main.focus({ preventScroll: true });
+      else focusFallbackElement();
     });
   };
 
@@ -1719,33 +1710,38 @@ const RoomDashboardContent: React.FC = () => {
       pendingShareRecheckRef.current = true;
       return;
     }
-
     isConsumingShareRef.current = true;
 
     loadShareTarget()
       .then(async ({ consumeStagedShares, formatSharedText }) => {
         const records = await consumeStagedShares();
-        if (records.length === 0) return;
+        const deepLinkShares = pendingDeepLinkShareRef.current.splice(0);
+        if (records.length === 0 && deepLinkShares.length === 0) return;
 
         const stagedFiles: TraversedFile[] = [];
         const textSnippets: string[] = [];
+        let shortcutUploadedCount = 0;
+
+        for (const deepLink of deepLinkShares) {
+          const deepLinkText = formatSharedText({
+            title: deepLink.shareTitle || undefined,
+            text: deepLink.shareText || undefined,
+            url: deepLink.shareUrl || undefined,
+          });
+          if (deepLinkText) textSnippets.push(deepLinkText);
+          if (deepLink.shortcutUploadedCount) {
+            shortcutUploadedCount += deepLink.shortcutUploadedCount;
+          }
+        }
 
         for (const rec of records) {
-          if (Array.isArray(rec.files) && rec.files.length > 0) {
+          if (Array.isArray(rec.files)) {
             for (const f of rec.files) {
-              if (f instanceof File) {
-                stagedFiles.push({ file: f, relativePath: f.name || 'shared-file' });
-              }
+              if (f instanceof File) stagedFiles.push({ file: f, relativePath: f.name || 'shared-file' });
             }
           }
-          const formatted = formatSharedText({
-            title: rec.title,
-            text: rec.text,
-            url: rec.url,
-          });
-          if (formatted) {
-            textSnippets.push(formatted);
-          }
+          const formatted = formatSharedText(rec);
+          if (formatted) textSnippets.push(formatted);
         }
 
         if (textSnippets.length > 0) {
@@ -1753,13 +1749,13 @@ const RoomDashboardContent: React.FC = () => {
           const canUseClipboard = Boolean(serverInfo?.isHost || roomSettings.allowClipboard !== false);
           if (canUseClipboard) {
             setSharedClipboardDraft(combinedText);
-            if (stagedFiles.length === 0) {
+            if (stagedFiles.length === 0 && shortcutUploadedCount === 0) {
               handleTabChange('clipboard');
               showToast(t('app.sharedContentReadySync'), 'info');
             }
           } else {
             setSharedChatDraft(combinedText);
-            if (stagedFiles.length === 0) {
+            if (stagedFiles.length === 0 && shortcutUploadedCount === 0) {
               handleTabChange('chat');
               showToast(t('app.sharedContentReadySend'), 'info');
             }
@@ -1774,6 +1770,14 @@ const RoomDashboardContent: React.FC = () => {
               count: stagedFiles.length.toLocaleString(),
             }),
             'info',
+          );
+        } else if (shortcutUploadedCount > 0) {
+          handleTabChange('files');
+          showToast(
+            t(shortcutUploadedCount === 1 ? 'app.shortcutUploadedOne' : 'app.shortcutUploadedMany', {
+              count: shortcutUploadedCount.toLocaleString(),
+            }),
+            'success',
           );
         }
       })
@@ -1792,11 +1796,20 @@ const RoomDashboardContent: React.FC = () => {
 
   const handleRuntimeShareLaunch = useCallback(
     (shareState: ShareQueryState) => {
+      const hasDeepLinkPayload = Boolean(
+        shareState.shareTitle ||
+          shareState.shareText ||
+          shareState.shareUrl ||
+          shareState.shortcutUploadedCount,
+      );
       if (shareState.shareError === 'storage_failed') {
         showDeduplicatedShareNotice('app.shareStorageFailed', 'error');
         return;
       }
-      if (!shareState.shareTarget) return;
+      if (!shareState.shareTarget && !hasDeepLinkPayload) return;
+      if (hasDeepLinkPayload) {
+        pendingDeepLinkShareRef.current.push(shareState);
+      }
       if (isOfficeLocked) {
         showDeduplicatedShareNotice('app.enterPinToCompleteShare', 'info');
         return;
@@ -1829,12 +1842,21 @@ const RoomDashboardContent: React.FC = () => {
     let active = true;
 
     void loadShareTarget().then(({ readAndClearShareQueryParams }) => {
-      if (!active) return;
+      if (!active || hasHandledInitialShareRef.current) return;
+      hasHandledInitialShareRef.current = true;
       const initial = readAndClearShareQueryParams();
-      if (initial.shareTarget) {
-        setInitialShareTarget(initial.shareTarget);
+      const hasDeepLinkPayload = Boolean(
+        initial.shareTitle ||
+          initial.shareText ||
+          initial.shareUrl ||
+          initial.shortcutUploadedCount,
+      );
+      if (initial.shareTarget || hasDeepLinkPayload) {
+        setInitialShareTarget(
+          initial.shareTarget ?? (initial.shortcutUploadedCount ? 'files' : 'text'),
+        );
       }
-      if (initial.shareError || initial.shareTarget) {
+      if (initial.shareError || initial.shareTarget || hasDeepLinkPayload) {
         handleRuntimeShareLaunchRef.current(initial);
       }
     });
@@ -1848,7 +1870,13 @@ const RoomDashboardContent: React.FC = () => {
         void loadShareTarget().then(({ parseShareQueryParams }) => {
           if (!active) return;
           const parsed = parseShareQueryParams(targetUrl);
-          if (parsed.shareTarget || parsed.shareError) {
+          const hasDeepLinkPayload = Boolean(
+            parsed.shareTitle ||
+              parsed.shareText ||
+              parsed.shareUrl ||
+              parsed.shortcutUploadedCount,
+          );
+          if (parsed.shareTarget || parsed.shareError || hasDeepLinkPayload) {
             handleRuntimeShareLaunchRef.current(parsed);
           }
         });
