@@ -2279,6 +2279,25 @@ function getHelpText(commandOrOptions = null, options = {}) {
   return renderGlobalHelp();
 }
 
+function isHyphenPrefixedShareIdentifier(arg) {
+  if (typeof arg !== 'string' || !arg.startsWith('-') || arg === '-') {
+    return false;
+  }
+  // Signed share token: <8-char base64url id>.<base64url sig> (CLI flags never contain '.')
+  if (/^-[A-Za-z0-9_-]{7}\.[A-Za-z0-9_-]{8,}$/.test(arg)) {
+    return true;
+  }
+  // Single-hyphen 8-char base64url share link ID (never matches -x short flags or --long flags)
+  if (/^-[A-Za-z0-9_][A-Za-z0-9_-]{6}$/.test(arg)) {
+    return true;
+  }
+  // Double-hyphen 8-char base64url share link ID containing at least one uppercase, digit, or '_'
+  if (/^--[A-Za-z0-9_-]{6}$/.test(arg) && /[A-Z0-9_]/.test(arg.slice(2))) {
+    return true;
+  }
+  return false;
+}
+
 function parseArgs(argv, env = process.env) {
   const envUrl = readEnvString(env, 'AIRBRIDGE_URL');
   const envHost = readEnvString(env, 'AIRBRIDGE_HOST');
@@ -2669,6 +2688,14 @@ function parseArgs(argv, env = process.env) {
     }
 
     if (arg.startsWith('-') && arg !== '-') {
+      if (
+        parsed.command === 'wait' &&
+        parsed.paths.length === 0 &&
+        isHyphenPrefixedShareIdentifier(arg)
+      ) {
+        parsed.paths.push(arg);
+        continue;
+      }
       throw new Error(`Unknown option: ${arg}`);
     }
 

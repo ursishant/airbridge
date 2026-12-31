@@ -748,6 +748,48 @@ describe('bin/lib/args.js consolidated option parsing and action validation', ()
       () => parseArgs(['wait', '--zip', 'id-1'], {}),
       /Cannot use --zip with "wait"/i,
     );
+
+    // Base64url share link IDs and tokens can start with '-' or '--'
+    const parsedHyphenId = parseArgs(
+      ['wait', '-KNxZOcg', '--wait-timeout', '150ms', '--json'],
+      {},
+    );
+    assert.equal(parsedHyphenId.command, 'wait');
+    assert.deepEqual(parsedHyphenId.paths, ['-KNxZOcg']);
+    assert.equal(parsedHyphenId.waitTimeoutMs, 150);
+    assert.equal(parsedHyphenId.json, true);
+
+    const parsedHyphenToken = parseArgs(
+      ['wait', '-KNxZOcg.faL3WHscc_kvmdRx', '--ephemeral'],
+      {},
+    );
+    assert.equal(parsedHyphenToken.command, 'wait');
+    assert.deepEqual(parsedHyphenToken.paths, ['-KNxZOcg.faL3WHscc_kvmdRx']);
+    assert.equal(parsedHyphenToken.ephemeral, true);
+
+    const parsedDoubleHyphenToken = parseArgs(
+      ['wait', '--NxZOcg.faL3WHscc_kvmdRx', '--json'],
+      {},
+    );
+    assert.equal(parsedDoubleHyphenToken.command, 'wait');
+    assert.deepEqual(parsedDoubleHyphenToken.paths, [
+      '--NxZOcg.faL3WHscc_kvmdRx',
+    ]);
+    assert.equal(parsedDoubleHyphenToken.json, true);
+
+    const parsedDoubleHyphenId = parseArgs(['wait', '--NxZOcg', '--json'], {});
+    assert.equal(parsedDoubleHyphenId.command, 'wait');
+    assert.deepEqual(parsedDoubleHyphenId.paths, ['--NxZOcg']);
+    assert.equal(parsedDoubleHyphenId.json, true);
+
+    assert.throws(
+      () => parseArgs(['wait', '--bogus', 'id-1'], {}),
+      /Unknown option: --bogus/,
+    );
+    assert.throws(
+      () => parseArgs(['wait', '-z', 'id-1'], {}),
+      /Unknown option: -z/,
+    );
   });
 
   it('parses --no-verify for send, get, and watch, documents it in help, and rejects it on unsupported commands', () => {
