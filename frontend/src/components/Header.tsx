@@ -132,6 +132,7 @@ interface HeaderProps {
   onReconnect?: () => void;
   onOpenSecuritySettings?: () => void;
   onOpenCommandPalette?: () => void;
+  onIslandModalOpen?: (returnFocusTarget: HTMLElement | null) => void;
   onUpdateName: (name: string) => void;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onPingMac: () => void;
@@ -186,6 +187,7 @@ export const Header: React.FC<HeaderProps> = ({
   onReconnect,
   onOpenSecuritySettings,
   onOpenCommandPalette,
+  onIslandModalOpen,
   onUpdateName,
   onRingDevice,
   onPingMac,
@@ -208,6 +210,10 @@ export const Header: React.FC<HeaderProps> = ({
   const leftToggleRef = useRef<HTMLButtonElement | null>(null);
   const rightToggleRef = useRef<HTMLButtonElement | null>(null);
   const lastToggleTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const collapseForModal = () => {
+    onIslandModalOpen?.(lastToggleTriggerRef.current ?? rightToggleRef.current);
+    setIsExpanded(false);
+  };
   const editNameButtonRef = useRef<HTMLButtonElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
   const undoPillRef = useRef<HTMLDivElement | null>(null);
@@ -851,7 +857,7 @@ export const Header: React.FC<HeaderProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            setIsExpanded(false);
+                            collapseForModal();
                             onOpenCommandPalette();
                           }}
                           {...createPrefetchHandlers(LazyCommandPaletteModal.preload)}
@@ -963,7 +969,7 @@ export const Header: React.FC<HeaderProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                setIsExpanded(false);
+                                collapseForModal();
                                 onOpenDiagnostics();
                               }}
                               {...createPrefetchHandlers(LazyNetworkTroubleshooterModal.preload)}
@@ -978,7 +984,7 @@ export const Header: React.FC<HeaderProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                setIsExpanded(false);
+                                collapseForModal();
                                 onOpenSecuritySettings();
                               }}
                               {...createPrefetchHandlers(LazyOfficeSecuritySettingsModal.preload)}

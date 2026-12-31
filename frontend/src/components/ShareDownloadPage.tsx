@@ -565,6 +565,16 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
     };
   }, [locale, retryNonce, t, token]);
 
+  const errorHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const prevShowingErrorStateRef = useRef(false);
+  const isShowingErrorState = !loading && Boolean(errorState);
+  useEffect(() => {
+    if (isShowingErrorState && !prevShowingErrorStateRef.current) {
+      errorHeadingRef.current?.focus({ preventScroll: true });
+    }
+    prevShowingErrorStateRef.current = isShowingErrorState;
+  }, [isShowingErrorState]);
+
   const resetToTerminalShareState = useCallback(
     (nextError: {
       status: ShareErrorStatus;
@@ -1715,14 +1725,14 @@ export const ShareDownloadPage: React.FC<ShareDownloadPageProps> = ({ token }) =
             </p>
           </div>
         ) : errorState ? (
-          <div className="px-6 py-10 flex flex-col items-center text-center gap-3">
+          <div role="alert" className="px-6 py-10 flex flex-col items-center text-center gap-3">
             <div
               className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center"
               style={{ color: 'var(--status-danger-text)' }}
             >
               <ShieldAlert className="w-6 h-6" />
             </div>
-            <h1 className="font-display text-lg font-semibold tracking-tight">
+            <h1 ref={errorHeadingRef} tabIndex={-1} className="font-display text-lg font-semibold tracking-tight">
               {getErrorHeading(errorState.status, errorState.mode)}
             </h1>
             <p className="text-xs leading-relaxed max-w-xs" style={{ color: 'var(--text-secondary)' }}>

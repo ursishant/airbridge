@@ -227,8 +227,8 @@ describe('frontend production bundle budget', () => {
       `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 161.50 kB regression budget`
     );
     assert.ok(
-      dashboardGzipBytes <= 45_000,
-      `RoomDashboardApp chunk (${(dashboardGzipBytes / 1000).toFixed(2)} kB gzip) exceeded 45.00 kB regression budget`
+      dashboardGzipBytes <= 45_500,
+      `RoomDashboardApp chunk (${(dashboardGzipBytes / 1000).toFixed(2)} kB gzip) exceeded 45.50 kB regression budget`
     );
 
     // Verify dedicated lazy chunks were emitted

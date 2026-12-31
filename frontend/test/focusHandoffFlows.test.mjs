@@ -1666,6 +1666,298 @@ async function testHostLiveClipboardSyncBusyFocus(browser, baseUrl, screenshotDi
   console.log('  [PASS] RoomDashboardApp: Host Live Clipboard Sync switch keeps focus while PATCH is in flight (desktop & mobile)');
 }
 
+async function testDynamicIslandModalsAndPwaBannerFocus(browser, baseUrl, screenshotDir) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    reducedMotion: 'reduce',
+    serviceWorkers: 'block',
+  });
+  try {
+    await context.addInitScript(() => {
+      localStorage.removeItem('airbridge_pwa_install_dismissed');
+      localStorage.removeItem('airbridge_ui_prefs');
+      const hostServerInfo = {
+        primaryIp: '192.168.1.42',
+        port: 5050,
+        httpsPort: 5443,
+        mdnsActive: true,
+        localHostname: 'airbridge.local',
+        os: 'macOS',
+        isMac: true,
+        isWindows: false,
+        isLinux: false,
+        isHost: true,
+        allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+        officeSecurity: { enabled: false },
+        hostClipboardSync: { paused: false, excludePasswords: true },
+      };
+
+      class MockWebSocket {
+        static CONNECTING = 0;
+        static OPEN = 1;
+        static CLOSING = 2;
+        static CLOSED = 3;
+
+        constructor(url) {
+          this.url = url;
+          this.readyState = MockWebSocket.CONNECTING;
+          this.onopen = null;
+          this.onmessage = null;
+          this.onclose = null;
+          this.onerror = null;
+          queueMicrotask(() => {
+            if (this.readyState !== MockWebSocket.CONNECTING) return;
+            this.readyState = MockWebSocket.OPEN;
+            if (typeof this.onopen === 'function') this.onopen({ type: 'open' });
+            queueMicrotask(() => {
+              if (typeof this.onmessage === 'function') {
+                this.onmessage({
+                  data: JSON.stringify({
+                    type: 'init',
+                    deviceId: 'host-self',
+                    serverInfo: hostServerInfo,
+                    devices: [
+                      {
+                        id: 'host-self',
+                        name: 'MacBook Pro',
+                        os: 'macOS',
+                        ip: '192.168.1.42',
+                        connectedAt: Date.now(),
+                      },
+                      {
+                        id: 'peer-1',
+                        name: 'iPhone 15',
+                        os: 'iOS',
+                        ip: '192.168.1.99',
+                        connectedAt: Date.now(),
+                      },
+                    ],
+                    roomSettings: {
+                      roomName: 'AirBridge Room',
+                      maxParticipants: 0,
+                      allowUploads: true,
+                      allowChat: true,
+                      allowClipboard: true,
+                      collisionPolicy: 'auto_suffix',
+                    },
+                  }),
+                });
+              }
+            });
+          });
+        }
+        send() {}
+        close() {
+          this.readyState = MockWebSocket.CLOSED;
+        }
+      }
+
+      window.WebSocket = MockWebSocket;
+    });
+
+    const page = await context.newPage();
+    await page.route('**/api/**', async (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/api/info') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            primaryIp: '192.168.1.42',
+            port: 5050,
+            httpsPort: 5443,
+            mdnsActive: true,
+            localHostname: 'airbridge.local',
+            os: 'macOS',
+            isMac: true,
+            isWindows: false,
+            isLinux: false,
+            isHost: true,
+            allIps: [{ address: '192.168.1.42', interface: 'en0', isWifi: true }],
+            officeSecurity: { enabled: false },
+            hostClipboardSync: { paused: false, excludePasswords: true },
+          }),
+        });
+        return;
+      }
+      if (pathname === '/api/files') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ files: [] }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+    });
+
+    await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+    const toggleButtons = page.locator('header button[aria-expanded]');
+    await toggleButtons.nth(1).waitFor({ state: 'visible', timeout: 15000 });
+    await waitForRafs(page, 4);
+
+    // 1. Dynamic Island -> Diagnostics, Security, Command Palette -> Escape restores focus to Dynamic Island toggle button
+    const rightToggle = toggleButtons.nth(1);
+    const modalFlows = [
+      { name: 'Diagnostics', trigger: () => page.locator('header button', { hasText: /^Diagnostics$/ }) },
+      { name: 'Security', trigger: () => page.locator('header button', { hasText: /^Security$/ }) },
+      { name: 'Command Palette', trigger: () => page.locator('header button[title="Open command palette"]') },
+    ];
+
+    for (const flow of modalFlows) {
+      await rightToggle.click();
+      const triggerBtn = flow.trigger();
+      await triggerBtn.waitFor({ state: 'visible', timeout: 5000 });
+      await triggerBtn.click();
+
+      const dialog = page.locator('[role="dialog"]').first();
+      await dialog.waitFor({ state: 'visible', timeout: 10000 });
+      await waitForRafs(page, 3);
+
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+      await waitForRafs(page, 4);
+
+      const focusedToggle = await page.evaluate(() => {
+        const toggles = Array.from(document.querySelectorAll('header button[aria-expanded]'));
+        return document.activeElement === toggles[1];
+      });
+      assert.equal(
+        focusedToggle,
+        true,
+        `Closing ${flow.name} launched from Dynamic Island must return focus to the Dynamic Island toggle button`
+      );
+    }
+
+    if (screenshotDir) {
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      await page.screenshot({ path: path.join(screenshotDir, 'focus-handoff-dynamic-island-toggle.png') });
+    }
+
+    // 2. PwaInstallBanner dismissal moves focus to <main> instead of document.body
+    await page.evaluate(() => {
+      const ev = new Event('beforeinstallprompt', { cancelable: true });
+      ev.prompt = async () => {};
+      ev.userChoice = Promise.resolve({ outcome: 'dismissed', platform: 'web' });
+      window.dispatchEvent(ev);
+    });
+
+    const dismissBtn = page.locator('[data-pwa-install-mode] button[aria-label="Dismiss install banner"]');
+    await dismissBtn.waitFor({ state: 'visible', timeout: 5000 });
+    await dismissBtn.focus();
+    await page.keyboard.press('Enter');
+    await dismissBtn.waitFor({ state: 'hidden', timeout: 5000 });
+    await waitForRafs(page, 4);
+
+    const activeAfterPwaDismiss = await getActiveSummary(page);
+    assert.equal(activeAfterPwaDismiss?.isBody, false, 'Dismissing PwaInstallBanner must not drop focus to document.body');
+    assert.equal(activeAfterPwaDismiss?.tag, 'MAIN', 'Dismissing PwaInstallBanner must move focus to <main>');
+  } finally {
+    await context.close();
+  }
+  console.log('  [PASS] RoomDashboardApp: Dynamic Island modal close restores toggle focus & PwaInstallBanner dismiss focuses <main>');
+}
+
+async function testShareDownloadTerminalErrorFocus(browser, baseUrl, screenshotDir) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    reducedMotion: 'reduce',
+    serviceWorkers: 'block',
+  });
+  try {
+    await context.addInitScript(() => {
+      class MockEventSource {
+        constructor(url) {
+          this.url = url;
+          this.listeners = new Map();
+          window.__shareEventSource = this;
+        }
+        addEventListener(type, fn) {
+          const list = this.listeners.get(type) || [];
+          list.push(fn);
+          this.listeners.set(type, list);
+        }
+        removeEventListener(type, fn) {
+          const list = this.listeners.get(type) || [];
+          this.listeners.set(type, list.filter((item) => item !== fn));
+        }
+        emit(type, data) {
+          const list = this.listeners.get(type) || [];
+          for (const fn of list) {
+            fn({ data: JSON.stringify(data) });
+          }
+        }
+        close() {
+          this.closed = true;
+        }
+      }
+      window.EventSource = MockEventSource;
+    });
+
+    const page = await context.newPage();
+    await page.route('**/api/share/test-share-token/meta', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          mode: 'send',
+          name: 'quarterly-report.pdf',
+          size: 2048,
+          isDirectory: false,
+          isBundle: false,
+          fileCount: null,
+          items: [],
+          requirePin: false,
+          verified: true,
+          expiresAt: Date.now() + 3600_000,
+          maxDownloads: 5,
+          downloadCount: 0,
+          uploadCount: 0,
+          singleUse: false,
+          autoAccept: true,
+        }),
+      });
+    });
+
+    await page.goto(`${baseUrl}/s/test-share-token`, { waitUntil: 'domcontentloaded' });
+    const downloadBtn = page.getByRole('button', { name: /Download/i }).first();
+    await downloadBtn.waitFor({ state: 'visible', timeout: 15000 });
+    await downloadBtn.focus();
+
+    // Emit SSE revocation while download button is focused
+    await page.evaluate(() => {
+      window.__shareEventSource?.emit('status', { status: 'revoked', mode: 'send' });
+    });
+
+    const alertContainer = page.locator('[role="alert"]').first();
+    await alertContainer.waitFor({ state: 'visible', timeout: 5000 });
+    await waitForRafs(page, 3);
+
+    const active = await page.evaluate(() => {
+      const el = document.activeElement;
+      return {
+        tag: el?.tagName?.toLowerCase() ?? null,
+        tabIndex: el?.getAttribute('tabindex') ?? null,
+        insideAlert: Boolean(el && el.closest('[role="alert"]')),
+        text: el?.textContent?.trim() ?? '',
+      };
+    });
+
+    assert.equal(active.tag, 'h1', 'Transitioning ShareDownloadPage to errorState must focus the error <h1>');
+    assert.equal(active.tabIndex, '-1', 'Error <h1> must use programmatic tabIndex="-1"');
+    assert.equal(active.insideAlert, true, 'Focused error <h1> must be inside the role="alert" container');
+    assert.ok(active.text.length > 0, 'Focused error <h1> must have non-empty heading text');
+
+    if (screenshotDir) {
+      fs.mkdirSync(screenshotDir, { recursive: true });
+      await page.screenshot({ path: path.join(screenshotDir, 'focus-handoff-share-error-alert.png') });
+    }
+  } finally {
+    await context.close();
+  }
+  console.log('  [PASS] ShareDownloadPage: terminal errorState renders role="alert" and moves focus to error <h1>');
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -1730,6 +2022,8 @@ async function main() {
     await testSecurityModalClipboardPrivacyBusyFocus(browser, baseUrl, screenshotDir);
     await testDeviceRemoteToolsRingBusyFocus(browser, baseUrl, screenshotDir);
     await testHostLiveClipboardSyncBusyFocus(browser, baseUrl, screenshotDir);
+    await testDynamicIslandModalsAndPwaBannerFocus(browser, baseUrl, screenshotDir);
+    await testShareDownloadTerminalErrorFocus(browser, baseUrl, screenshotDir);
     console.log('\nAll focus handoff and menu button flow tests passed.');
   } finally {
     await browser.close();

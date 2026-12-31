@@ -3,7 +3,7 @@ import { X, Folder, FolderOpen, Image as ImageIcon, FileText, Pencil, Check, Ale
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { ScrollableRegion } from './ScrollableRegion';
-import { useTranslation } from '../i18n';
+import { getDeferredEnglishLang, useTranslation } from '../i18n';
 import { formatByteCount } from '../utils/formatDuration';
 import type {
   IncomingTransferReview,
@@ -52,7 +52,7 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
   onPreview,
   onRespond,
 }) => {
-  const { t, translatePreflightError } = useTranslation();
+  const { t, locale, translatePreflightError } = useTranslation();
   const titleId = useId();
   const conflictOptions: Array<{ value: PreflightConflictAction; label: string }> = [
     { value: 'keep_both', label: t('incomingTransfer.keepBoth') },
@@ -393,11 +393,15 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
           </div>
           <p className="mt-0.5 font-mono text-xs text-[#64748B] dark:text-zinc-400">
             {t('incomingTransfer.fileCountSummary', { count: files.length, size: formatByteCount(session.totalBytes) })}
-            {isRechecking
-              ? ' · Checking conflicts...'
-              : collisionCount > 0
-                ? ` · ${t('incomingTransfer.collisionWarning', { count: collisionCount })}`
-                : ''}
+            <span role="status" aria-live="polite" aria-atomic="true">
+              {isRechecking ? (
+                <span lang={getDeferredEnglishLang(locale)}> · Checking conflicts...</span>
+              ) : collisionCount > 0 ? (
+                ` · ${t('incomingTransfer.collisionWarning', { count: collisionCount })}`
+              ) : (
+                ''
+              )}
+            </span>
           </p>
         </div>
         <button
@@ -570,7 +574,10 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                         {displayPath}
                       </p>
                       {file.hasCollision && (
-                        <span className="inline-flex shrink-0 items-center rounded-full ab-badge-warning px-2 py-0.5 text-[10px] font-medium">
+                        <span
+                          lang={getDeferredEnglishLang(locale)}
+                          className="inline-flex shrink-0 items-center rounded-full ab-badge-warning px-2 py-0.5 text-[10px] font-medium"
+                        >
                           Conflict
                         </span>
                       )}
@@ -633,7 +640,10 @@ export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({
                       })}
                     </div>
                   ) : (
-                    <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    <span
+                      lang={getDeferredEnglishLang(locale)}
+                      className="text-xs font-medium text-emerald-700 dark:text-emerald-400"
+                    >
                       Ready
                     </span>
                   )}

@@ -42,6 +42,7 @@ import { useHostClipboardPolicy } from './hooks/useHostClipboardPolicy';
 import type { HostSettingsTabId } from './components/OfficeSecuritySettingsModal';
 import type { HostClipboardSyncState, HostClipboardSyncUpdateResult } from './utils/hostClipboardSync';
 import { focusFallbackElement } from './utils/focusManagement';
+import { hasOpenModal } from './hooks/useModalFocusTrap';
 
 import { InlineLoadingShell, ModalLoadingShell, TabLoadingShell } from './components/LoadingShells';
 import {
@@ -528,11 +529,33 @@ const RoomDashboardContent: React.FC = () => {
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isOfficeSecurityOpen, setIsOfficeSecurityOpen] = useState(false);
   const [officeSecurityInitialTab, setOfficeSecurityInitialTab] = useState<HostSettingsTabId | undefined>(undefined);
+  const [isCommandOpen, setIsCommandOpen] = useState(false);
+  const islandModalReturnFocusRef = useRef<HTMLElement | null>(null);
+  const restoreIslandFocus = () => {
+    const target = islandModalReturnFocusRef.current;
+    islandModalReturnFocusRef.current = null;
+    if (target) {
+      requestAnimationFrame(() => {
+        if (!hasOpenModal() && target.isConnected) target.focus({ preventScroll: true });
+      });
+    }
+  };
+  const closeOfficeSecurity = () => {
+    setIsOfficeSecurityOpen(false);
+    restoreIslandFocus();
+  };
+  const closeDiagnostics = () => {
+    setIsDiagnosticsOpen(false);
+    restoreIslandFocus();
+  };
+  const closeCommandPalette = () => {
+    setIsCommandOpen(false);
+    restoreIslandFocus();
+  };
   const openOfficeSecuritySettings = useCallback((initialTab?: HostSettingsTabId) => {
     setOfficeSecurityInitialTab(initialTab);
     setIsOfficeSecurityOpen(true);
   }, []);
-  const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
   const [shareQueueNowMs, setShareQueueNowMs] = useState(() => Date.now());
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -1547,6 +1570,14 @@ const RoomDashboardContent: React.FC = () => {
   const handleDismissPwaBanner = () => {
     persistPwaInstallDismissed();
     setIsPwaBannerDismissed(true);
+    requestAnimationFrame(() => {
+      const main = document.getElementById('main-content');
+      if (main) {
+        main.focus({ preventScroll: true });
+      } else {
+        focusFallbackElement();
+      }
+    });
   };
 
   const pwaInstallMode = resolvePwaInstallBannerMode({
@@ -1854,6 +1885,9 @@ const RoomDashboardContent: React.FC = () => {
         onReconnect={retryConnection}
         onOpenSecuritySettings={() => openOfficeSecuritySettings()}
         onOpenCommandPalette={() => setIsCommandOpen(true)}
+        onIslandModalOpen={(target) => {
+          islandModalReturnFocusRef.current = target;
+        }}
         onUpdateName={updateDeviceName}
         onRingDevice={ringDevice}
         onPingMac={pingHost}
@@ -2714,13 +2748,13 @@ const RoomDashboardContent: React.FC = () => {
           fallback={
             <ModalLoadingShell
               title={t('officeSecurity.title')}
-              onClose={() => setIsOfficeSecurityOpen(false)}
+              onClose={closeOfficeSecurity}
             />
           }
         >
           <OfficeSecuritySettingsModal
             isOpen={isOfficeSecurityOpen}
-            onClose={() => setIsOfficeSecurityOpen(false)}
+            onClose={closeOfficeSecurity}
             initialTab={officeSecurityInitialTab}
             officeSecurityEnabled={officeSecurityEnabled}
             officePin={officePin}
@@ -2795,13 +2829,13 @@ const RoomDashboardContent: React.FC = () => {
           fallback={
             <ModalLoadingShell
               title={t('troubleshooter.title')}
-              onClose={() => setIsDiagnosticsOpen(false)}
+              onClose={closeDiagnostics}
             />
           }
         >
           <NetworkTroubleshooterModal
             isOpen={isDiagnosticsOpen}
-            onClose={() => setIsDiagnosticsOpen(false)}
+            onClose={closeDiagnostics}
             isConnected={isConnected}
             connectionState={connectionState}
             lastCloseEvent={lastCloseEvent}
@@ -2834,13 +2868,13 @@ const RoomDashboardContent: React.FC = () => {
           fallback={
             <ModalLoadingShell
               title={t('commandPalette.title')}
-              onClose={() => setIsCommandOpen(false)}
+              onClose={closeCommandPalette}
             />
           }
         >
           <CommandPaletteModal
             isOpen={isCommandOpen}
-            onClose={() => setIsCommandOpen(false)}
+            onClose={closeCommandPalette}
             theme={theme}
             isHost={Boolean(serverInfo?.isHost)}
             files={vaultFilesList}

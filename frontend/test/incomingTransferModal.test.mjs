@@ -29,6 +29,7 @@ import { LazyMotion, domAnimation } from 'framer-motion';
 import '/src/index.css';
 import { AccessibleModal } from '/src/components/AccessibleModal.tsx';
 import { IncomingTransferModal } from '/src/components/IncomingTransferModal.tsx';
+import { I18nProvider } from '/src/i18n/index.ts';
 
 function EscapeGuardHarness() {
   const [open, setOpen] = useState(true);
@@ -174,9 +175,10 @@ function IncomingModalHarness() {
 function App() {
   const params = new URLSearchParams(window.location.search);
   const mode = params.get('mode') || 'incoming';
-  return mode === 'escape-guard'
+  const content = mode === 'escape-guard'
     ? React.createElement(EscapeGuardHarness)
     : React.createElement(IncomingModalHarness);
+  return React.createElement(I18nProvider, null, content);
 }
 
 createRoot(document.getElementById('root')).render(
@@ -444,6 +446,72 @@ async function run() {
       await declineFocusPage.close();
 
       console.log('PASS: IncomingTransferModal Enter accept, Escape decline, and focused Decline preservation');
+    }
+
+    // 4. Verify persistent polite live region for conflict rechecks and lang="en" on untranslated labels in non-English locales
+    {
+      for (const { browserLocale, expectedLang } of [
+        { browserLocale: 'en-US', expectedLang: null },
+        { browserLocale: 'fr-FR', expectedLang: 'en' },
+      ]) {
+        const context = await browser.newContext({
+          viewport: { width: 1280, height: 800 },
+          locale: browserLocale,
+        });
+        try {
+          const page = await context.newPage();
+          await page.goto(`${baseUrl}/__incoming_modal_harness?mode=incoming`, { waitUntil: 'networkidle' });
+          await page.waitForSelector('[role="dialog"]', { state: 'visible' });
+
+          // Persistent polite live region must be mounted in the header summary paragraph
+          const statusRegion = page.locator('[role="dialog"] p [role="status"][aria-live="polite"]');
+          assert.equal(await statusRegion.count(), 1, `[${browserLocale}] Expected persistent role="status" aria-live="polite" span in summary`);
+
+          // Conflict and Ready badges must carry lang="en" iff locale !== 'en'
+          const conflictBadge = page.locator('[role="dialog"] span', { hasText: /^Conflict$/ });
+          const readyBadge = page.locator('[role="dialog"] span', { hasText: /^Ready$/ });
+          assert.equal(await conflictBadge.count(), 1, `[${browserLocale}] Expected Conflict badge`);
+          assert.equal(await readyBadge.count(), 1, `[${browserLocale}] Expected Ready badge`);
+          assert.equal(
+            await conflictBadge.getAttribute('lang'),
+            expectedLang,
+            `[${browserLocale}] Conflict badge lang attribute mismatch`
+          );
+          assert.equal(
+            await readyBadge.getAttribute('lang'),
+            expectedLang,
+            `[${browserLocale}] Ready badge lang attribute mismatch`
+          );
+
+          if (captureScreenshots && browserLocale === 'fr-FR') {
+            await page.screenshot({ path: '/tmp/incoming-transfer-fr-a11y.png' });
+          }
+
+          // Trigger slow conflict recheck and verify live region announces Checking conflicts... with lang="en" for non-English locales
+          const folderOverrideBtn = page.locator('[role="dialog"] button').filter({ hasText: /Override folder|Changer de dossier|Modifier le dossier/i }).first();
+          await folderOverrideBtn.click();
+          const folderInput = page.locator('[role="dialog"] input[type="text"]').first();
+          await folderInput.fill('/slow-override');
+          await page.keyboard.press('Enter');
+
+          const checkingSpan = statusRegion.locator('span', { hasText: /Checking conflicts\.\.\./ });
+          await checkingSpan.waitFor({ state: 'visible', timeout: 5000 });
+          assert.equal(
+            await checkingSpan.getAttribute('lang'),
+            expectedLang,
+            `[${browserLocale}] Checking conflicts span lang attribute mismatch`
+          );
+
+          // Wait for /slow-override to resolve and verify status region remains mounted with updated conflict count
+          await checkingSpan.waitFor({ state: 'hidden', timeout: 5000 });
+          assert.equal(await statusRegion.count(), 1, `[${browserLocale}] Persistent status live region must remain mounted after recheck`);
+          const resolvedStatusText = (await statusRegion.textContent()) || '';
+          assert.ok(resolvedStatusText.trim().length > 0, `[${browserLocale}] Status region should announce resolved collision count`);
+        } finally {
+          await context.close();
+        }
+      }
+      console.log('PASS: IncomingTransferModal polite conflict live region and lang="en" attributes across English and non-English locales');
     }
   } finally {
     await browser.close();
