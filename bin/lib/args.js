@@ -716,7 +716,8 @@ const CLI_SPEC = Object.freeze({
       repeatable: false,
       group: 'Upload & QR Share',
       commands: Object.freeze(['send']),
-      description: 'Wait for --qr recipient download completion before exiting',
+      description:
+        'Wait for --qr recipient download completion before exiting (streams NDJSON events with --json)',
     }),
     Object.freeze({
       flags: Object.freeze(['--wait-timeout']),
@@ -1076,7 +1077,8 @@ const CLI_SPEC = Object.freeze({
         'install-context-menu',
         'uninstall-context-menu',
       ]),
-      description: 'Print JSON output',
+      description:
+        'Print JSON output (streams NDJSON events for "watch" and "send --wait")',
     }),
     Object.freeze({
       flags: Object.freeze(['--platform']),

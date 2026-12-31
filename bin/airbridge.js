@@ -2374,6 +2374,7 @@ async function runCli(argv, io = {}) {
 
       let receipt = null;
       let exitCode = 0;
+      const streamWaitJson = Boolean(parsed.json && parsed.wait && shareLink);
       if (parsed.wait && shareLink) {
         const { waitForShareReceipts } = require('./lib/shareWait');
         const targetDownloads =
@@ -2381,7 +2382,19 @@ async function runCli(argv, io = {}) {
           shareLink.maxDownloads > 0
             ? shareLink.maxDownloads
             : 1;
-        if (!parsed.json) {
+        if (streamWaitJson) {
+          stdout.write(
+            `${JSON.stringify({
+              type: 'share_ready',
+              ...response,
+              skippedHidden,
+              skippedSymlinks,
+              serverStarted: serverState.started,
+              ...(rememberedHost ? { rememberedHost } : {}),
+              ...buildShareLinkJson(),
+            })}\n`,
+          );
+        } else {
           const waitSuffix = parsed.waitTimeout
             ? ` (timeout: ${parsed.waitTimeout})`
             : '';
@@ -2402,8 +2415,32 @@ async function runCli(argv, io = {}) {
             typeof io.waitPollIntervalMs === 'number'
               ? io.waitPollIntervalMs
               : 500,
-          onProgress: parsed.json
-            ? null
+          ...(typeof io.waitMaxPollErrors === 'number'
+            ? { maxPollErrors: io.waitMaxPollErrors }
+            : {}),
+          ...(typeof io.waitMaxPollBackoffMs === 'number'
+            ? { maxPollBackoffMs: io.waitMaxPollBackoffMs }
+            : {}),
+          ...(typeof io.waitRevokeTimeoutMs === 'number'
+            ? { revokeTimeoutMs: io.waitRevokeTimeoutMs }
+            : {}),
+          onProgress: streamWaitJson
+            ? (ev) => {
+                if (
+                  ev.event === 'download_started' ||
+                  ev.event === 'download_completed'
+                ) {
+                  stdout.write(
+                    `${JSON.stringify({
+                      type: ev.event,
+                      downloadCount: ev.downloadCount,
+                      completedDownloads: ev.completedDownloads,
+                      activeDownloads: ev.activeDownloads,
+                      targetDownloads: ev.targetDownloads,
+                    })}\n`,
+                  );
+                }
+              }
             : (ev) => {
                 if (ev.event === 'download_started') {
                   stdout.write(
@@ -2416,6 +2453,15 @@ async function runCli(argv, io = {}) {
                 }
               },
         });
+
+        if (streamWaitJson) {
+          stdout.write(
+            `${JSON.stringify({
+              type: 'receipt',
+              ...receipt,
+            })}\n`,
+          );
+        }
 
         if (receipt.status === 'completed') {
           exitCode = 0;
@@ -2432,15 +2478,28 @@ async function runCli(argv, io = {}) {
           if (!parsed.json) {
             const revokeNote = receipt.revoked
               ? ' Share link revoked and ephemeral file(s) purged.'
-              : '';
+              : receipt.ephemeral
+                ? ' Warning: failed to revoke ephemeral share link; the share link remains active.'
+                : '';
             stderr.write(`Aborted waiting for download.${revokeNote}\n`);
           }
         } else if (receipt.status === 'timeout') {
           exitCode = 124;
           if (!parsed.json) {
+            const revokeNote = receipt.ephemeral
+              ? receipt.revoked
+                ? ' Ephemeral share link revoked and file(s) purged.'
+                : ' Warning: failed to revoke ephemeral share link; the share link remains active.'
+              : '';
             stderr.write(
-              `Timed out waiting for recipient download after ${parsed.waitTimeout || `${parsed.waitTimeoutMs}ms`}.\n`,
+              `Timed out waiting for recipient download after ${parsed.waitTimeout || `${parsed.waitTimeoutMs}ms`}.${revokeNote}\n`,
             );
+          }
+        } else if (receipt.status === 'error') {
+          exitCode = 1;
+          if (!parsed.json) {
+            const detail = receipt.error || 'Unknown polling error';
+            stderr.write(`Error waiting for recipient download: ${detail}\n`);
           }
         } else {
           exitCode = 1;
@@ -2452,7 +2511,7 @@ async function runCli(argv, io = {}) {
         }
       }
 
-      if (parsed.json) {
+      if (parsed.json && !streamWaitJson) {
         stdout.write(
           `${JSON.stringify(
             {

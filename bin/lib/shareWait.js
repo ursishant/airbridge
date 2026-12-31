@@ -12,7 +12,6 @@ function sleepAbortable(ms, signal) {
       if (signal) signal.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     function onAbort() {
       clearTimeout(timer);
       resolve();
@@ -28,11 +27,15 @@ async function revokeShareLinkBestEffort({
   shareLinkId,
   pin = null,
   fetchImpl = fetch,
+  timeoutMs = 3000,
 }) {
   if (!baseUrl || !shareLinkId) return false;
+  const boundedTimeoutMs =
+    typeof timeoutMs === 'number' && timeoutMs > 0
+      ? Math.min(timeoutMs, 30000)
+      : 3000;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
-  timer.unref?.();
+  const timer = setTimeout(() => controller.abort(), boundedTimeoutMs);
   try {
     const res = await fetchImpl(
       `${baseUrl}/api/share-links/${encodeURIComponent(shareLinkId)}`,
@@ -92,6 +95,9 @@ async function waitForShareReceipts(options = {}) {
     fetchImpl = fetch,
     signalTarget = process,
     pollIntervalMs = 500,
+    maxPollErrors = 5,
+    maxPollBackoffMs = 5000,
+    revokeTimeoutMs = 3000,
     onProgress = null,
     onAbort = null,
   } = options;
@@ -100,6 +106,20 @@ async function waitForShareReceipts(options = {}) {
     typeof targetDownloads === 'number' && targetDownloads > 0
       ? Math.floor(targetDownloads)
       : 1;
+  const normalizedPollIntervalMs =
+    typeof pollIntervalMs === 'number' && pollIntervalMs > 0
+      ? pollIntervalMs
+      : 500;
+  const normalizedMaxPollErrors =
+    typeof maxPollErrors === 'number' && maxPollErrors > 0
+      ? Math.floor(maxPollErrors)
+      : 5;
+  const normalizedMaxPollBackoffMs = Math.max(
+    normalizedPollIntervalMs,
+    typeof maxPollBackoffMs === 'number' && maxPollBackoffMs > 0
+      ? maxPollBackoffMs
+      : 5000,
+  );
   const startedAt = Date.now();
 
   let downloadCount = 0;
@@ -130,6 +150,7 @@ async function waitForShareReceipts(options = {}) {
   let timeoutTimer = null;
   if (typeof waitTimeoutMs === 'number' && waitTimeoutMs > 0) {
     timeoutTimer = setTimeout(() => {
+      if (abortedBySignal) return;
       timedOut = true;
       controller.abort();
     }, waitTimeoutMs);
@@ -269,7 +290,9 @@ async function waitForShareReceipts(options = {}) {
     }
 
     // Phase 2: Polling fallback GET /api/share-links/:id
+    let consecutiveErrors = 0;
     while (!controller.signal.aborted && shareLink && shareLink.id) {
+      let pollError = null;
       try {
         const pollRes = await fetchImpl(
           `${baseUrl}/api/share-links/${encodeURIComponent(shareLink.id)}`,
@@ -280,6 +303,7 @@ async function waitForShareReceipts(options = {}) {
           },
         );
         if (pollRes && (pollRes.status === 200 || pollRes.status === 410)) {
+          consecutiveErrors = 0;
           let payload = null;
           try {
             payload = await pollRes.json();
@@ -350,12 +374,85 @@ async function waitForShareReceipts(options = {}) {
           }
           revoked = true;
           return buildReceipt('revoked');
+        } else if (
+          pollRes &&
+          (pollRes.status === 401 || pollRes.status === 403)
+        ) {
+          let errPayload = null;
+          try {
+            errPayload = await pollRes.json();
+          } catch {
+            errPayload = null;
+          }
+          const detail =
+            errPayload &&
+            typeof errPayload === 'object' &&
+            (errPayload.error || errPayload.message)
+              ? String(errPayload.error || errPayload.message)
+              : pollRes.status === 401
+                ? 'Authentication required'
+                : 'Access forbidden';
+          return buildReceipt('error', {
+            httpStatus: pollRes.status,
+            error: `Polling failed with HTTP ${pollRes.status}: ${detail}`,
+          });
+        } else {
+          let errPayload = null;
+          if (pollRes && typeof pollRes.json === 'function') {
+            try {
+              errPayload = await pollRes.json();
+            } catch {
+              errPayload = null;
+            }
+          }
+          const status =
+            pollRes && typeof pollRes.status === 'number'
+              ? pollRes.status
+              : null;
+          const detail =
+            errPayload &&
+            typeof errPayload === 'object' &&
+            (errPayload.error || errPayload.message)
+              ? String(errPayload.error || errPayload.message)
+              : status
+                ? `Server returned HTTP ${status}`
+                : 'Empty polling response';
+          pollError = {
+            httpStatus: status,
+            error: status
+              ? `Polling failed with HTTP ${status}: ${detail}`
+              : detail,
+          };
         }
-      } catch {
+      } catch (err) {
         if (controller.signal.aborted) break;
+        const detail = err && err.message ? err.message : String(err);
+        pollError = {
+          httpStatus: null,
+          error: `Polling request failed: ${detail}`,
+        };
       }
 
-      await sleepAbortable(pollIntervalMs, controller.signal);
+      if (pollError) {
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= normalizedMaxPollErrors) {
+          return buildReceipt('error', {
+            ...(pollError.httpStatus
+              ? { httpStatus: pollError.httpStatus }
+              : {}),
+            error: pollError.error,
+            consecutiveErrors,
+          });
+        }
+        const backoffDelay = Math.min(
+          normalizedMaxPollBackoffMs,
+          normalizedPollIntervalMs * 2 ** (consecutiveErrors - 1),
+        );
+        await sleepAbortable(backoffDelay, controller.signal);
+        continue;
+      }
+
+      await sleepAbortable(normalizedPollIntervalMs, controller.signal);
     }
 
     if (abortedBySignal) {
@@ -365,6 +462,7 @@ async function waitForShareReceipts(options = {}) {
           shareLinkId: shareLink.id,
           pin,
           fetchImpl,
+          timeoutMs: revokeTimeoutMs,
         });
       }
       if (typeof onAbort === 'function') {
@@ -374,6 +472,15 @@ async function waitForShareReceipts(options = {}) {
     }
 
     if (timedOut) {
+      if (ephemeral && shareLink && shareLink.id) {
+        revoked = await revokeShareLinkBestEffort({
+          baseUrl,
+          shareLinkId: shareLink.id,
+          pin,
+          fetchImpl,
+          timeoutMs: revokeTimeoutMs,
+        });
+      }
       return buildReceipt('timeout');
     }
 

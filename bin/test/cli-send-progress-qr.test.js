@@ -1907,25 +1907,25 @@ describe('CLI send --qr --wait and --ephemeral flows', () => {
         'Ephemeral file must be purged when aborted via SIGINT',
       );
 
-      // 4. --wait --json with SSE drop falls back to polling GET /api/share-links/:id and emits valid JSON receipt
+      // 4. --wait --json with SSE drop streams NDJSON (share_ready -> progress -> receipt) and falls back to polling
       const pollFile = path.join(workDir, 'poll-receipt.txt');
       fs.writeFileSync(pollFile, 'poll-payload');
       const stdout4 = createCaptureStream();
       const stderr4 = createCaptureStream();
-      let capturedToken = null;
       const droppingSseFetch = async (input, init) => {
         const urlStr = String(input);
         if (urlStr.includes('/events')) {
           throw new Error('simulated SSE disconnect');
         }
-        const res = await fetch(input, init);
-        if (urlStr.endsWith('/api/share-links') && init?.method === 'POST') {
-          const clone = res.clone();
-          const data = await clone.json();
-          capturedToken = data.token;
-        }
-        return res;
+        return fetch(input, init);
       };
+
+      const parseNdjsonLines = (text) =>
+        text
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line) => JSON.parse(line));
 
       const cliPromise4 = runCli(
         [
@@ -1943,30 +1943,522 @@ describe('CLI send --qr --wait and --ephemeral flows', () => {
           stdout: stdout4,
           stderr: stderr4,
           cwd: workDir,
-          qrModule: null,
+          qrModule: {
+            generate(_url, _opts, cb) {
+              cb('RAW_QR_ART_SHOULD_NOT_APPEAR');
+            },
+          },
           fetchImpl: droppingSseFetch,
           waitPollIntervalMs: 30,
         },
       );
 
-      assert.equal(await waitUntil(() => Boolean(capturedToken)), true);
+      assert.equal(
+        await waitUntil(() => stdout4.getText().includes('\n')),
+        true,
+        'Expected share_ready NDJSON line to flush before download starts',
+      );
+      const initialLines4 = parseNdjsonLines(stdout4.getText());
+      assert.equal(initialLines4[0].type, 'share_ready');
+      assert.ok(initialLines4[0].shareLink.url);
+      assert.ok(initialLines4[0].shareLink.token);
+      assert.equal(initialLines4[0].serverStarted, false);
+      assert.doesNotMatch(stdout4.getText(), /RAW_QR_ART_SHOULD_NOT_APPEAR/);
+
       const dl4 = await fetch(
-        `${baseUrl}/api/share/${encodeURIComponent(capturedToken)}/download`,
+        `${baseUrl}/api/share/${encodeURIComponent(initialLines4[0].shareLink.token)}/download`,
       );
       assert.equal(dl4.status, 200);
       assert.equal(await dl4.text(), 'poll-payload');
 
       const code4 = await cliPromise4;
       assert.equal(code4, 0, stderr4.getText());
-      const jsonOut = JSON.parse(stdout4.getText());
-      assert.equal(jsonOut.receipt.status, 'completed');
-      assert.equal(jsonOut.receipt.completedDownloads, 1);
-      assert.equal(jsonOut.receipt.targetDownloads, 1);
+      const events4 = parseNdjsonLines(stdout4.getText());
+      assert.equal(events4[0].type, 'share_ready');
+      assert.ok(events4.some((ev) => ev.type === 'download_completed'));
+      const receiptEvent4 = events4[events4.length - 1];
+      assert.equal(receiptEvent4.type, 'receipt');
+      assert.equal(receiptEvent4.status, 'completed');
+      assert.equal(receiptEvent4.completedDownloads, 1);
+      assert.equal(receiptEvent4.targetDownloads, 1);
+
+      // 5. --wait --json over live SSE streams share_ready, download_started, download_completed, and receipt
+      const sseFile = path.join(workDir, 'sse-ndjson.txt');
+      fs.writeFileSync(sseFile, 'sse-ndjson-payload');
+      const stdout5 = createCaptureStream();
+      const stderr5 = createCaptureStream();
+      const cliPromise5 = runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--qr-single-use',
+          '--wait',
+          '--json',
+          sseFile,
+        ],
+        {
+          stdout: stdout5,
+          stderr: stderr5,
+          cwd: workDir,
+          qrModule: null,
+        },
+      );
+
+      assert.equal(
+        await waitUntil(() => stdout5.getText().includes('\n')),
+        true,
+      );
+      const readyEvent5 = parseNdjsonLines(stdout5.getText())[0];
+      assert.equal(readyEvent5.type, 'share_ready');
+      const dl5 = await fetch(
+        `${baseUrl}/api/share/${encodeURIComponent(readyEvent5.shareLink.token)}/download`,
+      );
+      assert.equal(dl5.status, 200);
+      assert.equal(await dl5.text(), 'sse-ndjson-payload');
+
+      const code5 = await cliPromise5;
+      assert.equal(code5, 0, stderr5.getText());
+      const events5 = parseNdjsonLines(stdout5.getText());
+      assert.equal(events5[0].type, 'share_ready');
+      assert.ok(events5.some((ev) => ev.type === 'download_started'));
+      assert.ok(events5.some((ev) => ev.type === 'download_completed'));
+      assert.equal(events5[events5.length - 1].type, 'receipt');
+      assert.equal(events5[events5.length - 1].status, 'completed');
+
+      // 6. Non-wait send --qr --json continues emitting a single pretty-printed JSON object
+      const nonWaitFile = path.join(workDir, 'non-wait.txt');
+      fs.writeFileSync(nonWaitFile, 'non-wait-payload');
+      const stdout6 = createCaptureStream();
+      const stderr6 = createCaptureStream();
+      const code6 = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--json',
+          nonWaitFile,
+        ],
+        { stdout: stdout6, stderr: stderr6, cwd: workDir, qrModule: null },
+      );
+      assert.equal(code6, 0, stderr6.getText());
+      assert.match(stdout6.getText(), /^\{\n {2}"/);
+      const nonWaitJson = JSON.parse(stdout6.getText());
+      assert.equal(nonWaitJson.type, undefined);
+      assert.ok(nonWaitJson.shareLink.url);
+
+      // 7. --ephemeral --wait --wait-timeout revokes share link, purges vault file, reports revocation, and exits 124
+      const timeoutEphFile = path.join(workDir, 'timeout-ephemeral.txt');
+      fs.writeFileSync(timeoutEphFile, 'ephemeral-timeout-payload');
+      const stdout7 = createCaptureStream();
+      const stderr7 = createCaptureStream();
+      const code7 = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--ephemeral',
+          '--wait',
+          '--wait-timeout',
+          '120ms',
+          timeoutEphFile,
+        ],
+        { stdout: stdout7, stderr: stderr7, cwd: workDir, qrModule: null },
+      );
+      assert.equal(code7, 124);
+      assert.match(
+        stderr7.getText(),
+        /Ephemeral share link revoked and file\(s\) purged/i,
+      );
+      assert.equal(
+        await waitUntil(
+          () => !fs.existsSync(path.join(uploadsDir, 'timeout-ephemeral.txt')),
+        ),
+        true,
+        'Ephemeral file must be purged when wait times out',
+      );
+      const tokenMatch7 = /\/s\/([^\s]+)/.exec(stdout7.getText());
+      assert.ok(tokenMatch7);
+      const dl7 = await fetch(
+        `${baseUrl}/api/share/${encodeURIComponent(tokenMatch7[1])}/download`,
+      );
+      assert.notEqual(dl7.status, 200);
+
+      // 8. --ephemeral --wait --wait-timeout --json reports revoked: true in receipt NDJSON and exits 124
+      const timeoutEphJsonFile = path.join(
+        workDir,
+        'timeout-ephemeral-json.txt',
+      );
+      fs.writeFileSync(timeoutEphJsonFile, 'ephemeral-timeout-json-payload');
+      const stdout8 = createCaptureStream();
+      const stderr8 = createCaptureStream();
+      const code8 = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--ephemeral',
+          '--wait',
+          '--wait-timeout',
+          '120ms',
+          '--json',
+          timeoutEphJsonFile,
+        ],
+        { stdout: stdout8, stderr: stderr8, cwd: workDir, qrModule: null },
+      );
+      assert.equal(code8, 124);
+      const events8 = parseNdjsonLines(stdout8.getText());
+      assert.equal(events8[0].type, 'share_ready');
+      const receiptEvent8 = events8[events8.length - 1];
+      assert.equal(receiptEvent8.type, 'receipt');
+      assert.equal(receiptEvent8.status, 'timeout');
+      assert.equal(receiptEvent8.ephemeral, true);
+      assert.equal(receiptEvent8.revoked, true);
+      assert.equal(
+        await waitUntil(
+          () =>
+            !fs.existsSync(path.join(uploadsDir, 'timeout-ephemeral-json.txt')),
+        ),
+        true,
+      );
+
+      // 9. Failed ephemeral link revocation on timeout warns in human mode and reports revoked: false in JSON mode
+      const failRevokeFetch = async (input, init) => {
+        if (
+          String(input).includes('/api/share-links/') &&
+          init?.method === 'DELETE'
+        ) {
+          return new Response(JSON.stringify({ error: 'server error' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return fetch(input, init);
+      };
+
+      const failRevokeHumanFile = path.join(workDir, 'fail-revoke-human.txt');
+      fs.writeFileSync(failRevokeHumanFile, 'fail-revoke-human');
+      const stdout9a = createCaptureStream();
+      const stderr9a = createCaptureStream();
+      const code9a = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--ephemeral',
+          '--wait',
+          '--wait-timeout',
+          '120ms',
+          failRevokeHumanFile,
+        ],
+        {
+          stdout: stdout9a,
+          stderr: stderr9a,
+          cwd: workDir,
+          qrModule: null,
+          fetchImpl: failRevokeFetch,
+        },
+      );
+      assert.equal(code9a, 124);
+      assert.match(
+        stderr9a.getText(),
+        /Warning: failed to revoke ephemeral share link; the share link remains active/i,
+      );
+
+      const failRevokeJsonFile = path.join(workDir, 'fail-revoke-json.txt');
+      fs.writeFileSync(failRevokeJsonFile, 'fail-revoke-json');
+      const stdout9b = createCaptureStream();
+      const stderr9b = createCaptureStream();
+      const code9b = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--ephemeral',
+          '--wait',
+          '--wait-timeout',
+          '120ms',
+          '--json',
+          failRevokeJsonFile,
+        ],
+        {
+          stdout: stdout9b,
+          stderr: stderr9b,
+          cwd: workDir,
+          qrModule: null,
+          fetchImpl: failRevokeFetch,
+        },
+      );
+      assert.equal(code9b, 124);
+      const events9b = parseNdjsonLines(stdout9b.getText());
+      const receiptEvent9b = events9b[events9b.length - 1];
+      assert.equal(receiptEvent9b.type, 'receipt');
+      assert.equal(receiptEvent9b.status, 'timeout');
+      assert.equal(receiptEvent9b.ephemeral, true);
+      assert.equal(receiptEvent9b.revoked, false);
+
+      // 10. Polling fallback exits immediately on HTTP 401 and HTTP 403 with exit code 1
+      for (const authStatus of [401, 403]) {
+        let pollAttempts = 0;
+        const authFailFetch = async (input, init) => {
+          const urlStr = String(input);
+          if (urlStr.includes('/events')) {
+            throw new Error('simulated SSE disconnect');
+          }
+          if (
+            urlStr.includes('/api/share-links/') &&
+            (!init?.method || init.method === 'GET')
+          ) {
+            pollAttempts += 1;
+            return new Response(
+              JSON.stringify({ error: `PIN rejected (${authStatus})` }),
+              {
+                status: authStatus,
+                headers: { 'Content-Type': 'application/json' },
+              },
+            );
+          }
+          return fetch(input, init);
+        };
+
+        const authFile = path.join(workDir, `auth-${authStatus}.txt`);
+        fs.writeFileSync(authFile, 'auth-payload');
+        const stdoutAuth = createCaptureStream();
+        const stderrAuth = createCaptureStream();
+        const codeAuth = await runCli(
+          [
+            'send',
+            '--url',
+            baseUrl,
+            '--no-autostart',
+            '--qr',
+            '--wait',
+            '--json',
+            authFile,
+          ],
+          {
+            stdout: stdoutAuth,
+            stderr: stderrAuth,
+            cwd: workDir,
+            qrModule: null,
+            fetchImpl: authFailFetch,
+            waitPollIntervalMs: 20,
+          },
+        );
+        assert.equal(codeAuth, 1);
+        assert.equal(
+          pollAttempts,
+          1,
+          `HTTP ${authStatus} must fail fast without retrying`,
+        );
+        const authEvents = parseNdjsonLines(stdoutAuth.getText());
+        const authReceipt = authEvents[authEvents.length - 1];
+        assert.equal(authReceipt.type, 'receipt');
+        assert.equal(authReceipt.status, 'error');
+        assert.equal(authReceipt.httpStatus, authStatus);
+        assert.match(authReceipt.error, new RegExp(String(authStatus)));
+      }
+
+      // 11. Polling fallback backs off and exits 1 after bounded consecutive 5xx errors
+      let fiveXxAttempts = 0;
+      const fiveXxFetch = async (input, init) => {
+        const urlStr = String(input);
+        if (urlStr.includes('/events')) {
+          throw new Error('simulated SSE disconnect');
+        }
+        if (
+          urlStr.includes('/api/share-links/') &&
+          (!init?.method || init.method === 'GET')
+        ) {
+          fiveXxAttempts += 1;
+          return new Response(JSON.stringify({ error: 'backend overloaded' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return fetch(input, init);
+      };
+
+      const fiveXxFile = path.join(workDir, 'poll-503.txt');
+      fs.writeFileSync(fiveXxFile, 'poll-503-payload');
+      const stdout5xx = createCaptureStream();
+      const stderr5xx = createCaptureStream();
+      const code5xx = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--wait',
+          fiveXxFile,
+        ],
+        {
+          stdout: stdout5xx,
+          stderr: stderr5xx,
+          cwd: workDir,
+          qrModule: null,
+          fetchImpl: fiveXxFetch,
+          waitPollIntervalMs: 10,
+          waitMaxPollErrors: 3,
+          waitMaxPollBackoffMs: 40,
+        },
+      );
+      assert.equal(code5xx, 1);
+      assert.equal(fiveXxAttempts, 3);
+      assert.match(
+        stderr5xx.getText(),
+        /Error waiting for recipient download:.*503/i,
+      );
+
+      // 12. Polling fallback backs off and exits 1 after bounded consecutive network errors
+      let netErrAttempts = 0;
+      const netErrFetch = async (input, init) => {
+        const urlStr = String(input);
+        if (urlStr.includes('/events')) {
+          throw new Error('simulated SSE disconnect');
+        }
+        if (
+          urlStr.includes('/api/share-links/') &&
+          (!init?.method || init.method === 'GET')
+        ) {
+          netErrAttempts += 1;
+          throw new Error('ECONNRESET');
+        }
+        return fetch(input, init);
+      };
+
+      const netErrFile = path.join(workDir, 'poll-neterr.txt');
+      fs.writeFileSync(netErrFile, 'poll-neterr-payload');
+      const stdoutNetErr = createCaptureStream();
+      const stderrNetErr = createCaptureStream();
+      const codeNetErr = await runCli(
+        [
+          'send',
+          '--url',
+          baseUrl,
+          '--no-autostart',
+          '--qr',
+          '--wait',
+          '--json',
+          netErrFile,
+        ],
+        {
+          stdout: stdoutNetErr,
+          stderr: stderrNetErr,
+          cwd: workDir,
+          qrModule: null,
+          fetchImpl: netErrFetch,
+          waitPollIntervalMs: 10,
+          waitMaxPollErrors: 3,
+          waitMaxPollBackoffMs: 40,
+        },
+      );
+      assert.equal(codeNetErr, 1);
+      assert.equal(netErrAttempts, 3);
+      const netErrEvents = parseNdjsonLines(stdoutNetErr.getText());
+      const netErrReceipt = netErrEvents[netErrEvents.length - 1];
+      assert.equal(netErrReceipt.type, 'receipt');
+      assert.equal(netErrReceipt.status, 'error');
+      assert.equal(netErrReceipt.consecutiveErrors, 3);
+      assert.match(netErrReceipt.error, /ECONNRESET/);
     } finally {
       clearShareLinks();
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
       fs.rmSync(workDir, { recursive: true, force: true });
     }
+  });
+
+  it('resets consecutive polling error count after recovery, bounds revoke timeout, and documents NDJSON in help text', async () => {
+    const {
+      waitForShareReceipts,
+      revokeShareLinkBestEffort,
+    } = require('../lib/shareWait');
+    const { getHelpText } = require('../lib/args');
+
+    // 1. Transient 5xx + network errors followed by HTTP 200 resets consecutiveErrors and completes
+    let step = 0;
+    const recoveringFetch = async (input) => {
+      if (String(input).includes('/events')) {
+        throw new Error('SSE unavailable');
+      }
+      step += 1;
+      if (step === 1) {
+        return new Response(JSON.stringify({ error: 'temporary 502' }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (step === 2) {
+        return new Response(
+          JSON.stringify({
+            downloadCount: 0,
+            completedDownloads: 0,
+            activeDownloads: 0,
+            status: 'active',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (step === 3) {
+        throw new Error('transient ETIMEDOUT');
+      }
+      return new Response(
+        JSON.stringify({
+          downloadCount: 1,
+          completedDownloads: 1,
+          activeDownloads: 0,
+          status: 'exhausted',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const receipt = await waitForShareReceipts({
+      baseUrl: 'http://127.0.0.1:5050',
+      shareLink: { id: 'link-recover', token: 'tok-recover' },
+      targetDownloads: 1,
+      fetchImpl: recoveringFetch,
+      pollIntervalMs: 5,
+      maxPollErrors: 2,
+      maxPollBackoffMs: 20,
+    });
+    assert.equal(receipt.status, 'completed');
+    assert.equal(receipt.completedDownloads, 1);
+    assert.equal(step, 4);
+
+    // 2. revokeShareLinkBestEffort aborts promptly when the server hangs
+    const startedAt = Date.now();
+    const revoked = await revokeShareLinkBestEffort({
+      baseUrl: 'http://127.0.0.1:5050',
+      shareLinkId: 'link-hang',
+      timeoutMs: 40,
+      fetchImpl: (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => {
+            reject(new Error('aborted'));
+          });
+        }),
+    });
+    assert.equal(revoked, false);
+    assert.ok(Date.now() - startedAt < 1000);
+
+    // 3. Help text documents NDJSON output when combining --wait and --json
+    const sendHelp = getHelpText('send');
+    assert.match(sendHelp, /--wait[\s\S]*NDJSON/i);
+    assert.match(sendHelp, /--json[\s\S]*NDJSON/i);
   });
 });
