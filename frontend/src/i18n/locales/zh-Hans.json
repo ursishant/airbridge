@@ -1646,5 +1646,6 @@
   "ws.mediaErrorRateLimited": "媒体控制请求过于频繁，请稍候再试。",
   "ws.mediaErrorUnavailable": "主机不支持此媒体或音量控制功能",
   "ws.mediaErrorInvalid": "无效的媒体或音量指令",
-  "ws.mediaErrorFailed": "更新主机媒体或音量失败"
+  "ws.mediaErrorFailed": "更新主机媒体或音量失败",
+  "ws.mediaErrorNoPlayer": "主机上未找到正在运行的媒体播放器"
 }

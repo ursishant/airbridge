@@ -1,6 +1,6 @@
 'use strict';
 
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -14,6 +14,8 @@ const VALID_MEDIA_ACTIONS = new Set([
 
 const MIN_POLL_INTERVAL_MS = 2000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 3500;
+const DEFAULT_WIN_WORKER_INITIAL_BACKOFF_MS = 250;
+const DEFAULT_WIN_WORKER_MAX_BACKOFF_MS = 5000;
 
 function clampVolume(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -74,8 +76,9 @@ function probeOsMediaCapabilities({
 } = {}) {
   if (platform === 'darwin') {
     const hasOsascript = Boolean(whichSync('osascript'));
+    const hasNowPlaying = Boolean(whichSync('nowplaying-cli'));
     return {
-      media: hasOsascript,
+      media: hasNowPlaying || hasOsascript,
       volume: hasOsascript,
       platform: 'darwin',
     };
@@ -105,44 +108,164 @@ function probeOsMediaCapabilities({
 }
 
 // Fixed AppleScript snippets for macOS media transport and state.
+// Prioritizes a playing player over a paused player across Spotify and Music,
+// and raises NO_ACTIVE_PLAYER when neither player is running.
+function buildMacMediaTransportScript(verb) {
+  return [
+    'set targetApp to ""',
+    'if application "Spotify" is running then',
+    '  try',
+    '    tell application "Spotify"',
+    '      if (player state as string) is "playing" then set targetApp to "Spotify"',
+    '    end tell',
+    '  end try',
+    'end if',
+    'if targetApp is "" and application "Music" is running then',
+    '  try',
+    '    tell application "Music"',
+    '      if (player state as string) is "playing" then set targetApp to "Music"',
+    '    end tell',
+    '  end try',
+    'end if',
+    'if targetApp is "" and application "Spotify" is running then',
+    '  try',
+    '    tell application "Spotify"',
+    '      if (player state as string) is "paused" then set targetApp to "Spotify"',
+    '    end tell',
+    '  end try',
+    'end if',
+    'if targetApp is "" and application "Music" is running then',
+    '  try',
+    '    tell application "Music"',
+    '      if (player state as string) is "paused" then set targetApp to "Music"',
+    '    end tell',
+    '  end try',
+    'end if',
+    'if targetApp is "" and application "Spotify" is running then',
+    '  set targetApp to "Spotify"',
+    'else if targetApp is "" and application "Music" is running then',
+    '  set targetApp to "Music"',
+    'end if',
+    'if targetApp is "Spotify" then',
+    `  tell application "Spotify" to ${verb}`,
+    'else if targetApp is "Music" then',
+    `  tell application "Music" to ${verb}`,
+    'else',
+    '  error "NO_ACTIVE_PLAYER" number 1001',
+    'end if',
+  ].join('\n');
+}
+
 const MAC_MEDIA_SCRIPTS = {
-  play: 'if application "Spotify" is running then\ntell application "Spotify" to play\nelse if application "Music" is running then\ntell application "Music" to play\nend if',
-  pause:
-    'if application "Spotify" is running then\ntell application "Spotify" to pause\nelse if application "Music" is running then\ntell application "Music" to pause\nend if',
-  play_pause:
-    'if application "Spotify" is running then\ntell application "Spotify" to playpause\nelse if application "Music" is running then\ntell application "Music" to playpause\nend if',
-  next: 'if application "Spotify" is running then\ntell application "Spotify" to next track\nelse if application "Music" is running then\ntell application "Music" to next track\nend if',
-  previous:
-    'if application "Spotify" is running then\ntell application "Spotify" to previous track\nelse if application "Music" is running then\ntell application "Music" to previous track\nend if',
+  play: buildMacMediaTransportScript('play'),
+  pause: buildMacMediaTransportScript('pause'),
+  play_pause: buildMacMediaTransportScript('playpause'),
+  next: buildMacMediaTransportScript('next track'),
+  previous: buildMacMediaTransportScript('previous track'),
 };
 
 const MAC_MEDIA_STATE_SCRIPT = [
+  'set bestRank to 0',
+  'set bestLine to "stopped\t\t"',
   'if application "Spotify" is running then',
-  '  tell application "Spotify"',
-  '    set st to player state as string',
-  '    set t to ""',
-  '    set a to ""',
-  '    try',
-  '      set t to name of current track as string',
-  '      set a to artist of current track as string',
-  '    end try',
-  '    return st & tab & t & tab & a',
-  '  end tell',
-  'else if application "Music" is running then',
-  '  tell application "Music"',
-  '    set st to player state as string',
-  '    set t to ""',
-  '    set a to ""',
-  '    try',
-  '      set t to name of current track as string',
-  '      set a to artist of current track as string',
-  '    end try',
-  '    return st & tab & t & tab & a',
-  '  end tell',
-  'else',
-  '  return "stopped\t\t"',
+  '  try',
+  '    tell application "Spotify"',
+  '      set st to player state as string',
+  '      set t to ""',
+  '      set a to ""',
+  '      try',
+  '        set t to name of current track as string',
+  '        set a to artist of current track as string',
+  '      end try',
+  '      set r to 1',
+  '      if st is "playing" then',
+  '        set r to 3',
+  '      else if st is "paused" then',
+  '        set r to 2',
+  '      end if',
+  '      if r > bestRank then',
+  '        set bestRank to r',
+  '        set bestLine to st & tab & t & tab & a',
+  '      end if',
+  '    end tell',
+  '  end try',
   'end if',
+  'if bestRank < 3 and application "Music" is running then',
+  '  try',
+  '    tell application "Music"',
+  '      set st to player state as string',
+  '      set t to ""',
+  '      set a to ""',
+  '      try',
+  '        set t to name of current track as string',
+  '        set a to artist of current track as string',
+  '      end try',
+  '      set r to 1',
+  '      if st is "playing" then',
+  '        set r to 3',
+  '      else if st is "paused" then',
+  '        set r to 2',
+  '      end if',
+  '      if r > bestRank then',
+  '        set bestRank to r',
+  '        set bestLine to st & tab & t & tab & a',
+  '      end if',
+  '    end tell',
+  '  end try',
+  'end if',
+  'return bestLine',
 ].join('\n');
+
+const MAC_NOWPLAYING_ACTION = {
+  play: 'play',
+  pause: 'pause',
+  play_pause: 'togglePlayPause',
+  next: 'next',
+  previous: 'previous',
+};
+
+function buildNowPlayingCommandArgs(action) {
+  const normalized = normalizeMediaAction(action);
+  if (!normalized) return null;
+  return {
+    file: 'nowplaying-cli',
+    args: [MAC_NOWPLAYING_ACTION[normalized]],
+  };
+}
+
+function buildNowPlayingStateArgs() {
+  return {
+    file: 'nowplaying-cli',
+    args: ['get', 'playbackRate', 'title', 'artist'],
+  };
+}
+
+function parseNowPlayingStateOutput(stdout) {
+  if (typeof stdout !== 'string' || !stdout.trim()) {
+    return { status: 'stopped', title: '', artist: '', active: false };
+  }
+  const lines = stdout.replace(/\r\n/g, '\n').split('\n');
+  const cleanField = (val) => {
+    const trimmed = String(val || '').trim();
+    if (!trimmed || trimmed.toLowerCase() === 'null') return '';
+    return trimmed;
+  };
+  const rawRate = cleanField(lines[0]);
+  const title = cleanField(lines[1]).slice(0, 200);
+  const artist = cleanField(lines[2]).slice(0, 200);
+  const rateNum = rawRate === '' ? NaN : Number(rawRate);
+  const hasMetadata = Boolean(title || artist);
+  if (Number.isFinite(rateNum) && rateNum > 0) {
+    return { status: 'playing', title, artist, active: true };
+  }
+  if (Number.isFinite(rateNum) && rateNum === 0 && hasMetadata) {
+    return { status: 'paused', title, artist, active: true };
+  }
+  if (hasMetadata) {
+    return { status: 'paused', title, artist, active: true };
+  }
+  return { status: 'stopped', title: '', artist: '', active: false };
+}
 
 const MAC_VOLUME_STATE_SCRIPT =
   'set v to get volume settings\nreturn (output volume of v as string) & tab & (output muted of v as string)';
@@ -170,7 +293,7 @@ function buildWinMediaCommandScript(action) {
     '$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]',
     '$mgr = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync().GetAwaiter().GetResult()',
     '$sess = $mgr.GetCurrentSession()',
-    `if ($sess) { $null = $sess.${method}().GetAwaiter().GetResult() }`,
+    `if ($sess) { $null = $sess.${method}().GetAwaiter().GetResult() } else { [Console]::Error.WriteLine("NO_ACTIVE_PLAYER"); exit 3 }`,
   ].join('; ');
 }
 
@@ -221,6 +344,123 @@ const WIN_AUDIO_CSHARP = [
 
 function buildWinAudioScript(callExpr) {
   return `Add-Type -TypeDefinition @'\n${WIN_AUDIO_CSHARP}\n'@; ${callExpr}`;
+}
+
+const WIN_WORKER_SCRIPT = [
+  '[Console]::InputEncoding = [System.Text.Encoding]::UTF8',
+  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  `$abAudioReady = $false`,
+  `try { Add-Type -TypeDefinition @'\n${WIN_AUDIO_CSHARP}\n'@; $abAudioReady = $true } catch {}`,
+  '$smtcReady = $false',
+  'try { $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]; $smtcReady = $true } catch {}',
+  'function Get-AbMediaState {',
+  '  $st = "stopped"; $t = ""; $a = ""',
+  '  if ($smtcReady) {',
+  '    try {',
+  '      $mgr = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync().GetAwaiter().GetResult()',
+  '      $sess = if ($mgr) { $mgr.GetCurrentSession() } else { $null }',
+  '      if ($sess) {',
+  '        $info = $sess.GetPlaybackInfo()',
+  '        $props = $sess.TryGetMediaPropertiesAsync().GetAwaiter().GetResult()',
+  '        $st = if ($info) { [string]$info.PlaybackStatus } else { "unknown" }',
+  '        $t = if ($props -and $props.Title) { ($props.Title -replace "[`r`n`t]", " ") } else { "" }',
+  '        $a = if ($props -and $props.Artist) { ($props.Artist -replace "[`r`n`t]", " ") } else { "" }',
+  '      }',
+  '    } catch {}',
+  '  }',
+  '  return @{ status = $st; title = $t; artist = $a }',
+  '}',
+  'function Get-AbVolumeState {',
+  '  $vol = $null; $muted = $null',
+  '  if ($abAudioReady) {',
+  '    try {',
+  '      $raw = [AbAudio]::Get()',
+  '      if ($raw) {',
+  '        $parts = $raw.Split("`t")',
+  '        if ($parts.Length -ge 1) { $vol = [int]$parts[0] }',
+  '        if ($parts.Length -ge 2) { $muted = ($parts[1].ToLower() -eq "true") }',
+  '      }',
+  '    } catch {}',
+  '  }',
+  '  return @{ volume = $vol; muted = $muted }',
+  '}',
+  'while (($line = [Console]::In.ReadLine()) -ne $null) {',
+  '  if ([string]::IsNullOrWhiteSpace($line)) { continue }',
+  '  $req = $null',
+  '  try { $req = $line | ConvertFrom-Json } catch { [Console]::Out.WriteLine((@{ id = 0; ok = $false; code = "INVALID_ARGUMENT"; reason = "invalid_json"; message = "Invalid worker request" } | ConvertTo-Json -Compress)); [Console]::Out.Flush(); continue }',
+  '  $id = if ($null -ne $req.id) { $req.id } else { 0 }',
+  '  $op = [string]$req.op',
+  '  if ($op -eq "exit") { break }',
+  '  $resp = @{ id = $id; ok = $true }',
+  '  try {',
+  '    if ($op -eq "state") {',
+  '      $m = Get-AbMediaState',
+  '      $v = Get-AbVolumeState',
+  '      $resp.status = $m.status; $resp.title = $m.title; $resp.artist = $m.artist',
+  '      $resp.volume = $v.volume; $resp.muted = $v.muted',
+  '    } elseif ($op -eq "media_state") {',
+  '      $m = Get-AbMediaState',
+  '      $resp.status = $m.status; $resp.title = $m.title; $resp.artist = $m.artist',
+  '    } elseif ($op -eq "volume_state") {',
+  '      $v = Get-AbVolumeState',
+  '      $resp.volume = $v.volume; $resp.muted = $v.muted',
+  '    } elseif ($op -eq "media") {',
+  '      $methodMap = @{ play = "TryPlayAsync"; pause = "TryPauseAsync"; play_pause = "TryTogglePlayPauseAsync"; next = "TrySkipNextAsync"; previous = "TrySkipPreviousAsync" }',
+  '      $method = $methodMap[[string]$req.action]',
+  '      if (-not $method) {',
+  '        $resp = @{ id = $id; ok = $false; code = "INVALID_ARGUMENT"; reason = "invalid_action"; message = "Unsupported media command action" }',
+  '      } elseif (-not $smtcReady) {',
+  '        $resp = @{ id = $id; ok = $false; code = "CAPABILITY_UNAVAILABLE"; reason = "capability_unavailable"; message = "Media playback control is unavailable on this host" }',
+  '      } else {',
+  '        $mgr = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync().GetAwaiter().GetResult()',
+  '        $sess = if ($mgr) { $mgr.GetCurrentSession() } else { $null }',
+  '        if (-not $sess) {',
+  '          $resp = @{ id = $id; ok = $false; code = "NO_ACTIVE_PLAYER"; reason = "no_active_player"; message = "No active media player found" }',
+  '        } else {',
+  '          $null = $sess.$method().GetAwaiter().GetResult()',
+  '        }',
+  '      }',
+  '    } elseif ($op -eq "volume_set") {',
+  '      if (-not $abAudioReady) {',
+  '        $resp = @{ id = $id; ok = $false; code = "CAPABILITY_UNAVAILABLE"; reason = "capability_unavailable"; message = "Volume control is unavailable on this host" }',
+  '      } else {',
+  '        [AbAudio]::SetVol([int]$req.volume)',
+  '      }',
+  '    } elseif ($op -eq "volume_mute") {',
+  '      if (-not $abAudioReady) {',
+  '        $resp = @{ id = $id; ok = $false; code = "CAPABILITY_UNAVAILABLE"; reason = "capability_unavailable"; message = "Volume mute control is unavailable on this host" }',
+  '      } elseif ($null -eq $req.muted) {',
+  '        [AbAudio]::ToggleMute()',
+  '      } else {',
+  '        [AbAudio]::SetMute([bool]$req.muted)',
+  '      }',
+  '    } else {',
+  '      $resp = @{ id = $id; ok = $false; code = "INVALID_ARGUMENT"; reason = "invalid_op"; message = "Unsupported worker operation" }',
+  '    }',
+  '  } catch {',
+  '    $resp = @{ id = $id; ok = $false; code = "EXECUTION_FAILED"; reason = "execution_failed"; message = $_.Exception.Message }',
+  '  }',
+  '  [Console]::Out.WriteLine(($resp | ConvertTo-Json -Compress))',
+  '  [Console]::Out.Flush()',
+  '}',
+].join('\n');
+
+function buildWinWorkerSpawnSpec(binary = 'powershell.exe') {
+  return {
+    file: binary,
+    args: [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      WIN_WORKER_SCRIPT,
+    ],
+    options: {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    },
+  };
 }
 
 function buildMediaCommandArgs(platform, action) {
@@ -467,17 +707,287 @@ function defaultExecFileAsync(
   });
 }
 
+function isNoActivePlayerError(platform, err, output = '') {
+  if (
+    err &&
+    typeof err === 'object' &&
+    (err.code === 'NO_ACTIVE_PLAYER' || err.reason === 'no_active_player')
+  ) {
+    return true;
+  }
+  const combined = [
+    typeof output === 'string' ? output : '',
+    err && typeof err.stdout === 'string' ? err.stdout : '',
+    err && typeof err.stderr === 'string' ? err.stderr : '',
+    err && typeof err.message === 'string' ? err.message : '',
+  ]
+    .join('\n')
+    .toLowerCase();
+  if (
+    combined.includes('no_active_player') ||
+    combined.includes('no active media player')
+  ) {
+    return true;
+  }
+  if (
+    platform === 'linux' &&
+    (combined.includes('no players found') ||
+      combined.includes('no player could handle this command') ||
+      combined.includes('no players were found'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function makeNoActivePlayerError() {
+  return {
+    ok: false,
+    code: 'NO_ACTIVE_PLAYER',
+    reason: 'no_active_player',
+    message: 'No active media player found',
+  };
+}
+
+function createWinMediaWorker({
+  binary = 'powershell.exe',
+  spawnFn = spawn,
+  timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+  nowFn = Date.now,
+  initialBackoffMs = DEFAULT_WIN_WORKER_INITIAL_BACKOFF_MS,
+  maxBackoffMs = DEFAULT_WIN_WORKER_MAX_BACKOFF_MS,
+} = {}) {
+  let proc = null;
+  let stdoutBuf = '';
+  let nextReqId = 1;
+  let inFlight = null;
+  let queue = Promise.resolve();
+  let consecutiveFailures = 0;
+  let nextAllowedStartAt = 0;
+  let stopping = false;
+
+  function rejectInFlight(err) {
+    if (!inFlight) return;
+    const current = inFlight;
+    inFlight = null;
+    if (current.timer) {
+      clearTimeout(current.timer);
+      current.timer = null;
+    }
+    current.reject(err);
+  }
+
+  function cleanupProc(targetProc, { recordFailure = false } = {}) {
+    if (proc !== targetProc) return;
+    proc = null;
+    stdoutBuf = '';
+    if (recordFailure && !stopping) {
+      consecutiveFailures += 1;
+      const delay = Math.min(
+        maxBackoffMs,
+        initialBackoffMs * Math.pow(2, consecutiveFailures - 1),
+      );
+      nextAllowedStartAt = nowFn() + delay;
+    }
+    rejectInFlight(new Error('Windows media worker exited unexpectedly'));
+  }
+
+  function killProc(targetProc) {
+    if (!targetProc) return;
+    try {
+      targetProc.stdin?.end?.();
+    } catch {}
+    try {
+      targetProc.kill?.();
+    } catch {}
+  }
+
+  function handleStdoutChunk(targetProc, chunk) {
+    if (proc !== targetProc) return;
+    stdoutBuf += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    let nlIdx = stdoutBuf.indexOf('\n');
+    while (nlIdx >= 0) {
+      const line = stdoutBuf.slice(0, nlIdx).trim();
+      stdoutBuf = stdoutBuf.slice(nlIdx + 1);
+      if (line.startsWith('{') && inFlight) {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          parsed = null;
+        }
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.id === undefined || parsed.id === inFlight.id) {
+            const current = inFlight;
+            inFlight = null;
+            if (current.timer) {
+              clearTimeout(current.timer);
+              current.timer = null;
+            }
+            consecutiveFailures = 0;
+            nextAllowedStartAt = 0;
+            current.resolve(parsed);
+          }
+        }
+      }
+      nlIdx = stdoutBuf.indexOf('\n');
+    }
+  }
+
+  function ensureStarted() {
+    if (proc) return proc;
+    stopping = false;
+    const spec = buildWinWorkerSpawnSpec(binary);
+    const child = spawnFn(spec.file, spec.args, spec.options);
+    proc = child;
+    stdoutBuf = '';
+
+    if (child.stdout && typeof child.stdout.on === 'function') {
+      child.stdout.on('data', (chunk) => handleStdoutChunk(child, chunk));
+    }
+    if (child.stderr && typeof child.stderr.on === 'function') {
+      child.stderr.on('data', () => {});
+    }
+    if (typeof child.on === 'function') {
+      child.on('error', () => {
+        cleanupProc(child, { recordFailure: true });
+      });
+      child.on('exit', () => {
+        cleanupProc(child, { recordFailure: true });
+      });
+      child.on('close', () => {
+        cleanupProc(child, { recordFailure: true });
+      });
+    }
+    return child;
+  }
+
+  async function waitForBackoff(reqTimeoutMs) {
+    const remaining = nextAllowedStartAt - nowFn();
+    if (remaining <= 0) return;
+    if (remaining >= reqTimeoutMs) {
+      throw new Error('Windows media worker backing off after crash');
+    }
+    await new Promise((resolve) => {
+      const t = setTimeout(resolve, remaining);
+      if (t && typeof t.unref === 'function') t.unref();
+    });
+  }
+
+  function executeOnce(payload, reqTimeoutMs) {
+    return (async () => {
+      await waitForBackoff(reqTimeoutMs);
+      const child = ensureStarted();
+      const id = nextReqId++;
+      const reqLine = `${JSON.stringify({ ...payload, id })}\n`;
+
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (inFlight && inFlight.id === id) {
+            inFlight = null;
+          }
+          const hungProc = proc;
+          proc = null;
+          stdoutBuf = '';
+          killProc(hungProc);
+          reject(new Error('Windows media worker request timed out'));
+        }, reqTimeoutMs);
+        inFlight = { id, resolve, reject, timer };
+        try {
+          if (!child.stdin || typeof child.stdin.write !== 'function') {
+            throw new Error('Windows media worker stdin unavailable');
+          }
+          child.stdin.write(reqLine);
+        } catch (err) {
+          const failedProc = proc;
+          proc = null;
+          stdoutBuf = '';
+          rejectInFlight(err);
+          killProc(failedProc);
+        }
+      });
+    })();
+  }
+
+  function send(payload, reqTimeoutMs = timeoutMs) {
+    const run = queue.then(
+      () => executeOnce(payload, reqTimeoutMs),
+      () => executeOnce(payload, reqTimeoutMs),
+    );
+    queue = run.catch(() => {});
+    return run;
+  }
+
+  function stop() {
+    stopping = true;
+    const active = proc;
+    proc = null;
+    stdoutBuf = '';
+    consecutiveFailures = 0;
+    nextAllowedStartAt = 0;
+    rejectInFlight(new Error('Windows media worker stopped'));
+    if (!active) return;
+    try {
+      active.stdin?.write?.('{"id":0,"op":"exit"}\n');
+    } catch {}
+    killProc(active);
+  }
+
+  function isRunning() {
+    return Boolean(proc);
+  }
+
+  return {
+    send,
+    stop,
+    isRunning,
+  };
+}
+
 function createOsMediaController({
   platform = process.platform,
   whichSync = defaultWhichSync,
-  execFileAsync = defaultExecFileAsync,
+  execFileAsync,
+  spawnFn,
+  winWorker: externalWinWorker = null,
   nowFn = Date.now,
   timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+  winWorkerInitialBackoffMs = DEFAULT_WIN_WORKER_INITIAL_BACKOFF_MS,
+  winWorkerMaxBackoffMs = DEFAULT_WIN_WORKER_MAX_BACKOFF_MS,
 } = {}) {
+  const hasCustomExecFile = typeof execFileAsync === 'function';
+  const runner = hasCustomExecFile ? execFileAsync : defaultExecFileAsync;
+  const hasNowPlaying =
+    platform === 'darwin' && Boolean(whichSync('nowplaying-cli'));
+  const hasOsascript = platform === 'darwin' && Boolean(whichSync('osascript'));
   const capabilities = probeOsMediaCapabilities({ platform, whichSync });
+
+  let winWorker = externalWinWorker;
+  if (!winWorker && platform === 'win32') {
+    const shouldUseWorker = Boolean(spawnFn) || !hasCustomExecFile;
+    if (shouldUseWorker && (capabilities.media || capabilities.volume)) {
+      const psBin = whichSync('powershell.exe')
+        ? 'powershell.exe'
+        : 'powershell';
+      winWorker = createWinMediaWorker({
+        binary: psBin,
+        spawnFn: spawnFn || spawn,
+        timeoutMs,
+        nowFn,
+        initialBackoffMs: winWorkerInitialBackoffMs,
+        maxBackoffMs: winWorkerMaxBackoffMs,
+      });
+    }
+  }
 
   function getCapabilities() {
     return { ...capabilities };
+  }
+
+  function stop() {
+    if (winWorker && typeof winWorker.stop === 'function') {
+      winWorker.stop();
+    }
   }
 
   function buildDisabledState() {
@@ -498,18 +1008,85 @@ function createOsMediaController({
       return buildDisabledState();
     }
 
+    if (winWorker && platform === 'win32') {
+      let media = { status: 'stopped', title: '', artist: '' };
+      let volume = null;
+      let muted = null;
+      try {
+        const resp = await winWorker.send({ op: 'state' }, timeoutMs);
+        if (resp && resp.ok !== false) {
+          if (capabilities.media) {
+            media = {
+              status: normalizePlaybackStatus(resp.status || ''),
+              title: String(resp.title || '')
+                .trim()
+                .slice(0, 200),
+              artist: String(resp.artist || '')
+                .trim()
+                .slice(0, 200),
+            };
+          }
+          if (capabilities.volume) {
+            volume =
+              typeof resp.volume === 'number' ? clampVolume(resp.volume) : null;
+            muted = typeof resp.muted === 'boolean' ? resp.muted : null;
+          }
+        }
+      } catch {
+        // Ignore transient worker errors so polling never crashes
+      }
+      return {
+        enabled: true,
+        title: media.title,
+        artist: media.artist,
+        status: media.status,
+        volume,
+        muted,
+        capabilities: getCapabilities(),
+        updatedAt: nowFn(),
+      };
+    }
+
     let media = { status: 'stopped', title: '', artist: '' };
     let volume = null;
     let muted = null;
 
     if (capabilities.media) {
-      const cmd = buildMediaStateArgs(platform);
-      if (cmd) {
+      if (platform === 'darwin' && hasNowPlaying) {
+        const npCmd = buildNowPlayingStateArgs();
+        let npSucceeded = false;
         try {
-          const stdout = await execFileAsync(cmd.file, cmd.args, timeoutMs);
-          media = parseMediaStateOutput(stdout);
+          const stdout = await runner(npCmd.file, npCmd.args, timeoutMs);
+          const parsed = parseNowPlayingStateOutput(stdout);
+          media = {
+            status: parsed.status,
+            title: parsed.title,
+            artist: parsed.artist,
+          };
+          npSucceeded = true;
         } catch {
-          media = { status: 'stopped', title: '', artist: '' };
+          npSucceeded = false;
+        }
+        if (!npSucceeded && hasOsascript) {
+          const cmd = buildMediaStateArgs(platform);
+          if (cmd) {
+            try {
+              const stdout = await runner(cmd.file, cmd.args, timeoutMs);
+              media = parseMediaStateOutput(stdout);
+            } catch {
+              media = { status: 'stopped', title: '', artist: '' };
+            }
+          }
+        }
+      } else {
+        const cmd = buildMediaStateArgs(platform);
+        if (cmd) {
+          try {
+            const stdout = await runner(cmd.file, cmd.args, timeoutMs);
+            media = parseMediaStateOutput(stdout);
+          } catch {
+            media = { status: 'stopped', title: '', artist: '' };
+          }
         }
       }
     }
@@ -518,32 +1095,20 @@ function createOsMediaController({
       const cmds = buildVolumeStateArgs(platform);
       if (platform === 'linux' && cmds.length === 2) {
         try {
-          const volOut = await execFileAsync(
-            cmds[0].file,
-            cmds[0].args,
-            timeoutMs,
-          );
+          const volOut = await runner(cmds[0].file, cmds[0].args, timeoutMs);
           volume = parsePactlVolumeOutput(volOut);
         } catch {
           volume = null;
         }
         try {
-          const muteOut = await execFileAsync(
-            cmds[1].file,
-            cmds[1].args,
-            timeoutMs,
-          );
+          const muteOut = await runner(cmds[1].file, cmds[1].args, timeoutMs);
           muted = parsePactlMuteOutput(muteOut);
         } catch {
           muted = null;
         }
       } else if (cmds.length >= 1) {
         try {
-          const out = await execFileAsync(
-            cmds[0].file,
-            cmds[0].args,
-            timeoutMs,
-          );
+          const out = await runner(cmds[0].file, cmds[0].args, timeoutMs);
           const parsed = parseTabVolumeOutput(out);
           volume = parsed.volume;
           muted = parsed.muted;
@@ -584,6 +1149,92 @@ function createOsMediaController({
         message: 'Media playback control is unavailable on this host',
       };
     }
+
+    if (winWorker && platform === 'win32') {
+      try {
+        const resp = await winWorker.send(
+          { op: 'media', action: normalized },
+          timeoutMs,
+        );
+        if (!resp || resp.ok === false) {
+          if (
+            resp &&
+            (resp.code === 'NO_ACTIVE_PLAYER' ||
+              resp.reason === 'no_active_player')
+          ) {
+            return makeNoActivePlayerError();
+          }
+          return {
+            ok: false,
+            code: (resp && resp.code) || 'EXECUTION_FAILED',
+            reason: (resp && resp.reason) || 'execution_failed',
+            message:
+              (resp && resp.message) || 'Failed to execute host media command',
+          };
+        }
+        const state = await readState({ enabled: true });
+        return { ok: true, state };
+      } catch (err) {
+        if (isNoActivePlayerError(platform, err)) {
+          return makeNoActivePlayerError();
+        }
+        return {
+          ok: false,
+          code: 'EXECUTION_FAILED',
+          reason: 'execution_failed',
+          message: 'Failed to execute host media command',
+        };
+      }
+    }
+
+    if (platform === 'darwin' && hasNowPlaying) {
+      const npStateCmd = buildNowPlayingStateArgs();
+      let npActive = false;
+      let npChecked = false;
+      try {
+        const npOut = await runner(npStateCmd.file, npStateCmd.args, timeoutMs);
+        const parsed = parseNowPlayingStateOutput(npOut);
+        npActive = parsed.active;
+        npChecked = true;
+      } catch {
+        npChecked = false;
+      }
+
+      if (npChecked && npActive) {
+        const npCmd = buildNowPlayingCommandArgs(normalized);
+        try {
+          const out = await runner(npCmd.file, npCmd.args, timeoutMs);
+          if (isNoActivePlayerError(platform, null, out)) {
+            return makeNoActivePlayerError();
+          }
+          const state = await readState({ enabled: true });
+          return { ok: true, state };
+        } catch (err) {
+          if (isNoActivePlayerError(platform, err)) {
+            return makeNoActivePlayerError();
+          }
+          if (!hasOsascript) {
+            return {
+              ok: false,
+              code: 'EXECUTION_FAILED',
+              reason: 'execution_failed',
+              message: 'Failed to execute host media command',
+            };
+          }
+        }
+      } else if (npChecked && !npActive && !hasOsascript) {
+        return makeNoActivePlayerError();
+      } else if (!npChecked && !hasOsascript) {
+        return {
+          ok: false,
+          code: 'EXECUTION_FAILED',
+          reason: 'execution_failed',
+          message: 'Failed to execute host media command',
+        };
+      }
+      // Fall through to osascript when available and nowplaying-cli was idle or failed
+    }
+
     const cmd = buildMediaCommandArgs(platform, normalized);
     if (!cmd) {
       return {
@@ -594,10 +1245,16 @@ function createOsMediaController({
       };
     }
     try {
-      await execFileAsync(cmd.file, cmd.args, timeoutMs);
+      const out = await runner(cmd.file, cmd.args, timeoutMs);
+      if (isNoActivePlayerError(platform, null, out)) {
+        return makeNoActivePlayerError();
+      }
       const state = await readState({ enabled: true });
       return { ok: true, state };
-    } catch {
+    } catch (err) {
+      if (isNoActivePlayerError(platform, err)) {
+        return makeNoActivePlayerError();
+      }
       return {
         ok: false,
         code: 'EXECUTION_FAILED',
@@ -625,6 +1282,31 @@ function createOsMediaController({
         message: 'Volume control is unavailable on this host',
       };
     }
+    if (winWorker && platform === 'win32') {
+      try {
+        const resp = await winWorker.send(
+          { op: 'volume_set', volume: clamped },
+          timeoutMs,
+        );
+        if (!resp || resp.ok === false) {
+          return {
+            ok: false,
+            code: (resp && resp.code) || 'EXECUTION_FAILED',
+            reason: (resp && resp.reason) || 'execution_failed',
+            message: (resp && resp.message) || 'Failed to update host volume',
+          };
+        }
+        const state = await readState({ enabled: true });
+        return { ok: true, state };
+      } catch {
+        return {
+          ok: false,
+          code: 'EXECUTION_FAILED',
+          reason: 'execution_failed',
+          message: 'Failed to update host volume',
+        };
+      }
+    }
     const cmd = buildVolumeSetArgs(platform, clamped);
     if (!cmd) {
       return {
@@ -635,7 +1317,7 @@ function createOsMediaController({
       };
     }
     try {
-      await execFileAsync(cmd.file, cmd.args, timeoutMs);
+      await runner(cmd.file, cmd.args, timeoutMs);
       const state = await readState({ enabled: true });
       return { ok: true, state };
     } catch {
@@ -669,6 +1351,34 @@ function createOsMediaController({
         message: 'Volume mute control is unavailable on this host',
       };
     }
+    if (winWorker && platform === 'win32') {
+      try {
+        const resp = await winWorker.send(
+          {
+            op: 'volume_mute',
+            muted: typeof rawMuted === 'boolean' ? rawMuted : null,
+          },
+          timeoutMs,
+        );
+        if (!resp || resp.ok === false) {
+          return {
+            ok: false,
+            code: (resp && resp.code) || 'EXECUTION_FAILED',
+            reason: (resp && resp.reason) || 'execution_failed',
+            message: (resp && resp.message) || 'Failed to toggle host mute',
+          };
+        }
+        const state = await readState({ enabled: true });
+        return { ok: true, state };
+      } catch {
+        return {
+          ok: false,
+          code: 'EXECUTION_FAILED',
+          reason: 'execution_failed',
+          message: 'Failed to toggle host mute',
+        };
+      }
+    }
     const cmd = buildVolumeMuteArgs(
       platform,
       typeof rawMuted === 'boolean' ? rawMuted : null,
@@ -682,7 +1392,7 @@ function createOsMediaController({
       };
     }
     try {
-      await execFileAsync(cmd.file, cmd.args, timeoutMs);
+      await runner(cmd.file, cmd.args, timeoutMs);
       const state = await readState({ enabled: true });
       return { ok: true, state };
     } catch {
@@ -702,6 +1412,7 @@ function createOsMediaController({
     executeMediaCommand,
     setVolume,
     setMute,
+    stop,
   };
 }
 
@@ -742,6 +1453,12 @@ function createOsMediaPoller({
     if (timer) {
       clearTimeoutFn(timer);
       timer = null;
+    }
+  }
+
+  function stopControllerWorker() {
+    if (controller && typeof controller.stop === 'function') {
+      controller.stop();
     }
   }
 
@@ -789,6 +1506,8 @@ function createOsMediaPoller({
       pollInFlight = false;
       if (shouldPoll()) {
         scheduleNext();
+      } else {
+        stopControllerWorker();
       }
     }
   }
@@ -804,6 +1523,7 @@ function createOsMediaPoller({
     if (stopped || !started) return;
     if (!isEnabled()) {
       clearTimer();
+      stopControllerWorker();
       if (hasClients() && (forceBroadcast || lastSignature !== '')) {
         emitIfChanged(controller.buildDisabledState(), forceBroadcast);
       }
@@ -811,10 +1531,12 @@ function createOsMediaPoller({
     }
     if (!hasClients()) {
       clearTimer();
+      stopControllerWorker();
       return;
     }
     if (!shouldPoll()) {
       clearTimer();
+      stopControllerWorker();
       emitIfChanged(
         {
           enabled: true,
@@ -843,6 +1565,7 @@ function createOsMediaPoller({
     stopped = true;
     started = false;
     clearTimer();
+    stopControllerWorker();
   }
 
   return {
@@ -872,20 +1595,28 @@ function setOsMediaControllerForTest(nextController) {
 module.exports = {
   VALID_MEDIA_ACTIONS,
   MIN_POLL_INTERVAL_MS,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  WIN_WORKER_SCRIPT,
   clampVolume,
   normalizeMediaAction,
   normalizePlaybackStatus,
   probeOsMediaCapabilities,
   buildMediaCommandArgs,
+  buildNowPlayingCommandArgs,
+  buildNowPlayingStateArgs,
   buildVolumeSetArgs,
   buildVolumeMuteArgs,
   buildMediaStateArgs,
   buildVolumeStateArgs,
+  buildWinWorkerSpawnSpec,
   parseMediaStateOutput,
+  parseNowPlayingStateOutput,
   parseTabVolumeOutput,
   parsePactlVolumeOutput,
   parsePactlMuteOutput,
+  isNoActivePlayerError,
   mediaStateSignature,
+  createWinMediaWorker,
   createOsMediaController,
   createOsMediaPoller,
   getOsMediaController,

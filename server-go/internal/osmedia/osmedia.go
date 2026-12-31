@@ -3,6 +3,7 @@ package osmedia
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os/exec"
@@ -120,8 +121,9 @@ func ProbeCapabilities(goos string, lookPath LookPathFunc) Capabilities {
 	}
 	switch goos {
 	case "darwin":
-		ok := hasBin("osascript")
-		return Capabilities{Media: ok, Volume: ok, Platform: "darwin"}
+		hasOsascript := hasBin("osascript")
+		hasNowPlaying := hasBin("nowplaying-cli")
+		return Capabilities{Media: hasNowPlaying || hasOsascript, Volume: hasOsascript, Platform: "darwin"}
 	case "linux":
 		return Capabilities{
 			Media:    hasBin("playerctl"),
@@ -136,39 +138,169 @@ func ProbeCapabilities(goos string, lookPath LookPathFunc) Capabilities {
 	}
 }
 
-var macMediaScripts = map[string]string{
-	"play":       "if application \"Spotify\" is running then\ntell application \"Spotify\" to play\nelse if application \"Music\" is running then\ntell application \"Music\" to play\nend if",
-	"pause":      "if application \"Spotify\" is running then\ntell application \"Spotify\" to pause\nelse if application \"Music\" is running then\ntell application \"Music\" to pause\nend if",
-	"play_pause": "if application \"Spotify\" is running then\ntell application \"Spotify\" to playpause\nelse if application \"Music\" is running then\ntell application \"Music\" to playpause\nend if",
-	"next":       "if application \"Spotify\" is running then\ntell application \"Spotify\" to next track\nelse if application \"Music\" is running then\ntell application \"Music\" to next track\nend if",
-	"previous":   "if application \"Spotify\" is running then\ntell application \"Spotify\" to previous track\nelse if application \"Music\" is running then\ntell application \"Music\" to previous track\nend if",
+func buildMacMediaTransportScript(verb string) string {
+	return strings.Join([]string{
+		`set targetApp to ""`,
+		`if application "Spotify" is running then`,
+		`  try`,
+		`    tell application "Spotify"`,
+		`      if (player state as string) is "playing" then set targetApp to "Spotify"`,
+		`    end tell`,
+		`  end try`,
+		`end if`,
+		`if targetApp is "" and application "Music" is running then`,
+		`  try`,
+		`    tell application "Music"`,
+		`      if (player state as string) is "playing" then set targetApp to "Music"`,
+		`    end tell`,
+		`  end try`,
+		`end if`,
+		`if targetApp is "" and application "Spotify" is running then`,
+		`  try`,
+		`    tell application "Spotify"`,
+		`      if (player state as string) is "paused" then set targetApp to "Spotify"`,
+		`    end tell`,
+		`  end try`,
+		`end if`,
+		`if targetApp is "" and application "Music" is running then`,
+		`  try`,
+		`    tell application "Music"`,
+		`      if (player state as string) is "paused" then set targetApp to "Music"`,
+		`    end tell`,
+		`  end try`,
+		`end if`,
+		`if targetApp is "" and application "Spotify" is running then`,
+		`  set targetApp to "Spotify"`,
+		`else if targetApp is "" and application "Music" is running then`,
+		`  set targetApp to "Music"`,
+		`end if`,
+		`if targetApp is "Spotify" then`,
+		`  tell application "Spotify" to ` + verb,
+		`else if targetApp is "Music" then`,
+		`  tell application "Music" to ` + verb,
+		`else`,
+		`  error "NO_ACTIVE_PLAYER" number 1001`,
+		`end if`,
+	}, "\n")
 }
 
-const macMediaStateScript = "if application \"Spotify\" is running then\n" +
-	"  tell application \"Spotify\"\n" +
-	"    set st to player state as string\n" +
-	"    set t to \"\"\n" +
-	"    set a to \"\"\n" +
-	"    try\n" +
-	"      set t to name of current track as string\n" +
-	"      set a to artist of current track as string\n" +
-	"    end try\n" +
-	"    return st & tab & t & tab & a\n" +
-	"  end tell\n" +
-	"else if application \"Music\" is running then\n" +
-	"  tell application \"Music\"\n" +
-	"    set st to player state as string\n" +
-	"    set t to \"\"\n" +
-	"    set a to \"\"\n" +
-	"    try\n" +
-	"      set t to name of current track as string\n" +
-	"      set a to artist of current track as string\n" +
-	"    end try\n" +
-	"    return st & tab & t & tab & a\n" +
-	"  end tell\n" +
-	"else\n" +
-	"  return \"stopped\t\t\"\n" +
-	"end if"
+var macMediaScripts = map[string]string{
+	"play":       buildMacMediaTransportScript("play"),
+	"pause":      buildMacMediaTransportScript("pause"),
+	"play_pause": buildMacMediaTransportScript("playpause"),
+	"next":       buildMacMediaTransportScript("next track"),
+	"previous":   buildMacMediaTransportScript("previous track"),
+}
+
+var macMediaStateScript = strings.Join([]string{
+	`set bestRank to 0`,
+	"set bestLine to \"stopped\t\t\"",
+	`if application "Spotify" is running then`,
+	`  try`,
+	`    tell application "Spotify"`,
+	`      set st to player state as string`,
+	`      set t to ""`,
+	`      set a to ""`,
+	`      try`,
+	`        set t to name of current track as string`,
+	`        set a to artist of current track as string`,
+	`      end try`,
+	`      set r to 1`,
+	`      if st is "playing" then`,
+	`        set r to 3`,
+	`      else if st is "paused" then`,
+	`        set r to 2`,
+	`      end if`,
+	`      if r > bestRank then`,
+	`        set bestRank to r`,
+	`        set bestLine to st & tab & t & tab & a`,
+	`      end if`,
+	`    end tell`,
+	`  end try`,
+	`end if`,
+	`if bestRank < 3 and application "Music" is running then`,
+	`  try`,
+	`    tell application "Music"`,
+	`      set st to player state as string`,
+	`      set t to ""`,
+	`      set a to ""`,
+	`      try`,
+	`        set t to name of current track as string`,
+	`        set a to artist of current track as string`,
+	`      end try`,
+	`      set r to 1`,
+	`      if st is "playing" then`,
+	`        set r to 3`,
+	`      else if st is "paused" then`,
+	`        set r to 2`,
+	`      end if`,
+	`      if r > bestRank then`,
+	`        set bestRank to r`,
+	`        set bestLine to st & tab & t & tab & a`,
+	`      end if`,
+	`    end tell`,
+	`  end try`,
+	`end if`,
+	`return bestLine`,
+}, "\n")
+
+var macNowPlayingAction = map[string]string{
+	"play":       "play",
+	"pause":      "pause",
+	"play_pause": "togglePlayPause",
+	"next":       "next",
+	"previous":   "previous",
+}
+
+// BuildNowPlayingCommandArgs returns command args for macOS nowplaying-cli transport actions.
+func BuildNowPlayingCommandArgs(action string) (CmdSpec, bool) {
+	norm, ok := NormalizeMediaAction(action)
+	if !ok {
+		return CmdSpec{}, false
+	}
+	return CmdSpec{File: "nowplaying-cli", Args: []string{macNowPlayingAction[norm]}}, true
+}
+
+// BuildNowPlayingStateArgs returns command args for querying macOS Now Playing state.
+func BuildNowPlayingStateArgs() CmdSpec {
+	return CmdSpec{File: "nowplaying-cli", Args: []string{"get", "playbackRate", "title", "artist"}}
+}
+
+// ParseNowPlayingStateOutput parses 3-line output from `nowplaying-cli get playbackRate title artist`.
+func ParseNowPlayingStateOutput(stdout string) (status, title, artist string, active bool) {
+	if strings.TrimSpace(stdout) == "" {
+		return "stopped", "", "", false
+	}
+	lines := strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n")
+	cleanField := func(idx int) string {
+		if idx >= len(lines) {
+			return ""
+		}
+		trimmed := strings.TrimSpace(lines[idx])
+		if trimmed == "" || strings.EqualFold(trimmed, "null") {
+			return ""
+		}
+		return trimmed
+	}
+	rawRate := cleanField(0)
+	title = truncateRunes(cleanField(1), 200)
+	artist = truncateRunes(cleanField(2), 200)
+	hasMetadata := title != "" || artist != ""
+	if rawRate != "" {
+		if rate, err := strconv.ParseFloat(rawRate, 64); err == nil {
+			if rate > 0 {
+				return "playing", title, artist, true
+			}
+			if rate == 0 && hasMetadata {
+				return "paused", title, artist, true
+			}
+		}
+	}
+	if hasMetadata {
+		return "paused", title, artist, true
+	}
+	return "stopped", "", "", false
+}
 
 const macVolumeStateScript = "set v to get volume settings\nreturn (output volume of v as string) & tab & (output muted of v as string)"
 
@@ -249,7 +381,7 @@ func BuildMediaCommandArgs(goos string, action string) (CmdSpec, bool) {
 		script := "$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]; " +
 			"$mgr = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync().GetAwaiter().GetResult(); " +
 			"$sess = $mgr.GetCurrentSession(); " +
-			fmt.Sprintf("if ($sess) { $null = $sess.%s().GetAwaiter().GetResult() }", method)
+			fmt.Sprintf("if ($sess) { $null = $sess.%s().GetAwaiter().GetResult() } else { [Console]::Error.WriteLine(\"NO_ACTIVE_PLAYER\"); exit 3 }", method)
 		return CmdSpec{
 			File: "powershell.exe",
 			Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script},
@@ -456,26 +588,71 @@ func truncateRunes(s string, max int) string {
 
 func defaultRunner(ctx context.Context, file string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, file, args...)
+	configureHiddenProcess(cmd)
 	out, err := cmd.Output()
 	return string(out), err
 }
 
+func isNoActivePlayerError(goos string, err error, output string) bool {
+	var cmdErr *CommandError
+	if errors.As(err, &cmdErr) {
+		if strings.EqualFold(cmdErr.Code, "NO_ACTIVE_PLAYER") || strings.EqualFold(cmdErr.Reason, "no_active_player") {
+			return true
+		}
+	}
+	var b strings.Builder
+	b.WriteString(output)
+	if err != nil {
+		b.WriteByte('\n')
+		b.WriteString(err.Error())
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+			b.WriteByte('\n')
+			b.Write(exitErr.Stderr)
+		}
+	}
+	combined := strings.ToLower(b.String())
+	if strings.Contains(combined, "no_active_player") || strings.Contains(combined, "no active media player") {
+		return true
+	}
+	if goos == "linux" && (strings.Contains(combined, "no players found") ||
+		strings.Contains(combined, "no player could handle this command") ||
+		strings.Contains(combined, "no players were found")) {
+		return true
+	}
+	return false
+}
+
+func newNoActivePlayerError() *CommandError {
+	return &CommandError{
+		Code:    "NO_ACTIVE_PLAYER",
+		Reason:  "no_active_player",
+		Message: "No active media player found",
+	}
+}
+
 // Config configures a Controller.
 type Config struct {
-	GOOS     string
-	LookPath LookPathFunc
-	Runner   Runner
-	Timeout  time.Duration
-	Now      func() time.Time
+	GOOS                    string
+	LookPath                LookPathFunc
+	Runner                  Runner
+	WinWorkerFactory        WinWorkerFactory
+	WinWorkerInitialBackoff time.Duration
+	WinWorkerMaxBackoff     time.Duration
+	Timeout                 time.Duration
+	Now                     func() time.Time
 }
 
 // Controller executes OS media and volume operations safely.
 type Controller struct {
-	goos    string
-	caps    Capabilities
-	runner  Runner
-	timeout time.Duration
-	now     func() time.Time
+	goos          string
+	caps          Capabilities
+	hasNowPlaying bool
+	hasOsascript  bool
+	runner        Runner
+	winWorker     *winWorkerManager
+	timeout       time.Duration
+	now           func() time.Time
 }
 
 // New creates a new OS media Controller.
@@ -483,6 +660,14 @@ func New(cfg Config) *Controller {
 	goos := cfg.GOOS
 	if goos == "" {
 		goos = runtime.GOOS
+	}
+	lookPath := cfg.LookPath
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	hasBin := func(name string) bool {
+		_, err := lookPath(name)
+		return err == nil
 	}
 	runner := cfg.Runner
 	if runner == nil {
@@ -496,13 +681,48 @@ func New(cfg Config) *Controller {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return &Controller{
-		goos:    goos,
-		caps:    ProbeCapabilities(goos, cfg.LookPath),
-		runner:  runner,
-		timeout: timeout,
-		now:     nowFn,
+	caps := ProbeCapabilities(goos, lookPath)
+
+	var winWorker *winWorkerManager
+	if (goos == "windows" || goos == "win32") && (caps.Media || caps.Volume) {
+		if cfg.WinWorkerFactory != nil || cfg.Runner == nil {
+			psBin := "powershell.exe"
+			if !hasBin("powershell.exe") && hasBin("powershell") {
+				psBin = "powershell"
+			}
+			winWorker = newWinWorkerManager(winWorkerConfig{
+				binary:         psBin,
+				factory:        cfg.WinWorkerFactory,
+				timeout:        timeout,
+				now:            nowFn,
+				initialBackoff: cfg.WinWorkerInitialBackoff,
+				maxBackoff:     cfg.WinWorkerMaxBackoff,
+			})
+		}
 	}
+
+	return &Controller{
+		goos:          goos,
+		caps:          caps,
+		hasNowPlaying: goos == "darwin" && hasBin("nowplaying-cli"),
+		hasOsascript:  goos == "darwin" && hasBin("osascript"),
+		runner:        runner,
+		winWorker:     winWorker,
+		timeout:       timeout,
+		now:           nowFn,
+	}
+}
+
+// Stop shuts down any persistent background worker process.
+func (c *Controller) Stop() {
+	if c.winWorker != nil {
+		c.winWorker.Stop()
+	}
+}
+
+// HasRunningWorker reports whether a persistent Windows worker process is currently running.
+func (c *Controller) HasRunningWorker() bool {
+	return c.winWorker != nil && c.winWorker.IsRunning()
 }
 
 func (c *Controller) Capabilities() Capabilities {
@@ -532,8 +752,48 @@ func (c *Controller) ReadState(ctx context.Context, enabled bool) MediaState {
 		Capabilities: c.caps,
 		UpdatedAt:    c.now().UnixMilli(),
 	}
+	if c.winWorker != nil {
+		resp, err := c.winWorker.Send(ctx, winWorkerRequest{Op: "state"})
+		if err == nil && resp.OK {
+			if c.caps.Media {
+				st.Status = NormalizePlaybackStatus(resp.Status)
+				st.Title = truncateRunes(strings.TrimSpace(resp.Title), 200)
+				st.Artist = truncateRunes(strings.TrimSpace(resp.Artist), 200)
+			}
+			if c.caps.Volume {
+				if resp.Volume != nil {
+					if clamped, ok := ClampVolume(float64(*resp.Volume)); ok {
+						st.Volume = &clamped
+					}
+				}
+				if resp.Muted != nil {
+					b := *resp.Muted
+					st.Muted = &b
+				}
+			}
+		}
+		st.UpdatedAt = c.now().UnixMilli()
+		return st
+	}
 	if c.caps.Media {
-		if spec, ok := BuildMediaStateArgs(c.goos); ok {
+		if c.goos == "darwin" && c.hasNowPlaying {
+			npSpec := BuildNowPlayingStateArgs()
+			cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
+			out, err := c.runner(cmdCtx, npSpec.File, npSpec.Args...)
+			cancel()
+			if err == nil {
+				st.Status, st.Title, st.Artist, _ = ParseNowPlayingStateOutput(out)
+			} else if c.hasOsascript {
+				if spec, ok := BuildMediaStateArgs(c.goos); ok {
+					fbCtx, fbCancel := context.WithTimeout(ctx, c.timeout)
+					fbOut, fbErr := c.runner(fbCtx, spec.File, spec.Args...)
+					fbCancel()
+					if fbErr == nil {
+						st.Status, st.Title, st.Artist = ParseMediaStateOutput(fbOut)
+					}
+				}
+			}
+		} else if spec, ok := BuildMediaStateArgs(c.goos); ok {
 			cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
 			out, err := c.runner(cmdCtx, spec.File, spec.Args...)
 			cancel()
@@ -586,6 +846,84 @@ func (c *Controller) ExecuteMediaCommand(ctx context.Context, action string) (Me
 			Message: "Media playback control is unavailable on this host",
 		}
 	}
+	if c.winWorker != nil {
+		resp, err := c.winWorker.Send(ctx, winWorkerRequest{Op: "media", Action: norm})
+		if err != nil {
+			if isNoActivePlayerError(c.goos, err, "") {
+				return MediaState{}, newNoActivePlayerError()
+			}
+			return MediaState{}, &CommandError{
+				Code:    "EXECUTION_FAILED",
+				Reason:  "execution_failed",
+				Message: "Failed to execute host media command",
+			}
+		}
+		if !resp.OK {
+			if strings.EqualFold(resp.Code, "NO_ACTIVE_PLAYER") || strings.EqualFold(resp.Reason, "no_active_player") {
+				return MediaState{}, newNoActivePlayerError()
+			}
+			code := resp.Code
+			if code == "" {
+				code = "EXECUTION_FAILED"
+			}
+			reason := resp.Reason
+			if reason == "" {
+				reason = "execution_failed"
+			}
+			msg := resp.Message
+			if msg == "" {
+				msg = "Failed to execute host media command"
+			}
+			return MediaState{}, &CommandError{Code: code, Reason: reason, Message: msg}
+		}
+		return c.ReadState(ctx, true), nil
+	}
+
+	if c.goos == "darwin" && c.hasNowPlaying {
+		npStateSpec := BuildNowPlayingStateArgs()
+		stCtx, stCancel := context.WithTimeout(ctx, c.timeout)
+		npOut, npErr := c.runner(stCtx, npStateSpec.File, npStateSpec.Args...)
+		stCancel()
+		if npErr == nil {
+			_, _, _, active := ParseNowPlayingStateOutput(npOut)
+			if active {
+				if npCmd, ok := BuildNowPlayingCommandArgs(norm); ok {
+					cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
+					out, err := c.runner(cmdCtx, npCmd.File, npCmd.Args...)
+					cancel()
+					if err == nil {
+						if isNoActivePlayerError(c.goos, nil, out) {
+							return MediaState{}, newNoActivePlayerError()
+						}
+						return c.ReadState(ctx, true), nil
+					}
+					if isNoActivePlayerError(c.goos, err, out) {
+						return MediaState{}, newNoActivePlayerError()
+					}
+					if !c.hasOsascript {
+						return MediaState{}, &CommandError{
+							Code:    "EXECUTION_FAILED",
+							Reason:  "execution_failed",
+							Message: "Failed to execute host media command",
+						}
+					}
+				}
+			} else if !c.hasOsascript {
+				return MediaState{}, newNoActivePlayerError()
+			}
+		} else if !c.hasOsascript {
+			if isNoActivePlayerError(c.goos, npErr, npOut) {
+				return MediaState{}, newNoActivePlayerError()
+			}
+			return MediaState{}, &CommandError{
+				Code:    "EXECUTION_FAILED",
+				Reason:  "execution_failed",
+				Message: "Failed to execute host media command",
+			}
+		}
+		// Fall through to osascript when available and nowplaying-cli was idle or failed.
+	}
+
 	spec, ok := BuildMediaCommandArgs(c.goos, norm)
 	if !ok {
 		return MediaState{}, &CommandError{
@@ -595,14 +933,20 @@ func (c *Controller) ExecuteMediaCommand(ctx context.Context, action string) (Me
 		}
 	}
 	cmdCtx, cancel := context.WithTimeout(ctx, c.timeout)
-	_, err := c.runner(cmdCtx, spec.File, spec.Args...)
+	out, err := c.runner(cmdCtx, spec.File, spec.Args...)
 	cancel()
 	if err != nil {
+		if isNoActivePlayerError(c.goos, err, out) {
+			return MediaState{}, newNoActivePlayerError()
+		}
 		return MediaState{}, &CommandError{
 			Code:    "EXECUTION_FAILED",
 			Reason:  "execution_failed",
 			Message: "Failed to execute host media command",
 		}
+	}
+	if isNoActivePlayerError(c.goos, nil, out) {
+		return MediaState{}, newNoActivePlayerError()
 	}
 	return c.ReadState(ctx, true), nil
 }
@@ -622,6 +966,28 @@ func (c *Controller) SetVolume(ctx context.Context, rawVolume float64) (MediaSta
 			Reason:  "capability_unavailable",
 			Message: "Volume control is unavailable on this host",
 		}
+	}
+	if c.winWorker != nil {
+		vol := clamped
+		resp, err := c.winWorker.Send(ctx, winWorkerRequest{Op: "volume_set", Volume: &vol})
+		if err != nil || !resp.OK {
+			code := "EXECUTION_FAILED"
+			reason := "execution_failed"
+			msg := "Failed to update host volume"
+			if err == nil {
+				if resp.Code != "" {
+					code = resp.Code
+				}
+				if resp.Reason != "" {
+					reason = resp.Reason
+				}
+				if resp.Message != "" {
+					msg = resp.Message
+				}
+			}
+			return MediaState{}, &CommandError{Code: code, Reason: reason, Message: msg}
+		}
+		return c.ReadState(ctx, true), nil
 	}
 	spec, ok := BuildVolumeSetArgs(c.goos, float64(clamped))
 	if !ok {
@@ -651,6 +1017,27 @@ func (c *Controller) SetMute(ctx context.Context, muted *bool) (MediaState, *Com
 			Reason:  "capability_unavailable",
 			Message: "Volume mute control is unavailable on this host",
 		}
+	}
+	if c.winWorker != nil {
+		resp, err := c.winWorker.Send(ctx, winWorkerRequest{Op: "volume_mute", Muted: muted})
+		if err != nil || !resp.OK {
+			code := "EXECUTION_FAILED"
+			reason := "execution_failed"
+			msg := "Failed to toggle host mute"
+			if err == nil {
+				if resp.Code != "" {
+					code = resp.Code
+				}
+				if resp.Reason != "" {
+					reason = resp.Reason
+				}
+				if resp.Message != "" {
+					msg = resp.Message
+				}
+			}
+			return MediaState{}, &CommandError{Code: code, Reason: reason, Message: msg}
+		}
+		return c.ReadState(ctx, true), nil
 	}
 	spec, ok := BuildVolumeMuteArgs(c.goos, muted)
 	if !ok {
@@ -786,6 +1173,9 @@ func (p *Poller) Stop() {
 	if done != nil {
 		<-done
 	}
+	if p.ctrl != nil {
+		p.ctrl.Stop()
+	}
 }
 
 func (p *Poller) shouldPoll() bool {
@@ -834,6 +1224,7 @@ func (p *Poller) loop(ctx context.Context) {
 		}
 		if !p.enabled() {
 			stopTimer()
+			p.ctrl.Stop()
 			p.mu.Lock()
 			hadSig := p.lastSig != ""
 			p.mu.Unlock()
@@ -844,10 +1235,12 @@ func (p *Poller) loop(ctx context.Context) {
 		}
 		if !p.clients() {
 			stopTimer()
+			p.ctrl.Stop()
 			return
 		}
 		if !p.shouldPoll() {
 			stopTimer()
+			p.ctrl.Stop()
 			p.emitIfChanged(MediaState{
 				Enabled:      true,
 				Status:       "stopped",
@@ -863,6 +1256,8 @@ func (p *Poller) loop(ctx context.Context) {
 		if p.shouldPoll() {
 			stopTimer()
 			timer = time.NewTimer(p.interval)
+		} else {
+			p.ctrl.Stop()
 		}
 	}
 

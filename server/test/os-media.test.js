@@ -1,5 +1,6 @@
 'use strict';
 
+const { EventEmitter } = require('node:events');
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const {
@@ -8,11 +9,14 @@ const {
   normalizeMediaAction,
   probeOsMediaCapabilities,
   buildMediaCommandArgs,
+  buildNowPlayingCommandArgs,
+  buildNowPlayingStateArgs,
   buildVolumeSetArgs,
   buildVolumeMuteArgs,
   buildMediaStateArgs,
   buildVolumeStateArgs,
   parseMediaStateOutput,
+  parseNowPlayingStateOutput,
   parseTabVolumeOutput,
   parsePactlVolumeOutput,
   parsePactlMuteOutput,
@@ -295,5 +299,349 @@ describe('osMedia helpers and OS adapter argument formatting', () => {
     assert.equal(broadcasts[broadcasts.length - 1].payload.enabled, false);
 
     poller.stop();
+  });
+
+  it('reuses a single hidden Windows worker across polls and commands, recycles on timeout, and exits cleanly on stop', async () => {
+    const spawns = [];
+    let hangNextRequest = false;
+    let currentState = {
+      status: 'playing',
+      title: 'Initial Track',
+      artist: 'Initial Artist',
+      volume: 40,
+      muted: false,
+    };
+
+    const spawnFn = (file, args, options) => {
+      const proc = new EventEmitter();
+      const stdout = new EventEmitter();
+      const stderr = new EventEmitter();
+      let killed = false;
+      let exitSent = false;
+      let buf = '';
+      const record = {
+        file,
+        args,
+        options,
+        proc,
+        get killed() {
+          return killed;
+        },
+        get exitSent() {
+          return exitSent;
+        },
+      };
+      spawns.push(record);
+
+      proc.stdout = stdout;
+      proc.stderr = stderr;
+      proc.stdin = {
+        write(chunk) {
+          buf += chunk;
+          let idx = buf.indexOf('\n');
+          while (idx >= 0) {
+            const line = buf.slice(0, idx).trim();
+            buf = buf.slice(idx + 1);
+            if (line) {
+              const req = JSON.parse(line);
+              if (req.op === 'exit') {
+                exitSent = true;
+                setImmediate(() => proc.emit('exit', 0));
+              } else if (hangNextRequest) {
+                hangNextRequest = false;
+                // Intentionally never respond to trigger timeout recycle
+              } else {
+                let resp = { id: req.id, ok: true };
+                if (req.op === 'state') {
+                  resp = { id: req.id, ok: true, ...currentState };
+                } else if (req.op === 'media') {
+                  if (req.action === 'pause') currentState.status = 'paused';
+                  if (req.action === 'play') currentState.status = 'playing';
+                } else if (req.op === 'volume_set') {
+                  currentState.volume = req.volume;
+                } else if (req.op === 'volume_mute') {
+                  currentState.muted =
+                    req.muted === null ? !currentState.muted : req.muted;
+                }
+                setImmediate(() =>
+                  stdout.emit('data', `${JSON.stringify(resp)}\n`),
+                );
+              }
+            }
+            idx = buf.indexOf('\n');
+          }
+        },
+        end() {},
+      };
+      proc.kill = () => {
+        killed = true;
+        setImmediate(() => proc.emit('exit', 1));
+      };
+      return proc;
+    };
+
+    const controller = createOsMediaController({
+      platform: 'win32',
+      whichSync: (bin) =>
+        bin === 'powershell.exe' ? 'C:\\Windows\\powershell.exe' : null,
+      spawnFn,
+      timeoutMs: 60,
+      winWorkerInitialBackoffMs: 10,
+      winWorkerMaxBackoffMs: 40,
+      nowFn: () => 1700000000000,
+    });
+
+    // Multiple polls and commands reuse one hidden worker without respawning
+    const st1 = await controller.readState({ enabled: true });
+    assert.equal(st1.status, 'playing');
+    assert.equal(st1.title, 'Initial Track');
+    assert.equal(st1.volume, 40);
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0].options.windowsHide, true);
+    assert.match(spawns[0].args[5], /Add-Type -TypeDefinition/);
+    assert.match(
+      spawns[0].args[5],
+      /GlobalSystemMediaTransportControlsSessionManager/,
+    );
+
+    const pauseRes = await controller.executeMediaCommand('pause');
+    assert.equal(pauseRes.ok, true);
+    assert.equal(pauseRes.state.status, 'paused');
+
+    const volRes = await controller.setVolume(75);
+    assert.equal(volRes.ok, true);
+    assert.equal(volRes.state.volume, 75);
+
+    const muteRes = await controller.setMute(true);
+    assert.equal(muteRes.ok, true);
+    assert.equal(muteRes.state.muted, true);
+    assert.equal(spawns.length, 1);
+
+    // Timeout kills and recycles the hung worker on the next request
+    hangNextRequest = true;
+    const timedOut = await controller.executeMediaCommand('play');
+    assert.equal(timedOut.ok, false);
+    assert.equal(timedOut.code, 'EXECUTION_FAILED');
+    assert.equal(spawns[0].killed, true);
+
+    const recovered = await controller.readState({ enabled: true });
+    assert.equal(recovered.volume, 75);
+    assert.equal(spawns.length, 2);
+
+    // Stop shuts down the active worker cleanly
+    controller.stop();
+    assert.equal(spawns[1].exitSent, true);
+    assert.equal(spawns[1].killed, true);
+  });
+
+  it('shuts down the Windows worker automatically when poller is disabled or idle', async () => {
+    let enabled = true;
+    let clients = 1;
+    let stopCalls = 0;
+
+    const controller = {
+      getCapabilities: () => ({ media: true, volume: true, platform: 'win32' }),
+      buildDisabledState: () => ({
+        enabled: false,
+        title: '',
+        artist: '',
+        status: 'stopped',
+        volume: null,
+        muted: null,
+        capabilities: { media: true, volume: true, platform: 'win32' },
+        updatedAt: 1,
+      }),
+      readState: async () => ({
+        enabled: true,
+        title: 'Track',
+        artist: 'Artist',
+        status: 'playing',
+        volume: 50,
+        muted: false,
+        capabilities: { media: true, volume: true, platform: 'win32' },
+        updatedAt: 1,
+      }),
+      stop: () => {
+        stopCalls += 1;
+      },
+    };
+
+    const poller = createOsMediaPoller({
+      controller,
+      isEnabled: () => enabled,
+      hasClients: () => clients > 0,
+      broadcast: () => {},
+      setTimeoutFn: () => ({ id: 1 }),
+      clearTimeoutFn: () => {},
+    });
+
+    poller.start();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(stopCalls, 0);
+
+    // Last client disconnects -> worker stops automatically
+    clients = 0;
+    poller.refresh();
+    assert.equal(stopCalls, 1);
+
+    // Reconnect and disable -> worker stops automatically
+    clients = 1;
+    enabled = false;
+    poller.refresh();
+    assert.equal(stopCalls, 2);
+
+    poller.stop();
+    assert.equal(stopCalls, 3);
+  });
+
+  it('prefers nowplaying-cli on macOS when available and falls back to active-player-first AppleScript', async () => {
+    assert.deepEqual(buildNowPlayingStateArgs(), {
+      file: 'nowplaying-cli',
+      args: ['get', 'playbackRate', 'title', 'artist'],
+    });
+    assert.deepEqual(buildNowPlayingCommandArgs('play_pause'), {
+      file: 'nowplaying-cli',
+      args: ['togglePlayPause'],
+    });
+    assert.deepEqual(
+      parseNowPlayingStateOutput('1\nBohemian Rhapsody\nQueen\n'),
+      {
+        status: 'playing',
+        title: 'Bohemian Rhapsody',
+        artist: 'Queen',
+        active: true,
+      },
+    );
+    assert.deepEqual(parseNowPlayingStateOutput('null\nnull\nnull\n'), {
+      status: 'stopped',
+      title: '',
+      artist: '',
+      active: false,
+    });
+
+    // When nowplaying-cli is on PATH, system-wide routing is used without osascript
+    const calls = [];
+    const npController = createOsMediaController({
+      platform: 'darwin',
+      whichSync: (bin) =>
+        bin === 'nowplaying-cli' || bin === 'osascript'
+          ? `/usr/local/bin/${bin}`
+          : null,
+      execFileAsync: async (file, args) => {
+        calls.push({ file, args });
+        if (file === 'nowplaying-cli' && args[0] === 'get') {
+          return '1\nBrowser Audio\nYouTube\n';
+        }
+        if (file === 'nowplaying-cli' && args[0] === 'togglePlayPause') {
+          return '';
+        }
+        if (file === 'osascript' && args[1].includes('volume settings')) {
+          return '60\tfalse\n';
+        }
+        return '';
+      },
+    });
+
+    const cmdRes = await npController.executeMediaCommand('play_pause');
+    assert.equal(cmdRes.ok, true);
+    assert.equal(cmdRes.state.title, 'Browser Audio');
+    assert.equal(cmdRes.state.artist, 'YouTube');
+    assert.ok(
+      calls.some(
+        (c) => c.file === 'nowplaying-cli' && c.args[0] === 'togglePlayPause',
+      ),
+    );
+    assert.ok(
+      !calls.some(
+        (c) => c.file === 'osascript' && c.args[1].includes('playpause'),
+      ),
+    );
+
+    // AppleScript fallback checks playing state before paused state across Spotify and Music
+    const stateSpec = buildMediaStateArgs('darwin');
+    const playRankIdx = stateSpec.args[1].indexOf('if st is "playing" then');
+    const pausedRankIdx = stateSpec.args[1].indexOf(
+      'else if st is "paused" then',
+    );
+    assert.ok(playRankIdx > 0 && pausedRankIdx > playRankIdx);
+    assert.match(
+      stateSpec.args[1],
+      /if bestRank < 3 and application "Music" is running/,
+    );
+
+    const cmdSpec = buildMediaCommandArgs('darwin', 'play_pause');
+    const musicPlayingIdx = cmdSpec.args[1].indexOf(
+      'if targetApp is "" and application "Music" is running then',
+    );
+    const spotifyPausedIdx = cmdSpec.args[1].indexOf(
+      'if (player state as string) is "paused" then set targetApp to "Spotify"',
+    );
+    assert.ok(musicPlayingIdx > 0 && spotifyPausedIdx > musicPlayingIdx);
+    assert.match(cmdSpec.args[1], /error "NO_ACTIVE_PLAYER"/);
+  });
+
+  it('returns structured NO_ACTIVE_PLAYER across macOS, Windows, and Linux when idle', async () => {
+    // 1. macOS AppleScript idle
+    const macCtrl = createOsMediaController({
+      platform: 'darwin',
+      whichSync: (bin) => (bin === 'osascript' ? '/usr/bin/osascript' : null),
+      execFileAsync: async () => {
+        const err = new Error('execution error: NO_ACTIVE_PLAYER (1001)');
+        err.stderr = 'execution error: NO_ACTIVE_PLAYER (1001)';
+        throw err;
+      },
+    });
+    const macRes = await macCtrl.executeMediaCommand('play');
+    assert.equal(macRes.ok, false);
+    assert.equal(macRes.code, 'NO_ACTIVE_PLAYER');
+    assert.equal(macRes.reason, 'no_active_player');
+
+    // 2. macOS nowplaying-cli idle (without osascript)
+    const macNpCtrl = createOsMediaController({
+      platform: 'darwin',
+      whichSync: (bin) =>
+        bin === 'nowplaying-cli' ? '/usr/local/bin/nowplaying-cli' : null,
+      execFileAsync: async () => 'null\nnull\nnull\n',
+    });
+    const macNpRes = await macNpCtrl.executeMediaCommand('next');
+    assert.equal(macNpRes.ok, false);
+    assert.equal(macNpRes.code, 'NO_ACTIVE_PLAYER');
+    assert.equal(macNpRes.reason, 'no_active_player');
+
+    // 3. Windows persistent worker when $sess is null
+    const winWorkerCtrl = createOsMediaController({
+      platform: 'win32',
+      whichSync: (bin) =>
+        bin === 'powershell.exe' ? 'C:\\Windows\\powershell.exe' : null,
+      winWorker: {
+        send: async () => ({
+          id: 1,
+          ok: false,
+          code: 'NO_ACTIVE_PLAYER',
+          reason: 'no_active_player',
+          message: 'No active media player found',
+        }),
+        stop: () => {},
+      },
+    });
+    const winRes = await winWorkerCtrl.executeMediaCommand('play_pause');
+    assert.equal(winRes.ok, false);
+    assert.equal(winRes.code, 'NO_ACTIVE_PLAYER');
+    assert.equal(winRes.reason, 'no_active_player');
+
+    // 4. Linux playerctl when no players are running
+    const linuxCtrl = createOsMediaController({
+      platform: 'linux',
+      whichSync: (bin) => (bin === 'playerctl' ? '/usr/bin/playerctl' : null),
+      execFileAsync: async () => {
+        const err = new Error('Command failed: playerctl play');
+        err.stderr = 'No players found\n';
+        throw err;
+      },
+    });
+    const linuxRes = await linuxCtrl.executeMediaCommand('play');
+    assert.equal(linuxRes.ok, false);
+    assert.equal(linuxRes.code, 'NO_ACTIVE_PLAYER');
+    assert.equal(linuxRes.reason, 'no_active_player');
   });
 });

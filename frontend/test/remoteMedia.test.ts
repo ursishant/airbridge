@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   clampVolumePercent,
   normalizePlaybackStatus,
@@ -7,6 +10,11 @@ import {
   resolveMediaErrorTranslationKey,
 } from '../src/utils/remoteMedia.ts';
 import { isCapabilitySupported } from '../src/utils/serverCapabilities.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const LOCALES_DIR = path.resolve(__dirname, '../src/i18n/locales');
+const SUPPORTED_LOCALES = ['ar', 'de', 'en', 'es', 'fr', 'hi', 'ja', 'zh-Hans'];
 
 describe('remoteMedia frontend utilities and capability gating', () => {
   it('clamps volume percentages to integers between 0 and 100', () => {
@@ -62,6 +70,14 @@ describe('remoteMedia frontend utilities and capability gating', () => {
       'ws.mediaErrorUnavailable'
     );
     assert.equal(
+      resolveMediaErrorTranslationKey({ code: 'NO_ACTIVE_PLAYER' }),
+      'ws.mediaErrorNoPlayer'
+    );
+    assert.equal(
+      resolveMediaErrorTranslationKey({ reason: 'no_active_player' }),
+      'ws.mediaErrorNoPlayer'
+    );
+    assert.equal(
       resolveMediaErrorTranslationKey({ code: 'INVALID_ARGUMENT' }),
       'ws.mediaErrorInvalid'
     );
@@ -69,6 +85,23 @@ describe('remoteMedia frontend utilities and capability gating', () => {
       resolveMediaErrorTranslationKey({ code: 'EXECUTION_FAILED' }),
       'ws.mediaErrorFailed'
     );
+  });
+
+  it('defines ws.mediaErrorNoPlayer across all eight locale files', () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const filePath = path.join(LOCALES_DIR, `${locale}.json`);
+      const catalog = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+      const value = catalog['ws.mediaErrorNoPlayer'];
+      assert.equal(
+        typeof value,
+        'string',
+        `Expected ws.mediaErrorNoPlayer to be a string in ${locale}.json`
+      );
+      assert.ok(
+        (value as string).trim().length > 0,
+        `Expected ws.mediaErrorNoPlayer to be non-empty in ${locale}.json`
+      );
+    }
   });
 
   it('gates remoteMediaControl capability via ServerCapabilities contract', () => {

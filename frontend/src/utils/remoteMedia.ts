@@ -101,6 +101,9 @@ export function resolveMediaErrorTranslationKey(err: MediaErrorPayload): Transla
   if (code === 'CAPABILITY_UNAVAILABLE' || reason === 'capability_unavailable') {
     return 'ws.mediaErrorUnavailable';
   }
+  if (code === 'NO_ACTIVE_PLAYER' || reason === 'no_active_player') {
+    return 'ws.mediaErrorNoPlayer';
+  }
   if (code === 'INVALID_ARGUMENT') {
     return 'ws.mediaErrorInvalid';
   }
