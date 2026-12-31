@@ -48,6 +48,7 @@ import { AirBridgeEmblem } from './AirBridgeLogo';
 import { SlidingIndicator } from './SlidingIndicator';
 import { DeviceOsIcon } from './DeviceOsIcon';
 import { type TabType, type UiPreferences } from '../utils/uiPreferences';
+import { getAsyncActionControlState } from '../utils/aria';
 
 import { LazyBoundary } from './LazyBoundary';
 import { ModalLoadingShell } from './LoadingShells';
@@ -196,8 +197,10 @@ export const Header: React.FC<HeaderProps> = ({
   const [isEditingName, setIsEditingName] = useState(false);
   const [renamingPeerId, setRenamingPeerId] = useState<string | null>(null);
   const [tempName, setTempName] = useState(deviceName);
-  const [tempRoomName, setTempRoomName] = useState(roomSettings.roomName || 'AirBridge Room');
-  const [tempMaxLimit, setTempMaxLimit] = useState<string>(String(roomSettings.maxParticipants || 0));
+  const syncedRoomName = roomSettings.roomName || 'AirBridge Room';
+  const syncedMaxLimit = String(roomSettings.maxParticipants || 0);
+  const [tempRoomName, setTempRoomName] = useState(syncedRoomName);
+  const [tempMaxLimit, setTempMaxLimit] = useState<string>(syncedMaxLimit);
   const [showIslandQr, setShowIslandQr] = useState(false);
   const [copiedClip, setCopiedClip] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -290,11 +293,9 @@ export const Header: React.FC<HeaderProps> = ({
   const totalOnline = Math.max(devices.length, isConnected ? 1 : 0);
   const maxLimit = Number(roomSettings?.maxParticipants) || 0;
 
-  const syncedRoomName = roomSettings.roomName || 'AirBridge Room';
-  const syncedMaxLimit = String(roomSettings.maxParticipants || 0);
-  const [prevRoomSync, setPrevRoomSync] = useState({ syncedRoomName, syncedMaxLimit });
-  if (prevRoomSync.syncedRoomName !== syncedRoomName || prevRoomSync.syncedMaxLimit !== syncedMaxLimit) {
-    setPrevRoomSync({ syncedRoomName, syncedMaxLimit });
+  const [prevRoomSync, setPrevRoomSync] = useState<[string, string]>([syncedRoomName, syncedMaxLimit]);
+  if (prevRoomSync[0] !== syncedRoomName || prevRoomSync[1] !== syncedMaxLimit) {
+    setPrevRoomSync([syncedRoomName, syncedMaxLimit]);
     setTempRoomName(syncedRoomName);
     setTempMaxLimit(syncedMaxLimit);
   }
@@ -505,6 +506,10 @@ export const Header: React.FC<HeaderProps> = ({
   const islandCompactShadow = isDark
     ? '0 10px 28px -8px rgba(0, 0, 0, 0.4)'
     : '0 10px 28px -8px rgba(15, 23, 42, 0.12)';
+  const roomPermControlState = getAsyncActionControlState(
+    !isHost || !canUpdateRoomSettings,
+    savingRoom
+  );
 
   return (
     <>
@@ -1436,7 +1441,7 @@ export const Header: React.FC<HeaderProps> = ({
                                     whileTap={{ scale: 0.86 }}
                                     transition={{ type: 'spring', stiffness: 600, damping: 25 }}
                                     disabled={savingRoom || maxLimit <= 0}
-                                    onClick={() => handleApplyRoomLimit(Math.max(0, maxLimit - 1))}
+                                    onClick={() => handleApplyRoomLimit(maxLimit - 1)}
                                     className={`w-7 h-7 rounded-lg flex items-center justify-center disabled:opacity-30 transition-colors ${islandHoverBg}`}
                                     aria-label={t('header.decreaseLimitAria')}
                                   >
@@ -1498,21 +1503,15 @@ export const Header: React.FC<HeaderProps> = ({
                                   stiffness={520}
                                   damping={36}
                                 />
-                                {[
-                                  { label: t('common.unlimited'), val: 0 },
-                                  { label: '2', val: 2 },
-                                  { label: '5', val: 5 },
-                                  { label: '10', val: 10 },
-                                  { label: '20', val: 20 },
-                                ].map((preset) => {
-                                  const active = maxLimit === preset.val;
+                                {[0, 2, 5, 10, 20].map((val) => {
+                                  const active = maxLimit === val;
                                   return (
                                     <button
-                                      key={preset.val}
+                                      key={val}
                                       type="button"
                                       aria-pressed={active}
                                       disabled={savingRoom}
-                                      onClick={() => handleApplyRoomLimit(preset.val)}
+                                      onClick={() => handleApplyRoomLimit(val)}
                                       data-sliding-active={active ? 'true' : undefined}
                                       className={`apple-press relative z-10 px-2.5 py-1 rounded-full text-[11px] font-mono transition-colors ${
                                         active
@@ -1520,7 +1519,7 @@ export const Header: React.FC<HeaderProps> = ({
                                           : islandMuted
                                       }`}
                                     >
-                                      <span className="relative z-10">{preset.label}</span>
+                                      <span className="relative z-10">{val || t('common.unlimited')}</span>
                                     </button>
                                   );
                                 })}
@@ -1541,48 +1540,51 @@ export const Header: React.FC<HeaderProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {(
                           [
-                            { key: 'allowUploads', label: t('header.perm.uploads'), val: roomSettings.allowUploads },
-                            { key: 'allowClipboard', label: t('header.perm.clipboard'), val: roomSettings.allowClipboard },
-                            { key: 'allowChat', label: t('header.perm.chat'), val: roomSettings.allowChat },
-                            { key: 'allowRemoteMediaControl', label: t('header.perm.remoteMedia'), val: Boolean(roomSettings.allowRemoteMediaControl) },
+                            ['allowUploads', t('header.perm.uploads'), roomSettings.allowUploads],
+                            ['allowClipboard', t('header.perm.clipboard'), roomSettings.allowClipboard],
+                            ['allowChat', t('header.perm.chat'), roomSettings.allowChat],
+                            ['allowRemoteMediaControl', t('header.perm.remoteMedia'), !!roomSettings.allowRemoteMediaControl],
                           ] as const
-                        ).map((perm) => (
-                          <button
-                            key={perm.key}
-                            type="button"
-                            role="switch"
-                            aria-checked={perm.val}
-                            disabled={!isHost || !canUpdateRoomSettings || savingRoom}
-                            onClick={() => {
-                              if (!canUpdateRoomSettings) return;
-                              void onUpdateRoomSettings({ [perm.key]: !perm.val });
-                            }}
-                            className={`apple-press p-2.5 rounded-xl border text-start transition-colors disabled:opacity-60 flex items-center justify-between gap-2 ${
-                              perm.val
-                                ? 'bg-emerald-500/10 border-emerald-500/30'
-                                : `${islandCard} ${islandMuted}`
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <span className="text-[11px] font-semibold block truncate">{perm.label}</span>
-                              <span className={`text-[10px] font-mono block ${perm.val ? islandMuted : ''}`}>
-                                {perm.val ? t('common.enabled') : t('common.disabled')}
-                              </span>
-                            </div>
-                            <span
-                              aria-hidden="true"
-                              className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors duration-150 shrink-0 ${
-                                perm.val ? 'bg-emerald-500' : isDark ? 'bg-[#71717A]' : 'bg-[#6B7280]'
+                        ).map(([key, label, val]) => (
+                            <button
+                              key={key}
+                              type="button"
+                              role="switch"
+                              aria-checked={val}
+                              disabled={roomPermControlState.disabled}
+                              aria-disabled={roomPermControlState['aria-disabled']}
+                              aria-busy={roomPermControlState['aria-busy']}
+                              onClick={() => {
+                                if (roomPermControlState.isInteractive) {
+                                  void onUpdateRoomSettings({ [key]: !val });
+                                }
+                              }}
+                              className={`apple-press p-2.5 rounded-xl border text-start transition-colors disabled:opacity-60 aria-disabled:opacity-60 flex items-center justify-between gap-2 ${
+                                val
+                                  ? 'bg-emerald-500/10 border-emerald-500/30'
+                                  : `${islandCard} ${islandMuted}`
                               }`}
                             >
-                              <m.span
-                                initial={false}
-                                animate={{ x: perm.val ? (dir === 'rtl' ? -12 : 12) : 0 }}
-                                transition={{ type: 'spring', stiffness: 550, damping: 32 }}
-                                className="w-3 h-3 rounded-full bg-white shadow-sm block"
-                              />
-                            </span>
-                          </button>
+                              <div className="min-w-0">
+                                <span className="text-[11px] font-semibold block truncate">{label}</span>
+                                <span className={`text-[10px] font-mono block ${val ? islandMuted : ''}`}>
+                                  {val ? t('common.enabled') : t('common.disabled')}
+                                </span>
+                              </div>
+                              <span
+                                aria-hidden="true"
+                                className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors duration-150 shrink-0 ${
+                                  val ? 'bg-[var(--switch-track-on-success)]' : 'bg-[var(--switch-track-off)]'
+                                }`}
+                              >
+                                <m.span
+                                  initial={false}
+                                  animate={{ x: val ? (dir === 'rtl' ? -12 : 12) : 0 }}
+                                  transition={{ type: 'spring', stiffness: 550, damping: 32 }}
+                                  className="w-3 h-3 rounded-full bg-white shadow-sm block"
+                                />
+                              </span>
+                            </button>
                         ))}
                       </div>
                     </m.div>
