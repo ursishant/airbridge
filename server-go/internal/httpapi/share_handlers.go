@@ -130,6 +130,42 @@ func shareMaxDownloadsAny(l share.Link) any {
 	return nil
 }
 
+func shareDownloadBroadcastPayload(action string, link share.Link) map[string]any {
+	return map[string]any{
+		"type":               "share_links_updated",
+		"action":             action,
+		"id":                 link.ID,
+		"path":               link.Path,
+		"downloadCount":      link.DownloadCount,
+		"completedDownloads": link.CompletedDownloads,
+		"activeDownloads":    link.ActiveDownloads,
+		"maxDownloads":       shareMaxDownloadsAny(link),
+		"singleUse":          link.SingleUse,
+		"ephemeral":          link.Ephemeral,
+	}
+}
+
+func shareReceiptSSEPayload(status, mode string, link share.Link) map[string]any {
+	return map[string]any{
+		"status":             status,
+		"mode":               mode,
+		"downloadCount":      link.DownloadCount,
+		"completedDownloads": link.CompletedDownloads,
+		"activeDownloads":    link.ActiveDownloads,
+		"maxDownloads":       shareMaxDownloadsAny(link),
+		"singleUse":          link.SingleUse,
+		"ephemeral":          link.Ephemeral,
+	}
+}
+
+func writeSSEHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+}
+
 // parseHTTPByteRange validates an HTTP Range header against fileSize before
 // serving or touching share link counters/leases.
 // Returns hasRange=false, ok=true when rangeHeader is empty.
@@ -218,29 +254,8 @@ func (s *Server) startShareDownload(w http.ResponseWriter, r *http.Request, tok 
 	}
 	// Cancel any pending ephemeral purge grace timer when a download (including a leased Range request) starts.
 	s.cancelEphemeralPurgeGrace(started.ID)
-	maxDL := shareMaxDownloadsAny(started)
-	s.hub.Broadcast(map[string]any{
-		"type":               "share_links_updated",
-		"action":             "download_started",
-		"id":                 started.ID,
-		"path":               started.Path,
-		"downloadCount":      started.DownloadCount,
-		"completedDownloads": started.CompletedDownloads,
-		"activeDownloads":    started.ActiveDownloads,
-		"maxDownloads":       maxDL,
-		"singleUse":          started.SingleUse,
-		"ephemeral":          started.Ephemeral,
-	})
-	s.shares.NotifySSE(started.ID, map[string]any{
-		"status":             "download_started",
-		"mode":               "send",
-		"downloadCount":      started.DownloadCount,
-		"completedDownloads": started.CompletedDownloads,
-		"activeDownloads":    started.ActiveDownloads,
-		"maxDownloads":       maxDL,
-		"singleUse":          started.SingleUse,
-		"ephemeral":          started.Ephemeral,
-	}, false)
+	s.hub.Broadcast(shareDownloadBroadcastPayload("download_started", started))
+	s.shares.NotifySSE(started.ID, shareReceiptSSEPayload("download_started", "send", started), false)
 	return started, leaseID, true
 }
 
@@ -251,31 +266,8 @@ func (s *Server) finishShareDownload(linkID string, completed bool, leaseID uint
 	}
 	if countedCompletion {
 		s.saveConfigState()
-	}
-	maxDL := shareMaxDownloadsAny(updated)
-	if countedCompletion {
-		s.hub.Broadcast(map[string]any{
-			"type":               "share_links_updated",
-			"action":             "download_completed",
-			"id":                 updated.ID,
-			"path":               updated.Path,
-			"downloadCount":      updated.DownloadCount,
-			"completedDownloads": updated.CompletedDownloads,
-			"activeDownloads":    updated.ActiveDownloads,
-			"maxDownloads":       maxDL,
-			"singleUse":          updated.SingleUse,
-			"ephemeral":          updated.Ephemeral,
-		})
-		s.shares.NotifySSE(updated.ID, map[string]any{
-			"status":             "download_completed",
-			"mode":               "send",
-			"downloadCount":      updated.DownloadCount,
-			"completedDownloads": updated.CompletedDownloads,
-			"activeDownloads":    updated.ActiveDownloads,
-			"maxDownloads":       maxDL,
-			"singleUse":          updated.SingleUse,
-			"ephemeral":          updated.Ephemeral,
-		}, false)
+		s.hub.Broadcast(shareDownloadBroadcastPayload("download_completed", updated))
+		s.shares.NotifySSE(updated.ID, shareReceiptSSEPayload("download_completed", "send", updated), false)
 	}
 	// Explicit revocation or link expiry bypasses the purge grace timer once active streams finish.
 	if s.shares.ShouldImmediatePurgeOnFinish(updated.ID) {
@@ -284,16 +276,7 @@ func (s *Server) finishShareDownload(linkID string, completed bool, leaseID uint
 		return
 	}
 	if updated.IsExhausted() && updated.ActiveDownloads == 0 {
-		s.shares.NotifySSE(updated.ID, map[string]any{
-			"status":             "exhausted",
-			"mode":               "send",
-			"downloadCount":      updated.DownloadCount,
-			"completedDownloads": updated.CompletedDownloads,
-			"activeDownloads":    0,
-			"maxDownloads":       maxDL,
-			"singleUse":          updated.SingleUse,
-			"ephemeral":          updated.Ephemeral,
-		}, true)
+		s.shares.NotifySSE(updated.ID, shareReceiptSSEPayload("exhausted", "send", updated), true)
 		if updated.Ephemeral {
 			s.scheduleEphemeralPurgeGrace(updated.ID)
 		}
@@ -1010,10 +993,7 @@ func parseRequestedItemIndex(r *http.Request, itemCount int) (*int, bool) {
 }
 
 func (s *Server) notifyTransferConsumed(consumed share.Link) {
-	var maxDL any
-	if consumed.MaxDownloads > 0 {
-		maxDL = consumed.MaxDownloads
-	}
+	maxDL := shareMaxDownloadsAny(consumed)
 	if consumed.IsExhausted() {
 		payload := map[string]any{
 			"status":       "exhausted",
@@ -1176,19 +1156,9 @@ func (s *Server) handleShareEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			payload := map[string]any{"status": statusName}
 			if inactiveLink, ok := s.shares.GetLinkByToken(tok); ok {
-				payload["mode"] = inactiveLink.Mode
-				payload["downloadCount"] = inactiveLink.DownloadCount
-				payload["completedDownloads"] = inactiveLink.CompletedDownloads
-				payload["activeDownloads"] = inactiveLink.ActiveDownloads
-				payload["maxDownloads"] = shareMaxDownloadsAny(inactiveLink)
-				payload["singleUse"] = inactiveLink.SingleUse
-				payload["ephemeral"] = inactiveLink.Ephemeral
+				payload = shareReceiptSSEPayload(statusName, inactiveLink.Mode, inactiveLink)
 			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Connection", "keep-alive")
-			w.Header().Set("X-Accel-Buffering", "no")
-			w.WriteHeader(http.StatusOK)
+			writeSSEHeaders(w)
 			writeSSEFrame(w, payload)
 			return
 		}
@@ -1204,11 +1174,7 @@ func (s *Server) handleShareEvents(w http.ResponseWriter, r *http.Request) {
 	defer unsubscribe()
 
 	flusher, canFlush := w.(http.Flusher)
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
+	writeSSEHeaders(w)
 	_, _ = io.WriteString(w, ": connected\n\n")
 	if canFlush {
 		flusher.Flush()
