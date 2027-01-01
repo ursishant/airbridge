@@ -69,6 +69,7 @@ type Server struct {
 	onAutostartChange      func(enabled bool)
 	onTrayRefresh          func()
 	trayGlobalRevokeHotkey func() bool
+	trayURLNotifications   func() bool
 	configWriter           *persist.Writer
 	upd                    *updater.Updater
 	embedFS                fs.FS
@@ -128,6 +129,7 @@ type Options struct {
 	OnAutostartChange      func(enabled bool)
 	OnTrayRefresh          func()
 	TrayGlobalRevokeHotkey func() bool
+	TrayURLNotifications   func() bool
 	ConfigWriter           *persist.Writer
 	Updater                *updater.Updater
 	EmbedFS                fs.FS
@@ -175,6 +177,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 	var onAutostartChange func(bool)
 	var onTrayRefresh func()
 	var trayGlobalRevokeHotkey func() bool
+	var trayURLNotifications func() bool
 	var configWriter *persist.Writer
 	var upd *updater.Updater
 	var embedFS fs.FS
@@ -211,6 +214,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		onAutostartChange = opts[0].OnAutostartChange
 		onTrayRefresh = opts[0].OnTrayRefresh
 		trayGlobalRevokeHotkey = opts[0].TrayGlobalRevokeHotkey
+		trayURLNotifications = opts[0].TrayURLNotifications
 		configWriter = opts[0].ConfigWriter
 		upd = opts[0].Updater
 		embedFS = opts[0].EmbedFS
@@ -273,6 +277,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		onAutostartChange:      onAutostartChange,
 		onTrayRefresh:          onTrayRefresh,
 		trayGlobalRevokeHotkey: trayGlobalRevokeHotkey,
+		trayURLNotifications:   trayURLNotifications,
 		configWriter:           configWriter,
 		upd:                    upd,
 		embedFS:                embedFS,
@@ -728,6 +733,13 @@ func (s *Server) currentUpdateStatus() updater.Status {
 	}
 }
 
+func (s *Server) trayURLNotificationsActive() bool {
+	if s.trayURLNotifications != nil {
+		return s.trayURLNotifications()
+	}
+	return false
+}
+
 func (s *Server) serverCapabilities() map[string]any {
 	canApplyUpdateRestart := s.activeLifecycle() != nil && s.currentUpdateStatus().IsStandalone
 	return map[string]any{
@@ -745,6 +757,7 @@ func (s *Server) serverCapabilities() map[string]any {
 		"openInFinder":             true,
 		"folderPicker":             true,
 		"openUrl":                  true,
+		"hostTrayUrlNotifications": s.trayURLNotificationsActive(),
 		"remoteMediaControl":       true,
 		"remoteHostCommands":       true,
 		"remoteHostCommandPresets": s.supportedRemoteHostCommandPresets(),

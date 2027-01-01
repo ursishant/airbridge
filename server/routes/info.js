@@ -248,6 +248,7 @@ function createServerInfoBuilder(options) {
     getRemoteHostCommandCapabilities: getRemoteHostCommandCapabilitiesOpt,
     getRemoteInputCapabilities: getRemoteInputCapabilitiesOpt,
     getGlobalRevokeHotkeyActive: getGlobalRevokeHotkeyActiveOpt,
+    getHostTrayUrlNotifications: getHostTrayUrlNotificationsOpt,
   } = options;
 
   const resolveHostClipboardStatus = () =>
@@ -422,6 +423,10 @@ function createServerInfoBuilder(options) {
         openInFinder: true,
         folderPicker: true,
         openUrl: true,
+        hostTrayUrlNotifications:
+          typeof getHostTrayUrlNotificationsOpt === 'function'
+            ? Boolean(getHostTrayUrlNotificationsOpt())
+            : false,
         remoteMediaControl: true,
         remoteHostCommands: true,
         remoteHostCommandPresets: resolveRemoteHostCommandPresets(),

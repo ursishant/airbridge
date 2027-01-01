@@ -7,8 +7,8 @@ The machine-readable JSON Schema and canonical constants live in [`common/tray-c
 ## 1. Transport
 
 - Framing: newline-delimited JSON (`\n`-terminated UTF-8 objects), one message per line.
-- Server -> Helper (`stdin`): `update`, `quit`.
-- Helper -> Server (`stdout`): `ready`, `action`, `unavailable`.
+- Server -> Helper (`stdin`): `update`, `notify_url`, `quit`.
+- Helper -> Server (`stdout`): `ready`, `capabilities`, `action`, `open_url_action`, `unavailable`.
 
 ## 2. Capability Negotiation & Backward Compatibility
 
@@ -18,8 +18,13 @@ On startup, once the native tray icon is created, the helper emits a `ready` eve
 {
   "type": "ready",
   "backend": "nsstatusbar",
-  "protocolVersion": 2,
-  "capabilities": { "submenu": true }
+  "protocolVersion": 3,
+  "capabilities": {
+    "submenu": true,
+    "globalRevokeHotkey": true,
+    "statusBadge": true,
+    "urlNotifications": true
+  }
 }
 ```
 
@@ -93,7 +98,35 @@ For peer IDs where `peer:ring:<id>` or `peer:menu:<id>` exceeds 63 UTF-8 bytes, 
   4. `Exclude Passwords` (`toggle_exclude_passwords`, `checkbox`)
   5. `Allow Room Clipboard` (`toggle_room_clipboard`, `checkbox`)
 
-## 6. Security & Privacy Guardrails
+## 6. Interactive URL Notifications (`urlNotifications`)
 
-- Room PIN values MUST NEVER appear in `tooltip`, top-level item labels, submenu titles, or submenu child labels.
-- Both engines must redact the active Room PIN from transient feedback messages and peer display names before emitting menu updates.
+When a tray helper advertises `capabilities.urlNotifications: true` in its `ready` (or `capabilities`) event, the server may route incoming peer URL handoffs to the host OS notification center when no host browser tab is connected:
+
+- **Server -> Helper (`notify_url`)**:
+
+```json
+{
+  "type": "notify_url",
+  "id": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  "title": "Link from Pixel 9",
+  "body": "example.com/docs",
+  "actionLabel": "Open Link"
+}
+```
+
+- **Helper -> Server (`open_url_action`)**:
+
+```json
+{
+  "type": "open_url_action",
+  "id": "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+}
+```
+
+Server engines maintain a bounded, expiring token map (`id -> validated http/https URL`). Legacy v1/v2 helpers (or helpers reporting `urlNotifications: false`) never receive `notify_url` commands.
+
+## 7. Security & Privacy Guardrails
+
+- Room PIN values MUST NEVER appear in `tooltip`, top-level item labels, submenu titles, submenu child labels, or `notify_url` `title`/`body` fields.
+- Both engines must redact the active Room PIN and strip unescaped control characters from transient feedback messages, peer display names, and `notify_url` payloads before emitting commands.
+- URLs MUST be validated for `http:` or `https:` scheme before emitting `notify_url` and re-validated before launching the host default browser on `open_url_action`.

@@ -411,4 +411,81 @@ describe('WebSocket open_url_request bidirectional handoff', () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it('supports __local_host__ alias routing, degrades cleanly when tray notifications are unavailable, and exposes hostTrayUrlNotifications on /api/info', async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const hostHeaders = { 'x-airbridge-host-token': BOOT_HOST_SECRET };
+
+    let hostClient;
+    let peerClient;
+
+    try {
+      const infoRes = await fetch(`http://127.0.0.1:${port}/api/info`, {
+        headers: hostHeaders,
+      });
+      assert.equal(infoRes.status, 200);
+      const info = await infoRes.json();
+      assert.equal(
+        typeof info.capabilities?.hostTrayUrlNotifications,
+        'boolean',
+      );
+      assert.equal(info.capabilities.hostTrayUrlNotifications, false);
+
+      peerClient = await connectSocket(
+        `ws://127.0.0.1:${port}/ws?name=PixelHostAlias&os=Android`,
+        { headers: { 'x-airbridge-simulated-peer': 'true' } },
+      );
+      await peerClient.waitForMessage((m) => m.type === 'init');
+
+      // With no host browser tab and no tray helper running, __local_host__ degrades cleanly to target_offline
+      const offlinePromise = peerClient.waitForNextMessage(
+        (m) => m.type === 'open_url_error',
+      );
+      peerClient.ws.send(
+        JSON.stringify({
+          type: 'open_url_request',
+          targetDeviceId: '__local_host__',
+          url: 'https://example.com/no-host-tab',
+        }),
+      );
+      const offlineErr = await offlinePromise;
+      assert.equal(offlineErr.reason, 'target_offline');
+
+      // Once a host browser tab connects, __local_host__ delivers directly to that host tab
+      hostClient = await connectSocket(
+        `ws://127.0.0.1:${port}/ws?id=host-alias-target&name=HostAlias&os=macOS`,
+        { headers: hostHeaders },
+      );
+      await hostClient.waitForMessage((m) => m.type === 'init');
+
+      const hostRecvPromise = hostClient.waitForNextMessage(
+        (m) => m.type === 'open_url_request',
+      );
+      const peerAckPromise = peerClient.waitForNextMessage(
+        (m) => m.type === 'open_url_sent',
+      );
+      peerClient.ws.send(
+        JSON.stringify({
+          type: 'open_url_request',
+          targetDeviceId: '__local_host__',
+          url: 'https://example.com/via-alias',
+        }),
+      );
+      const [hostMsg, peerAck] = await Promise.all([
+        hostRecvPromise,
+        peerAckPromise,
+      ]);
+      assert.equal(hostMsg.url, 'https://example.com/via-alias');
+      assert.equal(hostMsg.targetDeviceId, '__local_host__');
+      assert.equal(peerAck.url, 'https://example.com/via-alias');
+      assert.equal(peerAck.targetDeviceId, '__local_host__');
+    } finally {
+      await Promise.all([
+        closeSocket(hostClient?.ws),
+        closeSocket(peerClient?.ws),
+      ]);
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

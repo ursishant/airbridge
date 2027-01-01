@@ -643,6 +643,11 @@ func browserURLCommand(goos, targetURL string) (platform, name string, args []st
 	}
 }
 
+// DefaultOpenBrowserURL launches targetURL in the host's default browser.
+func DefaultOpenBrowserURL(targetURL string) (string, error) {
+	return defaultOpenBrowserURL(targetURL)
+}
+
 func defaultOpenBrowserURL(targetURL string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

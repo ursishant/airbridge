@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +25,17 @@ import (
 const (
 	defaultPollInterval     = 5 * time.Second
 	defaultFeedbackDuration = 6 * time.Second
+
+	// DefaultURLNotificationTTL is the default lifetime of pending URL notification tokens.
+	DefaultURLNotificationTTL = 10 * time.Minute
+	// DefaultMaxPendingURLNotifications bounds the in-memory pending URL notification queue.
+	DefaultMaxPendingURLNotifications = 20
+	// DefaultURLNotificationRateLimitMax caps URL notifications per peer per window.
+	DefaultURLNotificationRateLimitMax = 5
+	// DefaultURLNotificationRateLimitWindow is the sliding window for per-peer URL notification rate limiting.
+	DefaultURLNotificationRateLimitWindow = 30 * time.Second
+	// MaxNotificationURLLength bounds the length of URLs accepted for tray notifications.
+	MaxNotificationURLLength = 2048
 
 	// ProtocolVersion is the current NDJSON tray helper protocol version.
 	ProtocolVersion = 3
@@ -52,6 +65,7 @@ type Capabilities struct {
 	Submenu            bool `json:"submenu,omitempty"`
 	GlobalRevokeHotkey bool `json:"globalRevokeHotkey,omitempty"`
 	StatusBadge        bool `json:"statusBadge,omitempty"`
+	URLNotifications   bool `json:"urlNotifications,omitempty"`
 }
 
 // Peer represents a connected device shown as a flat row or per-device submenu in the tray menu.
@@ -78,6 +92,29 @@ type UpdateCommand struct {
 	Tooltip           string     `json:"tooltip"`
 	RemoteInputActive bool       `json:"remoteInputActive,omitempty"`
 	Items             []MenuItem `json:"items"`
+}
+
+// NotifyURLCommand is sent as a single NDJSON line to display an interactive OS URL notification.
+type NotifyURLCommand struct {
+	Type        string `json:"type"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Body        string `json:"body"`
+	ActionLabel string `json:"actionLabel,omitempty"`
+}
+
+// NotifyURLResult describes the outcome of attempting to dispatch a native tray URL notification.
+type NotifyURLResult struct {
+	OK     bool
+	Reason string
+	ID     string
+	URL    string
+}
+
+type pendingURLNotification struct {
+	url       string
+	createdAt time.Time
+	expiresAt time.Time
 }
 
 type helperEvent struct {
@@ -107,30 +144,38 @@ type Snapshot struct {
 
 // Config configures the optional native tray helper manager.
 type Config struct {
-	HelperPath       string
-	PollInterval     time.Duration
-	FeedbackDuration time.Duration
-	Snapshot         func() Snapshot
-	OnAction         func(actionID string)
+	HelperPath                  string
+	PollInterval                time.Duration
+	FeedbackDuration            time.Duration
+	URLNotificationTTL          time.Duration
+	MaxPendingURLNotifications  int
+	URLNotificationRateLimitMax int
+	URLNotificationRateLimitWin time.Duration
+	Now                         func() time.Time
+	Snapshot                    func() Snapshot
+	OnAction                    func(actionID string)
+	OnOpenURL                   func(targetURL string) error
 }
 
 // Manager supervises the native airbridge-tray helper over NDJSON stdio.
 type Manager struct {
 	cfg Config
 
-	mu            sync.Mutex
-	cmd           *exec.Cmd
-	stdin         io.WriteCloser
-	lastPayload   string
-	caps          Capabilities
-	ready         bool
-	feedback      string
-	feedbackTimer *time.Timer
-	feedbackGen   uint64
-	stopped       bool
-	started       bool
-	cancel        context.CancelFunc
-	wg            sync.WaitGroup
+	mu               sync.Mutex
+	cmd              *exec.Cmd
+	stdin            io.WriteCloser
+	lastPayload      string
+	caps             Capabilities
+	ready            bool
+	feedback         string
+	feedbackTimer    *time.Timer
+	feedbackGen      uint64
+	pendingURLs      map[string]pendingURLNotification
+	peerURLNotifyHit map[string][]time.Time
+	stopped          bool
+	started          bool
+	cancel           context.CancelFunc
+	wg               sync.WaitGroup
 }
 
 // New creates a Manager for the native tray helper.
@@ -141,7 +186,26 @@ func New(cfg Config) *Manager {
 	if cfg.FeedbackDuration <= 0 {
 		cfg.FeedbackDuration = defaultFeedbackDuration
 	}
-	return &Manager{cfg: cfg}
+	if cfg.URLNotificationTTL <= 0 {
+		cfg.URLNotificationTTL = DefaultURLNotificationTTL
+	}
+	if cfg.MaxPendingURLNotifications <= 0 {
+		cfg.MaxPendingURLNotifications = DefaultMaxPendingURLNotifications
+	}
+	if cfg.URLNotificationRateLimitMax <= 0 {
+		cfg.URLNotificationRateLimitMax = DefaultURLNotificationRateLimitMax
+	}
+	if cfg.URLNotificationRateLimitWin <= 0 {
+		cfg.URLNotificationRateLimitWin = DefaultURLNotificationRateLimitWindow
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Manager{
+		cfg:              cfg,
+		pendingURLs:      make(map[string]pendingURLNotification),
+		peerURLNotifyHit: make(map[string][]time.Time),
+	}
 }
 
 func isTruthyEnv(v string) bool {
@@ -257,12 +321,55 @@ func ParseHelperCapabilities(protocolVersion int, caps *Capabilities) Capabiliti
 			Submenu:            caps.Submenu,
 			GlobalRevokeHotkey: caps.GlobalRevokeHotkey,
 			StatusBadge:        caps.StatusBadge,
+			URLNotifications:   caps.URLNotifications,
 		}
 	}
 	if protocolVersion >= 2 {
 		return Capabilities{Submenu: true}
 	}
 	return Capabilities{}
+}
+
+// ValidateNotificationURL validates that rawURL is a non-empty http or https URL with a hostname.
+func ValidateNotificationURL(rawURL string) (string, *url.URL, bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || len(trimmed) > MaxNotificationURLLength {
+		return "", nil, false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" {
+		return "", nil, false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", nil, false
+	}
+	if strings.TrimSpace(parsed.Hostname()) == "" {
+		return "", nil, false
+	}
+	return parsed.String(), parsed, true
+}
+
+// FormatURLNotificationPreview produces a sanitized single-line host + path preview for OS notifications.
+func FormatURLNotificationPreview(rawURL string) string {
+	_, parsed, ok := ValidateNotificationURL(rawURL)
+	if !ok || parsed == nil {
+		return ""
+	}
+	pathPart := parsed.Path
+	if pathPart == "/" {
+		pathPart = ""
+	}
+	queryPart := ""
+	if parsed.RawQuery != "" {
+		queryPart = "?" + parsed.RawQuery
+	}
+	preview := parsed.Host + pathPart + queryPart
+	clean := sanitizeMenuLabel(preview, 180)
+	if clean == "" {
+		return parsed.Host
+	}
+	return clean
 }
 
 // IsPeerRingAction reports whether actionID is a targeted peer ring action.
@@ -638,6 +745,8 @@ func (m *Manager) readLoop(stdout io.ReadCloser) {
 			m.mu.Lock()
 			m.ready = false
 			m.caps = Capabilities{}
+			clear(m.pendingURLs)
+			clear(m.peerURLNotifyHit)
 			m.mu.Unlock()
 			if evt.Reason != "" {
 				log.Printf("tray helper unavailable: %s", evt.Reason)
@@ -647,6 +756,10 @@ func (m *Manager) readLoop(stdout io.ReadCloser) {
 			if evt.ID != "" && m.cfg.OnAction != nil {
 				actionID := evt.ID
 				go m.cfg.OnAction(actionID)
+			}
+		case "open_url_action":
+			if evt.ID != "" {
+				m.HandleOpenURLAction(evt.ID)
 			}
 		}
 	}
@@ -740,6 +853,183 @@ func (m *Manager) IsReady() bool {
 	return m.ready && !m.stopped
 }
 
+func (m *Manager) prunePendingURLsLocked(now time.Time) {
+	for tok, entry := range m.pendingURLs {
+		if now.After(entry.expiresAt) {
+			delete(m.pendingURLs, tok)
+		}
+	}
+	for peerKey, hits := range m.peerURLNotifyHit {
+		kept := hits[:0]
+		for _, ts := range hits {
+			if now.Sub(ts) < m.cfg.URLNotificationRateLimitWin {
+				kept = append(kept, ts)
+			}
+		}
+		if len(kept) == 0 {
+			delete(m.peerURLNotifyHit, peerKey)
+		} else {
+			m.peerURLNotifyHit[peerKey] = kept
+		}
+	}
+}
+
+func generateNotificationToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
+	return hex.EncodeToString(sum[:16])
+}
+
+// NotifyURL validates rawURL, stores an expiring single-use token, and sends a notify_url
+// command to the native tray helper when ready and capable.
+func (m *Manager) NotifyURL(rawURL, fromName, fromID string) NotifyURLResult {
+	if m == nil {
+		return NotifyURLResult{OK: false, Reason: "tray_unavailable"}
+	}
+	cleanURL, parsed, ok := ValidateNotificationURL(rawURL)
+	if !ok {
+		return NotifyURLResult{OK: false, Reason: "invalid_url"}
+	}
+
+	var roomPIN string
+	if m.cfg.Snapshot != nil {
+		snap := m.cfg.Snapshot()
+		if snap.OfficePINEnabled {
+			roomPIN = snap.OfficePIN
+		}
+	}
+
+	m.mu.Lock()
+	if m.stopped || !m.ready || m.stdin == nil || !m.caps.URLNotifications {
+		m.mu.Unlock()
+		return NotifyURLResult{OK: false, Reason: "tray_unavailable"}
+	}
+
+	now := m.cfg.Now()
+	m.prunePendingURLsLocked(now)
+
+	peerKey := strings.TrimSpace(fromID)
+	if peerKey == "" {
+		peerKey = strings.TrimSpace(fromName)
+	}
+	if peerKey == "" {
+		peerKey = "peer"
+	}
+	recent := m.peerURLNotifyHit[peerKey]
+	if m.cfg.URLNotificationRateLimitMax > 0 && len(recent) >= m.cfg.URLNotificationRateLimitMax {
+		m.mu.Unlock()
+		return NotifyURLResult{OK: false, Reason: "rate_limited"}
+	}
+	if m.cfg.MaxPendingURLNotifications > 0 && len(m.pendingURLs) >= m.cfg.MaxPendingURLNotifications {
+		m.mu.Unlock()
+		return NotifyURLResult{OK: false, Reason: "queue_full"}
+	}
+
+	sender := sanitizeMenuLabel(fromName, 48)
+	if sender == "" {
+		sender = "Device"
+	}
+	sender = redactPIN(sender, roomPIN)
+	title := sanitizeMenuLabel("Link from "+sender, 120)
+	if title == "" {
+		title = "Incoming Link"
+	}
+
+	body := FormatURLNotificationPreview(cleanURL)
+	body = redactPIN(body, roomPIN)
+	body = sanitizeMenuLabel(body, 180)
+	if body == "" && parsed != nil {
+		body = parsed.Host
+	}
+
+	tokenID := generateNotificationToken()
+	cmd := NotifyURLCommand{
+		Type:        "notify_url",
+		ID:          tokenID,
+		Title:       title,
+		Body:        body,
+		ActionLabel: "Open Link",
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(cmd); err != nil {
+		m.mu.Unlock()
+		return NotifyURLResult{OK: false, Reason: "tray_unavailable"}
+	}
+	if _, err := io.WriteString(m.stdin, buf.String()); err != nil {
+		m.mu.Unlock()
+		return NotifyURLResult{OK: false, Reason: "tray_unavailable"}
+	}
+
+	m.pendingURLs[tokenID] = pendingURLNotification{
+		url:       cleanURL,
+		createdAt: now,
+		expiresAt: now.Add(m.cfg.URLNotificationTTL),
+	}
+	m.peerURLNotifyHit[peerKey] = append(recent, now)
+	m.mu.Unlock()
+
+	return NotifyURLResult{OK: true, ID: tokenID, URL: cleanURL}
+}
+
+// HandleOpenURLAction consumes a pending notification token, re-validates its URL,
+// and invokes Config.OnOpenURL in a goroutine.
+func (m *Manager) HandleOpenURLAction(tokenID string) bool {
+	if m == nil {
+		return false
+	}
+	cleanToken := strings.TrimSpace(tokenID)
+	if cleanToken == "" {
+		return false
+	}
+
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return false
+	}
+	now := m.cfg.Now()
+	m.prunePendingURLsLocked(now)
+	entry, ok := m.pendingURLs[cleanToken]
+	if !ok {
+		m.mu.Unlock()
+		return false
+	}
+	delete(m.pendingURLs, cleanToken)
+	onOpenURL := m.cfg.OnOpenURL
+	m.mu.Unlock()
+
+	if now.After(entry.expiresAt) {
+		return false
+	}
+	cleanURL, _, valid := ValidateNotificationURL(entry.url)
+	if !valid {
+		return false
+	}
+	if onOpenURL != nil {
+		go func(u string) {
+			if err := onOpenURL(u); err != nil {
+				log.Printf("warning: failed to open URL from tray notification: %v", err)
+			}
+		}(cleanURL)
+	}
+	return true
+}
+
+// PendingURLNotificationCount returns the number of currently stored pending URL tokens.
+func (m *Manager) PendingURLNotificationCount() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.pendingURLs)
+}
+
 // Refresh rebuilds the menu from Snapshot and writes an update if changed.
 func (m *Manager) Refresh() {
 	if m == nil || m.cfg.Snapshot == nil {
@@ -791,6 +1081,8 @@ func (m *Manager) Stop() {
 	m.stopped = true
 	m.ready = false
 	m.caps = Capabilities{}
+	clear(m.pendingURLs)
+	clear(m.peerURLNotifyHit)
 	if m.feedbackTimer != nil {
 		m.feedbackTimer.Stop()
 		m.feedbackTimer = nil

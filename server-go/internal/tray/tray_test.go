@@ -909,3 +909,151 @@ func TestManagerRefreshDoesNotEscapeHTMLCharacters(t *testing.T) {
 		t.Fatal("timed out waiting for tray JSON payload")
 	}
 }
+
+func TestManagerURLNotificationsLifecycleAndGuardrails(t *testing.T) {
+	pr, pw := io.Pipe()
+	rawLines := make(chan string, 16)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		scanner := bufio.NewScanner(pr)
+		for scanner.Scan() {
+			rawLines <- scanner.Text()
+		}
+	}()
+
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	openedCh := make(chan string, 4)
+
+	m := New(Config{
+		URLNotificationTTL:          10 * time.Minute,
+		MaxPendingURLNotifications:  3,
+		URLNotificationRateLimitMax: 2,
+		URLNotificationRateLimitWin: 30 * time.Second,
+		Now:                         func() time.Time { return now },
+		Snapshot: func() Snapshot {
+			return Snapshot{
+				LANURL:           "http://192.168.1.10:5050",
+				OfficePINEnabled: true,
+				OfficePIN:        "482910",
+			}
+		},
+		OnOpenURL: func(targetURL string) error {
+			openedCh <- targetURL
+			return nil
+		},
+	})
+	m.mu.Lock()
+	m.stdin = pw
+	m.mu.Unlock()
+	defer func() {
+		m.Stop()
+		_ = pr.Close()
+		<-readDone
+	}()
+
+	// Before ready or without urlNotifications capability -> tray_unavailable
+	if res := m.NotifyURL("https://example.com/a", "Pixel 9", "peer_1"); res.OK || res.Reason != "tray_unavailable" {
+		t.Fatalf("expected tray_unavailable before ready, got %+v", res)
+	}
+
+	m.mu.Lock()
+	m.ready = true
+	m.caps = ParseHelperCapabilities(2, &Capabilities{Submenu: true})
+	m.mu.Unlock()
+	if res := m.NotifyURL("https://example.com/a", "Pixel 9", "peer_1"); res.OK || res.Reason != "tray_unavailable" {
+		t.Fatalf("expected tray_unavailable for legacy helper without urlNotifications, got %+v", res)
+	}
+
+	// Enable urlNotifications capability
+	m.mu.Lock()
+	m.caps = ParseHelperCapabilities(3, &Capabilities{Submenu: true, URLNotifications: true})
+	m.mu.Unlock()
+
+	// Reject non-HTTP URLs
+	for _, bad := range []string{"javascript:alert(1)", "file:///etc/passwd", "data:text/plain,hi", ""} {
+		if res := m.NotifyURL(bad, "Pixel 9", "peer_1"); res.OK || res.Reason != "invalid_url" {
+			t.Fatalf("expected invalid_url for %q, got %+v", bad, res)
+		}
+	}
+
+	// Valid URL emits notify_url with Room PIN redacted and control chars stripped
+	res1 := m.NotifyURL("https://example.com/docs?pin=482910", "Pixel\n9 (482910)", "peer_1")
+	if !res1.OK || res1.ID == "" {
+		t.Fatalf("expected valid NotifyURL, got %+v", res1)
+	}
+	if len(res1.ID) > MaxActionIDBytes {
+		t.Fatalf("token length %d exceeds MaxActionIDBytes", len(res1.ID))
+	}
+
+	select {
+	case line := <-rawLines:
+		var cmd NotifyURLCommand
+		if err := json.Unmarshal([]byte(line), &cmd); err != nil {
+			t.Fatalf("failed to parse notify_url JSON: %v", err)
+		}
+		if cmd.Type != "notify_url" || cmd.ID != res1.ID || cmd.ActionLabel != "Open Link" {
+			t.Fatalf("unexpected notify_url command: %+v", cmd)
+		}
+		if strings.Contains(cmd.Title, "482910") || strings.Contains(cmd.Body, "482910") {
+			t.Fatalf("room PIN leaked into notify_url payload: %+v", cmd)
+		}
+		if strings.ContainsAny(cmd.Title, "\r\n\t") || strings.ContainsAny(cmd.Body, "\r\n\t") {
+			t.Fatalf("control chars leaked into notify_url payload: %+v", cmd)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for notify_url command")
+	}
+
+	// Clicking notification opens validated URL once
+	if !m.HandleOpenURLAction(res1.ID) {
+		t.Fatal("expected HandleOpenURLAction to accept valid token")
+	}
+	select {
+	case opened := <-openedCh:
+		if opened != "https://example.com/docs?pin=482910" {
+			t.Fatalf("unexpected opened URL %q", opened)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for OnOpenURL callback")
+	}
+	// Replay must be ignored
+	if m.HandleOpenURLAction(res1.ID) {
+		t.Fatal("expected replayed token to be rejected")
+	}
+
+	// Per-peer rate limit (2nd allowed for peer_1, 3rd blocked)
+	res2 := m.NotifyURL("https://example.com/2", "Pixel 9", "peer_1")
+	if !res2.OK {
+		t.Fatalf("expected 2nd notification to succeed, got %+v", res2)
+	}
+	<-rawLines
+	if res3 := m.NotifyURL("https://example.com/3", "Pixel 9", "peer_1"); res3.OK || res3.Reason != "rate_limited" {
+		t.Fatalf("expected rate_limited on 3rd notification from peer_1, got %+v", res3)
+	}
+
+	// Fill remaining queue slots from peer_2 and verify bounded queue
+	if res := m.NotifyURL("https://example.com/4", "iPhone", "peer_2"); !res.OK {
+		t.Fatalf("expected peer_2 #1 to succeed, got %+v", res)
+	}
+	<-rawLines
+	if res := m.NotifyURL("https://example.com/5", "iPhone", "peer_2"); !res.OK {
+		t.Fatalf("expected peer_2 #2 to succeed, got %+v", res)
+	}
+	<-rawLines
+	if m.PendingURLNotificationCount() != 3 {
+		t.Fatalf("expected 3 pending notifications, got %d", m.PendingURLNotificationCount())
+	}
+	if res := m.NotifyURL("https://example.com/6", "iPad", "peer_3"); res.OK || res.Reason != "queue_full" {
+		t.Fatalf("expected queue_full when queue is at max, got %+v", res)
+	}
+
+	// Advance clock past TTL -> expired token must be rejected
+	now = now.Add(10*time.Minute + time.Second)
+	if m.HandleOpenURLAction(res2.ID) {
+		t.Fatal("expected expired token to be rejected")
+	}
+	if m.PendingURLNotificationCount() != 0 {
+		t.Fatalf("expected expired tokens to be pruned, got %d", m.PendingURLNotificationCount())
+	}
+}

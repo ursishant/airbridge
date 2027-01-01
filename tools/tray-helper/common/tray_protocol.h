@@ -48,50 +48,86 @@ typedef struct {
   TraySubmenuItem submenu_items[MAX_SUBMENU_TOTAL_ITEMS];
 } TrayState;
 
+typedef struct {
+  char id[MAX_ID_LEN];
+  char title[MAX_TEXT_LEN];
+  char body[MAX_TEXT_LEN];
+  char action_label[MAX_ID_LEN];
+} TrayNotification;
+
 static void emit_json_raw(const char *line) {
   fputs(line, stdout);
   fputc('\n', stdout);
   fflush(stdout);
 }
 
-static TRAY_MAYBE_UNUSED void emit_ready_with_caps(
-    const char *backend, int global_revoke_hotkey, int status_badge) {
+static void emit_json_escaped_string(const char *s) {
+  for (const char *p = s; *p; p++) {
+    unsigned char c = (unsigned char)*p;
+    if (c == '"' || c == '\\') {
+      putchar('\\');
+      putchar((char)c);
+    } else if (c >= 0x20u) {
+      putchar((char)c);
+    }
+  }
+}
+
+static TRAY_MAYBE_UNUSED void emit_ready_with_all_caps(
+    const char *backend,
+    int global_revoke_hotkey,
+    int status_badge,
+    int url_notifications) {
   if (!backend || !backend[0]) return;
   printf("{\"type\":\"ready\",\"backend\":\"");
-  for (const char *p = backend; *p; p++) {
-    if (*p == '"' || *p == '\\') putchar('\\');
-    putchar(*p);
-  }
+  emit_json_escaped_string(backend);
   printf(
       "\",\"protocolVersion\":%d,\"capabilities\":{\"submenu\":true,"
-      "\"globalRevokeHotkey\":%s,\"statusBadge\":%s}}\n",
+      "\"globalRevokeHotkey\":%s,\"statusBadge\":%s,\"urlNotifications\":%s}}\n",
       TRAY_PROTOCOL_VERSION,
       global_revoke_hotkey ? "true" : "false",
-      status_badge ? "true" : "false");
+      status_badge ? "true" : "false",
+      url_notifications ? "true" : "false");
   fflush(stdout);
+}
+
+static TRAY_MAYBE_UNUSED void emit_ready_with_caps(
+    const char *backend, int global_revoke_hotkey, int status_badge) {
+  emit_ready_with_all_caps(backend, global_revoke_hotkey, status_badge, 0);
 }
 
 static TRAY_MAYBE_UNUSED void emit_ready(const char *backend) {
-  emit_ready_with_caps(backend, 0, 0);
+  emit_ready_with_all_caps(backend, 0, 0, 0);
 }
 
-static TRAY_MAYBE_UNUSED void emit_capabilities(int global_revoke_hotkey, int status_badge) {
+static TRAY_MAYBE_UNUSED void emit_capabilities_all(
+    int global_revoke_hotkey, int status_badge, int url_notifications) {
   printf(
       "{\"type\":\"capabilities\",\"protocolVersion\":%d,\"capabilities\":{\"submenu\":true,"
-      "\"globalRevokeHotkey\":%s,\"statusBadge\":%s}}\n",
+      "\"globalRevokeHotkey\":%s,\"statusBadge\":%s,\"urlNotifications\":%s}}\n",
       TRAY_PROTOCOL_VERSION,
       global_revoke_hotkey ? "true" : "false",
-      status_badge ? "true" : "false");
+      status_badge ? "true" : "false",
+      url_notifications ? "true" : "false");
   fflush(stdout);
 }
 
-static void emit_action(const char *action_id) {
+static TRAY_MAYBE_UNUSED void emit_capabilities(int global_revoke_hotkey, int status_badge) {
+  emit_capabilities_all(global_revoke_hotkey, status_badge, 0);
+}
+
+static TRAY_MAYBE_UNUSED void emit_action(const char *action_id) {
   if (!action_id || !action_id[0]) return;
   printf("{\"type\":\"action\",\"id\":\"");
-  for (const char *p = action_id; *p; p++) {
-    if (*p == '"' || *p == '\\') putchar('\\');
-    putchar(*p);
-  }
+  emit_json_escaped_string(action_id);
+  printf("\"}\n");
+  fflush(stdout);
+}
+
+static TRAY_MAYBE_UNUSED void emit_open_url_action(const char *token_id) {
+  if (!token_id || !token_id[0]) return;
+  printf("{\"type\":\"open_url_action\",\"id\":\"");
+  emit_json_escaped_string(token_id);
   printf("\"}\n");
   fflush(stdout);
 }
@@ -435,6 +471,46 @@ static int parse_command(const char *line, TrayState *next, char *cmd_type, size
       p = skip_json_value(p);
     }
     if (!p) return 0;
+  }
+  return 1;
+}
+
+static TRAY_MAYBE_UNUSED int parse_notify_url_command(
+    const char *line, TrayNotification *notif) {
+  if (!line || !notif) return 0;
+  memset(notif, 0, sizeof(*notif));
+  char cmd_type[32] = {0};
+  const char *p = skip_ws(line);
+  if (*p != '{') return 0;
+  p++;
+  while (*p) {
+    p = skip_ws(p);
+    if (*p == '}') break;
+    if (*p == ',') { p++; continue; }
+    char key[64] = {0};
+    p = parse_json_string(p, key, sizeof(key));
+    if (!p) return 0;
+    p = skip_ws(p);
+    if (*p != ':') return 0;
+    p = skip_ws(p + 1);
+
+    if (strcmp(key, "type") == 0) {
+      p = parse_json_string(p, cmd_type, sizeof(cmd_type));
+    } else if (strcmp(key, "id") == 0) {
+      p = parse_json_string(p, notif->id, sizeof(notif->id));
+    } else if (strcmp(key, "title") == 0) {
+      p = parse_json_string(p, notif->title, sizeof(notif->title));
+    } else if (strcmp(key, "body") == 0) {
+      p = parse_json_string(p, notif->body, sizeof(notif->body));
+    } else if (strcmp(key, "actionLabel") == 0) {
+      p = parse_json_string(p, notif->action_label, sizeof(notif->action_label));
+    } else {
+      p = skip_json_value(p);
+    }
+    if (!p) return 0;
+  }
+  if (strcmp(cmd_type, "notify_url") != 0 || !notif->id[0] || !notif->title[0]) {
+    return 0;
   }
   return 1;
 }

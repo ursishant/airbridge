@@ -2099,6 +2099,9 @@ wss.on('connection', (ws, req, wsAuthContext) => {
   };
 
   connectedClients.set(ws, initialDeviceInfo);
+  if (ws.isHost) {
+    recordKnownHostDeviceId(clientId);
+  }
 
   function getCurrentDeviceName() {
     const currentDevice = connectedClients.get(ws);
@@ -2591,7 +2594,7 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             clientId;
           const senderName = getCurrentDeviceName();
 
-          const delivered = sendToDevice(targetDeviceId, {
+          const urlPayload = {
             type: 'open_url_request',
             url: validation.url,
             targetDeviceId,
@@ -2599,9 +2602,48 @@ wss.on('connection', (ws, req, wsAuthContext) => {
             fromId: senderId,
             fromName: senderName,
             timestamp: Date.now(),
-          });
+          };
+          const targetsHostAlias = isHostUrlTargetAlias(targetDeviceId);
+          const delivered = targetsHostAlias
+            ? sendToHostBrowserTab(urlPayload)
+            : sendToDevice(targetDeviceId, urlPayload);
 
           if (!delivered) {
+            const targetsHost =
+              targetsHostAlias || knownHostDeviceIds.has(targetDeviceId);
+            if (targetsHost && trayController) {
+              const trayRes = trayController.notifyUrl({
+                url: validation.url,
+                fromName: senderName,
+                fromId: senderId,
+              });
+              if (trayRes.ok) {
+                ws.send(
+                  JSON.stringify({
+                    type: 'open_url_sent',
+                    targetDeviceId,
+                    url: validation.url,
+                    delivery: 'tray_notification',
+                  }),
+                );
+                break;
+              }
+              if (
+                trayRes.reason === 'rate_limited' ||
+                trayRes.reason === 'queue_full'
+              ) {
+                ws.send(
+                  JSON.stringify({
+                    type: 'open_url_error',
+                    reason: 'rate_limited',
+                    targetDeviceId,
+                    message:
+                      'Too many pending URL notifications on host. Please wait a moment.',
+                  }),
+                );
+                break;
+              }
+            }
             ws.send(
               JSON.stringify({
                 type: 'open_url_error',
@@ -3287,6 +3329,45 @@ function hasActiveDevice(targetId) {
   return false;
 }
 
+const HOST_URL_TARGET_ALIASES = new Set([
+  '__local_host__',
+  'local_host',
+  'host',
+]);
+const knownHostDeviceIds = new Set();
+
+function recordKnownHostDeviceId(deviceId) {
+  if (typeof deviceId !== 'string') return;
+  const clean = deviceId.trim();
+  if (!clean) return;
+  if (knownHostDeviceIds.size >= 64 && !knownHostDeviceIds.has(clean)) {
+    const oldest = knownHostDeviceIds.values().next().value;
+    if (oldest) knownHostDeviceIds.delete(oldest);
+  }
+  knownHostDeviceIds.add(clean);
+}
+
+function isHostUrlTargetAlias(targetId) {
+  return (
+    typeof targetId === 'string' &&
+    HOST_URL_TARGET_ALIASES.has(targetId.trim().toLowerCase())
+  );
+}
+
+function sendToHostBrowserTab(payload) {
+  const serialized = JSON.stringify(payload);
+  let delivered = false;
+  for (const clientWs of wss.clients) {
+    if (clientWs.readyState !== WebSocket.OPEN) continue;
+    if (!clientWs.isHost) continue;
+    try {
+      clientWs.send(serialized);
+      delivered = true;
+    } catch {}
+  }
+  return delivered;
+}
+
 function sendToDevice(targetId, payload) {
   if (typeof targetId !== 'string' || !targetId.trim()) return false;
   const cleanId = targetId.trim();
@@ -3373,6 +3454,11 @@ const sharedInfoOptions = {
     Boolean(
       trayController?.isReady() &&
       trayController.getCapabilities()?.globalRevokeHotkey === true,
+    ),
+  getHostTrayUrlNotifications: () =>
+    Boolean(
+      trayController?.isReady() &&
+      trayController.getCapabilities()?.urlNotifications === true,
     ),
 };
 

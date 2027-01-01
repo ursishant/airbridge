@@ -34,6 +34,11 @@ const PEER_MENU_ACTION_PREFIX = 'peer:menu:';
 const ACTION_REVOKE_REMOTE_INPUT = 'revoke_remote_input';
 const ACTION_SEND_CLIPBOARD_TO_PEERS = 'send_clipboard_to_peers';
 const ACTION_CLIPBOARD_SETTINGS_SUBMENU = 'clipboard_settings_submenu';
+const URL_NOTIFICATION_TTL_MS = 10 * 60 * 1000;
+const MAX_PENDING_URL_NOTIFICATIONS = 20;
+const URL_NOTIFICATION_RATE_LIMIT_MAX = 5;
+const URL_NOTIFICATION_RATE_LIMIT_WINDOW_MS = 30 * 1000;
+const MAX_NOTIFICATION_URL_LENGTH = 2048;
 
 const ACTION_FAILURE_MESSAGES = {
   revoke_remote_input: 'Failed to revoke remote control',
@@ -117,11 +122,46 @@ function redactPin(text, pin) {
   return out;
 }
 
+function validateNotificationUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') {
+    return { ok: false, reason: 'invalid_url' };
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > MAX_NOTIFICATION_URL_LENGTH) {
+    return { ok: false, reason: 'invalid_url' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, reason: 'invalid_url' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, reason: 'invalid_url' };
+  }
+  if (!parsed.hostname || !parsed.hostname.trim()) {
+    return { ok: false, reason: 'invalid_url' };
+  }
+  return { ok: true, url: parsed.href, parsed };
+}
+
+function formatUrlNotificationPreview(rawUrl) {
+  const checked = validateNotificationUrl(rawUrl);
+  if (!checked.ok) return '';
+  const { parsed } = checked;
+  const pathPart =
+    parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '';
+  const queryPart = parsed.search || '';
+  const preview = `${parsed.host}${pathPart}${queryPart}`;
+  return sanitizeMenuLabel(preview, 180) || parsed.host;
+}
+
 function parseHelperCapabilities(msg) {
   const defaults = {
     submenu: false,
     globalRevokeHotkey: false,
     statusBadge: false,
+    urlNotifications: false,
   };
   if (msg && typeof msg === 'object') {
     if (msg.capabilities && typeof msg.capabilities === 'object') {
@@ -129,7 +169,14 @@ function parseHelperCapabilities(msg) {
       const hasGlobalHotkey =
         typeof msg.capabilities.globalRevokeHotkey === 'boolean';
       const hasStatusBadge = typeof msg.capabilities.statusBadge === 'boolean';
-      if (hasSubmenu || hasGlobalHotkey || hasStatusBadge) {
+      const hasUrlNotifications =
+        typeof msg.capabilities.urlNotifications === 'boolean';
+      if (
+        hasSubmenu ||
+        hasGlobalHotkey ||
+        hasStatusBadge ||
+        hasUrlNotifications
+      ) {
         return {
           submenu: hasSubmenu
             ? msg.capabilities.submenu
@@ -138,6 +185,9 @@ function parseHelperCapabilities(msg) {
             ? msg.capabilities.globalRevokeHotkey
             : false,
           statusBadge: hasStatusBadge ? msg.capabilities.statusBadge : false,
+          urlNotifications: hasUrlNotifications
+            ? msg.capabilities.urlNotifications
+            : false,
         };
       }
     }
@@ -769,6 +819,12 @@ function createTrayController(options = {}) {
     readClipboardWithStatusImpl = readOsClipboardWithStatus,
     writeClipboardImpl = defaultWriteClipboard,
     openUrlImpl = defaultOpenUrl,
+    openExternalUrlImpl = openBrowserUrl,
+    nowImpl = () => Date.now(),
+    urlNotificationTtlMs = URL_NOTIFICATION_TTL_MS,
+    maxPendingUrlNotifications = MAX_PENDING_URL_NOTIFICATIONS,
+    urlNotificationRateLimitMax = URL_NOTIFICATION_RATE_LIMIT_MAX,
+    urlNotificationRateLimitWindowMs = URL_NOTIFICATION_RATE_LIMIT_WINDOW_MS,
     logger = console,
   } = options;
 
@@ -804,7 +860,10 @@ function createTrayController(options = {}) {
     submenu: false,
     globalRevokeHotkey: false,
     statusBadge: false,
+    urlNotifications: false,
   };
+  const pendingUrlNotifications = new Map();
+  const peerUrlNotifyTimestamps = new Map();
 
   function warnOnce(message) {
     if (warnedOnce) return;
@@ -1697,6 +1756,150 @@ function createTrayController(options = {}) {
     }
   }
 
+  function prunePendingUrlNotifications(now) {
+    for (const [token, entry] of pendingUrlNotifications.entries()) {
+      if (!entry || now > entry.expiresAt) {
+        pendingUrlNotifications.delete(token);
+      }
+    }
+    for (const [peerKey, timestamps] of peerUrlNotifyTimestamps.entries()) {
+      const kept = timestamps.filter(
+        (ts) => now - ts < urlNotificationRateLimitWindowMs,
+      );
+      if (kept.length === 0) {
+        peerUrlNotifyTimestamps.delete(peerKey);
+      } else if (kept.length !== timestamps.length) {
+        peerUrlNotifyTimestamps.set(peerKey, kept);
+      }
+    }
+  }
+
+  function notifyUrl({
+    url,
+    fromName = '',
+    fromId = '',
+    actionLabel = 'Open Link',
+  } = {}) {
+    if (
+      stopped ||
+      !ready ||
+      !child ||
+      child.killed ||
+      helperCapabilities.urlNotifications !== true
+    ) {
+      return { ok: false, reason: 'tray_unavailable' };
+    }
+
+    const validation = validateNotificationUrl(url);
+    if (!validation.ok) {
+      return { ok: false, reason: 'invalid_url' };
+    }
+
+    const now = nowImpl();
+    prunePendingUrlNotifications(now);
+
+    const peerKey =
+      (typeof fromId === 'string' && fromId.trim()) ||
+      (typeof fromName === 'string' && fromName.trim()) ||
+      'peer';
+    const recent = peerUrlNotifyTimestamps.get(peerKey) || [];
+    if (
+      urlNotificationRateLimitMax > 0 &&
+      recent.length >= urlNotificationRateLimitMax
+    ) {
+      return { ok: false, reason: 'rate_limited' };
+    }
+
+    if (
+      maxPendingUrlNotifications > 0 &&
+      pendingUrlNotifications.size >= maxPendingUrlNotifications
+    ) {
+      return { ok: false, reason: 'queue_full' };
+    }
+
+    const roomPin =
+      typeof lastInfo?.officeSecurity?.pin === 'string' &&
+      lastInfo.officeSecurity.pin.length > 0
+        ? lastInfo.officeSecurity.pin
+        : null;
+
+    let sender = sanitizeMenuLabel(fromName, MAX_PEER_LABEL_RUNES) || 'Device';
+    if (roomPin) {
+      sender = redactPin(sender, roomPin);
+    }
+    const title =
+      sanitizeMenuLabel(`Link from ${sender}`, 120) || 'Incoming Link';
+
+    let body = formatUrlNotificationPreview(validation.url);
+    if (roomPin) {
+      body = redactPin(body, roomPin);
+    }
+    body = sanitizeMenuLabel(body, 180) || validation.parsed.host;
+
+    const cleanActionLabel = sanitizeMenuLabel(actionLabel, 32) || 'Open Link';
+
+    const tokenId = crypto.randomBytes(16).toString('hex');
+    const sent = sendCommand({
+      type: 'notify_url',
+      id: tokenId,
+      title,
+      body,
+      actionLabel: cleanActionLabel,
+    });
+    if (!sent) {
+      return { ok: false, reason: 'tray_unavailable' };
+    }
+
+    pendingUrlNotifications.set(tokenId, {
+      url: validation.url,
+      createdAt: now,
+      expiresAt: now + urlNotificationTtlMs,
+    });
+    recent.push(now);
+    peerUrlNotifyTimestamps.set(peerKey, recent);
+
+    return { ok: true, id: tokenId, url: validation.url };
+  }
+
+  function handleOpenUrlAction(tokenId) {
+    if (stopped || typeof tokenId !== 'string') return false;
+    const cleanToken = tokenId.trim();
+    if (!cleanToken) return false;
+
+    const now = nowImpl();
+    prunePendingUrlNotifications(now);
+
+    const entry = pendingUrlNotifications.get(cleanToken);
+    if (!entry) {
+      return false;
+    }
+    pendingUrlNotifications.delete(cleanToken);
+
+    if (now > entry.expiresAt) {
+      return false;
+    }
+
+    const revalidated = validateNotificationUrl(entry.url);
+    if (!revalidated.ok) {
+      return false;
+    }
+
+    try {
+      openExternalUrlImpl(revalidated.url, {
+        platform,
+        execFile: execFileImpl,
+      });
+      return true;
+    } catch (err) {
+      warnActionFailure(
+        'open_url_action',
+        'open_browser_failed',
+        sanitizeLogDetail(err, [lastInfo?.officeSecurity?.pin]),
+      );
+      return false;
+    }
+  }
+
   function handleStdoutData(chunk) {
     stdoutBuffer += String(chunk || '');
     let newlineIdx = stdoutBuffer.indexOf('\n');
@@ -1730,6 +1933,8 @@ function createTrayController(options = {}) {
         stop();
       } else if (msg.type === 'action' && typeof msg.id === 'string') {
         void handleAction(msg.id);
+      } else if (msg.type === 'open_url_action' && typeof msg.id === 'string') {
+        handleOpenUrlAction(msg.id);
       }
     }
   }
@@ -1832,7 +2037,10 @@ function createTrayController(options = {}) {
       submenu: false,
       globalRevokeHotkey: false,
       statusBadge: false,
+      urlNotifications: false,
     };
+    pendingUrlNotifications.clear();
+    peerUrlNotifyTimestamps.clear();
   }
 
   function updatePort(nextPort) {
@@ -1857,7 +2065,10 @@ function createTrayController(options = {}) {
       submenu: false,
       globalRevokeHotkey: false,
       statusBadge: false,
+      urlNotifications: false,
     };
+    pendingUrlNotifications.clear();
+    peerUrlNotifyTimestamps.clear();
     if (!activeChild) {
       return;
     }
@@ -1882,6 +2093,9 @@ function createTrayController(options = {}) {
     setAutostartEnabled,
     updatePort,
     handleAction,
+    notifyUrl,
+    handleOpenUrlAction,
+    getPendingUrlNotificationCount: () => pendingUrlNotifications.size,
     isRunning: () => Boolean(child && !stopped),
     isReady: () => ready,
     getCapabilities: () => ({ ...helperCapabilities }),
@@ -1904,12 +2118,19 @@ module.exports = {
   ACTION_REVOKE_REMOTE_INPUT,
   ACTION_SEND_CLIPBOARD_TO_PEERS,
   ACTION_CLIPBOARD_SETTINGS_SUBMENU,
+  URL_NOTIFICATION_TTL_MS,
+  MAX_PENDING_URL_NOTIFICATIONS,
+  URL_NOTIFICATION_RATE_LIMIT_MAX,
+  URL_NOTIFICATION_RATE_LIMIT_WINDOW_MS,
+  MAX_NOTIFICATION_URL_LENGTH,
   isMobileOs,
   peerRingActionId,
   peerMenuActionId,
   isPeerRingAction,
   sanitizeMenuLabel,
   redactPin,
+  validateNotificationUrl,
+  formatUrlNotificationPreview,
   parseHelperCapabilities,
   parseServerCliFlags,
   shouldEnableTray,

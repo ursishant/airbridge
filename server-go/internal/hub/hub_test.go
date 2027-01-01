@@ -1048,6 +1048,104 @@ func TestOpenURLRequestRoutingValidationAndRateLimit(t *testing.T) {
 	}
 }
 
+func TestOpenURLRequestHostTrayFallbackRouting(t *testing.T) {
+	st := state.New()
+	h := New(st, nil)
+
+	phoneClient := &client{
+		info: state.DeviceInfo{ID: "phone_1", Name: "Pixel 9"},
+		send: make(chan outboundMsg, 16),
+		done: make(chan struct{}),
+	}
+	h.mu.Lock()
+	h.clients[phoneClient] = struct{}{}
+	// Simulate a host tab that previously connected with ID "host_prev" and later closed
+	h.recordKnownHostDeviceIDLocked("host_prev")
+	h.mu.Unlock()
+
+	drainJSON := func(cl *client) map[string]any {
+		t.Helper()
+		select {
+		case msg := <-cl.send:
+			var out map[string]any
+			if err := json.Unmarshal(msg.data, &out); err != nil {
+				t.Fatalf("invalid json: %v", err)
+			}
+			return out
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for ws message")
+			return nil
+		}
+	}
+
+	var trayCalls []struct{ url, fromName, fromID string }
+	trayReturnOK := true
+	trayReturnReason := ""
+	h.SetHostTrayURLNotifier(func(targetURL, fromName, fromID string) (bool, string) {
+		trayCalls = append(trayCalls, struct{ url, fromName, fromID string }{targetURL, fromName, fromID})
+		return trayReturnOK, trayReturnReason
+	})
+
+	// 1. Targeting __local_host__ when no host browser tab is open falls back to tray notification
+	h.handleMessage(phoneClient, []byte(`{"type":"open_url_request","targetDeviceId":"__local_host__","url":"https://example.com/headless"}`))
+	ack := drainJSON(phoneClient)
+	if ack["type"] != "open_url_sent" || ack["delivery"] != "tray_notification" {
+		t.Fatalf("expected open_url_sent via tray_notification, got %v", ack)
+	}
+	if len(trayCalls) != 1 || trayCalls[0].url != "https://example.com/headless" || trayCalls[0].fromID != "phone_1" {
+		t.Fatalf("unexpected tray notifier calls: %+v", trayCalls)
+	}
+
+	// 2. Targeting a previously connected host device ID also falls back to tray notification
+	h.handleMessage(phoneClient, []byte(`{"type":"open_url_request","targetDeviceId":"host_prev","url":"https://example.org/prev"}`))
+	ackPrev := drainJSON(phoneClient)
+	if ackPrev["type"] != "open_url_sent" || ackPrev["delivery"] != "tray_notification" {
+		t.Fatalf("expected fallback for known host ID, got %v", ackPrev)
+	}
+
+	// 3. Tray rate_limited propagates as rate_limited error
+	trayReturnOK = false
+	trayReturnReason = "rate_limited"
+	h.handleMessage(phoneClient, []byte(`{"type":"open_url_request","targetDeviceId":"__local_host__","url":"https://example.com/spam"}`))
+	errRate := drainJSON(phoneClient)
+	if errRate["type"] != "open_url_error" || errRate["reason"] != "rate_limited" {
+		t.Fatalf("expected rate_limited error, got %v", errRate)
+	}
+
+	// 4. Tray unavailable returns target_offline cleanly
+	trayReturnOK = false
+	trayReturnReason = "tray_unavailable"
+	h.handleMessage(phoneClient, []byte(`{"type":"open_url_request","targetDeviceId":"__local_host__","url":"https://example.com/offline"}`))
+	errOffline := drainJSON(phoneClient)
+	if errOffline["type"] != "open_url_error" || errOffline["reason"] != "target_offline" {
+		t.Fatalf("expected target_offline when tray unavailable, got %v", errOffline)
+	}
+
+	// 5. When a host browser tab IS connected, __local_host__ delivers to the host browser tab first
+	hostClient := &client{
+		info:   state.DeviceInfo{ID: "host_live", Name: "Desktop"},
+		isHost: true,
+		send:   make(chan outboundMsg, 16),
+		done:   make(chan struct{}),
+	}
+	h.mu.Lock()
+	h.clients[hostClient] = struct{}{}
+	h.mu.Unlock()
+	prevTrayCount := len(trayCalls)
+	h.handleMessage(phoneClient, []byte(`{"type":"open_url_request","targetDeviceId":"__local_host__","url":"https://example.com/live"}`))
+	hostMsg := drainJSON(hostClient)
+	if hostMsg["type"] != "open_url_request" || hostMsg["url"] != "https://example.com/live" {
+		t.Fatalf("expected host browser tab delivery, got %v", hostMsg)
+	}
+	ackLive := drainJSON(phoneClient)
+	if ackLive["type"] != "open_url_sent" {
+		t.Fatalf("expected open_url_sent, got %v", ackLive)
+	}
+	if len(trayCalls) != prevTrayCount {
+		t.Fatalf("expected tray notifier not to be called when host browser tab is open")
+	}
+}
+
 func TestDecodeTargetEnvelope(t *testing.T) {
 	tests := []struct {
 		name         string

@@ -130,6 +130,16 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const isHost = Boolean(serverInfo?.isHost);
   const canOpenUrlOnHost =
     isHost && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
+  const canNotifyUrlOnHostTray =
+    !isHost &&
+    serverInfo?.capabilities?.hostTrayUrlNotifications === true &&
+    Boolean(onSendUrlToDevice);
+  const canTargetHostForUrl = canOpenUrlOnHost || canNotifyUrlOnHostTray;
+  const hostTargetDisplayLabel = isHost
+    ? t('tools.sendUrlThisHost', { host: hostLabel })
+    : serverInfo?.hostname && serverInfo.hostname.trim()
+    ? `${serverInfo.hostname.trim()} (${hostLabel})`
+    : hostLabel;
   const supportsRemoteMedia = isCapabilitySupported(
     serverInfo?.capabilities,
     'remoteMediaControl'
@@ -191,17 +201,18 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const hasMobilePeers = resolvedMobilePeers.length > 0;
 
   const effectiveUrlTargetId =
-    selectedUrlTargetId === LOCAL_HOST_TARGET && canOpenUrlOnHost
+    selectedUrlTargetId === LOCAL_HOST_TARGET && canTargetHostForUrl
       ? LOCAL_HOST_TARGET
       : selectedUrlTargetId && otherDevices.some((d) => d.id === selectedUrlTargetId)
       ? selectedUrlTargetId
       : otherDevices.length > 0
       ? otherDevices[0].id
-      : canOpenUrlOnHost
+      : canTargetHostForUrl
       ? LOCAL_HOST_TARGET
       : '';
 
   const isLocalHostTarget = effectiveUrlTargetId === LOCAL_HOST_TARGET;
+  const isDirectHostOpen = isLocalHostTarget && isHost;
   const getUrlTargetBaseLabel = (dev: ConnectedDevice) =>
     (dev.roomAlias && dev.roomAlias.trim()) || dev.name;
   const urlTargetDuplicateTags = buildDuplicateDeviceTagMap(
@@ -216,7 +227,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     isConnected &&
     Boolean(remoteUrl.trim()) &&
     Boolean(effectiveUrlTargetId) &&
-    (isLocalHostTarget ? canOpenUrlOnHost : Boolean(onSendUrlToDevice));
+    (isDirectHostOpen ? canOpenUrlOnHost : Boolean(onSendUrlToDevice));
 
   const handleOpenRemoteUrl = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -228,12 +239,14 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       return;
     }
 
-    if (!isLocalHostTarget) {
+    if (!isDirectHostOpen) {
       if (!effectiveUrlTargetId || !onSendUrlToDevice) {
         showToast(t('ws.urlErrorInvalidTarget'), 'error');
         return;
       }
-      const targetLabel = selectedPeer
+      const targetLabel = isLocalHostTarget
+        ? hostTargetDisplayLabel
+        : selectedPeer
         ? formatDisambiguatedDeviceName(
             getUrlTargetBaseLabel(selectedPeer),
             urlTargetDuplicateTags.get(selectedPeer.id)
@@ -556,7 +569,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               </div>
             </div>
 
-            {otherDevices.length > 0 || canOpenUrlOnHost ? (
+            {otherDevices.length > 0 || canTargetHostForUrl ? (
               <form onSubmit={handleOpenRemoteUrl} className="space-y-2.5">
                 <div className="flex flex-col sm:flex-row gap-2">
                   <select
@@ -578,9 +591,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                         </option>
                       );
                     })}
-                    {canOpenUrlOnHost && (
+                    {canTargetHostForUrl && (
                       <option value={LOCAL_HOST_TARGET}>
-                        {t('tools.sendUrlThisHost', { host: hostLabel })}
+                        {hostTargetDisplayLabel}
                       </option>
                     )}
                   </select>
@@ -600,9 +613,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                     className="ab-btn ab-btn-primary h-9 px-4 text-xs w-full sm:w-auto shrink-0"
                   >
                     <span>
-                      {isLocalHostTarget ? t('common.open') : t('tools.sendLink')}
+                      {isDirectHostOpen ? t('common.open') : t('tools.sendLink')}
                     </span>
-                    {isLocalHostTarget ? (
+                    {isDirectHostOpen ? (
                       <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                     ) : (
                       <Send className="w-3.5 h-3.5" aria-hidden="true" />

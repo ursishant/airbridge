@@ -18,6 +18,10 @@
 #define WM_TRAY_ICON (WM_APP + 1)
 #define WM_TRAY_UPDATE (WM_APP + 2)
 #define WM_TRAY_QUIT (WM_APP + 3)
+#define WM_TRAY_NOTIFY_URL (WM_APP + 4)
+#ifndef NIN_BALLOONUSERCLICK
+#define NIN_BALLOONUSERCLICK (WM_USER + 5)
+#endif
 #define TRAY_ICON_UID 1001
 #define CMD_BASE_ID 2000
 #define CMD_SUBMENU_BASE_ID 3000
@@ -34,6 +38,8 @@ static HICON g_icon = NULL;
 static HICON g_active_icon = NULL;
 static CRITICAL_SECTION g_lock;
 static TrayState g_state;
+static TrayNotification g_pending_notif;
+static char g_active_notif_id[MAX_ID_LEN];
 static int g_icon_added = 0;
 static int g_hotkey_registered = 0;
 static int g_hotkey_fallback_reported = 0;
@@ -116,11 +122,11 @@ static void sync_global_revoke_hotkey(HWND hwnd, int remote_input_active) {
         g_hotkey_registered = 1;
         if (g_hotkey_fallback_reported) {
           g_hotkey_fallback_reported = 0;
-          emit_capabilities(1, 1);
+          emit_capabilities_all(1, 1, 1);
         }
       } else if (!g_hotkey_fallback_reported) {
         g_hotkey_fallback_reported = 1;
-        emit_capabilities(0, 1);
+        emit_capabilities_all(0, 1, 1);
       }
     }
   } else if (g_hotkey_registered) {
@@ -257,6 +263,11 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
         show_context_menu(hwnd);
       } else if (lparam == WM_LBUTTONUP || lparam == WM_LBUTTONDBLCLK) {
         emit_action("open_dashboard");
+      } else if (lparam == NIN_BALLOONUSERCLICK) {
+        if (g_active_notif_id[0]) {
+          emit_open_url_action(g_active_notif_id);
+          g_active_notif_id[0] = '\0';
+        }
       }
       return 0;
 
@@ -276,6 +287,22 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
       if (g_icon_added) {
         g_nid.hIcon = (remote_input_active && g_active_icon) ? g_active_icon : g_icon;
         g_nid.uFlags = NIF_TIP | NIF_ICON;
+        Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+      }
+      return 0;
+    }
+
+    case WM_TRAY_NOTIFY_URL: {
+      TrayNotification notif;
+      EnterCriticalSection(&g_lock);
+      notif = g_pending_notif;
+      LeaveCriticalSection(&g_lock);
+      if (g_icon_added && notif.id[0] && notif.title[0]) {
+        snprintf(g_active_notif_id, sizeof(g_active_notif_id), "%s", notif.id);
+        utf8_to_wide(notif.title, g_nid.szInfoTitle, 64);
+        utf8_to_wide(notif.body[0] ? notif.body : "Click to open link", g_nid.szInfo, 256);
+        g_nid.dwInfoFlags = NIIF_INFO;
+        g_nid.uFlags = NIF_INFO;
         Shell_NotifyIconW(NIM_MODIFY, &g_nid);
       }
       return 0;
@@ -326,6 +353,14 @@ static DWORD WINAPI stdin_reader_thread(LPVOID param) {
       g_state = *next;
       LeaveCriticalSection(&g_lock);
       if (g_hwnd) PostMessageW(g_hwnd, WM_TRAY_UPDATE, 0, 0);
+    } else if (strcmp(cmd_type, "notify_url") == 0) {
+      TrayNotification notif;
+      if (parse_notify_url_command(line, &notif)) {
+        EnterCriticalSection(&g_lock);
+        g_pending_notif = notif;
+        LeaveCriticalSection(&g_lock);
+        if (g_hwnd) PostMessageW(g_hwnd, WM_TRAY_NOTIFY_URL, 0, 0);
+      }
     }
   }
   free(line);
@@ -379,7 +414,7 @@ int main(void) {
   }
   g_icon_added = 1;
 
-  emit_ready_with_caps("shell_notify_icon", 1, 1);
+  emit_ready_with_all_caps("shell_notify_icon", 1, 1, 1);
 
   HANDLE thread = CreateThread(NULL, 0, stdin_reader_thread, NULL, 0, NULL);
   MSG msg;

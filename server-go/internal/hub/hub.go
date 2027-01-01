@@ -246,6 +246,66 @@ type Hub struct {
 	inputActivityMu        sync.Mutex
 	lastInputActivityAt    time.Time
 	lastInputActivityDevID string
+	knownHostDeviceIDs     map[string]struct{}
+	hostTrayURLNotifier    func(targetURL, fromName, fromID string) (delivered bool, reason string)
+}
+
+// SetHostTrayURLNotifier configures the fallback notifier used when an open_url_request
+// targets the host and no host browser tab is currently connected.
+func (h *Hub) SetHostTrayURLNotifier(fn func(targetURL, fromName, fromID string) (delivered bool, reason string)) {
+	h.mu.Lock()
+	h.hostTrayURLNotifier = fn
+	h.mu.Unlock()
+}
+
+func isHostURLTargetAlias(targetID string) bool {
+	switch strings.ToLower(strings.TrimSpace(targetID)) {
+	case "__local_host__", "local_host", "host":
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Hub) recordKnownHostDeviceIDLocked(deviceID string) {
+	clean := strings.TrimSpace(deviceID)
+	if clean == "" {
+		return
+	}
+	if h.knownHostDeviceIDs == nil {
+		h.knownHostDeviceIDs = make(map[string]struct{})
+	}
+	if len(h.knownHostDeviceIDs) >= 64 {
+		if _, exists := h.knownHostDeviceIDs[clean]; !exists {
+			for k := range h.knownHostDeviceIDs {
+				delete(h.knownHostDeviceIDs, k)
+				break
+			}
+		}
+	}
+	h.knownHostDeviceIDs[clean] = struct{}{}
+}
+
+func (h *Hub) sendToHostBrowserTab(payload map[string]any) bool {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	h.mu.RLock()
+	hosts := make([]*client, 0, 2)
+	for cl := range h.clients {
+		if cl.isHost {
+			hosts = append(hosts, cl)
+		}
+	}
+	h.mu.RUnlock()
+	delivered := false
+	for _, hc := range hosts {
+		if h.sendText(hc, raw) {
+			delivered = true
+		}
+	}
+	return delivered
 }
 
 // SetInputController attaches an OS input controller to the hub.
@@ -1150,6 +1210,9 @@ func (h *Hub) ServeConn(conn *ws.Conn, initial state.DeviceInfo, isHost bool, se
 	}
 
 	h.clients[c] = struct{}{}
+	if c.isHost {
+		h.recordKnownHostDeviceIDLocked(c.info.ID)
+	}
 	h.recordRoomDirLocked(c.info)
 	h.presenceGen++
 	onClients := h.onClientsChanged
@@ -1709,7 +1772,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		senderName := c.info.Name
 		h.mu.RUnlock()
 
-		delivered := h.SendToDevice(targetID, map[string]any{
+		urlPayload := map[string]any{
 			"type":           "open_url_request",
 			"url":            cleanURL,
 			"targetDeviceId": targetID,
@@ -1717,8 +1780,40 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"fromId":         senderID,
 			"fromName":       senderName,
 			"timestamp":      time.Now().UnixMilli(),
-		})
+		}
+		targetsHostAlias := isHostURLTargetAlias(targetID)
+		var delivered bool
+		if targetsHostAlias {
+			delivered = h.sendToHostBrowserTab(urlPayload)
+		} else {
+			delivered = h.SendToDevice(targetID, urlPayload)
+		}
 		if !delivered {
+			h.mu.RLock()
+			_, isKnownHost := h.knownHostDeviceIDs[targetID]
+			notifier := h.hostTrayURLNotifier
+			h.mu.RUnlock()
+			if (targetsHostAlias || isKnownHost) && notifier != nil {
+				trayOK, trayReason := notifier(cleanURL, senderName, senderID)
+				if trayOK {
+					h.sendJSON(c, map[string]any{
+						"type":           "open_url_sent",
+						"targetDeviceId": targetID,
+						"url":            cleanURL,
+						"delivery":       "tray_notification",
+					})
+					return
+				}
+				if trayReason == "rate_limited" || trayReason == "queue_full" {
+					h.sendJSON(c, map[string]any{
+						"type":           "open_url_error",
+						"reason":         "rate_limited",
+						"targetDeviceId": targetID,
+						"message":        "Too many pending URL notifications on host. Please wait a moment.",
+					})
+					return
+				}
+			}
 			h.sendJSON(c, map[string]any{
 				"type":           "open_url_error",
 				"reason":         "target_offline",

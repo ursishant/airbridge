@@ -20,7 +20,8 @@
     "capabilities": {
       "submenu": "Helper supports one-level nested submenu items with child items arrays",
       "globalRevokeHotkey": "Helper supports registering an OS-wide global hotkey to emit revoke_remote_input while remoteInputActive is true",
-      "statusBadge": "Helper supports rendering an active-control status badge or attention icon while remoteInputActive is true"
+      "statusBadge": "Helper supports rendering an active-control status badge or attention icon while remoteInputActive is true",
+      "urlNotifications": "Helper supports displaying interactive native OS notifications for notify_url commands and emitting open_url_action events on click"
     },
     "itemTypes": ["item", "checkbox", "separator", "submenu"],
     "leafItemTypes": ["item", "checkbox", "separator"],
@@ -62,10 +63,12 @@
   },
   "oneOf": [
     { "$ref": "#/$defs/updateCommand" },
+    { "$ref": "#/$defs/notifyUrlCommand" },
     { "$ref": "#/$defs/quitCommand" },
     { "$ref": "#/$defs/readyEvent" },
     { "$ref": "#/$defs/capabilitiesEvent" },
     { "$ref": "#/$defs/actionEvent" },
+    { "$ref": "#/$defs/openUrlActionEvent" },
     { "$ref": "#/$defs/unavailableEvent" }
   ],
   "$defs": {
@@ -161,6 +164,18 @@
       },
       "additionalProperties": false
     },
+    "notifyUrlCommand": {
+      "type": "object",
+      "required": ["type", "id", "title", "body"],
+      "properties": {
+        "type": { "const": "notify_url" },
+        "id": { "$ref": "#/$defs/actionId" },
+        "title": { "$ref": "#/$defs/menuLabel" },
+        "body": { "$ref": "#/$defs/menuLabel" },
+        "actionLabel": { "$ref": "#/$defs/actionId" }
+      },
+      "additionalProperties": false
+    },
     "quitCommand": {
       "type": "object",
       "required": ["type"],
@@ -192,7 +207,8 @@
           "properties": {
             "submenu": { "type": "boolean" },
             "globalRevokeHotkey": { "type": "boolean" },
-            "statusBadge": { "type": "boolean" }
+            "statusBadge": { "type": "boolean" },
+            "urlNotifications": { "type": "boolean" }
           },
           "additionalProperties": true
         }
@@ -213,7 +229,8 @@
           "properties": {
             "submenu": { "type": "boolean" },
             "globalRevokeHotkey": { "type": "boolean" },
-            "statusBadge": { "type": "boolean" }
+            "statusBadge": { "type": "boolean" },
+            "urlNotifications": { "type": "boolean" }
           },
           "additionalProperties": true
         }
@@ -225,6 +242,15 @@
       "required": ["type", "id"],
       "properties": {
         "type": { "const": "action" },
+        "id": { "$ref": "#/$defs/actionId" }
+      },
+      "additionalProperties": false
+    },
+    "openUrlActionEvent": {
+      "type": "object",
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "const": "open_url_action" },
         "id": { "$ref": "#/$defs/actionId" }
       },
       "additionalProperties": false

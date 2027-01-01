@@ -51,7 +51,20 @@ static void (*fn_gtk_status_icon_set_visible)(void *icon, gboolean visible) = NU
 static gulong (*fn_g_signal_connect_data)(gpointer instance, const char *signal,
                                           GCallback handler, gpointer data,
                                           gpointer destroy_data, int flags) = NULL;
+static void (*fn_g_object_unref)(gpointer object) = NULL;
 static guint (*fn_g_idle_add)(GSourceFunc function, gpointer data) = NULL;
+
+// Optional runtime-loaded libnotify symbols for interactive URL notifications
+typedef void (*NotifyActionCallback)(void *notification, char *action, gpointer user_data);
+typedef void (*GFreeFunc)(gpointer data);
+static gboolean (*fn_notify_init)(const char *app_name) = NULL;
+static void (*fn_notify_uninit)(void) = NULL;
+static void *(*fn_notify_notification_new)(const char *summary, const char *body, const char *icon) = NULL;
+static void (*fn_notify_notification_add_action)(void *notification, const char *action,
+                                                 const char *label, NotifyActionCallback callback,
+                                                 gpointer user_data, GFreeFunc free_func) = NULL;
+static gboolean (*fn_notify_notification_show)(void *notification, void **error) = NULL;
+static int g_notify_supported = 0;
 
 // AppIndicator3 (StatusNotifierItem)
 static void *(*fn_app_indicator_new)(const char *id, const char *icon_name, int category) = NULL;
@@ -205,11 +218,11 @@ static void *x11_hotkey_thread(void *arg) {
         grabbed = 1;
         if (g_x11_fallback_reported) {
           g_x11_fallback_reported = 0;
-          emit_capabilities(1, 1);
+          emit_capabilities_all(1, 1, g_notify_supported);
         }
       } else if (!g_x11_fallback_reported) {
         g_x11_fallback_reported = 1;
-        emit_capabilities(0, 1);
+        emit_capabilities_all(0, 1, g_notify_supported);
       }
     } else if (!want && grabbed) {
       x11_ungrab_revoke_hotkey(dpy, root, keycode);
@@ -469,6 +482,55 @@ static gboolean apply_update_idle(gpointer data) {
   return 0; // G_SOURCE_REMOVE
 }
 
+static void on_url_notification_action(void *notification, char *action, gpointer user_data) {
+  (void)notification;
+  (void)action;
+  const char *token_id = (const char *)user_data;
+  if (token_id && token_id[0]) {
+    emit_open_url_action(token_id);
+  }
+}
+
+static void on_url_notification_closed(void *notification, gpointer user_data) {
+  (void)user_data;
+  if (notification && fn_g_object_unref) {
+    fn_g_object_unref(notification);
+  }
+}
+
+static gboolean show_url_notification_idle(gpointer data) {
+  TrayNotification *notif = (TrayNotification *)data;
+  if (!notif) {
+    return 0;
+  }
+  if (g_notify_supported && notif->id[0] && notif->title[0]) {
+    void *n = fn_notify_notification_new(
+        notif->title,
+        notif->body[0] ? notif->body : NULL,
+        TRAY_DEFAULT_ICON_NAME);
+    if (n) {
+      const char *action_label = notif->action_label[0] ? notif->action_label : "Open Link";
+      char *open_token = strdup(notif->id);
+      if (open_token) {
+        fn_notify_notification_add_action(
+            n, "open", action_label, on_url_notification_action, open_token, free);
+      }
+      char *default_token = strdup(notif->id);
+      if (default_token) {
+        fn_notify_notification_add_action(
+            n, "default", action_label, on_url_notification_action, default_token, free);
+      }
+      fn_g_signal_connect_data(
+          n, "closed", (GCallback)on_url_notification_closed, NULL, NULL, 0);
+      if (!fn_notify_notification_show(n, NULL) && fn_g_object_unref) {
+        fn_g_object_unref(n);
+      }
+    }
+  }
+  free(notif);
+  return 0; // G_SOURCE_REMOVE
+}
+
 static gboolean quit_idle(gpointer data) {
   (void)data;
   signal_x11_hotkey_thread(0, 1);
@@ -511,6 +573,15 @@ static void *stdin_reader_thread(void *arg) {
       g_state = *next;
       pthread_mutex_unlock(&g_lock);
       fn_g_idle_add(apply_update_idle, NULL);
+    } else if (strcmp(cmd_type, "notify_url") == 0) {
+      TrayNotification *notif = (TrayNotification *)malloc(sizeof(TrayNotification));
+      if (notif) {
+        if (parse_notify_url_command(line, notif)) {
+          fn_g_idle_add(show_url_notification_idle, notif);
+        } else {
+          free(notif);
+        }
+      }
     }
   }
   free(line);
@@ -548,6 +619,7 @@ static int load_gtk_and_glib(void) {
   *(void **)(&fn_gtk_status_icon_set_visible) = dlsym(gtk, "gtk_status_icon_set_visible");
 
   *(void **)(&fn_g_signal_connect_data) = dlsym(gobj, "g_signal_connect_data");
+  *(void **)(&fn_g_object_unref) = dlsym(gobj, "g_object_unref");
   *(void **)(&fn_g_idle_add) = dlsym(glib, "g_idle_add");
 
   return fn_gtk_init_check && fn_gtk_main && fn_gtk_main_quit &&
@@ -576,6 +648,26 @@ static int load_appindicator(void) {
   *(void **)(&fn_app_indicator_set_attention_icon) = dlsym(ai, "app_indicator_set_attention_icon");
 
   return fn_app_indicator_new && fn_app_indicator_set_status && fn_app_indicator_set_menu;
+}
+
+static int load_libnotify(void) {
+  void *ln = dlopen("libnotify.so.4", RTLD_LAZY);
+  if (!ln) return 0;
+
+  *(void **)(&fn_notify_init) = dlsym(ln, "notify_init");
+  *(void **)(&fn_notify_uninit) = dlsym(ln, "notify_uninit");
+  *(void **)(&fn_notify_notification_new) = dlsym(ln, "notify_notification_new");
+  *(void **)(&fn_notify_notification_add_action) = dlsym(ln, "notify_notification_add_action");
+  *(void **)(&fn_notify_notification_show) = dlsym(ln, "notify_notification_show");
+
+  if (!fn_notify_init || !fn_notify_notification_new ||
+      !fn_notify_notification_add_action || !fn_notify_notification_show) {
+    return 0;
+  }
+  if (!fn_notify_init("AirBridge")) {
+    return 0;
+  }
+  return 1;
 }
 
 int main(int argc, char **argv) {
@@ -661,7 +753,9 @@ int main(int argc, char **argv) {
     }
   }
 
-  emit_ready_with_caps(backend, x11_started, 1);
+  g_notify_supported = load_libnotify();
+
+  emit_ready_with_all_caps(backend, x11_started, 1, g_notify_supported);
 
   pthread_t reader;
   if (pthread_create(&reader, NULL, stdin_reader_thread, NULL) != 0) {
@@ -671,6 +765,9 @@ int main(int argc, char **argv) {
   }
 
   fn_gtk_main();
+  if (g_notify_supported && fn_notify_uninit) {
+    fn_notify_uninit();
+  }
   signal_x11_hotkey_thread(0, 1);
   if (x11_started) {
     pthread_join(x11_thread, NULL);

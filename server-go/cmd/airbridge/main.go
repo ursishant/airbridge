@@ -313,6 +313,13 @@ func main() {
 	inputCtrl := osinput.New(osinput.Config{})
 	defer inputCtrl.Shutdown()
 	hb.SetInputController(inputCtrl)
+	hb.SetHostTrayURLNotifier(func(targetURL, fromName, fromID string) (bool, string) {
+		if tm := trayMgrPtr.Load(); tm != nil {
+			res := tm.NotifyURL(targetURL, fromName, fromID)
+			return res.OK, res.Reason
+		}
+		return false, "tray_unavailable"
+	})
 	hb.SetClipboardHooks(
 		func() {
 			clipWatcher.NotifyStateChanged()
@@ -389,6 +396,12 @@ func main() {
 		TrayGlobalRevokeHotkey: func() bool {
 			if tm := trayMgrPtr.Load(); tm != nil {
 				return tm.IsReady() && tm.Capabilities().GlobalRevokeHotkey
+			}
+			return false
+		},
+		TrayURLNotifications: func() bool {
+			if tm := trayMgrPtr.Load(); tm != nil {
+				return tm.IsReady() && tm.Capabilities().URLNotifications
 			}
 			return false
 		},
@@ -520,6 +533,10 @@ func main() {
 			}
 			trayMgr := tray.New(tray.Config{
 				HelperPath: helperPath,
+				OnOpenURL: func(targetURL string) error {
+					_, err := httpapi.DefaultOpenBrowserURL(targetURL)
+					return err
+				},
 				Snapshot: func() tray.Snapshot {
 					lanURL, httpsURL, _ := resolveLiveURLs()
 					off := sec.OfficeStatus()

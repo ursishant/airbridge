@@ -176,8 +176,40 @@ static void test_parse_command_end_to_end(void) {
   (void)emit_json_raw;
   (void)emit_ready;
   (void)emit_ready_with_caps;
+  (void)emit_ready_with_all_caps;
   (void)emit_capabilities;
+  (void)emit_capabilities_all;
   (void)emit_action;
+  (void)emit_open_url_action;
+}
+
+static void test_notify_url_command_parsing(void) {
+  {
+    const char *line =
+        "{\"type\":\"notify_url\",\"id\":\"tok_1234567890abcdef\","
+        "\"title\":\"Link from Pixel 9 \\u2014 Work\","
+        "\"body\":\"example.com/docs?q=1\\u0026b=2\","
+        "\"actionLabel\":\"Open Link\"}";
+    TrayState state;
+    char cmd_type[32];
+    assert(parse_command(line, &state, cmd_type, sizeof(cmd_type)) == 1);
+    assert(strcmp(cmd_type, "notify_url") == 0);
+
+    TrayNotification notif;
+    assert(parse_notify_url_command(line, &notif) == 1);
+    assert(strcmp(notif.id, "tok_1234567890abcdef") == 0);
+    assert(strcmp(notif.title, "Link from Pixel 9 \xE2\x80\x94 Work") == 0);
+    assert(strcmp(notif.body, "example.com/docs?q=1&b=2") == 0);
+    assert(strcmp(notif.action_label, "Open Link") == 0);
+  }
+
+  // Missing required id or title must fail cleanly
+  {
+    TrayNotification notif;
+    assert(parse_notify_url_command("{\"type\":\"notify_url\",\"title\":\"Only title\"}", &notif) == 0);
+    assert(parse_notify_url_command("{\"type\":\"notify_url\",\"id\":\"tok_only\"}", &notif) == 0);
+    assert(parse_notify_url_command("{\"type\":\"update\",\"id\":\"x\",\"title\":\"y\"}", &notif) == 0);
+  }
 }
 
 static void test_v3_remote_input_active_and_v2_compat(void) {
@@ -233,6 +265,7 @@ int main(void) {
   test_malformed_and_lone_surrogates();
   test_boundary_no_utf8_split();
   test_parse_command_end_to_end();
+  test_notify_url_command_parsing();
   test_v3_remote_input_active_and_v2_compat();
   printf("tray_protocol_test: all tests passed\n");
   return 0;

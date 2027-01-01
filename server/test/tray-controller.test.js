@@ -434,7 +434,12 @@ describe('buildTrayMenuModel', () => {
   it('negotiates helper capabilities from ready payloads safely including v3 and v2 fallback', () => {
     assert.deepEqual(
       parseHelperCapabilities({ type: 'ready', backend: 'nsstatusbar' }),
-      { submenu: false, globalRevokeHotkey: false, statusBadge: false },
+      {
+        submenu: false,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        urlNotifications: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -443,7 +448,12 @@ describe('buildTrayMenuModel', () => {
         protocolVersion: 2,
         capabilities: { submenu: true },
       }),
-      { submenu: true, globalRevokeHotkey: false, statusBadge: false },
+      {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        urlNotifications: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -452,7 +462,12 @@ describe('buildTrayMenuModel', () => {
         protocolVersion: 2,
         capabilities: { submenu: false },
       }),
-      { submenu: false, globalRevokeHotkey: false, statusBadge: false },
+      {
+        submenu: false,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        urlNotifications: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -460,7 +475,12 @@ describe('buildTrayMenuModel', () => {
         backend: 'shell_notify_icon',
         protocolVersion: 2,
       }),
-      { submenu: true, globalRevokeHotkey: false, statusBadge: false },
+      {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        urlNotifications: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -473,7 +493,12 @@ describe('buildTrayMenuModel', () => {
           statusBadge: true,
         },
       }),
-      { submenu: true, globalRevokeHotkey: true, statusBadge: true },
+      {
+        submenu: true,
+        globalRevokeHotkey: true,
+        statusBadge: true,
+        urlNotifications: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -486,7 +511,12 @@ describe('buildTrayMenuModel', () => {
           statusBadge: true,
         },
       }),
-      { submenu: true, globalRevokeHotkey: false, statusBadge: true },
+      {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: true,
+        urlNotifications: false,
+      },
     );
   });
 
@@ -585,6 +615,7 @@ describe('createTrayController v3 remote input revoke and runtime capability fal
         submenu: true,
         globalRevokeHotkey: true,
         statusBadge: true,
+        urlNotifications: false,
       });
       const activeUpdate =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
@@ -608,6 +639,7 @@ describe('createTrayController v3 remote input revoke and runtime capability fal
         submenu: true,
         globalRevokeHotkey: false,
         statusBadge: true,
+        urlNotifications: false,
       });
       assert.equal(controller.isReady(), true);
 
@@ -1341,6 +1373,7 @@ int main(void) {
           submenu: true,
           globalRevokeHotkey: false,
           statusBadge: false,
+          urlNotifications: false,
         },
       });
       const actionEvt = JSON.parse(lines[1]);
@@ -1851,6 +1884,7 @@ describe('createTrayController event-driven in-process updates and coalescing', 
         submenu: false,
         globalRevokeHotkey: false,
         statusBadge: false,
+        urlNotifications: false,
       });
       const initialCmd =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
@@ -1866,6 +1900,7 @@ describe('createTrayController event-driven in-process updates and coalescing', 
         submenu: false,
         globalRevokeHotkey: false,
         statusBadge: false,
+        urlNotifications: false,
       });
       const legacyCmd =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
@@ -1886,6 +1921,7 @@ describe('createTrayController event-driven in-process updates and coalescing', 
         submenu: true,
         globalRevokeHotkey: false,
         statusBadge: false,
+        urlNotifications: false,
       });
       let latest =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
@@ -2479,5 +2515,262 @@ describe('flat peer controls, 63-byte action IDs, PIN redaction, and clipboard s
       },
     });
     assert.deepEqual(linuxOk, { status: 'ok', text: 'copied snippet' });
+  });
+});
+
+describe('trayController native URL notifications', () => {
+  it('negotiates urlNotifications capability and keeps legacy helpers compatible', () => {
+    assert.deepEqual(
+      parseHelperCapabilities({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 3,
+        capabilities: {
+          submenu: true,
+          globalRevokeHotkey: true,
+          statusBadge: true,
+          urlNotifications: true,
+        },
+      }),
+      {
+        submenu: true,
+        globalRevokeHotkey: true,
+        statusBadge: true,
+        urlNotifications: true,
+      },
+    );
+
+    assert.equal(
+      parseHelperCapabilities({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 2,
+        capabilities: { submenu: true },
+      }).urlNotifications,
+      false,
+    );
+
+    assert.equal(
+      parseHelperCapabilities({
+        type: 'ready',
+        backend: 'nsstatusbar',
+      }).urlNotifications,
+      false,
+    );
+  });
+
+  it('emits notify_url, redacts Room PIN, validates scheme, and opens validated URL on open_url_action', async () => {
+    const fakeProc = createFakeTrayProcess();
+    const openedUrls = [];
+    let currentTime = 1_700_000_000_000;
+
+    const controller = createTrayController({
+      platform: 'darwin',
+      argv: [],
+      env: {},
+      helperPath: '/fake/airbridge-tray',
+      pollIntervalMs: 0,
+      spawnImpl: () => fakeProc,
+      nowImpl: () => currentTime,
+      urlNotificationTtlMs: 10 * 60 * 1000,
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        peers: [],
+        officeSecurity: { enabled: true, pin: '482910' },
+      }),
+      openExternalUrlImpl: (url) => {
+        openedUrls.push(url);
+      },
+    });
+
+    controller.start();
+    // Before ready handshake, notifyUrl must fail cleanly
+    assert.deepEqual(
+      controller.notifyUrl({
+        url: 'https://example.com/docs',
+        fromName: 'Pixel 9',
+        fromId: 'peer_1',
+      }),
+      { ok: false, reason: 'tray_unavailable' },
+    );
+
+    // Ready without urlNotifications (legacy helper) must also decline without crashing
+    fakeProc.emitEvent({
+      type: 'ready',
+      backend: 'nsstatusbar',
+      protocolVersion: 2,
+      capabilities: { submenu: true },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(
+      controller.notifyUrl({
+        url: 'https://example.com/docs',
+        fromName: 'Pixel 9',
+        fromId: 'peer_1',
+      }),
+      { ok: false, reason: 'tray_unavailable' },
+    );
+
+    // Upgrade capabilities with urlNotifications: true
+    fakeProc.emitEvent({
+      type: 'capabilities',
+      protocolVersion: 3,
+      capabilities: {
+        submenu: true,
+        globalRevokeHotkey: true,
+        statusBadge: true,
+        urlNotifications: true,
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Reject non-HTTP schemes before reaching the helper
+    for (const badUrl of [
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'data:text/html,<h1>x</h1>',
+      'ftp://example.com/file',
+      '',
+    ]) {
+      assert.deepEqual(
+        controller.notifyUrl({
+          url: badUrl,
+          fromName: 'Pixel 9',
+          fromId: 'peer_1',
+        }),
+        { ok: false, reason: 'invalid_url' },
+      );
+    }
+
+    // Valid URL emits notify_url with redacted Room PIN and stripped control chars
+    const sent = controller.notifyUrl({
+      url: 'https://example.com/docs?pin=482910',
+      fromName: 'Pixel\n9 (482910)',
+      fromId: 'peer_1',
+    });
+    assert.equal(sent.ok, true);
+    assert.ok(sent.id && sent.id.length <= MAX_ACTION_ID_BYTES);
+    assert.equal(controller.getPendingUrlNotificationCount(), 1);
+
+    const notifyCmd = fakeProc.receivedCommands.find(
+      (c) => c.type === 'notify_url',
+    );
+    assert.ok(notifyCmd);
+    assert.equal(notifyCmd.id, sent.id);
+    assert.equal(notifyCmd.actionLabel, 'Open Link');
+    assert.equal(notifyCmd.title.includes('482910'), false);
+    assert.equal(notifyCmd.body.includes('482910'), false);
+    assert.equal(/[\r\n\t]/.test(notifyCmd.title), false);
+    assert.equal(/[\r\n\t]/.test(notifyCmd.body), false);
+
+    // Clicking notification emits open_url_action -> opens validated URL once
+    fakeProc.emitEvent({ type: 'open_url_action', id: sent.id });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(openedUrls, ['https://example.com/docs?pin=482910']);
+    assert.equal(controller.getPendingUrlNotificationCount(), 0);
+
+    // Replaying the same token is ignored (single-use)
+    fakeProc.emitEvent({ type: 'open_url_action', id: sent.id });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(openedUrls.length, 1);
+
+    // Expired token is rejected when clicked after TTL
+    const expiring = controller.notifyUrl({
+      url: 'https://example.org/later',
+      fromName: 'Pixel 9',
+      fromId: 'peer_1',
+    });
+    assert.equal(expiring.ok, true);
+    currentTime += 10 * 60 * 1000 + 1;
+    fakeProc.emitEvent({ type: 'open_url_action', id: expiring.id });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(openedUrls.length, 1);
+    assert.equal(controller.getPendingUrlNotificationCount(), 0);
+
+    controller.stop();
+  });
+
+  it('enforces per-peer rate limit and bounded pending queue', async () => {
+    const fakeProc = createFakeTrayProcess();
+    let currentTime = 1_700_000_000_000;
+
+    const controller = createTrayController({
+      platform: 'linux',
+      argv: [],
+      env: { DISPLAY: ':0' },
+      helperPath: '/fake/airbridge-tray',
+      pollIntervalMs: 0,
+      spawnImpl: () => fakeProc,
+      nowImpl: () => currentTime,
+      urlNotificationRateLimitMax: 2,
+      urlNotificationRateLimitWindowMs: 30_000,
+      maxPendingUrlNotifications: 3,
+      getStateSnapshot: () => ({ port: 5050, url: 'http://127.0.0.1:5050' }),
+    });
+
+    controller.start();
+    fakeProc.emitEvent({
+      type: 'ready',
+      backend: 'appindicator',
+      protocolVersion: 3,
+      capabilities: {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: true,
+        urlNotifications: true,
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(
+      controller.notifyUrl({
+        url: 'https://example.com/1',
+        fromName: 'Phone A',
+        fromId: 'peer_a',
+      }).ok,
+      true,
+    );
+    assert.equal(
+      controller.notifyUrl({
+        url: 'https://example.com/2',
+        fromName: 'Phone A',
+        fromId: 'peer_a',
+      }).ok,
+      true,
+    );
+    // 3rd from peer_a within 30s hits per-peer rate limit
+    assert.deepEqual(
+      controller.notifyUrl({
+        url: 'https://example.com/3',
+        fromName: 'Phone A',
+        fromId: 'peer_a',
+      }),
+      { ok: false, reason: 'rate_limited' },
+    );
+
+    // Different peer fills the 3rd and final slot of the bounded queue
+    assert.equal(
+      controller.notifyUrl({
+        url: 'https://example.com/4',
+        fromName: 'Phone B',
+        fromId: 'peer_b',
+      }).ok,
+      true,
+    );
+    assert.equal(controller.getPendingUrlNotificationCount(), 3);
+
+    // 4th total pending notification hits bounded queue limit
+    assert.deepEqual(
+      controller.notifyUrl({
+        url: 'https://example.com/5',
+        fromName: 'Phone B',
+        fromId: 'peer_b',
+      }),
+      { ok: false, reason: 'queue_full' },
+    );
+
+    controller.stop();
   });
 });

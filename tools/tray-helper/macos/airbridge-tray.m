@@ -134,16 +134,21 @@ static OSStatus airbridgeHotKeyHandler(
   return eventNotHandledErr;
 }
 
-@interface AirBridgeTrayDelegate : NSObject <NSApplicationDelegate>
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+@interface AirBridgeTrayDelegate : NSObject <NSApplicationDelegate, NSUserNotificationCenterDelegate>
 @property(nonatomic, strong) NSStatusItem *statusItem;
 @property(nonatomic, strong) NSMenu *menu;
 @property(nonatomic, strong) NSImage *defaultIcon;
 @property(nonatomic, strong) NSImage *activeIcon;
+@property(nonatomic, strong) NSUserNotificationCenter *userNotificationCenter;
 @property(nonatomic, assign) EventHandlerRef hotKeyHandlerRef;
 @property(nonatomic, assign) EventHotKeyRef hotKeyRef;
 @property(nonatomic, assign) BOOL hotKeyHandlerInstalled;
 @property(nonatomic, assign) BOOL hotKeyFallbackReported;
+@property(nonatomic, assign) BOOL urlNotificationsSupported;
 @end
+#pragma clang diagnostic pop
 
 @implementation AirBridgeTrayDelegate
 
@@ -181,7 +186,8 @@ static OSStatus airbridgeHotKeyHandler(
             @"capabilities" : @{
               @"submenu" : @YES,
               @"globalRevokeHotkey" : @YES,
-              @"statusBadge" : @YES
+              @"statusBadge" : @YES,
+              @"urlNotifications" : @(self.urlNotificationsSupported)
             }
           });
         }
@@ -193,7 +199,8 @@ static OSStatus airbridgeHotKeyHandler(
           @"capabilities" : @{
             @"submenu" : @YES,
             @"globalRevokeHotkey" : @NO,
-            @"statusBadge" : @YES
+            @"statusBadge" : @YES,
+            @"urlNotifications" : @(self.urlNotificationsSupported)
           }
         });
       }
@@ -240,6 +247,18 @@ static OSStatus airbridgeHotKeyHandler(
     self.hotKeyHandlerInstalled = NO;
   }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  NSUserNotificationCenter *center = [NSUserNotificationCenter defaultUserNotificationCenter];
+  if (center) {
+    center.delegate = self;
+    self.userNotificationCenter = center;
+    self.urlNotificationsSupported = YES;
+  } else {
+    self.urlNotificationsSupported = NO;
+  }
+#pragma clang diagnostic pop
+
   emitJsonLine(@{
     @"type" : @"ready",
     @"backend" : @"nsstatusbar",
@@ -247,11 +266,60 @@ static OSStatus airbridgeHotKeyHandler(
     @"capabilities" : @{
       @"submenu" : @YES,
       @"globalRevokeHotkey" : @(self.hotKeyHandlerInstalled),
-      @"statusBadge" : @YES
+      @"statusBadge" : @YES,
+      @"urlNotifications" : @(self.urlNotificationsSupported)
     }
   });
   [self startStdinReader];
 }
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+- (BOOL)userNotificationCenter:(NSUserNotificationCenter *)center
+     shouldPresentNotification:(NSUserNotification *)notification {
+  (void)center;
+  (void)notification;
+  return YES;
+}
+
+- (void)userNotificationCenter:(NSUserNotificationCenter *)center
+       didActivateNotification:(NSUserNotification *)notification {
+  NSDictionary *info = notification.userInfo;
+  NSString *tokenId = [info isKindOfClass:[NSDictionary class]] ? info[@"id"] : nil;
+  if ([tokenId isKindOfClass:[NSString class]] && tokenId.length > 0) {
+    emitJsonLine(@{@"type" : @"open_url_action", @"id" : tokenId});
+  }
+  if (center && notification) {
+    [center removeDeliveredNotification:notification];
+  }
+}
+
+- (void)showUrlNotification:(NSDictionary *)cmd {
+  if (!self.userNotificationCenter) {
+    return;
+  }
+  NSString *tokenId = cmd[@"id"];
+  NSString *title = cmd[@"title"];
+  NSString *body = cmd[@"body"];
+  NSString *actionLabel = cmd[@"actionLabel"];
+  if (![tokenId isKindOfClass:[NSString class]] || tokenId.length == 0 ||
+      ![title isKindOfClass:[NSString class]] || title.length == 0) {
+    return;
+  }
+  NSUserNotification *notif = [[NSUserNotification alloc] init];
+  notif.title = title;
+  if ([body isKindOfClass:[NSString class]] && body.length > 0) {
+    notif.informativeText = body;
+  }
+  notif.hasActionButton = YES;
+  notif.actionButtonTitle =
+      ([actionLabel isKindOfClass:[NSString class]] && actionLabel.length > 0)
+          ? actionLabel
+          : @"Open Link";
+  notif.userInfo = @{@"id" : tokenId};
+  [self.userNotificationCenter deliverNotification:notif];
+}
+#pragma clang diagnostic pop
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
   (void)notification;
@@ -417,6 +485,10 @@ static OSStatus airbridgeHotKeyHandler(
       if ([type isEqualToString:@"update"]) {
         dispatch_async(dispatch_get_main_queue(), ^{
           [self applyUpdate:cmd];
+        });
+      } else if ([type isEqualToString:@"notify_url"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          [self showUrlNotification:cmd];
         });
       }
     }

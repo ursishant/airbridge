@@ -24,6 +24,7 @@ export interface ServerCapabilities {
   openInFinder?: boolean;
   folderPicker?: boolean;
   openUrl?: boolean;
+  hostTrayUrlNotifications?: boolean;
   remoteMediaControl?: boolean;
   remoteHostCommands?: boolean;
   remoteHostCommandPresets?: RemoteHostCommandPresetId[];
