@@ -228,7 +228,9 @@ function LocalizedIncomingTransferHarness() {
   const handlePreview = async (_sessionId, payload) => {
     const override = payload.destinationOverride || '';
     if (override === '/slow-check') {
-      await new Promise((r) => setTimeout(r, 220));
+      await new Promise((resolve) => {
+        window.__releaseSlowCheck = resolve;
+      });
       return {
         ok: true,
         destinationDisplay: '/slow-check',
@@ -411,7 +413,7 @@ async function testDynamicIslandModalsAndPwaBanner(browser, baseUrl, captureScre
     await dismissBtn.focus();
     await page.keyboard.press('Enter');
     await dismissBtn.waitFor({ state: 'hidden' });
-    await page.waitForTimeout(100);
+    await page.waitForFunction(() => document.activeElement?.tagName === 'MAIN');
     const activeAfterDismiss = await page.evaluate(() => ({
       tag: document.activeElement?.tagName,
       id: document.activeElement?.id,
@@ -584,8 +586,13 @@ async function testIncomingTransferLiveRegionAndLocalization(browser, baseUrl, c
           .querySelector('[data-testid="incoming-transfer-conflict-status"]')
           ?.textContent?.includes('Vérification des conflits...'),
       undefined,
-      { timeout: 3000 }
+      { timeout: 5000 }
     );
+
+    await page.evaluate(() => {
+      window.__releaseSlowCheck?.();
+      window.__releaseSlowCheck = null;
+    });
 
     await page.waitForFunction(
       () =>
@@ -593,7 +600,7 @@ async function testIncomingTransferLiveRegionAndLocalization(browser, baseUrl, c
           .querySelector('[data-testid="incoming-transfer-conflict-status"]')
           ?.textContent?.includes('Prêt'),
       undefined,
-      { timeout: 3000 }
+      { timeout: 5000 }
     );
 
     await runAxeAudit(page, 'IncomingTransferModal French localized');

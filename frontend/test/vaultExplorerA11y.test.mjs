@@ -286,7 +286,8 @@ async function main() {
     const page = await context.newPage();
 
     let holdMkdirResolve = null;
-    let delayMoveFetchMs = 0;
+    let holdMoveFetch = false;
+    let releaseMoveFetch = null;
 
     await page.route('**/api/share-links**', async (route) => {
       await route.fulfill({
@@ -299,8 +300,10 @@ async function main() {
     await page.route('**/api/files**', async (route) => {
       const url = new URL(route.request().url());
       const dir = url.searchParams.get('dir') || '';
-      if (delayMoveFetchMs > 0) {
-        await new Promise((r) => setTimeout(r, delayMoveFetchMs));
+      if (holdMoveFetch) {
+        await new Promise((resolve) => {
+          releaseMoveFetch = resolve;
+        });
       }
       if (dir === 'Projects') {
         await route.fulfill({
@@ -569,8 +572,8 @@ async function main() {
     assert.equal(await moveFolderStatus.getAttribute('role'), 'status');
     assert.equal(await moveFolderStatus.getAttribute('aria-live'), 'polite');
 
-    // Navigate into "Projects" with delay to observe polite loading status and focus restoration to first enabled subfolder ("Archive")
-    delayMoveFetchMs = 150;
+    // Navigate into "Projects" with a deterministic fetch barrier to observe polite loading status and focus restoration to first enabled subfolder ("Archive")
+    holdMoveFetch = true;
     await folderList.getByRole('button', { name: 'Projects' }).click();
     await page.waitForFunction(
       () => (document.querySelector('[data-testid="vault-move-folder-status"]')?.textContent || '').includes('Loading')
@@ -578,13 +581,16 @@ async function main() {
     const activeDuringLoad = await page.evaluate(() => document.activeElement?.tagName);
     assert.notEqual(activeDuringLoad, 'BODY', 'Focus must not drop to body while move modal loads');
 
+    holdMoveFetch = false;
+    releaseMoveFetch?.();
+    releaseMoveFetch = null;
+
     await folderList.getByRole('button', { name: 'Archive' }).waitFor({ state: 'visible' });
     await page.waitForFunction(
       () => (document.activeElement?.textContent || '').trim() === 'Archive'
     );
 
     // Navigate into empty subfolder "Archive" -> polite empty status + focus falls back to #vault-move-modal-title
-    delayMoveFetchMs = 0;
     await folderList.getByRole('button', { name: 'Archive' }).click();
     await page.waitForFunction(
       () =>
