@@ -13,6 +13,7 @@ import {
   normalizeVaultDir,
 } from '../utils/vaultExplorer';
 import { moveVaultItemRequest } from '../utils/vaultExplorerActions';
+import { useFolderNavigationFocus } from '../hooks/useFolderNavigationFocus';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 
 export interface VaultMoveTargetItem {
@@ -42,6 +43,21 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [errorIsServer, setErrorIsServer] = useState(false);
   const isLoading = loadedDir !== browseDir;
+  const {
+    breadcrumbNavRef,
+    activeCrumbRef,
+    navigateWithFocus,
+    getCrumbAriaProps,
+  } = useFolderNavigationFocus({
+    currentPath: browseDir,
+  });
+
+  const navigateToDir = useCallback(
+    (nextDir: string) => {
+      navigateWithFocus(nextDir, setBrowseDir);
+    },
+    [navigateWithFocus]
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -170,6 +186,7 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
 
       {/* Breadcrumb bar inside Move picker */}
       <nav
+        ref={breadcrumbNavRef}
         aria-label={t('fileTransfer.breadcrumbsAria')}
         className="flex items-center gap-1 flex-wrap px-2.5 py-2 rounded-xl text-xs"
         style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
@@ -177,40 +194,50 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
         {browseDir && (
           <button
             type="button"
-            onClick={() => setBrowseDir(getParentVaultDir(browseDir))}
+            onClick={() => navigateToDir(getParentVaultDir(browseDir))}
             className="inline-flex items-center justify-center w-6 h-6 rounded-md hover:bg-black/[0.06] dark:hover:bg-white/[0.08] me-1"
             style={{ color: 'var(--text-secondary)' }}
             aria-label={t('fileTransfer.parentFolder')}
           >
-            <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
+            <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
           </button>
         )}
-        {breadcrumbs.map((crumb, idx) => {
-          const isLast = idx === breadcrumbs.length - 1;
-          return (
-            <React.Fragment key={crumb.path || 'root'}>
-              {idx > 0 && (
-                <ChevronRight
-                  className="w-3 h-3 shrink-0 rtl:rotate-180"
-                  style={{ color: 'var(--text-tertiary)' }}
-                  aria-hidden="true"
-                />
-              )}
-              <button
-                type="button"
-                disabled={isLast}
-                onClick={() => setBrowseDir(crumb.path)}
-                className="px-1.5 py-0.5 rounded-md truncate max-w-[140px] transition-colors disabled:cursor-default"
-                style={{
-                  color: isLast ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  fontWeight: isLast ? 600 : 500,
-                }}
-              >
-                {crumb.label}
-              </button>
-            </React.Fragment>
-          );
-        })}
+        <ol className="flex items-center gap-1 flex-wrap min-w-0">
+          {breadcrumbs.map((crumb, idx) => {
+            const isLast = idx === breadcrumbs.length - 1;
+            return (
+              <li key={crumb.path || 'root'} className="flex items-center gap-1 min-w-0">
+                {idx > 0 && (
+                  <ChevronRight
+                    className="w-3 h-3 shrink-0 rtl:rotate-180"
+                    style={{ color: 'var(--text-tertiary)' }}
+                    aria-hidden="true"
+                  />
+                )}
+                {isLast ? (
+                  <span
+                    ref={activeCrumbRef}
+                    tabIndex={-1}
+                    {...getCrumbAriaProps(true)}
+                    className="px-1.5 py-0.5 rounded-md truncate max-w-[140px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {crumb.label}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => navigateToDir(crumb.path)}
+                    className="px-1.5 py-0.5 rounded-md truncate max-w-[140px] font-medium transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {crumb.label}
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
       </nav>
 
       {/* Folder list */}
@@ -237,7 +264,7 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
                 key={relPath}
                 type="button"
                 disabled={disabled}
-                onClick={() => setBrowseDir(relPath)}
+                onClick={() => navigateToDir(relPath)}
                 className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-start text-xs transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.04] disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <span className="flex items-center gap-2 min-w-0">

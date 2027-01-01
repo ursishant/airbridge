@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   SUPPORTED_LOCALES,
   LOCALE_METADATA,
+  findMalformedPlaceholderIssues,
   getLocaleDirection,
   interpolate,
   isLocaleCatalogLoaded,
@@ -119,12 +120,39 @@ describe('i18n core locale resolution & typed catalogs', () => {
         assert.equal(typeof val, 'string', `${locale}.${key} must be a string`);
         assert.ok(val.trim().length > 0, `${locale}.${key} must be non-empty`);
         assert.deepEqual(
+          findMalformedPlaceholderIssues(val),
+          [],
+          `Malformed placeholder syntax in ${locale}.${key}: ${JSON.stringify(val)}`
+        );
+        assert.deepEqual(
           extractTokens(val),
           extractTokens(loaded.en[key]),
           `Placeholder mismatch for ${locale}.${key}`
         );
       }
     }
+  });
+
+  it('rejects double-brace, malformed, and unbalanced placeholder syntax via findMalformedPlaceholderIssues', () => {
+    assert.deepEqual(findMalformedPlaceholderIssues('Browse folder {name}'), []);
+    assert.deepEqual(findMalformedPlaceholderIssues('{done}/{total} · {percent}%'), []);
+    assert.deepEqual(findMalformedPlaceholderIssues('Plain text without placeholders'), []);
+
+    const doubleBrace = findMalformedPlaceholderIssues('Browse folder {{name}}');
+    assert.equal(doubleBrace.length, 1);
+    assert.equal(doubleBrace[0].kind, 'double-brace');
+
+    const unclosedBrace = findMalformedPlaceholderIssues('Browse folder {name');
+    assert.ok(unclosedBrace.some((issue) => issue.kind === 'unbalanced-brace'));
+
+    const strayCloseBrace = findMalformedPlaceholderIssues('Browse folder name}');
+    assert.ok(strayCloseBrace.some((issue) => issue.kind === 'unbalanced-brace'));
+
+    const emptyToken = findMalformedPlaceholderIssues('Browse folder {}');
+    assert.ok(emptyToken.some((issue) => issue.kind === 'malformed-token'));
+
+    const hyphenToken = findMalformedPlaceholderIssues('Browse folder {folder-name}');
+    assert.ok(hyphenToken.some((issue) => issue.kind === 'malformed-token'));
   });
 
   it('interpolates parameters and formats durations via Intl', async () => {
@@ -492,6 +520,84 @@ describe('i18n core locale resolution & typed catalogs', () => {
       assert.ok(
         unlockAria.includes(visibleUnlock),
         `${locale}: ShareDownloadPage unlock aria-label "${unlockAria}" must contain visible "${visibleUnlock}"`
+      );
+    }
+  });
+
+  it('enforces WCAG 2.2 SC 2.5.3 Label in Name and clean interpolation across declarative visible/aria-label pairs in all 8 locales', async () => {
+    await Promise.all(SUPPORTED_LOCALES.map((locale) => loadLocaleCatalog(locale)));
+
+    const LABEL_IN_NAME_PAIRS: ReadonlyArray<{
+      visibleKey: TranslationKey;
+      ariaKey: TranslationKey;
+      params: Record<string, string | number>;
+    }> = [
+      {
+        visibleKey: 'shareDownload.browseFolder',
+        ariaKey: 'shareDownload.browseFolderAria',
+        params: { name: 'Photos' },
+      },
+      {
+        visibleKey: 'shareDownload.hideFolder',
+        ariaKey: 'shareDownload.hideFolderAria',
+        params: { name: 'Photos' },
+      },
+      {
+        visibleKey: 'shareDownload.downloadNow',
+        ariaKey: 'shareDownload.downloadItemAria',
+        params: { name: 'report.pdf' },
+      },
+      {
+        visibleKey: 'fileTransfer.downloadZip',
+        ariaKey: 'shareDownload.downloadZipItemAria',
+        params: { name: 'Photos' },
+      },
+      {
+        visibleKey: 'shareDownload.unlock',
+        ariaKey: 'shareDownload.unlockItemAria',
+        params: { name: 'report.pdf' },
+      },
+      {
+        visibleKey: 'common.preview',
+        ariaKey: 'fileTransfer.previewItemAria',
+        params: { name: 'report.pdf' },
+      },
+      {
+        visibleKey: 'fileTransfer.moveItem',
+        ariaKey: 'fileTransfer.moveItemAria',
+        params: { name: 'report.pdf' },
+      },
+    ];
+
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const { visibleKey, ariaKey, params } of LABEL_IN_NAME_PAIRS) {
+        const visibleText = translate(locale, visibleKey);
+        const ariaText = translate(locale, ariaKey, params);
+
+        assert.ok(
+          !ariaText.includes('{') && !ariaText.includes('}'),
+          `${locale}: ${ariaKey} "${ariaText}" must not contain literal braces after interpolation`
+        );
+        for (const paramValue of Object.values(params)) {
+          assert.ok(
+            ariaText.includes(String(paramValue)),
+            `${locale}: ${ariaKey} "${ariaText}" must include interpolated value "${paramValue}"`
+          );
+        }
+        assert.ok(
+          ariaText.toLocaleLowerCase(locale).includes(visibleText.toLocaleLowerCase(locale)),
+          `${locale}: ${ariaKey} "${ariaText}" must contain visible ${visibleKey} "${visibleText}" (WCAG SC 2.5.3)`
+        );
+      }
+
+      const openFolderAria = translate(locale, 'shareDownload.openFolderAria', { name: 'Photos' });
+      assert.ok(
+        !openFolderAria.includes('{') && !openFolderAria.includes('}'),
+        `${locale}: shareDownload.openFolderAria "${openFolderAria}" must not contain literal braces`
+      );
+      assert.ok(
+        openFolderAria.includes('Photos'),
+        `${locale}: shareDownload.openFolderAria "${openFolderAria}" must include folder name`
       );
     }
   });

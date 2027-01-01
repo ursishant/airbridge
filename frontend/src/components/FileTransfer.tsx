@@ -563,6 +563,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [shareModalConfig, setShareModalConfig] = useState<ShareLinkModalConfig | null>(null);
   const [showSnippetModal, setShowSnippetModal] = useState(false);
   const [isVaultMenuOpen, setIsVaultMenuOpen] = useState(false);
+  const [folderNavigationNonce, setFolderNavigationNonce] = useState(0);
   const vaultMenuRef = useRef<HTMLDivElement | null>(null);
   const vaultMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const { scheduleFocus } = useFocusTransition();
@@ -1087,6 +1088,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const handleOpenFolder = useCallback(
     (folder: VaultFileItem) => {
       if (!folder.isDirectory) return;
+      setFolderNavigationNonce((n) => n + 1);
       setCurrentDir(getVaultItemRelPath(folder, currentDir));
     },
     [currentDir, setCurrentDir]
@@ -1783,6 +1785,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         <Suspense fallback={<InlineLoadingShell title={t('fileTransfer.sharedVault')} />}>
           <VaultExplorerChrome
             currentDir={currentDir}
+            navigationNonce={folderNavigationNonce}
             canMutateVault={canMutateVault}
             dragTargetDir={dragTargetDir}
             showNewFolderForm={showNewFolderForm}

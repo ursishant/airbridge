@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { ArrowLeft, ChevronRight, FolderPlus, Loader2 } from 'lucide-react';
 import { useTranslation } from '../i18n';
+import { useFolderNavigationFocus } from '../hooks/useFolderNavigationFocus';
 import {
   VAULT_MOVE_MIME,
   getParentVaultDir,
@@ -9,6 +10,7 @@ import {
 
 export interface VaultExplorerChromeProps {
   currentDir: string;
+  navigationNonce?: number;
   canMutateVault: boolean;
   dragTargetDir: string | null;
   showNewFolderForm: boolean;
@@ -24,6 +26,7 @@ export interface VaultExplorerChromeProps {
 
 export const VaultExplorerChrome: React.FC<VaultExplorerChromeProps> = ({
   currentDir,
+  navigationNonce = 0,
   canMutateVault,
   dragTargetDir,
   showNewFolderForm,
@@ -38,6 +41,16 @@ export const VaultExplorerChrome: React.FC<VaultExplorerChromeProps> = ({
 }) => {
   const { t } = useTranslation();
   const newFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const {
+    breadcrumbNavRef,
+    activeCrumbRef,
+    navigateWithFocus,
+    getCrumbAriaProps,
+  } = useFolderNavigationFocus({
+    currentPath: currentDir,
+    navigationNonce,
+    enabled: Boolean(currentDir) && !showNewFolderForm,
+  });
 
   useEffect(() => {
     if (showNewFolderForm) {
@@ -53,6 +66,7 @@ export const VaultExplorerChrome: React.FC<VaultExplorerChromeProps> = ({
     <>
       {currentDir && (
         <nav
+          ref={breadcrumbNavRef}
           aria-label={t('fileTransfer.breadcrumbsAria')}
           data-testid="vault-breadcrumbs"
           className="flex items-center gap-1.5 flex-wrap px-3 py-2 rounded-xl text-xs"
@@ -60,7 +74,7 @@ export const VaultExplorerChrome: React.FC<VaultExplorerChromeProps> = ({
         >
           <button
             type="button"
-            onClick={() => onNavigateDir(getParentVaultDir(currentDir))}
+            onClick={() => navigateWithFocus(getParentVaultDir(currentDir), onNavigateDir)}
             data-testid="vault-breadcrumb-up"
             aria-label={t('fileTransfer.parentFolder')}
             title={t('fileTransfer.parentFolder')}
@@ -84,8 +98,10 @@ export const VaultExplorerChrome: React.FC<VaultExplorerChromeProps> = ({
                   )}
                   {isLast ? (
                     <span
-                      aria-current="page"
-                      className="font-semibold px-1.5 py-0.5 truncate max-w-[200px]"
+                      ref={activeCrumbRef}
+                      tabIndex={-1}
+                      {...getCrumbAriaProps(true)}
+                      className="font-semibold px-1.5 py-0.5 rounded-md truncate max-w-[200px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                       style={{ color: 'var(--text-primary)' }}
                     >
                       {crumb.label}
@@ -93,7 +109,7 @@ export const VaultExplorerChrome: React.FC<VaultExplorerChromeProps> = ({
                   ) : (
                     <button
                       type="button"
-                      onClick={() => onNavigateDir(crumb.path)}
+                      onClick={() => navigateWithFocus(crumb.path, onNavigateDir)}
                       onDragOver={(e) => {
                         if (!canMutateVault || !e.dataTransfer.types.includes(VAULT_MOVE_MIME)) return;
                         e.preventDefault();

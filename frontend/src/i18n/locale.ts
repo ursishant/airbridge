@@ -170,9 +170,76 @@ export function getLocaleMetadata(locale: SupportedLocale): LocaleMetadata {
   return LOCALE_METADATA.find((item) => item.code === locale) ?? LOCALE_METADATA[0];
 }
 
+const PLACEHOLDER_TOKEN_RE = /\{([a-zA-Z0-9_]+)\}/g;
+const DOUBLE_BRACE_RE = /\{\{[^{}]*\}\}|\{\{|\}\}/g;
+const MALFORMED_BRACE_TOKEN_RE = /\{[^}]*\}/g;
+const warnedMalformedTemplates = new Set<string>();
+
+export interface PlaceholderSyntaxIssue {
+  kind: 'double-brace' | 'malformed-token' | 'unbalanced-brace';
+  snippet: string;
+}
+
+/**
+ * Inspects an i18n template for unsupported placeholder syntax such as
+ * double braces (`{{name}}`), malformed brace tokens (`{}`, `{a-b}`), or
+ * unbalanced `{` / `}` characters.
+ */
+export function findMalformedPlaceholderIssues(template: string): PlaceholderSyntaxIssue[] {
+  const issues: PlaceholderSyntaxIssue[] = [];
+  const doubleBraceMatches = template.match(DOUBLE_BRACE_RE);
+  if (doubleBraceMatches) {
+    for (const snippet of doubleBraceMatches) {
+      issues.push({ kind: 'double-brace', snippet });
+    }
+    return issues;
+  }
+
+  const remainder = template.replace(PLACEHOLDER_TOKEN_RE, '');
+  if (!remainder.includes('{') && !remainder.includes('}')) {
+    return issues;
+  }
+
+  const malformedTokens = remainder.match(MALFORMED_BRACE_TOKEN_RE);
+  if (malformedTokens) {
+    for (const snippet of malformedTokens) {
+      issues.push({ kind: 'malformed-token', snippet });
+    }
+  }
+
+  const afterMalformed = remainder.replace(MALFORMED_BRACE_TOKEN_RE, '');
+  if (afterMalformed.includes('{') || afterMalformed.includes('}')) {
+    issues.push({
+      kind: 'unbalanced-brace',
+      snippet: afterMalformed.trim() || remainder,
+    });
+  }
+
+  return issues;
+}
+
+function warnIfMalformedTemplateInDev(template: string): void {
+  const isDev =
+    typeof import.meta !== 'undefined' &&
+    Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+  if (!isDev || warnedMalformedTemplates.has(template)) {
+    return;
+  }
+  const issues = findMalformedPlaceholderIssues(template);
+  if (issues.length > 0) {
+    warnedMalformedTemplates.add(template);
+    console.warn(
+      `[i18n] Malformed placeholder syntax in template "${template}": ${issues
+        .map((issue) => `${issue.kind}(${issue.snippet})`)
+        .join(', ')}`
+    );
+  }
+}
+
 export function interpolate(template: string, params?: TranslationParams): string {
+  warnIfMalformedTemplateInDev(template);
   if (!params) return template;
-  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, token: string) => {
+  return template.replace(PLACEHOLDER_TOKEN_RE, (match, token: string) => {
     const value = params[token];
     return value === undefined || value === null ? match : String(value);
   });
