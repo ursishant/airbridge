@@ -53,6 +53,7 @@ import {
   LazyDirectDropManager,
   LazyDragDropPortal,
   LazyFirstRunPairingStage,
+  LazyHostApprovalDrawer,
   LazyIncomingTransferModal,
   LazyNetworkTroubleshooterModal,
   LazyOfficeLockModal,
@@ -84,6 +85,7 @@ const CameraRapidSnap = unwrapLazy(LazyCameraRapidSnap);
 const RingingModal = unwrapLazy(LazyRingingModal);
 const NetworkTroubleshooterModal = unwrapLazy(LazyNetworkTroubleshooterModal);
 const OfficeSecuritySettingsModal = unwrapLazy(LazyOfficeSecuritySettingsModal);
+const HostApprovalDrawer = unwrapLazy(LazyHostApprovalDrawer);
 const IncomingTransferModal = unwrapLazy(LazyIncomingTransferModal);
 const CommandPaletteModal = unwrapLazy(LazyCommandPaletteModal);
 const StageTextModal = unwrapLazy(LazyStageTextModal);
@@ -542,6 +544,7 @@ const RoomDashboardContent: React.FC = () => {
   }, []);
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isApprovingReq, setIsApprovingReq] = useState(false);
+  const [isApprovalDrawerOpen, setIsApprovalDrawerOpen] = useState(false);
   const [shareQueueNowMs, setShareQueueNowMs] = useState(() => Date.now());
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isPwaStandalone, setIsPwaStandalone] = useState<boolean>(() => isStandaloneDisplayMode());
@@ -1956,16 +1959,27 @@ const RoomDashboardContent: React.FC = () => {
     );
   };
 
+  const showApprovalDrawer =
+    isApprovalDrawerOpen &&
+    Boolean(serverInfo?.isHost) &&
+    (serverInfo?.pendingApprovalRequests?.length ?? 0) > 0;
+
   const resolveDeviceApproval = async (reqId: string, approved: boolean) => {
     if (isApprovingReq) return;
     const hasMore = (serverInfo?.pendingApprovalRequests?.length ?? 0) > 1;
     const hasShare = visiblePendingShareRequests.length > 0;
+    const resolvedInsideDrawer = showApprovalDrawer;
     setIsApprovingReq(true);
     try {
       await handleApproveDevice(reqId, approved);
+      if (!hasMore) {
+        setIsApprovalDrawerOpen(false);
+      }
     } finally {
       setIsApprovingReq(false);
-      scheduleApprovalFocus(hasMore, deviceApproveButtonRef, hasShare, shareAcceptButtonRef);
+      if (!resolvedInsideDrawer || !hasMore) {
+        scheduleApprovalFocus(hasMore, deviceApproveButtonRef, hasShare, shareAcceptButtonRef);
+      }
     }
   };
 
@@ -2233,13 +2247,16 @@ const RoomDashboardContent: React.FC = () => {
                   actor: firstReq.name,
                   detail: t('app.connectionRequestVerifiedPin', { ip: firstReq.ip }),
                   approveRef: deviceApproveButtonRef,
+                  approveTestId: 'host-approval-review-btn',
+                  approveClassName: 'ab-btn ab-btn-primary',
+                  approvePrefetch: createPrefetchHandlers(() => LazyHostApprovalDrawer.preload()),
                   disabled: isApprovingReq,
                   busy: isApprovingReq,
                   approveIcon: <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />,
                   approveLabel: t('app.approve'),
                   denyIcon: <UserX className="w-3.5 h-3.5" aria-hidden="true" />,
                   denyLabel: t('app.deny'),
-                  onApprove: () => void resolveDeviceApproval(firstReq.id, true),
+                  onApprove: () => setIsApprovalDrawerOpen(true),
                   onDeny: () => void resolveDeviceApproval(firstReq.id, false),
                 };
               })()
@@ -2255,6 +2272,9 @@ const RoomDashboardContent: React.FC = () => {
                   actor: firstEntry.request.deviceLabel,
                   detail: formatShareRequestActionText(firstEntry, t),
                   approveRef: shareAcceptButtonRef,
+                  approveTestId: undefined,
+                  approveClassName: 'ab-btn ab-btn-success',
+                  approvePrefetch: undefined,
                   disabled: Boolean(decidingShareRequestId),
                   busy: decidingShareRequestId === firstEntry.request.id,
                   approveIcon: <Check className="w-3.5 h-3.5" aria-hidden="true" />,
@@ -2302,9 +2322,11 @@ const RoomDashboardContent: React.FC = () => {
                   <button
                     ref={banner.approveRef}
                     type="button"
+                    data-testid={banner.approveTestId}
                     disabled={banner.disabled}
                     onClick={banner.onApprove}
-                    className="ab-btn ab-btn-success flex-1 sm:flex-none text-xs h-8 px-3.5"
+                    {...banner.approvePrefetch}
+                    className={`${banner.approveClassName} flex-1 sm:flex-none text-xs h-8 px-3.5`}
                   >
                     {banner.busy ? <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : banner.approveIcon}
                     <span>{banner.approveLabel}</span>
@@ -2905,6 +2927,32 @@ const RoomDashboardContent: React.FC = () => {
             onVerifyPin={verifyAndSetOfficePin}
             showToast={showToast}
             serverInfo={serverInfo}
+          />
+        </Suspense>
+      )}
+
+      {showApprovalDrawer && (
+        <Suspense
+          fallback={
+            <ModalLoadingShell
+              variant="drawer"
+              title={t('app.verifyConnectionRequestTitle')}
+              onClose={() => setIsApprovalDrawerOpen(false)}
+            />
+          }
+        >
+          <HostApprovalDrawer
+            isOpen={showApprovalDrawer}
+            onClose={() => setIsApprovalDrawerOpen(false)}
+            pendingRequests={serverInfo?.pendingApprovalRequests || []}
+            tlsFingerprint={serverInfo?.tlsFingerprint}
+            isApproving={isApprovingReq}
+            onResolveRequest={resolveDeviceApproval}
+            fallbackReturnFocusTarget={() =>
+              visiblePendingShareRequests.length > 0
+                ? shareAcceptButtonRef.current
+                : focusMainFallback()
+            }
           />
         </Suspense>
       )}

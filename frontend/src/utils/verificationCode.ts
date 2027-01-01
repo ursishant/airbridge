@@ -10,6 +10,38 @@ export function formatShortDeviceTag(deviceId: string | undefined | null): strin
   return sha256HexSync(`ab-dev-v1\u001f${clean}`).slice(0, 4).toUpperCase();
 }
 
+export interface DeviceCollisionCandidate {
+  id: string;
+  displayName: string;
+}
+
+/**
+ * Resolves deterministic 4-char uppercase hex collision tags for any devices
+ * sharing the same normalized display name (case- and whitespace-insensitive).
+ * Unique display names are omitted from the returned map.
+ */
+export function resolveDeviceCollisionTags(
+  items: ReadonlyArray<DeviceCollisionCandidate>
+): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const key = String(item.displayName ?? '').trim().toLowerCase();
+    if (!key) continue;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  const tags = new Map<string, string>();
+  for (const item of items) {
+    const key = String(item.displayName ?? '').trim().toLowerCase();
+    if (!key || (counts.get(key) ?? 0) <= 1) continue;
+    const tag = formatShortDeviceTag(item.id);
+    if (tag) {
+      tags.set(item.id, tag);
+    }
+  }
+  return tags;
+}
+
 /**
  * Computes a deterministic 6-digit Short Authentication String (SAS) formatted as "123 456"
  * from shared session fields so both devices display the exact same code to compare.

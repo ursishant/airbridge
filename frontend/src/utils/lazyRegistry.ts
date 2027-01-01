@@ -72,6 +72,12 @@ export const LazyOfficeSecuritySettingsModal = createLazyComponent(() =>
   }))
 );
 
+export const LazyHostApprovalDrawer = createLazyComponent(() =>
+  import('../components/HostApprovalDrawer.tsx').then((m) => ({
+    default: m.HostApprovalDrawer,
+  }))
+);
+
 export const LazyIncomingTransferModal = createLazyComponent(() =>
   import('../components/IncomingTransferModal.tsx').then((m) => ({
     default: m.IncomingTransferModal,

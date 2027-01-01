@@ -30,7 +30,7 @@ import {
   type PeerPreference,
 } from '../utils/peerPreferences';
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
-import { DeviceOsIcon } from './DeviceOsIcon';
+import { DeviceIdentityBadge } from './DeviceIdentityBadge';
 import { InteractiveSurface, INTERACTIVE_FOCUS_RING_CLASS } from './InteractiveSurface';
 import { CompactButton } from './CompactButton';
 import { ModalLoadingShell } from './LoadingShells';
@@ -38,7 +38,7 @@ import { LiveStatusRegion } from './LiveStatusRegion';
 import { LazyPeerRenamePopover } from '../utils/lazyRegistry';
 import { useTranslation } from '../i18n';
 import { useFocusTransition } from '../hooks/useFocusTransition';
-import { formatShortDeviceTag } from '../utils/verificationCode';
+import { formatShortDeviceTag, resolveDeviceCollisionTags } from '../utils/verificationCode';
 import { useMenuButton } from '../hooks/useMenuButton';
 import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { getFocusableElements } from '../utils/focusManagement';
@@ -305,15 +305,12 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   ) as DirectoryRowEntry[];
 
   const allVisibleEntries = [...pinnedInRoom, ...myFavorites, ...otherDevices];
-  const displayNameCounts = new Map<string, number>();
-  for (const entry of allVisibleEntries) {
-    const labelKey = resolvePeerLabel(entry, peerPreferences[entry.deviceId])
-      .displayName.trim()
-      .toLowerCase();
-    if (labelKey) {
-      displayNameCounts.set(labelKey, (displayNameCounts.get(labelKey) ?? 0) + 1);
-    }
-  }
+  const collisionTags = resolveDeviceCollisionTags(
+    allVisibleEntries.map((entry) => ({
+      id: entry.deviceId,
+      displayName: resolvePeerLabel(entry, peerPreferences[entry.deviceId]).displayName,
+    }))
+  );
 
   const orderedDeviceIds = allVisibleEntries.map(
     (entry) => entry.deviceId
@@ -494,8 +491,9 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const isRemotePeer = !myDeviceId || entry.deviceId !== myDeviceId;
     const resolved = resolvePeerLabel(entry, pref);
     const resolvedName = resolved.displayName;
-    const isDuplicateName = (displayNameCounts.get(resolvedName.trim().toLowerCase()) ?? 0) > 1;
-    const collisionTag = isDuplicateName ? formatShortDeviceTag(entry.deviceId) : '';
+    const collisionTag = collisionTags.has(entry.deviceId)
+      ? collisionTags.get(entry.deviceId) || formatShortDeviceTag(entry.deviceId)
+      : '';
     const hasCustomAlias = resolved.isOverridden;
     const isTargeted = entry.isOnline && selectedTargetIds.includes(entry.deviceId);
     const isDropHover = entry.isOnline && hoveredTargetPeerId === entry.deviceId;
@@ -566,46 +564,32 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const rowBorderStyle = !entry.isOnline || isGlobalDropTarget ? 'dashed' : 'solid';
 
     const mainContent = (
-      <div className="flex items-center gap-3 min-w-0 flex-1">
-        <div
-          className="relative shrink-0 w-9 h-9 rounded-lg flex items-center justify-center"
-          style={{
-            background: entry.isOnline ? 'var(--accent-soft)' : 'var(--surface-alt)',
-            border: '1px solid var(--border)',
-            color: entry.isOnline ? 'var(--accent)' : 'var(--text-tertiary)',
-          }}
-        >
-          <DeviceOsIcon os={entry.os || entry.lastKnownName} className="w-4 h-4" active={entry.isOnline} />
+      <DeviceIdentityBadge
+        className="flex-1"
+        name={resolvedName}
+        os={entry.os || entry.lastKnownName}
+        collisionTag={collisionTag}
+        collisionTagTestId="peer-collision-tag"
+        isOnline={entry.isOnline}
+        iconVariant="box"
+        showStatusDot
+        statusDotRingColor={rowBg}
+        subtitle={
           <span
-            aria-hidden="true"
-            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ${
-              entry.isOnline ? 'bg-emerald-500' : 'bg-zinc-500'
-            }`}
-            style={{ ['--tw-ring-color' as string]: rowBg }}
-          />
-        </div>
-        <div className="min-w-0 flex-1 text-start">
-          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-            <p
-              className="text-xs font-semibold truncate"
-              style={{ color: entry.isOnline ? 'var(--text-primary)' : 'var(--text-secondary)' }}
-            >
-              {resolvedName}
-            </p>
-            {collisionTag && (
-              <span
-                data-testid="peer-collision-tag"
-                className="inline-flex items-center px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold shrink-0"
-                style={{
-                  background: 'var(--surface)',
-                  color: 'var(--text-secondary)',
-                  border: '1px solid var(--border)',
-                }}
-                title={t('roomDirectory.duplicateNameTagTitle', { tag: collisionTag })}
-              >
-                #{collisionTag}
-              </span>
-            )}
+            className={isDropHover ? 'font-medium' : undefined}
+            style={{
+              color: isDropHover
+                ? 'var(--accent)'
+                : entry.isOnline
+                  ? 'var(--text-secondary)'
+                  : 'var(--text-tertiary)',
+            }}
+          >
+            {statusLine}
+          </span>
+        }
+        badges={
+          <>
             {entry.isPinned && isServerBacked && (
               <span
                 role="img"
@@ -654,21 +638,9 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                 {t('common.offline')}
               </span>
             ) : null}
-          </div>
-          <p
-            className={`text-[11px] truncate ${isDropHover ? 'font-medium' : ''}`}
-            style={{
-              color: isDropHover
-                ? 'var(--accent)'
-                : entry.isOnline
-                  ? 'var(--text-secondary)'
-                  : 'var(--text-tertiary)',
-            }}
-          >
-            {statusLine}
-          </p>
-        </div>
-      </div>
+          </>
+        }
+      />
     );
 
     return (

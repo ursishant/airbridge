@@ -18,7 +18,10 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { RoomSettings } from '../hooks/useWebSocket';
-import { getPairingApprovalCode } from '../utils/verificationCode';
+import {
+  getPairingApprovalCode,
+  resolveDeviceCollisionTags,
+} from '../utils/verificationCode';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import type { TabPanelProps } from '../hooks/useTabList';
 import {
@@ -536,7 +539,16 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
               </div>
               <div className="space-y-2">
                 <AnimatePresence>
-                  {pendingRequests.map((req: any) => (
+                  {(() => {
+                    const pendingCollisionTags = resolveDeviceCollisionTags(
+                      pendingRequests.map((item: any) => ({
+                        id: item.id,
+                        displayName: item.name,
+                      }))
+                    );
+                    return pendingRequests.map((req: any) => {
+                      const collisionTag = pendingCollisionTags.get(req.id) ?? '';
+                      return (
                     <m.div
                       key={req.id}
                       initial={{ opacity: 0, scale: 0.96, y: -4 }}
@@ -546,9 +558,25 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                       className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-[#1A1D26] border border-black/[0.08] dark:border-white/[0.08] shadow-sm gap-2 overflow-hidden"
                     >
                       <div className="min-w-0 flex-1">
-                        <p className="text-xs font-bold text-[#0F1115] dark:text-white truncate">
-                          {req.name}
-                        </p>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="text-xs font-bold text-[#0F1115] dark:text-white truncate">
+                            {req.name}
+                          </p>
+                          {collisionTag && (
+                            <span
+                              data-testid="peer-collision-tag"
+                              className="inline-flex items-center px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold shrink-0"
+                              style={{
+                                background: 'var(--surface)',
+                                color: 'var(--text-secondary)',
+                                border: '1px solid var(--border)',
+                              }}
+                              title={t('roomDirectory.duplicateNameTagTitle', { tag: collisionTag })}
+                            >
+                              #{collisionTag}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[10px] text-ab-textSecondary font-mono mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           <span>{req.ip}</span>
                           {getPairingApprovalCode(req.id, serverInfo?.tlsFingerprint) && (
@@ -589,7 +617,9 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
                         </button>
                       </div>
                     </m.div>
-                  ))}
+                      );
+                    });
+                  })()}
                 </AnimatePresence>
               </div>
             </div>

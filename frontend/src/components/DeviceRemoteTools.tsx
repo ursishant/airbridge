@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { ExternalLink, Globe, QrCode, Send, WifiOff } from 'lucide-react';
+import { ExternalLink, Globe, Laptop, QrCode, Send, Smartphone, WifiOff } from 'lucide-react';
 import { getAsyncActionControlState } from '../utils/aria';
 import type { ConnectedDevice, RingTarget, RoomDirectoryEntry, RoomSettings, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import type { MediaAction, RemoteMediaState } from '../utils/remoteMedia';
@@ -20,9 +20,11 @@ import { RemoteHostCommandsCard } from './RemoteHostCommandsCard';
 import { RemoteInputCard } from './RemoteInputCard';
 import { RemoteMediaCard } from './RemoteMediaCard';
 import { RoomDirectoryCard } from './RoomDirectoryCard';
+import { DeviceTargetPicker, type DeviceTargetOption } from './DeviceTargetPicker';
+import { resolveDeviceCollisionTags } from '../utils/verificationCode';
 import { getHostLabel } from '../utils/deviceOs';
 import { getFallbackLang, useTranslation } from '../i18n';
-import type { PeerPreference } from '../utils/peerPreferences';
+import { resolvePeerLabel, type PeerPreference } from '../utils/peerPreferences';
 import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
 
 interface DeviceRemoteToolsProps {
@@ -171,6 +173,25 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     peerPreferences,
     roomDirectory
   );
+  const mobileCollisionTags = resolveDeviceCollisionTags(
+    resolvedMobilePeers.map(({ device, displayName }) => ({
+      id: device.id,
+      displayName,
+    }))
+  );
+  const ringTargetOptions: DeviceTargetOption[] = [
+    ...resolvedMobilePeers.map(({ device, displayName }) => ({
+      value: device.id,
+      label: displayName,
+      os: device.os,
+      collisionTag: mobileCollisionTags.get(device.id) ?? '',
+    })),
+    {
+      value: RING_ALL_MOBILE_VALUE,
+      label: t('commandPalette.ringAllMobile'),
+      customIcon: <Smartphone className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />,
+    },
+  ];
   const effectiveRingTargetId = resolveSelectedRingTargetId(
     selectedRingTargetId,
     resolvedMobilePeers
@@ -180,6 +201,34 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   );
   const hasRemotePeers = otherDevices.length > 0;
   const hasMobilePeers = resolvedMobilePeers.length > 0;
+
+  const resolvedUrlPeers = otherDevices.map((device) => ({
+    device,
+    displayName: resolvePeerLabel(device, peerPreferences[device.id]).displayName,
+  }));
+  const urlCollisionTags = resolveDeviceCollisionTags(
+    resolvedUrlPeers.map(({ device, displayName }) => ({
+      id: device.id,
+      displayName,
+    }))
+  );
+  const urlTargetOptions: DeviceTargetOption[] = [
+    ...resolvedUrlPeers.map(({ device, displayName }) => ({
+      value: device.id,
+      label: displayName,
+      os: device.os,
+      collisionTag: urlCollisionTags.get(device.id) ?? '',
+    })),
+    ...(canOpenUrlOnHost
+      ? [
+          {
+            value: LOCAL_HOST_TARGET,
+            label: t('tools.sendUrlThisHost', { host: hostLabel }),
+            customIcon: <Laptop className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />,
+          },
+        ]
+      : []),
+  ];
 
   const effectiveUrlTargetId =
     selectedUrlTargetId === LOCAL_HOST_TARGET && canOpenUrlOnHost
@@ -452,25 +501,19 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
-              <label htmlFor={ringTargetSelectId} className="sr-only">
+              <span id={`${ringTargetSelectId}-label`} className="sr-only">
                 {t('tools.ringTargetDeviceAria')}
-              </label>
-              <select
+              </span>
+              <DeviceTargetPicker
                 id={ringTargetSelectId}
+                ariaLabelledBy={`${ringTargetSelectId}-label`}
+                testId="ring-target-picker"
                 value={effectiveRingTargetId}
-                onChange={(e) => setSelectedRingTargetId(e.target.value)}
+                onChange={setSelectedRingTargetId}
+                options={ringTargetOptions}
                 disabled={!isConnected || !hasMobilePeers}
-                className="ab-input h-9 px-2.5 text-xs min-w-[10rem] max-w-[14rem]"
-              >
-                {resolvedMobilePeers.map(({ device, displayName }) => (
-                  <option key={device.id} value={device.id}>
-                    {`${displayName} (${device.os})`}
-                  </option>
-                ))}
-                <option value={RING_ALL_MOBILE_VALUE}>
-                  {t('commandPalette.ringAllMobile')}
-                </option>
-              </select>
+                className="min-w-[11rem] max-w-[15rem]"
+              />
 
               <button
                 type="button"
@@ -540,29 +583,15 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             {otherDevices.length > 0 || canOpenUrlOnHost ? (
               <form onSubmit={handleOpenRemoteUrl} className="space-y-2.5">
                 <div className="flex flex-col sm:flex-row gap-2">
-                  <select
-                    aria-label={t('tools.sendUrlTargetLabel')}
-                    data-testid="remote-url-target-select"
+                  <DeviceTargetPicker
+                    ariaLabel={t('tools.sendUrlTargetLabel')}
+                    testId="remote-url-target-select"
                     value={effectiveUrlTargetId}
-                    onChange={(e) => setSelectedUrlTargetId(e.target.value)}
+                    onChange={setSelectedUrlTargetId}
+                    options={urlTargetOptions}
                     disabled={!isConnected}
-                    className="ab-input text-xs h-9 px-3 sm:w-52 shrink-0 disabled:opacity-50"
-                  >
-                    {otherDevices.map((dev) => {
-                      const label =
-                        (dev.roomAlias && dev.roomAlias.trim()) || dev.name;
-                      return (
-                        <option key={dev.id} value={dev.id}>
-                          {label} ({dev.os})
-                        </option>
-                      );
-                    })}
-                    {canOpenUrlOnHost && (
-                      <option value={LOCAL_HOST_TARGET}>
-                        {t('tools.sendUrlThisHost', { host: hostLabel })}
-                      </option>
-                    )}
-                  </select>
+                    className="sm:w-56 shrink-0"
+                  />
                   <input
                     type="text"
                     value={remoteUrl}
