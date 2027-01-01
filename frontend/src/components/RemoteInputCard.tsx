@@ -406,7 +406,6 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
   const cardDescId = `${baseId}-desc`;
   const hostToggleStateId = `${baseId}-state`;
   const expandButtonRef = useRef<HTMLButtonElement | null>(null);
-
   const [mode, setMode] = useState<RemoteInputMode>('touchpad');
   const [isExpanded, setIsExpanded] = useState(false);
   const [togglingSetting, setTogglingSetting] = useState(false);
@@ -591,7 +590,11 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
                 }
               }}
               className={`ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2 ${
-                hostToggleControlState.isBusyOnly ? 'opacity-70 cursor-wait' : ''
+                hostToggleControlState.isBusyOnly
+                  ? 'opacity-70 cursor-wait'
+                  : hostToggleControlState.isInteractive
+                  ? 'cursor-pointer'
+                  : 'opacity-50 cursor-not-allowed'
               }`}
             >
               <span id={hostToggleStateId}>
