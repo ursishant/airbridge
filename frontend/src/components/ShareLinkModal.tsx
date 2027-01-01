@@ -172,6 +172,8 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const qrZoomTitleId = useId();
   const customLimitErrorId = useId();
   const customLimitHintId = useId();
+  const ephemeralHintId = useId();
+  const ephemeralLockedHintId = useId();
   const hasHttps = Boolean(serverInfo?.httpsPort);
 
   const resolvedConfig = useMemo<ShareLinkModalConfig | null>(() => {
@@ -211,6 +213,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
   const [customLimitOpen, setCustomLimitOpen] = useState(false);
   const [customLimitInput, setCustomLimitInput] = useState(String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT));
   const [autoAccept, setAutoAccept] = useState(false);
+  const [ephemeral, setEphemeral] = useState(false);
   const [protocol, setProtocol] = useState<'http' | 'https'>(() =>
     isEncryptedTarget && hasHttps ? 'https' : 'http'
   );
@@ -248,6 +251,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
       setCustomLimitOpen(false);
       setCustomLimitInput(String(DEFAULT_CUSTOM_DOWNLOAD_LIMIT));
       setAutoAccept(false);
+      setEphemeral(false);
       setError('');
       setErrorIsFallback(false);
       setCopied(false);
@@ -306,6 +310,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
         }
       }
       setAutoAccept(Boolean(record.autoAccept));
+      setEphemeral(Boolean(record.ephemeral));
     },
     []
   );
@@ -484,6 +489,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               maxDownloads: effectiveMaxDownloads,
               singleUse: effectiveMaxDownloads === 1,
               autoAccept,
+              ephemeral,
             }
           : {
               mode: 'send',
@@ -493,6 +499,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
               maxDownloads: effectiveMaxDownloads,
               singleUse: effectiveMaxDownloads === 1,
               autoAccept,
+              ephemeral,
             };
 
       const created = await fetchShareJson<ShareLinkRecord>(
@@ -524,6 +531,7 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
     requirePin,
     maxDownloads,
     autoAccept,
+    ephemeral,
     locale,
     syncFromLink,
     showToast,
@@ -1305,6 +1313,64 @@ export const ShareLinkModal: React.FC<ShareLinkModalProps> = ({
                     }
                   />
                 </div>
+
+                {/* Setting 5: Ephemeral (Burn after read) — send mode only */}
+                {!isReceiveMode && (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        {t('shareLink.ephemeral')}
+                      </span>
+                      <AccessibleSwitch
+                        checked={ephemeral}
+                        aria-label={t('shareLink.ephemeral')}
+                        aria-describedby={
+                          [
+                            ephemeral || !link ? ephemeralHintId : null,
+                            link ? ephemeralLockedHintId : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' ') || undefined
+                        }
+                        disabled={Boolean(link)}
+                        busy={isBusy}
+                        onChange={setEphemeral}
+                      />
+                    </div>
+                    {ephemeral ? (
+                      <div
+                        id={ephemeralHintId}
+                        data-testid="share-link-ephemeral-warning"
+                        role="note"
+                        className="w-full px-3 py-2 rounded-lg flex items-start gap-2 text-[11px] leading-snug ab-badge-warning"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{t('shareLink.ephemeralHint')}</span>
+                      </div>
+                    ) : (
+                      !link && (
+                        <p
+                          id={ephemeralHintId}
+                          data-testid="share-link-ephemeral-hint"
+                          className="text-[11px] leading-snug"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {t('shareLink.ephemeralHint')}
+                        </p>
+                      )
+                    )}
+                    {link && (
+                      <p
+                        id={ephemeralLockedHintId}
+                        data-testid="share-link-ephemeral-locked-hint"
+                        className="text-[11px] leading-snug"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {t('shareLink.ephemeralLockedHint')}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {!link && (
                   <button

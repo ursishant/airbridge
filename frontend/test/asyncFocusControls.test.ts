@@ -123,7 +123,7 @@ describe('ARIA menu & aria-busy focus-preservation contracts', () => {
   it('ShareLinkModal switches pass busy={isBusy} instead of disabled={isBusy}', () => {
     const src = readSrc('components/ShareLinkModal.tsx');
     const switches = src.match(/<AccessibleSwitch[\s\S]*?\/>/g) || [];
-    assert.equal(switches.length, 3, 'Expected 3 AccessibleSwitch instances in ShareLinkModal.tsx');
+    assert.equal(switches.length, 4, 'Expected 4 AccessibleSwitch instances in ShareLinkModal.tsx');
     for (const sw of switches) {
       assert.match(sw, /busy=\{isBusy\}/, 'ShareLinkModal AccessibleSwitch must pass busy={isBusy}');
       assert.equal(/\sdisabled=\{isBusy\}/.test(sw), false, 'ShareLinkModal AccessibleSwitch must not pass disabled={isBusy}');

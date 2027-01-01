@@ -179,6 +179,7 @@ export const ActiveLinksDrawer: React.FC<ActiveLinksDrawerProps> = ({
                     const trailingMetadataParts = [
                       ...(item.requirePin ? [t('shareLink.pinBadge')] : []),
                       ...(item.singleUse ? [t('shareLink.singleUseBadge')] : []),
+                      ...(item.ephemeral ? [t('shareLink.ephemeralBadge')] : []),
                       countSummary,
                     ];
                     const pendingRequests = filterPendingShareRequests(

@@ -464,6 +464,96 @@ async function testPendingRequestsGroupRole(browser, baseUrl) {
   }
 }
 
+async function testEphemeralBadgeRendering(browser, baseUrl) {
+  console.log('Testing ActiveLinksDrawer ephemeral badge rendering (ephemeral vs legacy link)...');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const page = await context.newPage();
+    const now = Date.now();
+    const mockLinks = [
+      {
+        id: 'link-ephemeral',
+        token: 'tok-eph',
+        sharePath: '/s/tok-eph',
+        mode: 'send',
+        path: 'quarterly-report.pdf',
+        name: 'quarterly-report.pdf',
+        isDirectory: false,
+        size: 245760,
+        fileCount: null,
+        createdAt: now - 30_000,
+        expiresAt: now + 3_600_000,
+        expiresIn: '1h',
+        requirePin: true,
+        pin: '4281',
+        singleUse: true,
+        ephemeral: true,
+        autoAccept: true,
+        downloadCount: 0,
+        revoked: false,
+        pendingRequests: [],
+      },
+      {
+        id: 'link-standard',
+        token: 'tok-std',
+        sharePath: '/s/tok-std',
+        mode: 'send',
+        path: 'design-assets',
+        name: 'design-assets',
+        isDirectory: true,
+        size: 1024000,
+        fileCount: 4,
+        createdAt: now - 60_000,
+        expiresAt: now + 7_200_000,
+        expiresIn: '24h',
+        requirePin: false,
+        pin: null,
+        singleUse: false,
+        autoAccept: true,
+        downloadCount: 1,
+        revoked: false,
+        pendingRequests: [],
+      },
+    ];
+
+    await mockShareLinksApi(page, mockLinks);
+    await page.goto(`${baseUrl}/active-links-drawer.html`, { waitUntil: 'domcontentloaded' });
+
+    const triggerButton = page.getByRole('button', { name: 'Active Links (2)' });
+    await triggerButton.waitFor({ state: 'visible' });
+    await triggerButton.click();
+
+    const dialog = page.getByRole('dialog', { name: 'Active Links (2)' });
+    await dialog.waitFor({ state: 'visible' });
+
+    const cards = dialog.locator('article');
+    assert.equal(await cards.count(), 2);
+
+    const ephemeralCardText = await cards.nth(0).textContent();
+    assert.ok(
+      ephemeralCardText?.includes('Burn after read'),
+      `Expected ephemeral link card to include "Burn after read" badge, got: ${ephemeralCardText}`
+    );
+    assert.ok(
+      ephemeralCardText?.includes('4-digit PIN') && ephemeralCardText?.includes('Single-use'),
+      `Expected existing PIN and Single-use badges to remain alongside ephemeral badge, got: ${ephemeralCardText}`
+    );
+
+    const standardCardText = await cards.nth(1).textContent();
+    assert.equal(
+      standardCardText?.includes('Burn after read'),
+      false,
+      `Expected non-ephemeral/legacy link card to omit "Burn after read" badge, got: ${standardCardText}`
+    );
+
+    await maybeScreenshot(page, 'active-links-drawer-ephemeral.png');
+
+    console.log('  [PASS] ActiveLinksDrawer ephemeral badge rendering');
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const server = await createServer({
     root: frontendRoot,
@@ -515,6 +605,7 @@ async function main() {
     await testPopulatedDrawerFocusAndHandoff(browser, baseUrl);
     await testEmptyDrawerFocusTrap(browser, baseUrl);
     await testPendingRequestsGroupRole(browser, baseUrl);
+    await testEphemeralBadgeRendering(browser, baseUrl);
   } finally {
     await browser.close();
     await server.close();

@@ -38,6 +38,7 @@ export interface ShareLinkRecord {
   pin: string | null;
   maxDownloads?: number | null;
   singleUse: boolean;
+  ephemeral?: boolean;
   autoAccept: boolean;
   downloadCount: number;
   uploadCount: number;

@@ -142,6 +142,15 @@ describe('shareLinkSync', () => {
       assert.equal(areShareLinkRecordsEqual(prev, updated), false);
       assert.equal(mergeShareLinkRecord(prev, updated), updated);
     });
+
+    it('detects ephemeral flag changes and preserves optional omitted ephemeral compatibility', () => {
+      const legacy = makeShareLink();
+      const ephemeralLink = makeShareLink({ ephemeral: true });
+      assert.equal(legacy.ephemeral, undefined);
+      assert.equal(ephemeralLink.ephemeral, true);
+      assert.equal(areShareLinkRecordsEqual(legacy, ephemeralLink), false);
+      assert.equal(mergeShareLinkRecord(legacy, ephemeralLink), ephemeralLink);
+    });
   });
 
   describe('createShareLinkSyncController', () => {
