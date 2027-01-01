@@ -1853,5 +1853,14 @@
   "app.iosShortcutUrlCopied": "تم نسخ رابط الرفع إلى الحافظة",
   "app.iosShortcutCopyToken": "نسخ الرمز",
   "app.iosShortcutTokenCopied": "تم نسخ رمز الاختصار إلى الحافظة",
-  "app.iosShortcutTokenReady": "رمز الاختصار جاهز"
+  "app.iosShortcutTokenReady": "رمز الاختصار جاهز",
+  "folderExclusion.title": "استبعاد المجلدات الكبيرة",
+  "folderExclusion.savingsOne": "تخطي ملف واحد · توفير {size}",
+  "folderExclusion.savingsMany": "تخطي {count} ملفات · توفير {size}",
+  "folderExclusion.noneExcluded": "تم تضمين جميع المجلدات",
+  "folderExclusion.presetChipExcludeAria": "استبعاد {name} ({count} ملفات، {size})",
+  "folderExclusion.presetChipIncludeAria": "تضمين {name} ({count} ملفات، {size})",
+  "folderExclusion.subfoldersToggle": "المجلدات الفرعية ({included}/{total})",
+  "folderExclusion.heavyBadge": "كبير",
+  "folderExclusion.excludedTag": "مستبعد"
 }

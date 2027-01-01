@@ -1853,5 +1853,14 @@
   "app.iosShortcutUrlCopied": "अपलोड URL क्लिपबोर्ड पर कॉपी हो गया",
   "app.iosShortcutCopyToken": "टोकन कॉपी करें",
   "app.iosShortcutTokenCopied": "शॉर्टकट टोकन क्लिपबोर्ड पर कॉपी हो गया",
-  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है"
+  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है",
+  "folderExclusion.title": "बड़े फ़ोल्डर बाहर रखें",
+  "folderExclusion.savingsOne": "1 फ़ाइल छोड़ी गई · {size} बचे",
+  "folderExclusion.savingsMany": "{count} फ़ाइलें छोड़ी गईं · {size} बचे",
+  "folderExclusion.noneExcluded": "सभी फ़ोल्डर शामिल हैं",
+  "folderExclusion.presetChipExcludeAria": "{name} बाहर रखें ({count} फ़ाइलें, {size})",
+  "folderExclusion.presetChipIncludeAria": "{name} शामिल करें ({count} फ़ाइलें, {size})",
+  "folderExclusion.subfoldersToggle": "सबफ़ोल्डर ({included}/{total})",
+  "folderExclusion.heavyBadge": "बड़ा",
+  "folderExclusion.excludedTag": "बाहर रखा"
 }

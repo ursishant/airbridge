@@ -9,17 +9,69 @@ export interface PartitionedFiles {
 }
 
 /**
+ * Well-known heavy dependency, build, and virtual-environment directory segments
+ * offered as one-click preset exclusions in the pre-upload staging preview and
+ * Direct Drop composer.
+ */
+export const HEAVY_DIRECTORY_SEGMENTS = [
+  'node_modules',
+  'dist',
+  'build',
+  '.venv',
+  '__pycache__',
+  'target',
+  'vendor',
+] as const;
+
+export type HeavyDirectorySegment = (typeof HEAVY_DIRECTORY_SEGMENTS)[number];
+
+const HEAVY_DIRECTORY_SET: ReadonlySet<string> = new Set<string>(HEAVY_DIRECTORY_SEGMENTS);
+
+function splitNormalizedSegments(relPath: string | null | undefined): string[] {
+  if (typeof relPath !== 'string' || !relPath) return [];
+  return relPath.replace(/\\/g, '/').split('/').filter(Boolean);
+}
+
+/**
+ * Returns the outermost well-known heavy directory segment in a file's directory
+ * path (ignoring the final filename segment), or null if none is present.
+ */
+export function getPrimaryHeavyDirectorySegment(
+  relPath: string | null | undefined,
+): HeavyDirectorySegment | null {
+  const segments = splitNormalizedSegments(relPath);
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    const segment = segments[i].trim();
+    if (HEAVY_DIRECTORY_SET.has(segment)) {
+      return segment as HeavyDirectorySegment;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns true if the relative path resides inside any well-known heavy directory.
+ */
+export function hasHeavyDirectorySegment(relPath: string | null | undefined): boolean {
+  return getPrimaryHeavyDirectorySegment(relPath) !== null;
+}
+
+/**
+ * Returns true if any item in the list resides inside a well-known heavy directory.
+ */
+export function hasHeavyDirectoryPaths(
+  items: readonly { relativePath?: string; file?: { name?: string } }[],
+): boolean {
+  return items.some((item) => hasHeavyDirectorySegment(item.relativePath || item.file?.name));
+}
+
+/**
  * Mirrors the server's vaultPaths.hasHiddenPathSegment rule so client folder
  * uploads can skip dot-prefixed entries (e.g. `.git/`, `.DS_Store`, `.env`)
  * instead of failing an entire multipart batch with HTTP 403.
  */
 export function hasHiddenPathSegment(relPath: string | null | undefined): boolean {
-  if (typeof relPath !== 'string' || !relPath) return false;
-  return relPath
-    .replace(/\\/g, '/')
-    .split('/')
-    .filter(Boolean)
-    .some((segment) => segment.trim().startsWith('.'));
+  return splitNormalizedSegments(relPath).some((segment) => segment.trim().startsWith('.'));
 }
 
 /**

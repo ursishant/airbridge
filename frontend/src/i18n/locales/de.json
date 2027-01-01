@@ -1853,5 +1853,14 @@
   "app.iosShortcutUrlCopied": "Upload-URL in die Zwischenablage kopiert",
   "app.iosShortcutCopyToken": "Token kopieren",
   "app.iosShortcutTokenCopied": "Shortcut-Token in die Zwischenablage kopiert",
-  "app.iosShortcutTokenReady": "Shortcut-Token bereit"
+  "app.iosShortcutTokenReady": "Shortcut-Token bereit",
+  "folderExclusion.title": "Große Ordner ausschließen",
+  "folderExclusion.savingsOne": "1 Datei übersprungen · {size} gespart",
+  "folderExclusion.savingsMany": "{count} Dateien übersprungen · {size} gespart",
+  "folderExclusion.noneExcluded": "Alle Ordner eingeschlossen",
+  "folderExclusion.presetChipExcludeAria": "{name} ausschließen ({count} Dateien, {size})",
+  "folderExclusion.presetChipIncludeAria": "{name} einschließen ({count} Dateien, {size})",
+  "folderExclusion.subfoldersToggle": "Unterordner ({included}/{total})",
+  "folderExclusion.heavyBadge": "Groß",
+  "folderExclusion.excludedTag": "Ausgeschlossen"
 }

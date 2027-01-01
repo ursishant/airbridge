@@ -84,7 +84,7 @@ interface AirDropRadarProps {
   onRemoveStagedItem?: (id: string) => void;
   onRemoveStagedItems?: (ids: Set<string>) => void;
   onClearStagedItems?: () => void;
-  onSendStaged?: () => void;
+  onSendStaged?: (itemsToSend?: StagedItem[]) => void;
   isSendingStaged?: boolean;
   isGlobalDragging?: boolean;
 }
@@ -313,7 +313,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
               onRemoveItem={(id) => onRemoveStagedItem?.(id)}
               onRemoveItems={(ids) => onRemoveStagedItems?.(ids)}
               onClearAll={() => onClearStagedItems?.()}
-              onSend={() => onSendStaged?.()}
+              onSend={(itemsToSend) => onSendStaged?.(itemsToSend)}
             />
           </Suspense>
         ) : (

@@ -1853,5 +1853,14 @@
   "app.iosShortcutUrlCopied": "URL de subida copiada al portapapeles",
   "app.iosShortcutCopyToken": "Copiar token",
   "app.iosShortcutTokenCopied": "Token del atajo copiado al portapapeles",
-  "app.iosShortcutTokenReady": "Token del atajo listo"
+  "app.iosShortcutTokenReady": "Token del atajo listo",
+  "folderExclusion.title": "Excluir carpetas pesadas",
+  "folderExclusion.savingsOne": "Omitiendo 1 archivo · {size} ahorrados",
+  "folderExclusion.savingsMany": "Omitiendo {count} archivos · {size} ahorrados",
+  "folderExclusion.noneExcluded": "Todas las carpetas incluidas",
+  "folderExclusion.presetChipExcludeAria": "Excluir {name} ({count} archivos, {size})",
+  "folderExclusion.presetChipIncludeAria": "Incluir {name} ({count} archivos, {size})",
+  "folderExclusion.subfoldersToggle": "Subcarpetas ({included}/{total})",
+  "folderExclusion.heavyBadge": "Pesada",
+  "folderExclusion.excludedTag": "Excluido"
 }

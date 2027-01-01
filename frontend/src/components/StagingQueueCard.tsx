@@ -23,9 +23,14 @@ import {
   evaluateStagingCapacity,
   evaluateStagingEncryptionState,
   groupStagedItems,
-  summarizeStagedItems,
   type StagedItem,
 } from '../utils/stagingQueue';
+import type { HeavyDirectorySegment } from '../utils/folderUpload';
+import {
+  computeFolderExclusionPlan,
+  type SubfolderChecklistGroup,
+} from '../utils/folderExclusion';
+import { FolderExclusionPanel } from './FolderExclusionPanel';
 import { M3PhotosIcon } from './M3Icons';
 import { useTranslation } from '../i18n';
 import { LiveStatusRegion } from './LiveStatusRegion';
@@ -56,7 +61,7 @@ export interface StagingQueueCardProps {
   onRemoveItem: (id: string) => void;
   onRemoveItems: (ids: Set<string>) => void;
   onClearAll: () => void;
-  onSend: () => void;
+  onSend: (itemsToSend?: StagedItem[]) => void;
 }
 
 const StagedItemIcon: React.FC<{ item: StagedItem }> = ({ item }) => {
@@ -157,14 +162,71 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
   const { t, locale } = useTranslation();
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [groupVisibleCounts, setGroupVisibleCounts] = useState<Map<string, number>>(() => new Map());
+  const [includedHeavyPresets, setIncludedHeavyPresets] = useState<Set<HeavyDirectorySegment>>(() => new Set());
+  const [excludedSubfolders, setExcludedSubfolders] = useState<Set<string>>(() => new Set());
   const webCryptoReady = isWebCryptoAvailable();
 
-  const { fileCount, totalBytes } = useMemo(() => summarizeStagedItems(items), [items]);
+  const exclusionPlan = useMemo(
+    () => computeFolderExclusionPlan(items, includedHeavyPresets, excludedSubfolders),
+    [items, includedHeavyPresets, excludedSubfolders],
+  );
+  const fileCount = exclusionPlan.includedCount;
+  const totalBytes = exclusionPlan.includedBytes;
   const isGroupedMode = items.length > LARGE_BATCH_GROUP_THRESHOLD;
   const groups = useMemo(
     () => (isGroupedMode ? groupStagedItems(items) : []),
     [isGroupedMode, items],
   );
+
+  const handleTogglePreset = (segment: HeavyDirectorySegment) => {
+    const isCurrentlyExcluded = !includedHeavyPresets.has(segment);
+    setIncludedHeavyPresets((prev) => {
+      const next = new Set(prev);
+      if (isCurrentlyExcluded) {
+        next.add(segment);
+      } else {
+        next.delete(segment);
+      }
+      return next;
+    });
+    if (isCurrentlyExcluded) {
+      setExcludedSubfolders((prev) => {
+        if (prev.size === 0) return prev;
+        let changed = false;
+        const next = new Set(prev);
+        for (const group of exclusionPlan.subfolderGroups) {
+          if (group.heavyPreset === segment && next.delete(group.key)) {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  };
+
+  const handleToggleSubfolder = (group: SubfolderChecklistGroup) => {
+    if (group.isExcluded) {
+      setExcludedSubfolders((prev) => {
+        if (!prev.has(group.key)) return prev;
+        const next = new Set(prev);
+        next.delete(group.key);
+        return next;
+      });
+      if (group.heavyPreset && !includedHeavyPresets.has(group.heavyPreset)) {
+        setIncludedHeavyPresets((prev) => {
+          const next = new Set(prev);
+          next.add(group.heavyPreset!);
+          return next;
+        });
+      }
+    } else {
+      setExcludedSubfolders((prev) => {
+        const next = new Set(prev);
+        next.add(group.key);
+        return next;
+      });
+    }
+  };
 
   const toggleGroup = (key: string) => {
     setExpandedGroups((prev) => {
@@ -357,6 +419,16 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
         </div>
       )}
 
+      {/* Pre-upload Folder Exclusion Presets & Subfolder Checklist */}
+      <FolderExclusionPanel
+        heavyPresets={exclusionPlan.heavyPresets}
+        subfolderGroups={exclusionPlan.subfolderGroups}
+        excludedCount={exclusionPlan.excludedCount}
+        excludedBytes={exclusionPlan.excludedBytes}
+        onTogglePreset={handleTogglePreset}
+        onToggleSubfolder={handleToggleSubfolder}
+      />
+
       {/* Scrollable Staged Files List */}
       {isGroupedMode ? (
         <ul
@@ -421,18 +493,34 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
 
                 {isExpanded && (
                   <ul className="mt-1 ms-7 ps-3 space-y-1 border-s" style={{ borderColor: 'var(--border)' }}>
-                    {visibleItems.map((item) => (
-                      <li key={item.id} className="flex items-center justify-between gap-2 py-1.5 px-1">
+                    {visibleItems.map((item) => {
+                      const isExcluded = exclusionPlan.excludedItemSet.has(item);
+                      return (
+                      <li
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 py-1.5 px-1"
+                      >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <StagedItemIcon item={item} />
                           <div className="flex items-center gap-2 min-w-0">
                             <span
-                              className="text-xs sm:text-sm font-medium truncate"
-                              style={{ color: 'var(--text-primary)' }}
+                              className={`text-xs sm:text-sm font-medium truncate ${isExcluded ? 'line-through' : ''}`}
+                              style={{ color: isExcluded ? 'var(--text-secondary)' : 'var(--text-primary)' }}
                               title={item.relativePath}
                             >
                               {item.relativePath}
                             </span>
+                            {isExcluded && (
+                              <span
+                                className="text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0"
+                                style={{
+                                  background: 'var(--surface-alt)',
+                                  color: 'var(--text-secondary)',
+                                }}
+                              >
+                                {t('folderExclusion.excludedTag')}
+                              </span>
+                            )}
                             <span
                               className="text-xs tabular-nums shrink-0"
                               style={{ color: 'var(--text-tertiary)' }}
@@ -451,7 +539,8 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                           <X className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       </li>
-                    ))}
+                      );
+                    })}
                     {remainingCount > 0 && (
                       <li className="pt-1 pb-1.5">
                         <button
@@ -480,7 +569,9 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
           aria-label={t('stagingQueue.stagedFiles')}
           data-testid="staged-files-list"
         >
-          {items.map((item) => (
+          {items.map((item) => {
+            const isExcluded = exclusionPlan.excludedItemSet.has(item);
+            return (
             <li
               key={item.id}
               className="flex items-center justify-between gap-3 py-2.5 px-1"
@@ -490,8 +581,8 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                 <StagedItemIcon item={item} />
                 <div className="flex items-center gap-2 min-w-0">
                   <span
-                    className="text-sm font-medium truncate"
-                    style={{ color: 'var(--text-primary)' }}
+                    className={`text-sm font-medium truncate ${isExcluded ? 'line-through' : ''}`}
+                    style={{ color: isExcluded ? 'var(--text-secondary)' : 'var(--text-primary)' }}
                     title={item.relativePath}
                   >
                     {item.folderPath ? (
@@ -503,6 +594,17 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                       item.name
                     )}
                   </span>
+                  {isExcluded && (
+                    <span
+                      className="text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0"
+                      style={{
+                        background: 'var(--surface-alt)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      {t('folderExclusion.excludedTag')}
+                    </span>
+                  )}
                   <span
                     className="text-xs tabular-nums shrink-0"
                     style={{ color: 'var(--text-tertiary)' }}
@@ -537,7 +639,8 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
                 </button>
               </div>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
 
@@ -635,7 +738,7 @@ export const StagingQueueCard: React.FC<StagingQueueCardProps> = ({
 
         <button
           type="button"
-          onClick={onSend}
+          onClick={() => onSend(exclusionPlan.includedItems)}
           disabled={!encryptionState.canSend}
           className="ab-btn ab-btn-primary h-10 px-4 sm:px-5 text-xs sm:text-sm tabular-nums w-full sm:w-auto"
           data-testid="staging-send-btn"

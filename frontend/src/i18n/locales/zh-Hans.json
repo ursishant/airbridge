@@ -1853,5 +1853,14 @@
   "app.iosShortcutUrlCopied": "已复制上传地址到剪贴板",
   "app.iosShortcutCopyToken": "复制令牌",
   "app.iosShortcutTokenCopied": "已复制快捷指令令牌到剪贴板",
-  "app.iosShortcutTokenReady": "快捷指令令牌已就绪"
+  "app.iosShortcutTokenReady": "快捷指令令牌已就绪",
+  "folderExclusion.title": "排除大型文件夹",
+  "folderExclusion.savingsOne": "已跳过 1 个文件 · 节省 {size}",
+  "folderExclusion.savingsMany": "已跳过 {count} 个文件 · 节省 {size}",
+  "folderExclusion.noneExcluded": "已包含所有文件夹",
+  "folderExclusion.presetChipExcludeAria": "排除 {name}（{count} 个文件，{size}）",
+  "folderExclusion.presetChipIncludeAria": "包含 {name}（{count} 个文件，{size}）",
+  "folderExclusion.subfoldersToggle": "子文件夹 ({included}/{total})",
+  "folderExclusion.heavyBadge": "大型",
+  "folderExclusion.excludedTag": "已排除"
 }

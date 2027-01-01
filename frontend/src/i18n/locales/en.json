@@ -1853,5 +1853,14 @@
   "app.iosShortcutUrlCopied": "Upload URL copied to clipboard",
   "app.iosShortcutCopyToken": "Copy Token",
   "app.iosShortcutTokenCopied": "Shortcut token copied to clipboard",
-  "app.iosShortcutTokenReady": "Shortcut token ready"
+  "app.iosShortcutTokenReady": "Shortcut token ready",
+  "folderExclusion.title": "Exclude heavy folders",
+  "folderExclusion.savingsOne": "Skipping 1 file · {size} saved",
+  "folderExclusion.savingsMany": "Skipping {count} files · {size} saved",
+  "folderExclusion.noneExcluded": "All folders included",
+  "folderExclusion.presetChipExcludeAria": "Exclude {name} ({count} files, {size})",
+  "folderExclusion.presetChipIncludeAria": "Include {name} ({count} files, {size})",
+  "folderExclusion.subfoldersToggle": "Subfolders ({included}/{total})",
+  "folderExclusion.heavyBadge": "Heavy",
+  "folderExclusion.excludedTag": "Excluded"
 }

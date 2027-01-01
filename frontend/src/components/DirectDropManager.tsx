@@ -75,7 +75,13 @@ import { withTransferGuard } from '../utils/transferGuard';
 import {
   extractFilesFromList,
   scanDataTransferItems,
+  type HeavyDirectorySegment,
 } from '../utils/folderUpload';
+import {
+  computeFolderExclusionPlan,
+  type SubfolderChecklistGroup,
+} from '../utils/folderExclusion';
+import { FolderExclusionPanel } from './FolderExclusionPanel';
 import {
   buildBatchRowsFromComposerItems,
   buildIncomingBatchRows,
@@ -297,6 +303,13 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const [alwaysAcceptChecked, setAlwaysAcceptChecked] = useState(false);
   const [composerPeer, setComposerPeer] = useState<{ peerId: string; peerName: string } | null>(null);
   const [composerItems, setComposerItems] = useState<DirectBatchComposerItem[]>([]);
+  const [composerIncludedPresets, setComposerIncludedPresets] = useState<Set<HeavyDirectorySegment>>(
+    () => new Set(),
+  );
+  const [composerExcludedSubfolders, setComposerExcludedSubfolders] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [composerVisibleLimit, setComposerVisibleLimit] = useState(50);
   const [deliveryMode, setDeliveryMode] = useState<DirectDeliveryMode>('direct');
   const [isComposerDragOver, setIsComposerDragOver] = useState(false);
   const [batchState, setBatchState] = useState<DirectBatchState>(INITIAL_DIRECT_BATCH_STATE);
@@ -589,6 +602,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     setAlwaysAcceptChecked(false);
     setComposerPeer(null);
     setComposerItems([]);
+    setComposerIncludedPresets(new Set());
+    setComposerExcludedSubfolders(new Set());
+    setComposerVisibleLimit(50);
     setDeliveryMode('direct');
     setIsComposerDragOver(false);
     setFailedThumbnails({});
@@ -1523,6 +1539,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       activeBatchCtxRef.current = null;
       dispatchBatch({ type: 'RESET' });
       setComposerItems(req.items);
+      setComposerIncludedPresets(new Set());
+      setComposerExcludedSubfolders(new Set());
+      setComposerVisibleLimit(50);
       setDeliveryMode('direct');
       setIsComposerDragOver(false);
       setComposerPeer({ peerId: req.peerId, peerName: req.peerName });
@@ -3409,17 +3428,84 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     [locale, showToast, t]
   );
 
+  const composerExclusionPlan = useMemo(
+    () =>
+      computeFolderExclusionPlan(
+        composerItems,
+        composerIncludedPresets,
+        composerExcludedSubfolders,
+      ),
+    [composerItems, composerIncludedPresets, composerExcludedSubfolders],
+  );
+
+  const handleToggleComposerPreset = useCallback(
+    (segment: HeavyDirectorySegment) => {
+      const isCurrentlyExcluded = !composerIncludedPresets.has(segment);
+      setComposerIncludedPresets((prev) => {
+        const next = new Set(prev);
+        if (isCurrentlyExcluded) {
+          next.add(segment);
+        } else {
+          next.delete(segment);
+        }
+        return next;
+      });
+      if (isCurrentlyExcluded) {
+        setComposerExcludedSubfolders((prev) => {
+          if (prev.size === 0) return prev;
+          let changed = false;
+          const next = new Set(prev);
+          for (const group of composerExclusionPlan.subfolderGroups) {
+            if (group.heavyPreset === segment && next.delete(group.key)) {
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+    },
+    [composerIncludedPresets, composerExclusionPlan.subfolderGroups],
+  );
+
+  const handleToggleComposerSubfolder = useCallback(
+    (group: SubfolderChecklistGroup) => {
+      if (group.isExcluded) {
+        setComposerExcludedSubfolders((prev) => {
+          if (!prev.has(group.key)) return prev;
+          const next = new Set(prev);
+          next.delete(group.key);
+          return next;
+        });
+        if (group.heavyPreset && !composerIncludedPresets.has(group.heavyPreset)) {
+          setComposerIncludedPresets((prev) => {
+            const next = new Set(prev);
+            next.add(group.heavyPreset!);
+            return next;
+          });
+        }
+      } else {
+        setComposerExcludedSubfolders((prev) => {
+          const next = new Set(prev);
+          next.add(group.key);
+          return next;
+        });
+      }
+    },
+    [composerIncludedPresets],
+  );
+
   const handleSubmitComposer = useCallback(() => {
-    if (composerItems.length === 0 || !composerPeer) return;
+    const itemsToSend = composerExclusionPlan.includedItems;
+    if (itemsToSend.length === 0 || !composerPeer) return;
     if (deliveryMode === 'vault' && onFallbackToVault) {
-      const itemsToUpload = [...composerItems];
+      const itemsToUpload = [...itemsToSend];
       const targetId = composerPeer.peerId;
       resetAll();
       onFallbackToVault(itemsToUpload, targetId);
       return;
     }
-    startBatchSend(composerPeer.peerId, composerPeer.peerName, composerItems);
-  }, [composerItems, composerPeer, deliveryMode, onFallbackToVault, resetAll, startBatchSend]);
+    startBatchSend(composerPeer.peerId, composerPeer.peerName, itemsToSend);
+  }, [composerExclusionPlan.includedItems, composerPeer, deliveryMode, onFallbackToVault, resetAll, startBatchSend]);
 
   const handleRemoveComposerItem = useCallback(
     (item: DirectBatchComposerItem, idx: number) => {
@@ -3435,13 +3521,13 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   );
 
   const composerSummary = useMemo(() => {
-    let totalBytes = 0;
-    for (const item of composerItems) {
-      totalBytes += item.file.size;
-    }
     const folderName = detectCommonRootFolder(composerItems.map((i) => i.relativePath));
-    return { count: composerItems.length, totalBytes, folderName };
-  }, [composerItems]);
+    return {
+      count: composerExclusionPlan.includedCount,
+      totalBytes: composerExclusionPlan.includedBytes,
+      folderName,
+    };
+  }, [composerItems, composerExclusionPlan.includedCount, composerExclusionPlan.includedBytes]);
 
   const batchProgressSummary = useMemo(() => {
     if (
@@ -3756,6 +3842,19 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
             </div>
           </div>
 
+          {/* Pre-upload Folder Exclusion Presets & Subfolder Checklist */}
+          {composerItems.length > 0 && (
+            <FolderExclusionPanel
+              heavyPresets={composerExclusionPlan.heavyPresets}
+              subfolderGroups={composerExclusionPlan.subfolderGroups}
+              excludedCount={composerExclusionPlan.excludedCount}
+              excludedBytes={composerExclusionPlan.excludedBytes}
+              onTogglePreset={handleToggleComposerPreset}
+              onToggleSubfolder={handleToggleComposerSubfolder}
+              compact
+            />
+          )}
+
           {/* File List or Drop Empty State */}
           {composerItems.length === 0 ? (
             <div
@@ -3784,8 +3883,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
               }}
               data-testid="direct-composer-list"
             >
-              {composerItems.map((item, idx) => {
+              {composerItems.slice(0, composerVisibleLimit).map((item, idx) => {
                 const subpath = getDisplayFolderSubpath(item.relativePath, composerSummary.folderName);
+                const isExcluded = composerExclusionPlan.excludedItemSet.has(item);
                 return (
                   <div
                     key={`${item.relativePath}-${item.file.size}-${idx}`}
@@ -3795,9 +3895,25 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                     <div className="flex items-center gap-2.5 min-w-0">
                       {renderFileTypeIcon(item.file.name, item.file.type || '', false)}
                       <div className="min-w-0">
-                        <p className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                          {item.file.name}
-                        </p>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p
+                            className={`text-xs font-medium truncate ${isExcluded ? 'line-through' : ''}`}
+                            style={{ color: isExcluded ? 'var(--text-secondary)' : 'var(--text-primary)' }}
+                          >
+                            {item.file.name}
+                          </p>
+                          {isExcluded && (
+                            <span
+                              className="text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0"
+                              style={{
+                                background: 'var(--surface)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              {t('folderExclusion.excludedTag')}
+                            </span>
+                          )}
+                        </div>
                         {subpath && (
                           <p className="text-[11px] font-mono truncate" style={{ color: 'var(--text-tertiary)' }}>
                             {subpath}/
@@ -3829,6 +3945,21 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
                   </div>
                 );
               })}
+              {composerItems.length > composerVisibleLimit && (
+                <div className="px-3.5 py-2 text-center" style={{ borderColor: 'var(--border)' }}>
+                  <button
+                    type="button"
+                    onClick={() => setComposerVisibleLimit((prev) => prev + 50)}
+                    className="min-h-[28px] text-xs font-medium px-2.5 py-1 rounded-lg hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    {t('stagingQueue.showMore', {
+                      count: Math.min(composerItems.length - composerVisibleLimit, 50),
+                      remaining: (composerItems.length - composerVisibleLimit).toLocaleString(locale),
+                    })}
+                  </button>
+                </div>
+              )}
             </ScrollableRegion>
           )}
         </div>

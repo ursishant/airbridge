@@ -1853,5 +1853,14 @@
   "app.iosShortcutUrlCopied": "URL d’envoi copiée dans le presse-papiers",
   "app.iosShortcutCopyToken": "Copier le jeton",
   "app.iosShortcutTokenCopied": "Jeton du raccourci copié dans le presse-papiers",
-  "app.iosShortcutTokenReady": "Jeton du raccourci prêt"
+  "app.iosShortcutTokenReady": "Jeton du raccourci prêt",
+  "folderExclusion.title": "Exclure les dossiers volumineux",
+  "folderExclusion.savingsOne": "1 fichier ignoré · {size} économisés",
+  "folderExclusion.savingsMany": "{count} fichiers ignorés · {size} économisés",
+  "folderExclusion.noneExcluded": "Tous les dossiers inclus",
+  "folderExclusion.presetChipExcludeAria": "Exclure {name} ({count} fichiers, {size})",
+  "folderExclusion.presetChipIncludeAria": "Inclure {name} ({count} fichiers, {size})",
+  "folderExclusion.subfoldersToggle": "Sous-dossiers ({included}/{total})",
+  "folderExclusion.heavyBadge": "Volumineux",
+  "folderExclusion.excludedTag": "Exclu"
 }

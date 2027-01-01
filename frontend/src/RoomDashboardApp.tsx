@@ -139,6 +139,7 @@ import {
   scanDataTransferItems,
   extractFilesFromList,
   partitionHiddenFiles,
+  hasHeavyDirectoryPaths,
   type TraversedFile,
 } from './utils/folderUpload';
 import type { DirectBatchComposerItem, DirectBatchComposerRequest } from './utils/directBatch';
@@ -1102,7 +1103,8 @@ const RoomDashboardContent: React.FC = () => {
 
     const totalDropBytes = shareable.reduce((sum, item) => sum + (item.file.size || 0), 0);
     const capacity = evaluateStagingCapacity(totalDropBytes, serverInfo?.availableUploadBytes);
-    if (instantSend && !encryptEnabled && stagedItems.length === 0 && !capacity.isOverCapacity) {
+    const hasHeavyDirs = hasHeavyDirectoryPaths(rawShareable);
+    if (instantSend && !encryptEnabled && stagedItems.length === 0 && !capacity.isOverCapacity && !hasHeavyDirs) {
       const targetIds = explicitTargetIds && explicitTargetIds.length > 0 ? explicitTargetIds : selectedTargetIds;
       dispatchUpload(shareable, targetIds, false);
       if (activeTabRef.current !== 'files') {
@@ -1540,10 +1542,11 @@ const RoomDashboardContent: React.FC = () => {
     });
   };
 
-  const handleSendStaged = async () => {
-    if (isSendingStaged || stagedItems.length === 0) return;
+  const handleSendStaged = async (itemsToSend?: typeof stagedItems) => {
+    const activeItems = itemsToSend ?? stagedItems;
+    if (isSendingStaged || activeItems.length === 0) return;
 
-    const { totalBytes } = summarizeStagedItems(stagedItems);
+    const { totalBytes } = summarizeStagedItems(activeItems);
     const precheck = validatePreUpload({
       isOfficeLocked,
       isHost: Boolean(serverInfo?.isHost),
@@ -1560,7 +1563,7 @@ const RoomDashboardContent: React.FC = () => {
       return;
     }
 
-    const batchToSend: TraversedFile[] = stagedItems.map((item) => ({
+    const batchToSend: TraversedFile[] = activeItems.map((item) => ({
       file: item.file,
       relativePath: item.relativePath,
     }));

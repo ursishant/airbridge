@@ -1853,5 +1853,14 @@
   "app.iosShortcutUrlCopied": "アップロードURLをクリップボードにコピーしました",
   "app.iosShortcutCopyToken": "トークンをコピー",
   "app.iosShortcutTokenCopied": "ショートカットトークンをクリップボードにコピーしました",
-  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました"
+  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました",
+  "folderExclusion.title": "大容量フォルダを除外",
+  "folderExclusion.savingsOne": "1 件をスキップ · {size} 節約",
+  "folderExclusion.savingsMany": "{count} 件をスキップ · {size} 節約",
+  "folderExclusion.noneExcluded": "すべてのフォルダを含める",
+  "folderExclusion.presetChipExcludeAria": "{name} を除外（{count} 件、{size}）",
+  "folderExclusion.presetChipIncludeAria": "{name} を含める（{count} 件、{size}）",
+  "folderExclusion.subfoldersToggle": "サブフォルダ ({included}/{total})",
+  "folderExclusion.heavyBadge": "大容量",
+  "folderExclusion.excludedTag": "除外済み"
 }
