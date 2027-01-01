@@ -541,6 +541,25 @@ describe('i18n core locale resolution & typed catalogs', () => {
     // - preflight.error.*: locale.ts PREFLIGHT_ERROR_KEY_MAP and UNKNOWN fallback
     const DYNAMIC_KEY_PREFIXES = ['accent.', 'preflight.error.'] as const;
 
+    // Legacy keys previously used only by the removed FolderBrowser component;
+    // retained in the 8 locale catalogs pending a dedicated locale-pruning PR.
+    const LEGACY_ALLOWLISTED_KEYS = new Set<TranslationKey>([
+      'common.back',
+      'folder.clearSearch',
+      'folder.searchAriaLabel',
+      'folderBrowser.backToVault',
+      'folderBrowser.downloadFolder',
+      'folderBrowser.emptyFolder',
+      'folderBrowser.noMatchingFilesDesc',
+      'folderBrowser.renameFileFailed',
+      'folderBrowser.searchClearedPlural',
+      'folderBrowser.searchClearedSingle',
+      'folderBrowser.searchInFolder',
+      'folderBrowser.searchMatchesPlural',
+      'folderBrowser.searchMatchesSingle',
+      'folderBrowser.searchNoMatches',
+    ]);
+
     const testDir = path.dirname(fileURLToPath(import.meta.url));
     const srcDir = path.resolve(testDir, '../src');
     const localesDir = path.resolve(srcDir, 'i18n/locales');
@@ -565,6 +584,9 @@ describe('i18n core locale resolution & typed catalogs', () => {
     const enCatalog = await loadLocaleCatalog('en');
     const unreferencedKeys = (Object.keys(enCatalog) as TranslationKey[]).filter((key) => {
       if (DYNAMIC_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+        return false;
+      }
+      if (LEGACY_ALLOWLISTED_KEYS.has(key)) {
         return false;
       }
       return !(
@@ -891,12 +913,6 @@ describe('i18n core locale resolution & typed catalogs', () => {
     assert.ok(roomSrc.includes('getFallbackLang'));
     assert.ok(!roomSrc.includes('DeferredEnglishText'));
     assert.ok(!roomSrc.includes('H58_DEFERRED_EN'));
-
-    const folderSrc = readSrc('../src/components/FolderBrowser.tsx');
-    assert.ok(folderSrc.includes("folderBrowser.searchClearedSingle"));
-    assert.ok(folderSrc.includes("folderBrowser.searchNoMatches"));
-    assert.ok(folderSrc.includes('getFallbackLang'));
-    assert.ok(!folderSrc.includes('DeferredEnglishText'));
 
     const fileTransferSrc = readSrc('../src/components/FileTransfer.tsx');
     assert.ok(fileTransferSrc.includes("t('fileTransfer.filterAll'"));
@@ -1597,13 +1613,6 @@ describe('i18n core locale resolution & typed catalogs', () => {
       },
       {
         relPath: 'components/FileTransfer.tsx',
-        checkJsx: true,
-        checkToast: true,
-        requireToastSeverity: true,
-        forbidDeferredEnglish: true,
-      },
-      {
-        relPath: 'components/FolderBrowser.tsx',
         checkJsx: true,
         checkToast: true,
         requireToastSeverity: true,
