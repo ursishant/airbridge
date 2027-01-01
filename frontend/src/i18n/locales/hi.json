@@ -1853,5 +1853,15 @@
   "app.iosShortcutUrlCopied": "अपलोड URL क्लिपबोर्ड पर कॉपी हो गया",
   "app.iosShortcutCopyToken": "टोकन कॉपी करें",
   "app.iosShortcutTokenCopied": "शॉर्टकट टोकन क्लिपबोर्ड पर कॉपी हो गया",
-  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है"
+  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है",
+  "tools.mediaAudioOutputs": "ऑडियो आउटपुट",
+  "tools.mediaAudioOutputCountOne": "1 डिवाइस",
+  "tools.mediaAudioOutputCount": "{count} डिवाइस",
+  "tools.mediaAudioOutputDefault": "डिफ़ॉल्ट",
+  "tools.mediaAudioOutputActive": "ऑडियो आउटपुट: {name}",
+  "tools.mediaAudioOutputSelectAria": "{name} को डिफ़ॉल्ट ऑडियो आउटपुट सेट करें",
+  "tools.mediaOutputMuteAria": "{name} म्यूट करें",
+  "tools.mediaOutputVolumeAria": "{name} वॉल्यूम",
+  "tools.mediaAudioOutputsExpand": "ऑडियो आउटपुट दिखाएं",
+  "tools.mediaAudioOutputsCollapse": "ऑडियो आउटपुट छिपाएं"
 }

@@ -1853,5 +1853,15 @@
   "app.iosShortcutUrlCopied": "URL de subida copiada al portapapeles",
   "app.iosShortcutCopyToken": "Copiar token",
   "app.iosShortcutTokenCopied": "Token del atajo copiado al portapapeles",
-  "app.iosShortcutTokenReady": "Token del atajo listo"
+  "app.iosShortcutTokenReady": "Token del atajo listo",
+  "tools.mediaAudioOutputs": "Salidas de audio",
+  "tools.mediaAudioOutputCountOne": "1 dispositivo",
+  "tools.mediaAudioOutputCount": "{count} dispositivos",
+  "tools.mediaAudioOutputDefault": "Predeterminado",
+  "tools.mediaAudioOutputActive": "Salida de audio: {name}",
+  "tools.mediaAudioOutputSelectAria": "Establecer {name} como salida de audio predeterminada",
+  "tools.mediaOutputMuteAria": "Silenciar {name}",
+  "tools.mediaOutputVolumeAria": "Volumen de {name}",
+  "tools.mediaAudioOutputsExpand": "Mostrar salidas de audio",
+  "tools.mediaAudioOutputsCollapse": "Ocultar salidas de audio"
 }

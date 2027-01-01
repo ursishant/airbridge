@@ -3276,6 +3276,10 @@ export function useWebSocket(options?: UseWebSocketOptions) {
       wsRef.current.send(JSON.stringify(payload));
       return true;
     };
+    const sendSink = (type: string, outputId: string, extra?: Record<string, unknown>): boolean => {
+      const cleaned = outputId.trim();
+      return cleaned ? sendMediaWs({ type, outputId: cleaned, ...extra }) : false;
+    };
     return {
       requestState: () => {
         if (!isOfficeLocked && wsRef.current?.readyState === WebSocket.OPEN) {
@@ -3294,6 +3298,12 @@ export function useWebSocket(options?: UseWebSocketOptions) {
         sendMediaWs({ type: 'volume_set', volume: clampVolumePercent(volume) }),
       setMute: (muted?: boolean): boolean =>
         sendMediaWs(typeof muted === 'boolean' ? { type: 'volume_mute', muted } : { type: 'volume_mute' }),
+      selectAudioOutput: (outputId: string): boolean =>
+        sendSink('audio_output_select', outputId),
+      setSinkVolume: (outputId: string, volume: number): boolean =>
+        sendSink('volume_set', outputId, { volume: clampVolumePercent(volume) }),
+      setSinkMute: (outputId: string, muted?: boolean): boolean =>
+        sendSink('volume_mute', outputId, typeof muted === 'boolean' ? { muted } : undefined),
     };
   }, [isOfficeLocked, showToast]);
 

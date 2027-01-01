@@ -28,39 +28,59 @@ const (
 	MaxArtworkBytes        = 512 * 1024
 	MaxArtworkCacheEntries = 8
 	MaxPositionMs          = int64(7 * 24 * 60 * 60 * 1000)
+	MaxAudioOutputs        = 20
+	MaxAudioOutputNameLen  = 128
 )
 
 var (
-	rePactlPct        = regexp.MustCompile(`(\d{1,3})\s*%`)
-	reArtworkHash     = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	reSafePlayerName  = regexp.MustCompile(`^[a-zA-Z0-9._!:@/ -]{1,128}$`)
-	macNowPlayingBins = []string{"media-control", "airbridge-nowplaying"}
+	rePactlPct         = regexp.MustCompile(`(\d{1,3})\s*%`)
+	reArtworkHash      = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	reSafePlayerName   = regexp.MustCompile(`^[a-zA-Z0-9._!:@/ -]{1,128}$`)
+	reSafeOutputID     = regexp.MustCompile(`^[a-zA-Z0-9{][a-zA-Z0-9._:{}\[\]()/@+ -]{0,255}$`)
+	reDigitsOnly       = regexp.MustCompile(`^\d+$`)
+	rePactlSinkHeader  = regexp.MustCompile(`(?m)^Sink #\d+`)
+	macNowPlayingBins  = []string{"media-control", "airbridge-nowplaying"}
+	macAudioSwitchBins = []string{"SwitchAudioSource"}
 )
+
+// AudioOutput describes a single host playback sink/endpoint.
+type AudioOutput struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Volume       *int   `json:"volume"`
+	Muted        *bool  `json:"muted"`
+	IsDefault    bool   `json:"isDefault"`
+	CanSetVolume bool   `json:"canSetVolume"`
+	CanMute      bool   `json:"canMute"`
+}
 
 // Capabilities describes available host media and volume controls.
 type Capabilities struct {
-	Media      bool   `json:"media"`
-	Volume     bool   `json:"volume"`
-	Platform   string `json:"platform"`
-	NowPlaying bool   `json:"nowPlaying,omitempty"`
+	Media         bool   `json:"media"`
+	Volume        bool   `json:"volume"`
+	OutputSwitch  bool   `json:"outputSwitch"`
+	PerSinkVolume bool   `json:"perSinkVolume"`
+	Platform      string `json:"platform"`
+	NowPlaying    bool   `json:"nowPlaying,omitempty"`
 }
 
 // MediaState matches the shared Node/Go wire payload for media_state_update.
 type MediaState struct {
-	Enabled      bool         `json:"enabled"`
-	Title        string       `json:"title"`
-	Artist       string       `json:"artist"`
-	Status       string       `json:"status"`
-	PositionMs   *int64       `json:"positionMs"`
-	DurationMs   *int64       `json:"durationMs"`
-	CanSeek      bool         `json:"canSeek"`
-	ActivePlayer string       `json:"activePlayer"`
-	Players      []string     `json:"players"`
-	ArtworkHash  *string      `json:"artworkHash"`
-	Volume       *int         `json:"volume"`
-	Muted        *bool        `json:"muted"`
-	Capabilities Capabilities `json:"capabilities"`
-	UpdatedAt    int64        `json:"updatedAt"`
+	Enabled      bool          `json:"enabled"`
+	Title        string        `json:"title"`
+	Artist       string        `json:"artist"`
+	Status       string        `json:"status"`
+	PositionMs   *int64        `json:"positionMs"`
+	DurationMs   *int64        `json:"durationMs"`
+	CanSeek      bool          `json:"canSeek"`
+	ActivePlayer string        `json:"activePlayer"`
+	Players      []string      `json:"players"`
+	ArtworkHash  *string       `json:"artworkHash"`
+	Volume       *int          `json:"volume"`
+	Muted        *bool         `json:"muted"`
+	AudioOutputs []AudioOutput `json:"audioOutputs"`
+	Capabilities Capabilities  `json:"capabilities"`
+	UpdatedAt    int64         `json:"updatedAt"`
 }
 
 // ArtworkEntry represents a validated, cached album art image.
@@ -87,10 +107,12 @@ type CmdSpec struct {
 	Args []string
 }
 
-// CommandOptions configures optional target player and macOS Now Playing helper binary.
+// CommandOptions configures optional target player, audio output, and macOS helper binaries.
 type CommandOptions struct {
-	Player        string
-	NowPlayingBin string
+	Player         string
+	NowPlayingBin  string
+	AudioSwitchBin string
+	OutputID       string
 }
 
 // Runner executes an OS command with context timeout and returns stdout.
@@ -144,6 +166,42 @@ func NormalizePlayerName(raw string) (string, bool) {
 		return "", false
 	}
 	return cleaned, true
+}
+
+// NormalizeAudioOutputID validates a safe host audio output identifier.
+func NormalizeAudioOutputID(raw string, required bool) (string, bool) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		if required {
+			return "", false
+		}
+		return "", true
+	}
+	if !reSafeOutputID.MatchString(cleaned) {
+		return "", false
+	}
+	return cleaned, true
+}
+
+// SanitizeAudioOutputName strips control characters and caps output names at 128 runes.
+func SanitizeAudioOutputName(raw, fallback string) string {
+	clean := func(s string) string {
+		var b strings.Builder
+		b.Grow(len(s))
+		for _, r := range s {
+			if r < 0x20 || r == 0x7f {
+				b.WriteByte(' ')
+			} else {
+				b.WriteRune(r)
+			}
+		}
+		fields := strings.Fields(b.String())
+		return truncateRunes(strings.Join(fields, " "), MaxAudioOutputNameLen)
+	}
+	if name := clean(raw); name != "" {
+		return name
+	}
+	return clean(fallback)
 }
 
 // IsValidArtworkHash checks whether hash is a 64-char lowercase SHA-256 hex digest.
@@ -352,6 +410,27 @@ func findMacNowPlayingBin(lookPath LookPathFunc) string {
 	return ""
 }
 
+func findMacAudioSwitchBin(lookPath LookPathFunc) string {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	for _, bin := range macAudioSwitchBins {
+		if _, err := lookPath(bin); err == nil {
+			return bin
+		}
+	}
+	return ""
+}
+
+func isAllowedMacAudioSwitchBin(bin string) bool {
+	for _, allowed := range macAudioSwitchBins {
+		if bin == allowed {
+			return true
+		}
+	}
+	return false
+}
+
 // ProbeCapabilities inspects available OS media and volume binaries without throwing.
 func ProbeCapabilities(goos string, lookPath LookPathFunc) Capabilities {
 	if lookPath == nil {
@@ -364,24 +443,42 @@ func ProbeCapabilities(goos string, lookPath LookPathFunc) Capabilities {
 	switch goos {
 	case "darwin":
 		npBin := findMacNowPlayingBin(lookPath)
+		switchBin := findMacAudioSwitchBin(lookPath)
 		hasOsascript := hasBin("osascript")
 		return Capabilities{
-			Media:      npBin != "" || hasOsascript,
-			Volume:     hasOsascript,
-			Platform:   "darwin",
-			NowPlaying: npBin != "",
+			Media:         npBin != "" || hasOsascript,
+			Volume:        hasOsascript,
+			OutputSwitch:  switchBin != "",
+			PerSinkVolume: false,
+			Platform:      "darwin",
+			NowPlaying:    npBin != "",
 		}
 	case "linux":
+		hasPactl := hasBin("pactl")
 		return Capabilities{
-			Media:    hasBin("playerctl"),
-			Volume:   hasBin("pactl"),
-			Platform: "linux",
+			Media:         hasBin("playerctl"),
+			Volume:        hasPactl,
+			OutputSwitch:  hasPactl,
+			PerSinkVolume: hasPactl,
+			Platform:      "linux",
 		}
 	case "windows", "win32":
 		ok := hasBin("powershell.exe") || hasBin("powershell")
-		return Capabilities{Media: ok, Volume: ok, Platform: "win32"}
+		return Capabilities{
+			Media:         ok,
+			Volume:        ok,
+			OutputSwitch:  ok,
+			PerSinkVolume: ok,
+			Platform:      "win32",
+		}
 	default:
-		return Capabilities{Media: false, Volume: false, Platform: NodePlatformName(goos)}
+		return Capabilities{
+			Media:         false,
+			Volume:        false,
+			OutputSwitch:  false,
+			PerSinkVolume: false,
+			Platform:      NodePlatformName(goos),
+		}
 	}
 }
 
@@ -540,13 +637,30 @@ func buildWinMediaStateScript(player string) string {
 }
 
 const winAudioCSharp = `using System;
+using System.Text;
 using System.Runtime.InteropServices;
 public class AbAudio {
+  [StructLayout(LayoutKind.Sequential)] struct PropertyKey { public Guid fmtid; public uint pid; }
+  [StructLayout(LayoutKind.Sequential)] struct PropVariant { public ushort vt; public ushort r1; public ushort r2; public ushort r3; public IntPtr p; public IntPtr p2; }
+  [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVariant pvar);
   [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class DevEnum {}
+  [ComImport, Guid("294935CE-F637-4E7C-A41B-AB255460B862")] class PolicyConfigVistaClient {}
   [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-  interface IMMDeviceEnumerator { int NotImpl(); int GetDefaultAudioEndpoint(int df, int role, out IMMDevice dev); }
+  interface IMMDeviceEnumerator {
+    int EnumAudioEndpoints(int df, int stateMask, out IMMDeviceCollection devices);
+    int GetDefaultAudioEndpoint(int df, int role, out IMMDevice dev);
+    int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice dev);
+  }
+  [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IMMDeviceCollection { int GetCount(out uint count); int Item(uint index, out IMMDevice device); }
   [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-  interface IMMDevice { int Activate(ref Guid id, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object iface); }
+  interface IMMDevice {
+    int Activate(ref Guid id, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+    int OpenPropertyStore(int stgmAccess, out IPropertyStore props);
+    int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+  }
+  [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPropertyStore { int GetCount(out uint c); int GetAt(uint i, out PropertyKey k); int GetValue(ref PropertyKey k, out PropVariant v); }
   [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
   interface IAudioEndpointVolume {
     int _0(); int _1(); int _2(); int _3();
@@ -556,17 +670,62 @@ public class AbAudio {
     int SetMute([MarshalAs(UnmanagedType.Bool)] bool muted, Guid ctx);
     int GetMute([MarshalAs(UnmanagedType.Bool)] out bool muted);
   }
-  static IAudioEndpointVolume Ep() {
-    var en = (IMMDeviceEnumerator)(new DevEnum());
-    IMMDevice dev; en.GetDefaultAudioEndpoint(0, 1, out dev);
+  [ComImport, Guid("568b9108-44bf-40b4-9006-86afe5b5a620"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPolicyConfigVista {
+    int _0(); int _1(); int _2(); int _3(); int _4(); int _5(); int _6(); int _7(); int _8();
+    int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string wszDeviceId, int role);
+  }
+  static IAudioEndpointVolume EpFor(IMMDevice dev) {
     var iid = typeof(IAudioEndpointVolume).GUID;
     object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o);
     return (IAudioEndpointVolume)o;
   }
-  public static string Get() { var e = Ep(); float v; bool m; e.GetMasterVolumeLevelScalar(out v); e.GetMute(out m); return ((int)Math.Round(v * 100f)) + "\t" + (m ? "true" : "false"); }
-  public static void SetVol(int pct) { Ep().SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, pct)) / 100f, Guid.Empty); }
-  public static void SetMute(bool m) { Ep().SetMute(m, Guid.Empty); }
-  public static void ToggleMute() { var e = Ep(); bool m; e.GetMute(out m); e.SetMute(!m, Guid.Empty); }
+  static IAudioEndpointVolume Ep(string id) {
+    var en = (IMMDeviceEnumerator)(new DevEnum());
+    IMMDevice dev;
+    if (string.IsNullOrEmpty(id)) en.GetDefaultAudioEndpoint(0, 1, out dev);
+    else en.GetDevice(id, out dev);
+    return EpFor(dev);
+  }
+  static string FriendlyName(IMMDevice dev, string fallback) {
+    try {
+      IPropertyStore ps; dev.OpenPropertyStore(0, out ps);
+      var pk = new PropertyKey { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 };
+      PropVariant pv; ps.GetValue(ref pk, out pv);
+      try { if (pv.vt == 31 && pv.p != IntPtr.Zero) return Marshal.PtrToStringUni(pv.p); } finally { PropVariantClear(ref pv); }
+    } catch {}
+    return fallback;
+  }
+  static string Clean(string s) { return string.IsNullOrEmpty(s) ? "" : s.Replace("\t", " ").Replace("\r", " ").Replace("\n", " ").Trim(); }
+  public static string Get() { var e = Ep(null); float v; bool m; e.GetMasterVolumeLevelScalar(out v); e.GetMute(out m); return ((int)Math.Round(v * 100f)) + "\t" + (m ? "true" : "false"); }
+  public static string List() {
+    var en = (IMMDeviceEnumerator)(new DevEnum());
+    string defId = "";
+    try { IMMDevice defDev; en.GetDefaultAudioEndpoint(0, 1, out defDev); if (defDev != null) defDev.GetId(out defId); } catch {}
+    IMMDeviceCollection col; en.EnumAudioEndpoints(0, 1, out col);
+    uint count = 0; col.GetCount(out count);
+    var sb = new StringBuilder();
+    for (uint i = 0; i < count && i < 20; i++) {
+      try {
+        IMMDevice dev; col.Item(i, out dev);
+        string id; dev.GetId(out id);
+        string name = Clean(FriendlyName(dev, id));
+        var ep = EpFor(dev);
+        float v; bool m; ep.GetMasterVolumeLevelScalar(out v); ep.GetMute(out m);
+        int pct = Math.Max(0, Math.Min(100, (int)Math.Round(v * 100f)));
+        bool isDef = !string.IsNullOrEmpty(defId) && string.Equals(id, defId, StringComparison.OrdinalIgnoreCase);
+        sb.Append(Clean(id)).Append("\t").Append(name).Append("\t").Append(pct).Append("\t").Append(m ? "true" : "false").Append("\t").Append(isDef ? "true" : "false").Append("\n");
+      } catch {}
+    }
+    return sb.ToString();
+  }
+  public static void SetVol(int pct) { Ep(null).SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, pct)) / 100f, Guid.Empty); }
+  public static void SetVolFor(string id, int pct) { Ep(id).SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, pct)) / 100f, Guid.Empty); }
+  public static void SetMute(bool m) { Ep(null).SetMute(m, Guid.Empty); }
+  public static void SetMuteFor(string id, bool m) { Ep(id).SetMute(m, Guid.Empty); }
+  public static void ToggleMute() { var e = Ep(null); bool m; e.GetMute(out m); e.SetMute(!m, Guid.Empty); }
+  public static void ToggleMuteFor(string id) { var e = Ep(id); bool m; e.GetMute(out m); e.SetMute(!m, Guid.Empty); }
+  public static void SetDefault(string id) { var p = (IPolicyConfigVista)(new PolicyConfigVistaClient()); p.SetDefaultEndpoint(id, 0); p.SetDefaultEndpoint(id, 1); p.SetDefaultEndpoint(id, 2); }
 }`
 
 func buildWinAudioScript(callExpr string) string {
@@ -648,17 +807,37 @@ func BuildMediaSeekArgs(goos string, rawPositionMs float64, opts CommandOptions)
 
 // BuildVolumeSetArgs returns fixed allowlisted command args for setting volume (clamped 0..100).
 func BuildVolumeSetArgs(goos string, rawVolume float64) (CmdSpec, bool) {
+	return BuildVolumeSetArgsWithOptions(goos, rawVolume, CommandOptions{})
+}
+
+// BuildVolumeSetArgsWithOptions returns command args for setting volume on the default or a specific output sink.
+func BuildVolumeSetArgsWithOptions(goos string, rawVolume float64, opts CommandOptions) (CmdSpec, bool) {
 	clamped, ok := ClampVolume(rawVolume)
+	if !ok {
+		return CmdSpec{}, false
+	}
+	outputID, ok := NormalizeAudioOutputID(opts.OutputID, false)
 	if !ok {
 		return CmdSpec{}, false
 	}
 	switch goos {
 	case "darwin":
+		if outputID != "" {
+			return CmdSpec{}, false
+		}
 		return CmdSpec{File: "osascript", Args: []string{"-e", fmt.Sprintf("set volume output volume %d", clamped)}}, true
 	case "linux":
-		return CmdSpec{File: "pactl", Args: []string{"set-sink-volume", "@DEFAULT_SINK@", fmt.Sprintf("%d%%", clamped)}}, true
+		target := "@DEFAULT_SINK@"
+		if outputID != "" {
+			target = outputID
+		}
+		return CmdSpec{File: "pactl", Args: []string{"set-sink-volume", target, fmt.Sprintf("%d%%", clamped)}}, true
 	case "windows", "win32":
-		return powershellSpec(buildWinAudioScript(fmt.Sprintf("[AbAudio]::SetVol(%d)", clamped))), true
+		callExpr := fmt.Sprintf("[AbAudio]::SetVol(%d)", clamped)
+		if outputID != "" {
+			callExpr = fmt.Sprintf("[AbAudio]::SetVolFor('%s', %d)", outputID, clamped)
+		}
+		return powershellSpec(buildWinAudioScript(callExpr)), true
 	default:
 		return CmdSpec{}, false
 	}
@@ -666,8 +845,20 @@ func BuildVolumeSetArgs(goos string, rawVolume float64) (CmdSpec, bool) {
 
 // BuildVolumeMuteArgs returns fixed allowlisted command args for setting or toggling mute.
 func BuildVolumeMuteArgs(goos string, muted *bool) (CmdSpec, bool) {
+	return BuildVolumeMuteArgsWithOptions(goos, muted, CommandOptions{})
+}
+
+// BuildVolumeMuteArgsWithOptions returns command args for muting/toggling the default or a specific output sink.
+func BuildVolumeMuteArgsWithOptions(goos string, muted *bool, opts CommandOptions) (CmdSpec, bool) {
+	outputID, ok := NormalizeAudioOutputID(opts.OutputID, false)
+	if !ok {
+		return CmdSpec{}, false
+	}
 	switch goos {
 	case "darwin":
+		if outputID != "" {
+			return CmdSpec{}, false
+		}
 		script := "set volume output muted (not (output muted of (get volume settings)))"
 		if muted != nil {
 			if *muted {
@@ -686,19 +877,83 @@ func BuildVolumeMuteArgs(goos string, muted *bool) (CmdSpec, bool) {
 				arg = "0"
 			}
 		}
-		return CmdSpec{File: "pactl", Args: []string{"set-sink-mute", "@DEFAULT_SINK@", arg}}, true
+		target := "@DEFAULT_SINK@"
+		if outputID != "" {
+			target = outputID
+		}
+		return CmdSpec{File: "pactl", Args: []string{"set-sink-mute", target, arg}}, true
 	case "windows", "win32":
-		callExpr := "[AbAudio]::ToggleMute()"
-		if muted != nil {
-			if *muted {
-				callExpr = "[AbAudio]::SetMute($true)"
-			} else {
-				callExpr = "[AbAudio]::SetMute($false)"
+		var callExpr string
+		if outputID != "" {
+			callExpr = fmt.Sprintf("[AbAudio]::ToggleMuteFor('%s')", outputID)
+			if muted != nil {
+				if *muted {
+					callExpr = fmt.Sprintf("[AbAudio]::SetMuteFor('%s', $true)", outputID)
+				} else {
+					callExpr = fmt.Sprintf("[AbAudio]::SetMuteFor('%s', $false)", outputID)
+				}
+			}
+		} else {
+			callExpr = "[AbAudio]::ToggleMute()"
+			if muted != nil {
+				if *muted {
+					callExpr = "[AbAudio]::SetMute($true)"
+				} else {
+					callExpr = "[AbAudio]::SetMute($false)"
+				}
 			}
 		}
 		return powershellSpec(buildWinAudioScript(callExpr)), true
 	default:
 		return CmdSpec{}, false
+	}
+}
+
+// BuildAudioOutputSelectArgs returns command args for switching the host default playback output.
+func BuildAudioOutputSelectArgs(goos string, rawOutputID string, opts CommandOptions) (CmdSpec, bool) {
+	outputID, ok := NormalizeAudioOutputID(rawOutputID, true)
+	if !ok {
+		return CmdSpec{}, false
+	}
+	switch goos {
+	case "linux":
+		return CmdSpec{File: "pactl", Args: []string{"set-default-sink", outputID}}, true
+	case "windows", "win32":
+		return powershellSpec(buildWinAudioScript(fmt.Sprintf("[AbAudio]::SetDefault('%s')", outputID))), true
+	case "darwin":
+		if !isAllowedMacAudioSwitchBin(opts.AudioSwitchBin) {
+			return CmdSpec{}, false
+		}
+		flag := "-s"
+		if reDigitsOnly.MatchString(outputID) {
+			flag = "-i"
+		}
+		return CmdSpec{File: opts.AudioSwitchBin, Args: []string{"-t", "output", flag, outputID}}, true
+	default:
+		return CmdSpec{}, false
+	}
+}
+
+// BuildAudioOutputsStateArgs returns commands for enumerating host audio output sinks.
+func BuildAudioOutputsStateArgs(goos string, opts CommandOptions) []CmdSpec {
+	switch goos {
+	case "linux":
+		return []CmdSpec{
+			{File: "pactl", Args: []string{"list", "sinks"}},
+			{File: "pactl", Args: []string{"get-default-sink"}},
+		}
+	case "windows", "win32":
+		return []CmdSpec{powershellSpec(buildWinAudioScript("Write-Output ([AbAudio]::List())"))}
+	case "darwin":
+		if !isAllowedMacAudioSwitchBin(opts.AudioSwitchBin) {
+			return nil
+		}
+		return []CmdSpec{
+			{File: opts.AudioSwitchBin, Args: []string{"-a", "-t", "output", "-f", "json"}},
+			{File: opts.AudioSwitchBin, Args: []string{"-c", "-t", "output", "-f", "json"}},
+		}
+	default:
+		return nil
 	}
 }
 
@@ -1062,6 +1317,216 @@ func ParsePactlMuteOutput(stdout string) *bool {
 	return nil
 }
 
+// ParsePactlSinksOutput parses "pactl list sinks" and "pactl get-default-sink" stdout into AudioOutput entries.
+func ParsePactlSinksOutput(listStdout, defaultSinkStdout string) []AudioOutput {
+	if strings.TrimSpace(listStdout) == "" {
+		return []AudioOutput{}
+	}
+	defaultSink := ""
+	if defLines := strings.Split(strings.ReplaceAll(defaultSinkStdout, "\r\n", "\n"), "\n"); len(defLines) > 0 {
+		defaultSink = strings.TrimSpace(defLines[0])
+	}
+	normalized := strings.ReplaceAll(listStdout, "\r\n", "\n")
+	locs := rePactlSinkHeader.FindAllStringIndex(normalized, -1)
+	if len(locs) == 0 {
+		return []AudioOutput{}
+	}
+
+	seen := make(map[string]struct{})
+	outputs := make([]AudioOutput, 0, len(locs))
+	for i, loc := range locs {
+		start := loc[0]
+		end := len(normalized)
+		if i+1 < len(locs) {
+			end = locs[i+1][0]
+		}
+		block := normalized[start:end]
+		var (
+			id          string
+			description string
+			volume      *int
+			muted       *bool
+		)
+		for _, rawLine := range strings.Split(block, "\n") {
+			line := strings.TrimSpace(rawLine)
+			switch {
+			case strings.HasPrefix(line, "Name:"):
+				if cleaned, ok := NormalizeAudioOutputID(strings.TrimPrefix(line, "Name:"), false); ok {
+					id = cleaned
+				}
+			case strings.HasPrefix(line, "Description:"):
+				description = strings.TrimSpace(strings.TrimPrefix(line, "Description:"))
+			case strings.HasPrefix(line, "Mute:"):
+				muted = ParsePactlMuteOutput(strings.TrimPrefix(line, "Mute:"))
+			case strings.HasPrefix(line, "Volume:") && volume == nil:
+				volume = ParsePactlVolumeOutput(strings.TrimPrefix(line, "Volume:"))
+			}
+		}
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		outputs = append(outputs, AudioOutput{
+			ID:           id,
+			Name:         SanitizeAudioOutputName(description, id),
+			Volume:       volume,
+			Muted:        muted,
+			IsDefault:    defaultSink != "" && id == defaultSink,
+			CanSetVolume: true,
+			CanMute:      true,
+		})
+		if len(outputs) >= MaxAudioOutputs {
+			break
+		}
+	}
+	return outputs
+}
+
+// ParseWinAudioOutputs parses tab-separated lines emitted by AbAudio.List().
+func ParseWinAudioOutputs(stdout string) []AudioOutput {
+	if strings.TrimSpace(stdout) == "" {
+		return []AudioOutput{}
+	}
+	seen := make(map[string]struct{})
+	outputs := make([]AudioOutput, 0)
+	for _, rawLine := range strings.Split(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) < 5 {
+			continue
+		}
+		id, ok := NormalizeAudioOutputID(parts[0], true)
+		if !ok {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		name := SanitizeAudioOutputName(parts[1], id)
+		var volPtr *int
+		if f, err := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64); err == nil {
+			if clamped, ok := ClampVolume(f); ok {
+				volPtr = &clamped
+			}
+		}
+		var mutePtr *bool
+		switch strings.ToLower(strings.TrimSpace(parts[3])) {
+		case "true", "1":
+			b := true
+			mutePtr = &b
+		case "false", "0":
+			b := false
+			mutePtr = &b
+		}
+		isDefault := strings.EqualFold(strings.TrimSpace(parts[4]), "true")
+		outputs = append(outputs, AudioOutput{
+			ID:           id,
+			Name:         name,
+			Volume:       volPtr,
+			Muted:        mutePtr,
+			IsDefault:    isDefault,
+			CanSetVolume: true,
+			CanMute:      true,
+		})
+		if len(outputs) >= MaxAudioOutputs {
+			break
+		}
+	}
+	return outputs
+}
+
+func parseMacSwitchAudioLine(line string) (id string, name string, ok bool) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return "", "", false
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var obj struct {
+			ID   json.RawMessage `json:"id"`
+			Name string          `json:"name"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+			return "", "", false
+		}
+		rawID := ""
+		if len(obj.ID) > 0 && string(obj.ID) != "null" {
+			var s string
+			if err := json.Unmarshal(obj.ID, &s); err == nil {
+				rawID = strings.TrimSpace(s)
+			} else {
+				var n int64
+				if err := json.Unmarshal(obj.ID, &n); err == nil {
+					rawID = strconv.FormatInt(n, 10)
+				}
+			}
+		}
+		if rawID == "" {
+			rawID = strings.TrimSpace(obj.Name)
+		}
+		validID, valid := NormalizeAudioOutputID(rawID, true)
+		if !valid {
+			return "", "", false
+		}
+		return validID, SanitizeAudioOutputName(obj.Name, validID), true
+	}
+	validID, valid := NormalizeAudioOutputID(trimmed, true)
+	if !valid {
+		return "", "", false
+	}
+	return validID, SanitizeAudioOutputName(trimmed, validID), true
+}
+
+// ParseMacAudioOutputs parses SwitchAudioSource output listings and merges master volume/mute for the active default.
+func ParseMacAudioOutputs(listStdout, currentStdout string, masterVolume *int, masterMuted *bool) []AudioOutput {
+	if strings.TrimSpace(listStdout) == "" {
+		return []AudioOutput{}
+	}
+	var curID, curName string
+	var hasCur bool
+	if curLines := strings.Split(strings.ReplaceAll(currentStdout, "\r\n", "\n"), "\n"); len(curLines) > 0 {
+		curID, curName, hasCur = parseMacSwitchAudioLine(curLines[0])
+	}
+	seen := make(map[string]struct{})
+	outputs := make([]AudioOutput, 0)
+	for _, rawLine := range strings.Split(strings.ReplaceAll(listStdout, "\r\n", "\n"), "\n") {
+		id, name, ok := parseMacSwitchAudioLine(rawLine)
+		if !ok {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		isDef := hasCur && (id == curID || name == curName)
+		var vol *int
+		var mut *bool
+		if isDef {
+			vol = masterVolume
+			mut = masterMuted
+		}
+		outputs = append(outputs, AudioOutput{
+			ID:           id,
+			Name:         name,
+			Volume:       vol,
+			Muted:        mut,
+			IsDefault:    isDef,
+			CanSetVolume: isDef,
+			CanMute:      isDef,
+		})
+		if len(outputs) >= MaxAudioOutputs {
+			break
+		}
+	}
+	return outputs
+}
+
 func truncateRunes(s string, max int) string {
 	r := []rune(s)
 	if len(r) <= max {
@@ -1089,13 +1554,14 @@ type Config struct {
 
 // Controller executes OS media and volume operations safely.
 type Controller struct {
-	goos          string
-	caps          Capabilities
-	nowPlayingBin string
-	runner        Runner
-	timeout       time.Duration
-	now           func() time.Time
-	artwork       *ArtworkCache
+	goos           string
+	caps           Capabilities
+	nowPlayingBin  string
+	audioSwitchBin string
+	runner         Runner
+	timeout        time.Duration
+	now            func() time.Time
+	artwork        *ArtworkCache
 
 	mu             sync.Mutex
 	selectedPlayer string
@@ -1120,17 +1586,20 @@ func New(cfg Config) *Controller {
 		nowFn = time.Now
 	}
 	npBin := ""
+	switchBin := ""
 	if goos == "darwin" {
 		npBin = findMacNowPlayingBin(cfg.LookPath)
+		switchBin = findMacAudioSwitchBin(cfg.LookPath)
 	}
 	return &Controller{
-		goos:          goos,
-		caps:          ProbeCapabilities(goos, cfg.LookPath),
-		nowPlayingBin: npBin,
-		runner:        runner,
-		timeout:       timeout,
-		now:           nowFn,
-		artwork:       NewArtworkCache(MaxArtworkBytes, MaxArtworkCacheEntries, cfg.ReadArtworkFile),
+		goos:           goos,
+		caps:           ProbeCapabilities(goos, cfg.LookPath),
+		nowPlayingBin:  npBin,
+		audioSwitchBin: switchBin,
+		runner:         runner,
+		timeout:        timeout,
+		now:            nowFn,
+		artwork:        NewArtworkCache(MaxArtworkBytes, MaxArtworkCacheEntries, cfg.ReadArtworkFile),
 	}
 }
 
@@ -1143,8 +1612,9 @@ func (c *Controller) commandOptions() CommandOptions {
 	player := c.selectedPlayer
 	c.mu.Unlock()
 	return CommandOptions{
-		Player:        player,
-		NowPlayingBin: c.nowPlayingBin,
+		Player:         player,
+		NowPlayingBin:  c.nowPlayingBin,
+		AudioSwitchBin: c.audioSwitchBin,
 	}
 }
 
@@ -1170,6 +1640,7 @@ func (c *Controller) DisabledState() MediaState {
 		ArtworkHash:  nil,
 		Volume:       nil,
 		Muted:        nil,
+		AudioOutputs: []AudioOutput{},
 		Capabilities: c.caps,
 		UpdatedAt:    c.now().UnixMilli(),
 	}
@@ -1221,6 +1692,7 @@ func (c *Controller) ReadState(ctx context.Context, enabled bool) MediaState {
 		Enabled:      true,
 		Status:       "stopped",
 		Players:      []string{},
+		AudioOutputs: []AudioOutput{},
 		Capabilities: c.caps,
 		UpdatedAt:    c.now().UnixMilli(),
 	}
@@ -1276,20 +1748,70 @@ func (c *Controller) ReadState(ctx context.Context, enabled bool) MediaState {
 			st.Players = []string{}
 		}
 	}
-	if c.caps.Volume {
-		specs := BuildVolumeStateArgs(c.goos)
-		if c.goos == "linux" && len(specs) == 2 {
-			if volOut, err := c.runSpec(ctx, specs[0]); err == nil {
-				st.Volume = ParsePactlVolumeOutput(volOut)
+	if c.caps.Volume || c.caps.OutputSwitch {
+		if c.goos == "linux" && c.caps.OutputSwitch {
+			listSpecs := BuildAudioOutputsStateArgs(c.goos, CommandOptions{})
+			if len(listSpecs) == 2 {
+				if listOut, err := c.runSpec(ctx, listSpecs[0]); err == nil && strings.TrimSpace(listOut) != "" {
+					defaultOut, _ := c.runSpec(ctx, listSpecs[1])
+					st.AudioOutputs = ParsePactlSinksOutput(listOut, defaultOut)
+				}
 			}
-			if muteOut, err := c.runSpec(ctx, specs[1]); err == nil {
-				st.Muted = ParsePactlMuteOutput(muteOut)
-			}
-		} else if len(specs) >= 1 {
-			if out, err := c.runSpec(ctx, specs[0]); err == nil {
-				st.Volume, st.Muted = ParseTabVolumeOutput(out)
+		} else if (c.goos == "windows" || c.goos == "win32") && c.caps.OutputSwitch {
+			listSpecs := BuildAudioOutputsStateArgs(c.goos, CommandOptions{})
+			if len(listSpecs) >= 1 {
+				if listOut, err := c.runSpec(ctx, listSpecs[0]); err == nil {
+					st.AudioOutputs = ParseWinAudioOutputs(listOut)
+				}
 			}
 		}
+
+		for _, out := range st.AudioOutputs {
+			if out.IsDefault {
+				st.Volume = out.Volume
+				st.Muted = out.Muted
+				break
+			}
+		}
+
+		if c.caps.Volume && (st.Volume == nil || st.Muted == nil) {
+			specs := BuildVolumeStateArgs(c.goos)
+			if c.goos == "linux" && len(specs) == 2 {
+				if st.Volume == nil {
+					if volOut, err := c.runSpec(ctx, specs[0]); err == nil {
+						st.Volume = ParsePactlVolumeOutput(volOut)
+					}
+				}
+				if st.Muted == nil {
+					if muteOut, err := c.runSpec(ctx, specs[1]); err == nil {
+						st.Muted = ParsePactlMuteOutput(muteOut)
+					}
+				}
+			} else if len(specs) >= 1 {
+				if out, err := c.runSpec(ctx, specs[0]); err == nil {
+					vol, mut := ParseTabVolumeOutput(out)
+					if st.Volume == nil {
+						st.Volume = vol
+					}
+					if st.Muted == nil {
+						st.Muted = mut
+					}
+				}
+			}
+		}
+
+		if c.goos == "darwin" && c.caps.OutputSwitch {
+			listSpecs := BuildAudioOutputsStateArgs(c.goos, CommandOptions{AudioSwitchBin: c.audioSwitchBin})
+			if len(listSpecs) == 2 {
+				if listOut, err := c.runSpec(ctx, listSpecs[0]); err == nil {
+					currentOut, _ := c.runSpec(ctx, listSpecs[1])
+					st.AudioOutputs = ParseMacAudioOutputs(listOut, currentOut, st.Volume, st.Muted)
+				}
+			}
+		}
+	}
+	if st.AudioOutputs == nil {
+		st.AudioOutputs = []AudioOutput{}
 	}
 	st.UpdatedAt = c.now().UnixMilli()
 	return st
@@ -1373,6 +1895,10 @@ func (c *Controller) SelectPlayer(ctx context.Context, rawPlayer string) (MediaS
 }
 
 func (c *Controller) SetVolume(ctx context.Context, rawVolume float64) (MediaState, *CommandError) {
+	return c.SetVolumeForOutput(ctx, rawVolume, "")
+}
+
+func (c *Controller) SetVolumeForOutput(ctx context.Context, rawVolume float64, rawOutputID string) (MediaState, *CommandError) {
 	clamped, ok := ClampVolume(rawVolume)
 	if !ok {
 		return MediaState{}, &CommandError{
@@ -1381,45 +1907,108 @@ func (c *Controller) SetVolume(ctx context.Context, rawVolume float64) (MediaSta
 			Message: "Volume must be a number between 0 and 100",
 		}
 	}
+	outputID, ok := NormalizeAudioOutputID(rawOutputID, false)
+	if !ok {
+		return MediaState{}, &CommandError{
+			Code:    "INVALID_ARGUMENT",
+			Reason:  "invalid_output_id",
+			Message: "Invalid audio output identifier",
+		}
+	}
+	if outputID != "" && !c.caps.PerSinkVolume {
+		return MediaState{}, &CommandError{
+			Code:    "CAPABILITY_UNAVAILABLE",
+			Reason:  "capability_unavailable",
+			Message: "Per-output volume control is unavailable on this host",
+		}
+	}
 	return c.executeMutation(
 		ctx,
 		c.caps.Volume,
-		func() (CmdSpec, bool) { return BuildVolumeSetArgs(c.goos, float64(clamped)) },
+		func() (CmdSpec, bool) {
+			return BuildVolumeSetArgsWithOptions(c.goos, float64(clamped), CommandOptions{OutputID: outputID})
+		},
 		"Volume control is unavailable on this host",
 		"Failed to update host volume",
 	)
 }
 
 func (c *Controller) SetMute(ctx context.Context, muted *bool) (MediaState, *CommandError) {
+	return c.SetMuteForOutput(ctx, muted, "")
+}
+
+func (c *Controller) SetMuteForOutput(ctx context.Context, muted *bool, rawOutputID string) (MediaState, *CommandError) {
+	outputID, ok := NormalizeAudioOutputID(rawOutputID, false)
+	if !ok {
+		return MediaState{}, &CommandError{
+			Code:    "INVALID_ARGUMENT",
+			Reason:  "invalid_output_id",
+			Message: "Invalid audio output identifier",
+		}
+	}
+	if outputID != "" && !c.caps.PerSinkVolume {
+		return MediaState{}, &CommandError{
+			Code:    "CAPABILITY_UNAVAILABLE",
+			Reason:  "capability_unavailable",
+			Message: "Per-output mute control is unavailable on this host",
+		}
+	}
 	return c.executeMutation(
 		ctx,
 		c.caps.Volume,
-		func() (CmdSpec, bool) { return BuildVolumeMuteArgs(c.goos, muted) },
+		func() (CmdSpec, bool) {
+			return BuildVolumeMuteArgsWithOptions(c.goos, muted, CommandOptions{OutputID: outputID})
+		},
 		"Volume mute control is unavailable on this host",
 		"Failed to toggle host mute",
+	)
+}
+
+func (c *Controller) SelectAudioOutput(ctx context.Context, rawOutputID string) (MediaState, *CommandError) {
+	outputID, ok := NormalizeAudioOutputID(rawOutputID, true)
+	if !ok {
+		return MediaState{}, &CommandError{
+			Code:    "INVALID_ARGUMENT",
+			Reason:  "invalid_output_id",
+			Message: "Invalid audio output identifier",
+		}
+	}
+	return c.executeMutation(
+		ctx,
+		c.caps.OutputSwitch,
+		func() (CmdSpec, bool) {
+			return BuildAudioOutputSelectArgs(c.goos, outputID, CommandOptions{AudioSwitchBin: c.audioSwitchBin})
+		},
+		"Audio output switching is unavailable on this host",
+		"Failed to switch host audio output",
 	)
 }
 
 // StateSignature returns a comparable signature ignoring UpdatedAt.
 func StateSignature(st MediaState) string {
 	type sig struct {
-		Enabled      bool         `json:"enabled"`
-		Title        string       `json:"title"`
-		Artist       string       `json:"artist"`
-		Status       string       `json:"status"`
-		PositionMs   *int64       `json:"positionMs"`
-		DurationMs   *int64       `json:"durationMs"`
-		CanSeek      bool         `json:"canSeek"`
-		ActivePlayer string       `json:"activePlayer"`
-		Players      []string     `json:"players"`
-		ArtworkHash  *string      `json:"artworkHash"`
-		Volume       *int         `json:"volume"`
-		Muted        *bool        `json:"muted"`
-		Caps         Capabilities `json:"capabilities"`
+		Enabled      bool          `json:"enabled"`
+		Title        string        `json:"title"`
+		Artist       string        `json:"artist"`
+		Status       string        `json:"status"`
+		PositionMs   *int64        `json:"positionMs"`
+		DurationMs   *int64        `json:"durationMs"`
+		CanSeek      bool          `json:"canSeek"`
+		ActivePlayer string        `json:"activePlayer"`
+		Players      []string      `json:"players"`
+		ArtworkHash  *string       `json:"artworkHash"`
+		Volume       *int          `json:"volume"`
+		Muted        *bool         `json:"muted"`
+		AudioOutputs []AudioOutput `json:"audioOutputs"`
+		Caps         Capabilities  `json:"capabilities"`
 	}
 	players := st.Players
 	if players == nil {
 		players = []string{}
+	}
+	outputs := st.AudioOutputs
+	if outputs == nil {
+		outputs = []AudioOutput{}
 	}
 	raw, _ := json.Marshal(sig{
 		Enabled:      st.Enabled,
@@ -1434,6 +2023,7 @@ func StateSignature(st MediaState) string {
 		ArtworkHash:  st.ArtworkHash,
 		Volume:       st.Volume,
 		Muted:        st.Muted,
+		AudioOutputs: outputs,
 		Caps:         st.Capabilities,
 	})
 	return string(raw)
@@ -1595,6 +2185,7 @@ func (p *Poller) loop(ctx context.Context) {
 				Enabled:      true,
 				Status:       "stopped",
 				Players:      []string{},
+				AudioOutputs: []AudioOutput{},
 				Capabilities: p.ctrl.Capabilities(),
 				UpdatedAt:    time.Now().UnixMilli(),
 			})

@@ -407,3 +407,129 @@ func TestBuildMacMediaStateScript(t *testing.T) {
 		t.Fatalf("macOS media state script mismatch:\ngot:\n%s\nwant:\n%s", spec.Args[1], want)
 	}
 }
+
+func TestAudioOutputValidationParsingAndExecution(t *testing.T) {
+	// Allowlisted outputId validation
+	for _, valid := range []string{
+		"alsa_output.pci-0000_00_1f.3.analog-stereo",
+		"{0.0.0.00000000}.{12345678-1234-1234-1234-1234567890ab}",
+		"MacBook Pro Speakers (Built-in)",
+	} {
+		if got, ok := NormalizeAudioOutputID(valid, true); !ok || got != valid {
+			t.Fatalf("expected valid outputId %q, got (%q, %v)", valid, got, ok)
+		}
+	}
+	for _, invalid := range []string{
+		"",
+		"   ",
+		"-s",
+		"--help",
+		"sink; rm -rf /",
+		"sink$(whoami)",
+		"sink`id`",
+		"sink|cat",
+		"sink\necho hi",
+		strings.Repeat("a", 300),
+	} {
+		if got, ok := NormalizeAudioOutputID(invalid, true); ok {
+			t.Fatalf("expected invalid outputId %q to be rejected, got %q", invalid, got)
+		}
+	}
+
+	// Linux pactl sinks parser
+	pactlText := strings.Join([]string{
+		"Sink #1",
+		"\tName: bluez_output.xm5",
+		"\tDescription: Sony WH-1000XM5 Headphones",
+		"\tMute: no",
+		"\tVolume: front-left: 47185 /  72% / -8.54 dB",
+		"Sink #2",
+		"\tName: alsa_output.desk",
+		"\tDescription: Desk Speakers (Line Out)",
+		"\tMute: yes",
+		"\tVolume: front-left: 29491 /  45% / -20.80 dB",
+	}, "\n")
+	linuxOutputs := ParsePactlSinksOutput(pactlText, "bluez_output.xm5")
+	if len(linuxOutputs) != 2 {
+		t.Fatalf("expected 2 Linux outputs, got %d", len(linuxOutputs))
+	}
+	if !linuxOutputs[0].IsDefault || linuxOutputs[0].Volume == nil || *linuxOutputs[0].Volume != 72 {
+		t.Fatalf("unexpected default Linux output: %+v", linuxOutputs[0])
+	}
+	if linuxOutputs[1].IsDefault || linuxOutputs[1].Muted == nil || !*linuxOutputs[1].Muted {
+		t.Fatalf("unexpected secondary Linux output: %+v", linuxOutputs[1])
+	}
+
+	// Windows parser
+	winOutputs := ParseWinAudioOutputs("{0.0.0.00000000}.{1111}\tSony WH-1000XM5\t72\tfalse\ttrue\n{0.0.0.00000000}.{2222}\tDesk Speakers\t45\ttrue\tfalse\n")
+	if len(winOutputs) != 2 || !winOutputs[0].IsDefault || winOutputs[1].Muted == nil || !*winOutputs[1].Muted {
+		t.Fatalf("unexpected Windows outputs: %+v", winOutputs)
+	}
+
+	// macOS SwitchAudioSource parser
+	defVol := 72
+	defMute := false
+	macOutputs := ParseMacAudioOutputs("MacBook Pro Speakers\nSony WH-1000XM5\n", "Sony WH-1000XM5", &defVol, &defMute)
+	if len(macOutputs) != 2 || macOutputs[0].CanSetVolume || !macOutputs[1].IsDefault || !macOutputs[1].CanSetVolume {
+		t.Fatalf("unexpected macOS outputs: %+v", macOutputs)
+	}
+
+	// Command builders with outputId
+	if spec, ok := BuildVolumeSetArgsWithOptions("linux", 45, CommandOptions{OutputID: "alsa_output.desk"}); !ok || spec.File != "pactl" || spec.Args[1] != "alsa_output.desk" || spec.Args[2] != "45%" {
+		t.Fatalf("unexpected Linux per-sink volume spec: %+v", spec)
+	}
+	if spec, ok := BuildAudioOutputSelectArgs("linux", "alsa_output.desk", CommandOptions{}); !ok || spec.File != "pactl" || spec.Args[0] != "set-default-sink" || spec.Args[1] != "alsa_output.desk" {
+		t.Fatalf("unexpected Linux select spec: %+v", spec)
+	}
+	if _, ok := BuildAudioOutputSelectArgs("linux", "bad;id", CommandOptions{}); ok {
+		t.Fatal("expected invalid outputId to fail BuildAudioOutputSelectArgs")
+	}
+
+	// macOS SwitchAudioSource capability detection
+	macWith := ProbeCapabilities("darwin", func(bin string) (string, error) {
+		if bin == "osascript" || bin == "SwitchAudioSource" {
+			return "/opt/homebrew/bin/" + bin, nil
+		}
+		return "", errors.New("missing")
+	})
+	if !macWith.OutputSwitch || macWith.PerSinkVolume {
+		t.Fatalf("unexpected macOS capabilities with SwitchAudioSource: %+v", macWith)
+	}
+	macWithout := ProbeCapabilities("darwin", func(bin string) (string, error) {
+		if bin == "osascript" {
+			return "/usr/bin/osascript", nil
+		}
+		return "", errors.New("missing")
+	})
+	if !macWithout.Volume || macWithout.OutputSwitch || macWithout.PerSinkVolume {
+		t.Fatalf("unexpected macOS capabilities without SwitchAudioSource: %+v", macWithout)
+	}
+
+	// Controller rejects invalid outputId without calling runner
+	calls := 0
+	ctrl := New(Config{
+		GOOS: "linux",
+		LookPath: func(bin string) (string, error) {
+			if bin == "pactl" {
+				return "/usr/bin/pactl", nil
+			}
+			return "", errors.New("missing")
+		},
+		Runner: func(context.Context, string, ...string) (string, error) {
+			calls++
+			return "", nil
+		},
+	})
+	if _, cmdErr := ctrl.SelectAudioOutput(context.Background(), "bad; rm -rf /"); cmdErr == nil || cmdErr.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT for SelectAudioOutput, got %+v", cmdErr)
+	}
+	if _, cmdErr := ctrl.SetVolumeForOutput(context.Background(), 50, "bad$(id)"); cmdErr == nil || cmdErr.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT for SetVolumeForOutput, got %+v", cmdErr)
+	}
+	if _, cmdErr := ctrl.SetMuteForOutput(context.Background(), nil, "-evil"); cmdErr == nil || cmdErr.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT for SetMuteForOutput, got %+v", cmdErr)
+	}
+	if calls != 0 {
+		t.Fatalf("expected 0 runner calls for invalid outputIds, got %d", calls)
+	}
+}

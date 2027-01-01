@@ -89,7 +89,14 @@ describe('remoteMedia frontend utilities and capability gating', () => {
       artworkHash: null,
       volume: 100,
       muted: false,
-      capabilities: { media: true, volume: false, platform: 'linux' },
+      audioOutputs: [],
+      capabilities: {
+        media: true,
+        volume: false,
+        outputSwitch: false,
+        perSinkVolume: false,
+        platform: 'linux',
+      },
       updatedAt: 1700000000000,
     });
 
@@ -123,7 +130,15 @@ describe('remoteMedia frontend utilities and capability gating', () => {
       artworkHash: validHash,
       volume: 80,
       muted: false,
-      capabilities: { media: true, volume: true, platform: 'darwin', nowPlaying: true },
+      audioOutputs: [],
+      capabilities: {
+        media: true,
+        volume: true,
+        outputSwitch: false,
+        perSinkVolume: false,
+        platform: 'darwin',
+        nowPlaying: true,
+      },
       updatedAt: 1700000000000,
     });
   });
@@ -383,5 +398,85 @@ describe('remoteMedia frontend utilities and capability gating', () => {
       ),
       'Playing: Midnight City'
     );
+
+    // Default audio output switch emits a polite announcement
+    const tWithOutput = (key: TranslationKey, params?: Record<string, string | number>) => {
+      if (key === 'tools.mediaAudioOutputActive') {
+        return `Audio output: ${params?.name ?? ''}`;
+      }
+      return t(key);
+    };
+    assert.equal(
+      getRemoteMediaStatusAnnouncement(
+        { ...base, activeOutputName: 'Sony WH-1000XM5 Headphones' },
+        { ...base, activeOutputName: 'Desk Speakers (Line Out)' },
+        tWithOutput,
+        45
+      ),
+      'Audio output: Desk Speakers (Line Out)'
+    );
+  });
+
+  it('normalizes audioOutputs (dedup, 20-cap, 128-char name sanitization, volume clamping) and exposes accessible mixer markup', () => {
+    const rawOutputs = [
+      {
+        id: 'bluez_output.xm5',
+        name: '  Sony\tWH-1000XM5\u0007 Headphones  ',
+        volume: 130,
+        muted: false,
+        isDefault: true,
+        canSetVolume: true,
+        canMute: true,
+      },
+      {
+        id: 'bluez_output.xm5', // duplicate ignored
+        name: 'Duplicate',
+        volume: 10,
+        muted: true,
+        isDefault: false,
+        canSetVolume: true,
+        canMute: true,
+      },
+      ...Array.from({ length: 24 }, (_, idx) => ({
+        id: `sink_${idx}`,
+        name: `Device ${idx} ${'A'.repeat(200)}`,
+        volume: idx === 0 ? -10 : 50,
+        muted: idx === 0 ? true : false,
+        isDefault: false,
+        canSetVolume: true,
+        canMute: true,
+      })),
+    ];
+
+    const normalized = normalizeRemoteMediaState({
+      enabled: true,
+      volume: 72,
+      muted: false,
+      audioOutputs: rawOutputs,
+      capabilities: {
+        media: true,
+        volume: true,
+        outputSwitch: true,
+        perSinkVolume: true,
+        platform: 'linux',
+      },
+    });
+    assert.ok(normalized);
+    assert.equal(normalized.capabilities.outputSwitch, true);
+    assert.equal(normalized.capabilities.perSinkVolume, true);
+    assert.equal(normalized.audioOutputs.length, 20);
+    assert.equal(normalized.audioOutputs[0].name, 'Sony WH-1000XM5 Headphones');
+    assert.equal(normalized.audioOutputs[0].volume, 100);
+    assert.equal(normalized.audioOutputs[1].volume, 0);
+    assert.equal(normalized.audioOutputs[1].name.length, 128);
+
+    const cardSrc = fs.readFileSync(path.join(srcRoot, 'components/RemoteMediaCard.tsx'), 'utf8');
+    assert.match(cardSrc, /data-testid="remote-media-outputs-toggle"/);
+    assert.match(cardSrc, /role="radiogroup"/);
+    assert.match(cardSrc, /role="radio"/);
+    assert.match(cardSrc, /aria-checked=\{output\.isDefault\}/);
+    assert.match(cardSrc, /data-testid="remote-media-output-mute"/);
+    assert.match(cardSrc, /data-testid="remote-media-output-slider"/);
+    assert.match(cardSrc, /const VOLUME_DEBOUNCE_MS = 100;/);
   });
 });

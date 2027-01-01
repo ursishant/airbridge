@@ -4,9 +4,21 @@ export type MediaPlaybackStatus = 'playing' | 'paused' | 'stopped' | 'unknown';
 
 export type MediaAction = 'play' | 'pause' | 'play_pause' | 'next' | 'previous';
 
+export interface AudioOutputDevice {
+  id: string;
+  name: string;
+  volume: number | null;
+  muted: boolean | null;
+  isDefault: boolean;
+  canSetVolume: boolean;
+  canMute: boolean;
+}
+
 export interface RemoteMediaCapabilities {
   media: boolean;
   volume: boolean;
+  outputSwitch: boolean;
+  perSinkVolume: boolean;
   platform?: string;
   nowPlaying?: boolean;
 }
@@ -24,6 +36,7 @@ export interface RemoteMediaState {
   artworkHash: string | null;
   volume: number | null;
   muted: boolean | null;
+  audioOutputs: AudioOutputDevice[];
   capabilities: RemoteMediaCapabilities;
   updatedAt: number;
 }
@@ -83,7 +96,37 @@ export function normalizeRemoteMediaState(raw: unknown): RemoteMediaState | null
     }
   }
 
+  const volOrNull = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) ? clampVolumePercent(v) : null;
+
   const rawHash = typeof obj.artworkHash === 'string' ? obj.artworkHash.trim().toLowerCase() : '';
+
+  const audioOutputs: AudioOutputDevice[] = [];
+  const seenOutputIds = new Set<string>();
+  if (Array.isArray(obj.audioOutputs)) {
+    for (const item of obj.audioOutputs) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 256) : '';
+      if (!id || seenOutputIds.has(id)) continue;
+      seenOutputIds.add(id);
+      const name =
+        (typeof rec.name === 'string' ? rec.name : '')
+          .replace(/(?:[^\u0020-\u007e\u00a0-\uffff]|\s)+/g, ' ')
+          .trim()
+          .slice(0, 128) || id.slice(0, 128);
+      audioOutputs.push({
+        id,
+        name,
+        volume: volOrNull(rec.volume),
+        muted: typeof rec.muted === 'boolean' ? rec.muted : null,
+        isDefault: Boolean(rec.isDefault),
+        canSetVolume: Boolean(rec.canSetVolume),
+        canMute: Boolean(rec.canMute),
+      });
+      if (audioOutputs.length >= 20) break;
+    }
+  }
 
   return {
     enabled: Boolean(obj.enabled),
@@ -96,14 +139,14 @@ export function normalizeRemoteMediaState(raw: unknown): RemoteMediaState | null
     activePlayer: typeof obj.activePlayer === 'string' ? obj.activePlayer.trim().slice(0, 128) : '',
     players,
     artworkHash: ARTWORK_HASH_RE.test(rawHash) ? rawHash : null,
-    volume:
-      typeof obj.volume === 'number' && Number.isFinite(obj.volume)
-        ? clampVolumePercent(obj.volume)
-        : null,
+    volume: volOrNull(obj.volume),
     muted: typeof obj.muted === 'boolean' ? obj.muted : null,
+    audioOutputs,
     capabilities: {
       media: Boolean(rawCaps.media),
       volume: Boolean(rawCaps.volume),
+      outputSwitch: Boolean(rawCaps.outputSwitch),
+      perSinkVolume: Boolean(rawCaps.perSinkVolume),
       ...(typeof rawCaps.platform === 'string' ? { platform: rawCaps.platform } : {}),
       ...(typeof rawCaps.nowPlaying === 'boolean' ? { nowPlaying: rawCaps.nowPlaying } : {}),
     },

@@ -1,17 +1,18 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   Lock,
   Music,
   Pause,
   Play,
-  SkipBack,
-  SkipForward,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import type { RoomSettings } from '../hooks/useWebSocket';
 import {
   clampVolumePercent,
+  type AudioOutputDevice,
   type MediaAction,
   type RemoteMediaState,
 } from '../utils/remoteMedia';
@@ -43,11 +44,67 @@ interface RemoteMediaCardProps {
   onSelectMediaPlayer?: (player: string) => boolean;
   onSetHostVolume?: (volume: number) => boolean;
   onSetHostMute?: (muted?: boolean) => boolean;
+  onSelectAudioOutput?: (outputId: string) => boolean;
+  onSetSinkVolume?: (outputId: string, volume: number) => boolean;
+  onSetSinkMute?: (outputId: string, muted?: boolean) => boolean;
   onUpdateRoomSettings?: (updates: Partial<RoomSettings>) => Promise<boolean>;
 }
 
 const VOLUME_DEBOUNCE_MS = 100;
 const SEEK_DEBOUNCE_MS = 250;
+
+function renderOutputIcon(name: string, active: boolean) {
+  const lower = name.toLowerCase();
+  const color = active ? 'var(--accent)' : 'var(--text-secondary)';
+  const commonProps = {
+    className: 'w-4 h-4 shrink-0',
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 2,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    style: { color },
+    'aria-hidden': true as const,
+  };
+  if (
+    lower.includes('headphone') ||
+    lower.includes('headset') ||
+    lower.includes('airpod') ||
+    lower.includes('earbud') ||
+    lower.includes('buds') ||
+    lower.includes('xm4') ||
+    lower.includes('xm5')
+  ) {
+    return (
+      <svg {...commonProps}>
+        <path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" />
+      </svg>
+    );
+  }
+  if (
+    lower.includes('display') ||
+    lower.includes('monitor') ||
+    lower.includes('hdmi') ||
+    lower.includes('tv')
+  ) {
+    return (
+      <svg {...commonProps}>
+        <rect width="20" height="14" x="2" y="3" rx="2" />
+        <line x1="8" x2="16" y1="21" y2="21" />
+        <line x1="12" x2="12" y1="17" y2="21" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...commonProps}>
+      <rect width="16" height="20" x="4" y="2" rx="2" />
+      <path d="M12 6h.01" />
+      <circle cx="12" cy="14" r="4" />
+      <path d="M12 14h.01" />
+    </svg>
+  );
+}
 
 export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   isConnected,
@@ -62,6 +119,9 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   onSelectMediaPlayer,
   onSetHostVolume,
   onSetHostMute,
+  onSelectAudioOutput,
+  onSetSinkVolume,
+  onSetSinkMute,
   onUpdateRoomSettings,
 }) => {
   const { t } = useTranslation();
@@ -72,22 +132,30 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   const volumeSliderId = `${baseId}-vol`;
   const seekSliderId = `${baseId}-seek`;
   const playerSelectId = `${baseId}-player`;
+  const outputListId = `${baseId}-outputs`;
   const [draftVolume, setDraftVolume] = useState<number | null>(null);
+  const [draftSinkVolumes, setDraftSinkVolumes] = useState<Record<string, number>>({});
+  const [outputsExpanded, setOutputsExpanded] = useState(true);
   const [draftPositionMs, setDraftPositionMs] = useState<number | null>(null);
   const [failedArtworkHash, setFailedArtworkHash] = useState<string | null>(null);
   const [tickNowMs, setTickNowMs] = useState<number>(() => Date.now());
   const [togglingSetting, setTogglingSetting] = useState(false);
+  const audioOutputs: AudioOutputDevice[] = mediaState?.audioOutputs ?? [];
+  const activeOutput = audioOutputs.find((o) => o.isDefault) ?? null;
   const currentSnapshot: RemoteMediaAnnouncementSnapshot = {
     allowRemoteMediaControl,
     status: mediaState?.status ?? null,
     title: mediaState?.title ?? '',
     muted: mediaState ? Boolean(mediaState.muted) : null,
+    activeOutputName: activeOutput?.name ?? '',
   };
   const [prevSnapshot, setPrevSnapshot] =
     useState<RemoteMediaAnnouncementSnapshot>(currentSnapshot);
   const [statusAnnouncement, setStatusAnnouncement] = useState('');
   const debounceTimerRef = useRef<number | null>(null);
   const pendingVolumeRef = useRef<number | null>(null);
+  const sinkDebounceTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingSinkVolumesRef = useRef<Map<string, number>>(new Map());
   const seekDebounceTimerRef = useRef<number | null>(null);
   const pendingSeekRef = useRef<number | null>(null);
 
@@ -120,6 +188,7 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   }, [isPlaying, draftPositionMs, hasTimeline]);
 
   useEffect(() => {
+    const sinkTimers = sinkDebounceTimersRef.current;
     return () => {
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current);
@@ -127,6 +196,10 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
       if (seekDebounceTimerRef.current !== null) {
         window.clearTimeout(seekDebounceTimerRef.current);
       }
+      for (const timerId of sinkTimers.values()) {
+        window.clearTimeout(timerId);
+      }
+      sinkTimers.clear();
     };
   }, []);
 
@@ -159,6 +232,76 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
       }
       setDraftVolume(null);
     }, VOLUME_DEBOUNCE_MS);
+  };
+
+  const clearDraftSinkVolume = (outputId: string) => {
+    setDraftSinkVolumes((prev) => {
+      if (!(outputId in prev)) return prev;
+      const next = { ...prev };
+      delete next[outputId];
+      return next;
+    });
+  };
+
+  const commitSinkVolume = (output: AudioOutputDevice, clamped: number) => {
+    if (canPerSinkVolume && onSetSinkVolume) {
+      onSetSinkVolume(output.id, clamped);
+    } else if (output.isDefault && onSetHostVolume) {
+      onSetHostVolume(clamped);
+    }
+  };
+
+  const flushPendingSinkVolume = (output: AudioOutputDevice) => {
+    const existing = sinkDebounceTimersRef.current.get(output.id);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      sinkDebounceTimersRef.current.delete(output.id);
+    }
+    const pending = pendingSinkVolumesRef.current.get(output.id);
+    if (pending !== undefined) {
+      pendingSinkVolumesRef.current.delete(output.id);
+      commitSinkVolume(output, pending);
+    }
+    clearDraftSinkVolume(output.id);
+  };
+
+  const handleSinkVolumeChange = (
+    output: AudioOutputDevice,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const clamped = clampVolumePercent(Number(e.target.value));
+    setDraftSinkVolumes((prev) => ({ ...prev, [output.id]: clamped }));
+    pendingSinkVolumesRef.current.set(output.id, clamped);
+    const existing = sinkDebounceTimersRef.current.get(output.id);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+    }
+    const timerId = window.setTimeout(() => {
+      sinkDebounceTimersRef.current.delete(output.id);
+      const val = pendingSinkVolumesRef.current.get(output.id);
+      if (val !== undefined) {
+        pendingSinkVolumesRef.current.delete(output.id);
+        commitSinkVolume(output, val);
+      }
+      clearDraftSinkVolume(output.id);
+    }, VOLUME_DEBOUNCE_MS);
+    sinkDebounceTimersRef.current.set(output.id, timerId);
+  };
+
+  const handleSinkMuteToggle = (output: AudioOutputDevice) => {
+    const nextMuted = !output.muted;
+    if (canPerSinkVolume && onSetSinkMute) {
+      onSetSinkMute(output.id, nextMuted);
+    } else if (output.isDefault && onSetHostMute) {
+      onSetHostMute(nextMuted);
+    } else {
+      return;
+    }
+    const volText =
+      typeof output.volume === 'number' ? `${output.volume}%` : t('common.enabled');
+    setStatusAnnouncement(
+      `${output.name}: ${nextMuted ? t('tools.mediaMutedShort') : volText}`
+    );
   };
 
   const hostToggleControlState = getAsyncActionControlState(
@@ -219,6 +362,10 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
   const canControlVolume = hasCapabilities
     ? Boolean(mediaState?.capabilities.volume)
     : true;
+  const canSwitchOutput = Boolean(mediaState?.capabilities?.outputSwitch);
+  const canPerSinkVolume = Boolean(mediaState?.capabilities?.perSinkVolume);
+  const showOutputMixer =
+    audioOutputs.length > 0 && (canSwitchOutput || canPerSinkVolume);
   const neitherAvailable = hasCapabilities && !canControlMedia && !canControlVolume;
 
   const displayedVolume =
@@ -257,7 +404,8 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
     prevSnapshot.allowRemoteMediaControl !== currentSnapshot.allowRemoteMediaControl ||
     prevSnapshot.status !== currentSnapshot.status ||
     prevSnapshot.title !== currentSnapshot.title ||
-    prevSnapshot.muted !== currentSnapshot.muted
+    prevSnapshot.muted !== currentSnapshot.muted ||
+    prevSnapshot.activeOutputName !== currentSnapshot.activeOutputName
   ) {
     const nextAnnouncement = getRemoteMediaStatusAnnouncement(
       prevSnapshot,
@@ -499,7 +647,10 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
                       data-testid="remote-media-prev"
                       className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
                     >
-                      <SkipBack className="w-4 h-4" aria-hidden="true" />
+                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <polygon points="19 20 9 12 19 4 19 20" />
+                        <line x1="5" x2="5" y1="19" y2="5" />
+                      </svg>
                     </button>
                     <button
                       type="button"
@@ -531,7 +682,10 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
                       data-testid="remote-media-next"
                       className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
                     >
-                      <SkipForward className="w-4 h-4" aria-hidden="true" />
+                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <polygon points="5 4 15 12 5 20 5 4" />
+                        <line x1="19" x2="19" y1="5" y2="19" />
+                      </svg>
                     </button>
                   </div>
                 </div>
@@ -582,62 +736,279 @@ export const RemoteMediaCard: React.FC<RemoteMediaCardProps> = ({
 
           {canControlVolume && (
             <div
-              className="rounded-xl p-3 flex items-center gap-3"
+              className="rounded-xl p-3 space-y-3"
               style={{
                 background: 'var(--surface-alt)',
                 border: '1px solid var(--border)',
               }}
               data-testid="remote-media-volume-section"
             >
-              <button
-                type="button"
-                onClick={() => onSetHostMute?.(!isMuted)}
-                disabled={!isConnected || !onSetHostMute}
-                aria-label={t('tools.mediaMute')}
-                aria-pressed={isMuted}
-                title={t('tools.mediaMute')}
-                data-testid="remote-media-mute-toggle"
-                className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center shrink-0"
-              >
-                {isMuted || displayedVolume === 0 ? (
-                  <VolumeX className="w-4 h-4" aria-hidden="true" />
-                ) : (
-                  <Volume2 className="w-4 h-4" aria-hidden="true" />
-                )}
-              </button>
-
-              <div className="flex-1 min-w-0 flex items-center gap-3">
-                <label htmlFor={volumeSliderId} className="sr-only">
-                  {t('tools.mediaVolumeSliderAria')}
-                </label>
-                <input
-                  id={volumeSliderId}
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={1}
-                  value={displayedVolume}
-                  disabled={!isConnected || !onSetHostVolume}
-                  onChange={handleVolumeChange}
-                  onPointerUp={flushPendingVolume}
-                  onKeyUp={flushPendingVolume}
-                  onBlur={flushPendingVolume}
-                  aria-valuetext={
-                    isMuted
-                      ? `${t('tools.mediaMutedShort')}, ${displayedVolume}%`
-                      : `${displayedVolume}%`
-                  }
-                  data-testid="remote-media-volume-slider"
-                  className="w-full h-2 rounded-lg cursor-pointer accent-[var(--accent)] disabled:opacity-50"
-                />
-                <span
-                  className="text-xs font-mono tabular-nums w-10 text-end shrink-0"
+              {activeOutput && showOutputMixer && (
+                <div
+                  className="flex items-center gap-2 text-xs min-w-0"
                   style={{ color: 'var(--text-secondary)' }}
-                  data-testid="remote-media-volume-value"
+                  data-testid="remote-media-active-output"
                 >
-                  {isMuted ? t('tools.mediaMutedShort') : `${displayedVolume}%`}
-                </span>
+                  {renderOutputIcon(activeOutput.name, true)}
+                  <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
+                    {activeOutput.name}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => onSetHostMute?.(!isMuted)}
+                  disabled={!isConnected || !onSetHostMute}
+                  aria-label={t('tools.mediaMute')}
+                  aria-pressed={isMuted}
+                  title={t('tools.mediaMute')}
+                  data-testid="remote-media-mute-toggle"
+                  className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center shrink-0"
+                >
+                  {isMuted || displayedVolume === 0 ? (
+                    <VolumeX className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Volume2 className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+
+                <div className="flex-1 min-w-0 flex items-center gap-3">
+                  <label htmlFor={volumeSliderId} className="sr-only">
+                    {t('tools.mediaVolumeSliderAria')}
+                  </label>
+                  <input
+                    id={volumeSliderId}
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={displayedVolume}
+                    disabled={!isConnected || !onSetHostVolume}
+                    onChange={handleVolumeChange}
+                    onPointerUp={flushPendingVolume}
+                    onKeyUp={flushPendingVolume}
+                    onBlur={flushPendingVolume}
+                    aria-valuetext={
+                      isMuted
+                        ? `${t('tools.mediaMutedShort')}, ${displayedVolume}%`
+                        : `${displayedVolume}%`
+                    }
+                    data-testid="remote-media-volume-slider"
+                    className="w-full h-2 rounded-lg cursor-pointer accent-[var(--accent)] disabled:opacity-50"
+                  />
+                  <span
+                    className="text-xs font-mono tabular-nums w-10 text-end shrink-0"
+                    style={{ color: 'var(--text-secondary)' }}
+                    data-testid="remote-media-volume-value"
+                  >
+                    {isMuted ? t('tools.mediaMutedShort') : `${displayedVolume}%`}
+                  </span>
+                </div>
               </div>
+
+              {showOutputMixer && (
+                <>
+                  <div className="border-t" style={{ borderColor: 'var(--border)' }} />
+
+                  <button
+                    type="button"
+                    aria-expanded={outputsExpanded}
+                    aria-controls={outputListId}
+                    aria-label={
+                      outputsExpanded
+                        ? t('tools.mediaAudioOutputsCollapse')
+                        : t('tools.mediaAudioOutputsExpand')
+                    }
+                    onClick={() => setOutputsExpanded((prev) => !prev)}
+                    data-testid="remote-media-outputs-toggle"
+                    className="w-full flex items-center justify-between gap-2 text-start py-0.5 cursor-pointer"
+                  >
+                    <span
+                      className="text-xs font-semibold"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {t('tools.mediaAudioOutputs')}
+                    </span>
+                    <span
+                      className="inline-flex items-center gap-1.5 text-xs shrink-0"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <span>
+                        {audioOutputs.length === 1
+                          ? t('tools.mediaAudioOutputCountOne')
+                          : t('tools.mediaAudioOutputCount', { count: audioOutputs.length })}
+                      </span>
+                      {outputsExpanded ? (
+                        <ChevronUp className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" aria-hidden="true" />
+                      )}
+                    </span>
+                  </button>
+
+                  {outputsExpanded && (
+                    <div
+                      id={outputListId}
+                      role="radiogroup"
+                      aria-label={t('tools.mediaAudioOutputs')}
+                      className="flex flex-col gap-2"
+                      data-testid="remote-media-output-list"
+                    >
+                      {audioOutputs.map((output, idx) => {
+                        const sinkDraft = draftSinkVolumes[output.id];
+                        const sinkVolume =
+                          sinkDraft !== undefined
+                            ? sinkDraft
+                            : typeof output.volume === 'number'
+                              ? output.volume
+                              : 0;
+                        const sinkMuted = Boolean(output.muted);
+                        const canAdjustSinkVol =
+                          (canPerSinkVolume && output.canSetVolume && Boolean(onSetSinkVolume)) ||
+                          (output.isDefault && output.canSetVolume && Boolean(onSetHostVolume));
+                        const canAdjustSinkMute =
+                          (canPerSinkVolume && output.canMute && Boolean(onSetSinkMute)) ||
+                          (output.isDefault && output.canMute && Boolean(onSetHostMute));
+                        const showSinkControls = canAdjustSinkVol || canAdjustSinkMute;
+                        const sinkSliderId = `${baseId}-sink-vol-${idx}`;
+
+                        return (
+                          <div
+                            key={output.id}
+                            className="rounded-lg p-2.5 space-y-2 transition-colors"
+                            style={{
+                              background: 'var(--surface)',
+                              border: output.isDefault
+                                ? '1px solid color-mix(in srgb, var(--accent) 55%, var(--border))'
+                                : '1px solid var(--border)',
+                            }}
+                            data-testid="remote-media-output-row"
+                            data-output-id={output.id}
+                          >
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={output.isDefault}
+                              aria-label={t('tools.mediaAudioOutputSelectAria', {
+                                name: output.name,
+                              })}
+                              disabled={!isConnected || !canSwitchOutput || !onSelectAudioOutput}
+                              onClick={() => {
+                                if (!output.isDefault) {
+                                  onSelectAudioOutput?.(output.id);
+                                }
+                              }}
+                              data-testid="remote-media-output-select"
+                              className="w-full flex items-center justify-between gap-2 text-start cursor-pointer disabled:cursor-default"
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0"
+                                  style={{
+                                    borderColor: output.isDefault
+                                      ? 'var(--accent)'
+                                      : 'var(--text-tertiary)',
+                                  }}
+                                  aria-hidden="true"
+                                >
+                                  {output.isDefault && (
+                                    <span
+                                      className="w-2 h-2 rounded-full"
+                                      style={{ background: 'var(--accent)' }}
+                                    />
+                                  )}
+                                </span>
+                                {renderOutputIcon(output.name, output.isDefault)}
+                                <span
+                                  className={`text-xs truncate ${
+                                    output.isDefault ? 'font-semibold' : 'font-normal'
+                                  }`}
+                                  style={{ color: 'var(--text-primary)' }}
+                                >
+                                  {output.name}
+                                </span>
+                              </span>
+                              {output.isDefault && (
+                                <span
+                                  className="text-[10px] font-medium px-2 py-0.5 rounded-full shrink-0"
+                                  style={{
+                                    background: 'var(--surface-alt)',
+                                    color: 'var(--accent)',
+                                    border:
+                                      '1px solid color-mix(in srgb, var(--accent) 40%, var(--border))',
+                                  }}
+                                  data-testid="remote-media-output-default-badge"
+                                >
+                                  {t('tools.mediaAudioOutputDefault')}
+                                </span>
+                              )}
+                            </button>
+
+                            {showSinkControls && (
+                              <div className="flex items-center gap-2.5 ps-6">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSinkMuteToggle(output)}
+                                  disabled={!isConnected || !canAdjustSinkMute}
+                                  aria-label={t('tools.mediaOutputMuteAria', {
+                                    name: output.name,
+                                  })}
+                                  aria-pressed={sinkMuted}
+                                  title={t('tools.mediaOutputMuteAria', {
+                                    name: output.name,
+                                  })}
+                                  data-testid="remote-media-output-mute"
+                                  className="ab-btn ab-btn-ghost h-8 w-8 p-0 justify-center shrink-0"
+                                >
+                                  {sinkMuted || sinkVolume === 0 ? (
+                                    <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+                                  ) : (
+                                    <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                  )}
+                                </button>
+
+                                <label htmlFor={sinkSliderId} className="sr-only">
+                                  {t('tools.mediaOutputVolumeAria', { name: output.name })}
+                                </label>
+                                <input
+                                  id={sinkSliderId}
+                                  type="range"
+                                  min={0}
+                                  max={100}
+                                  step={1}
+                                  value={sinkVolume}
+                                  disabled={!isConnected || !canAdjustSinkVol}
+                                  onChange={(e) => handleSinkVolumeChange(output, e)}
+                                  onPointerUp={() => flushPendingSinkVolume(output)}
+                                  onKeyUp={() => flushPendingSinkVolume(output)}
+                                  onBlur={() => flushPendingSinkVolume(output)}
+                                  aria-valuetext={
+                                    sinkMuted
+                                      ? `${t('tools.mediaMutedShort')}, ${sinkVolume}%`
+                                      : `${sinkVolume}%`
+                                  }
+                                  data-testid="remote-media-output-slider"
+                                  className="w-full h-1.5 rounded-lg cursor-pointer accent-[var(--accent)] disabled:opacity-50"
+                                />
+
+                                <span
+                                  className="text-[11px] font-mono tabular-nums w-10 text-end shrink-0"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                  data-testid="remote-media-output-value"
+                                >
+                                  {sinkMuted ? t('tools.mediaMutedShort') : `${sinkVolume}%`}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
         </div>

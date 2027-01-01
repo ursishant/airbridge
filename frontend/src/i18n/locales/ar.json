@@ -1853,5 +1853,15 @@
   "app.iosShortcutUrlCopied": "تم نسخ رابط الرفع إلى الحافظة",
   "app.iosShortcutCopyToken": "نسخ الرمز",
   "app.iosShortcutTokenCopied": "تم نسخ رمز الاختصار إلى الحافظة",
-  "app.iosShortcutTokenReady": "رمز الاختصار جاهز"
+  "app.iosShortcutTokenReady": "رمز الاختصار جاهز",
+  "tools.mediaAudioOutputs": "مخارج الصوت",
+  "tools.mediaAudioOutputCountOne": "جهاز واحد",
+  "tools.mediaAudioOutputCount": "{count} أجهزة",
+  "tools.mediaAudioOutputDefault": "افتراضي",
+  "tools.mediaAudioOutputActive": "مخرج الصوت: {name}",
+  "tools.mediaAudioOutputSelectAria": "تعيين {name} كمخرج الصوت الافتراضي",
+  "tools.mediaOutputMuteAria": "كتم صوت {name}",
+  "tools.mediaOutputVolumeAria": "مستوى صوت {name}",
+  "tools.mediaAudioOutputsExpand": "إظهار مخارج الصوت",
+  "tools.mediaAudioOutputsCollapse": "إخفاء مخارج الصوت"
 }

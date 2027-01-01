@@ -282,6 +282,126 @@ func TestHubSeekAndPlayerSelection(t *testing.T) {
 	}
 }
 
+func TestHubAudioOutputSelectAndPerSinkVolume(t *testing.T) {
+	st := state.New()
+	rs := st.RoomSettings()
+	rs.AllowRemoteMediaControl = false
+	st.SetRoomSettings(rs)
+	h := New(st, nil)
+
+	defaultSink := "bluez_output.xm5"
+	volumes := map[string]int{"bluez_output.xm5": 72, "alsa_output.desk": 45}
+	mutes := map[string]bool{"bluez_output.xm5": false, "alsa_output.desk": false}
+	runnerCalls := 0
+
+	ctrl := osmedia.New(osmedia.Config{
+		GOOS: "linux",
+		LookPath: func(bin string) (string, error) {
+			if bin == "pactl" {
+				return "/usr/bin/pactl", nil
+			}
+			return "", fmt.Errorf("missing %s", bin)
+		},
+		Runner: func(_ context.Context, file string, args ...string) (string, error) {
+			runnerCalls++
+			if file != "pactl" || len(args) == 0 {
+				return "", nil
+			}
+			switch args[0] {
+			case "list":
+				return fmt.Sprintf(
+					"Sink #1\n\tName: bluez_output.xm5\n\tDescription: Sony WH-1000XM5 Headphones\n\tMute: %s\n\tVolume: front-left: 32768 /  %d%% / 0 dB\nSink #2\n\tName: alsa_output.desk\n\tDescription: Desk Speakers\n\tMute: %s\n\tVolume: front-left: 32768 /  %d%% / 0 dB\n",
+					boolToYesNo(mutes["bluez_output.xm5"]), volumes["bluez_output.xm5"],
+					boolToYesNo(mutes["alsa_output.desk"]), volumes["alsa_output.desk"],
+				), nil
+			case "get-default-sink":
+				return defaultSink + "\n", nil
+			case "set-default-sink":
+				defaultSink = args[1]
+				return "", nil
+			case "set-sink-volume":
+				target := args[1]
+				if target == "@DEFAULT_SINK@" {
+					target = defaultSink
+				}
+				v, _ := strconv.Atoi(strings.TrimSuffix(args[2], "%"))
+				volumes[target] = v
+				return "", nil
+			case "set-sink-mute":
+				target := args[1]
+				if target == "@DEFAULT_SINK@" {
+					target = defaultSink
+				}
+				if args[2] == "toggle" {
+					mutes[target] = !mutes[target]
+				} else {
+					mutes[target] = args[2] == "1"
+				}
+				return "", nil
+			}
+			return "", nil
+		},
+	})
+	h.SetMediaHooks(ctrl, nil, nil)
+
+	c1 := newTestMediaClient("dev_audio", false)
+	h.mu.Lock()
+	h.clients[c1] = struct{}{}
+	h.mu.Unlock()
+
+	// Disabled room -> PERMISSION_DENIED
+	h.handleMessage(c1, []byte(`{"type":"audio_output_select","outputId":"alsa_output.desk"}`))
+	denied := readOutboundJSON(t, c1)
+	if denied["type"] != "media_error" || denied["code"] != "PERMISSION_DENIED" {
+		t.Fatalf("expected PERMISSION_DENIED, got %+v", denied)
+	}
+
+	// Enable remote media control
+	rs.AllowRemoteMediaControl = true
+	st.SetRoomSettings(rs)
+
+	// Invalid outputId -> INVALID_ARGUMENT with zero OS calls
+	before := runnerCalls
+	h.handleMessage(c1, []byte(`{"type":"audio_output_select","outputId":"alsa_output.desk; rm -rf /"}`))
+	bad := readOutboundJSON(t, c1)
+	if bad["type"] != "media_error" || bad["code"] != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT, got %+v", bad)
+	}
+	if runnerCalls != before {
+		t.Fatalf("expected 0 runner calls for invalid outputId, got %d", runnerCalls-before)
+	}
+
+	// Per-sink volume & mute on non-default sink
+	h.handleMessage(c1, []byte(`{"type":"volume_set","outputId":"alsa_output.desk","volume":60}`))
+	volMsg := readOutboundJSON(t, c1)
+	if volMsg["type"] != "media_state_update" {
+		t.Fatalf("expected media_state_update, got %+v", volMsg)
+	}
+	h.handleMessage(c1, []byte(`{"type":"volume_mute","outputId":"alsa_output.desk","muted":true}`))
+	muteMsg := readOutboundJSON(t, c1)
+	if muteMsg["type"] != "media_state_update" {
+		t.Fatalf("expected media_state_update, got %+v", muteMsg)
+	}
+
+	// Switch default output -> top-level volume/muted syncs to alsa_output.desk (60, true)
+	h.handleMessage(c1, []byte(`{"type":"audio_output_select","outputId":"alsa_output.desk"}`))
+	selMsg := readOutboundJSON(t, c1)
+	if selMsg["type"] != "media_state_update" {
+		t.Fatalf("expected media_state_update, got %+v", selMsg)
+	}
+	payload := selMsg["payload"].(map[string]any)
+	if payload["volume"].(float64) != 60 || payload["muted"].(bool) != true {
+		t.Fatalf("expected top-level volume=60 muted=true after output switch, got %+v", payload)
+	}
+}
+
+func boolToYesNo(v bool) string {
+	if v {
+		return "yes"
+	}
+	return "no"
+}
+
 func TestSlidingWindowLimiterAllow(t *testing.T) {
 	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	window := 10 * time.Second

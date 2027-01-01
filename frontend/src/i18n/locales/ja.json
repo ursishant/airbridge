@@ -1853,5 +1853,15 @@
   "app.iosShortcutUrlCopied": "アップロードURLをクリップボードにコピーしました",
   "app.iosShortcutCopyToken": "トークンをコピー",
   "app.iosShortcutTokenCopied": "ショートカットトークンをクリップボードにコピーしました",
-  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました"
+  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました",
+  "tools.mediaAudioOutputs": "オーディオ出力",
+  "tools.mediaAudioOutputCountOne": "1 台のデバイス",
+  "tools.mediaAudioOutputCount": "{count} 台のデバイス",
+  "tools.mediaAudioOutputDefault": "デフォルト",
+  "tools.mediaAudioOutputActive": "オーディオ出力: {name}",
+  "tools.mediaAudioOutputSelectAria": "{name} をデフォルトのオーディオ出力に設定",
+  "tools.mediaOutputMuteAria": "{name} をミュート",
+  "tools.mediaOutputVolumeAria": "{name} の音量",
+  "tools.mediaAudioOutputsExpand": "オーディオ出力を表示",
+  "tools.mediaAudioOutputsCollapse": "オーディオ出力を非表示"
 }

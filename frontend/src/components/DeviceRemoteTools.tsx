@@ -45,6 +45,9 @@ interface DeviceRemoteToolsProps {
     selectPlayer?: (player: string) => boolean;
     setVolume?: (volume: number) => boolean;
     setMute?: (muted?: boolean) => boolean;
+    selectAudioOutput?: (outputId: string) => boolean;
+    setSinkVolume?: (outputId: string, volume: number) => boolean;
+    setSinkMute?: (outputId: string, muted?: boolean) => boolean;
   };
   onRequestMediaState?: () => void;
   onSendMediaCommand?: (action: MediaAction) => boolean;
@@ -52,6 +55,9 @@ interface DeviceRemoteToolsProps {
   onSelectMediaPlayer?: (player: string) => boolean;
   onSetHostVolume?: (volume: number) => boolean;
   onSetHostMute?: (muted?: boolean) => boolean;
+  onSelectAudioOutput?: (outputId: string) => boolean;
+  onSetSinkVolume?: (outputId: string, volume: number) => boolean;
+  onSetSinkMute?: (outputId: string, muted?: boolean) => boolean;
   onSendRemoteInput?: (payload: Record<string, unknown>) => boolean;
   onUpdateRoomSettings?: (updates: Partial<RoomSettings>) => Promise<boolean>;
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
@@ -91,6 +97,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onSelectMediaPlayer,
   onSetHostVolume,
   onSetHostMute,
+  onSelectAudioOutput,
+  onSetSinkVolume,
+  onSetSinkMute,
   onSendRemoteInput,
   onUpdateRoomSettings,
   onRingDevice,
@@ -439,6 +448,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               onSelectMediaPlayer={onSelectMediaPlayer ?? mediaControls?.selectPlayer}
               onSetHostVolume={onSetHostVolume ?? mediaControls?.setVolume}
               onSetHostMute={onSetHostMute ?? mediaControls?.setMute}
+              onSelectAudioOutput={onSelectAudioOutput ?? mediaControls?.selectAudioOutput}
+              onSetSinkVolume={onSetSinkVolume ?? mediaControls?.setSinkVolume}
+              onSetSinkMute={onSetSinkMute ?? mediaControls?.setSinkMute}
               onUpdateRoomSettings={onUpdateRoomSettings}
             />
           )}

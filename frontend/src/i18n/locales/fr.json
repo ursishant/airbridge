@@ -1853,5 +1853,15 @@
   "app.iosShortcutUrlCopied": "URL d’envoi copiée dans le presse-papiers",
   "app.iosShortcutCopyToken": "Copier le jeton",
   "app.iosShortcutTokenCopied": "Jeton du raccourci copié dans le presse-papiers",
-  "app.iosShortcutTokenReady": "Jeton du raccourci prêt"
+  "app.iosShortcutTokenReady": "Jeton du raccourci prêt",
+  "tools.mediaAudioOutputs": "Sorties audio",
+  "tools.mediaAudioOutputCountOne": "1 appareil",
+  "tools.mediaAudioOutputCount": "{count} appareils",
+  "tools.mediaAudioOutputDefault": "Par défaut",
+  "tools.mediaAudioOutputActive": "Sortie audio : {name}",
+  "tools.mediaAudioOutputSelectAria": "Définir {name} comme sortie audio par défaut",
+  "tools.mediaOutputMuteAria": "Couper le son de {name}",
+  "tools.mediaOutputVolumeAria": "Volume de {name}",
+  "tools.mediaAudioOutputsExpand": "Afficher les sorties audio",
+  "tools.mediaAudioOutputsCollapse": "Masquer les sorties audio"
 }

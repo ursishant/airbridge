@@ -22,7 +22,11 @@ const MAX_ARTWORK_CACHE_ENTRIES = 8;
 const MAX_POSITION_MS = 7 * 24 * 60 * 60 * 1000;
 const ARTWORK_HASH_RE = /^[a-f0-9]{64}$/;
 const SAFE_PLAYER_NAME_RE = /^[a-zA-Z0-9._!:@/ -]{1,128}$/;
+const SAFE_OUTPUT_ID_RE = /^[a-zA-Z0-9{][a-zA-Z0-9._:{}[\]()/@+ -]{0,255}$/;
+const MAX_AUDIO_OUTPUTS = 20;
+const MAX_AUDIO_OUTPUT_NAME_LEN = 128;
 const MAC_NOW_PLAYING_BINARIES = ['media-control', 'airbridge-nowplaying'];
+const MAC_AUDIO_SWITCH_BINARIES = ['SwitchAudioSource'];
 
 function clampVolume(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -53,6 +57,40 @@ function normalizePlayerName(raw) {
   const cleaned = raw.trim();
   if (cleaned === '') return '';
   return SAFE_PLAYER_NAME_RE.test(cleaned) ? cleaned : null;
+}
+
+function normalizeAudioOutputId(raw, { required = false } = {}) {
+  if (raw === undefined || raw === null) {
+    return required ? null : '';
+  }
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim();
+  if (cleaned === '') {
+    return required ? null : '';
+  }
+  return SAFE_OUTPUT_ID_RE.test(cleaned) ? cleaned : null;
+}
+
+function stripControlChars(str) {
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    out += code < 0x20 || code === 0x7f ? ' ' : str[i];
+  }
+  return out;
+}
+
+function sanitizeAudioOutputName(raw, fallback = '') {
+  const source = typeof raw === 'string' ? raw : '';
+  const cleaned = stripControlChars(source)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_AUDIO_OUTPUT_NAME_LEN);
+  if (cleaned) return cleaned;
+  return stripControlChars(String(fallback || ''))
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_AUDIO_OUTPUT_NAME_LEN);
 }
 
 function isValidArtworkHash(hash) {
@@ -233,24 +271,39 @@ function findMacNowPlayingBinary(whichSync = defaultWhichSync) {
   return null;
 }
 
+function findMacAudioSwitchBinary(whichSync = defaultWhichSync) {
+  for (const bin of MAC_AUDIO_SWITCH_BINARIES) {
+    if (whichSync(bin)) {
+      return bin;
+    }
+  }
+  return null;
+}
+
 function probeOsMediaCapabilities({
   platform = process.platform,
   whichSync = defaultWhichSync,
 } = {}) {
   if (platform === 'darwin') {
     const nowPlayingBin = findMacNowPlayingBinary(whichSync);
+    const audioSwitchBin = findMacAudioSwitchBinary(whichSync);
     const hasOsascript = Boolean(whichSync('osascript'));
     return {
       media: Boolean(nowPlayingBin || hasOsascript),
       volume: hasOsascript,
+      outputSwitch: Boolean(audioSwitchBin),
+      perSinkVolume: false,
       platform: 'darwin',
       nowPlaying: Boolean(nowPlayingBin),
     };
   }
   if (platform === 'linux') {
+    const hasPactl = Boolean(whichSync('pactl'));
     return {
       media: Boolean(whichSync('playerctl')),
-      volume: Boolean(whichSync('pactl')),
+      volume: hasPactl,
+      outputSwitch: hasPactl,
+      perSinkVolume: hasPactl,
       platform: 'linux',
     };
   }
@@ -261,12 +314,16 @@ function probeOsMediaCapabilities({
     return {
       media: hasPs,
       volume: hasPs,
+      outputSwitch: hasPs,
+      perSinkVolume: hasPs,
       platform: 'win32',
     };
   }
   return {
     media: false,
     volume: false,
+    outputSwitch: false,
+    perSinkVolume: false,
     platform: String(platform || 'unknown'),
   };
 }
@@ -477,13 +534,30 @@ const WIN_MEDIA_STATE_SCRIPT = buildWinMediaStateScript('');
 
 const WIN_AUDIO_CSHARP = [
   'using System;',
+  'using System.Text;',
   'using System.Runtime.InteropServices;',
   'public class AbAudio {',
+  '  [StructLayout(LayoutKind.Sequential)] struct PropertyKey { public Guid fmtid; public uint pid; }',
+  '  [StructLayout(LayoutKind.Sequential)] struct PropVariant { public ushort vt; public ushort r1; public ushort r2; public ushort r3; public IntPtr p; public IntPtr p2; }',
+  '  [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVariant pvar);',
   '  [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class DevEnum {}',
+  '  [ComImport, Guid("294935CE-F637-4E7C-A41B-AB255460B862")] class PolicyConfigVistaClient {}',
   '  [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
-  '  interface IMMDeviceEnumerator { int NotImpl(); int GetDefaultAudioEndpoint(int df, int role, out IMMDevice dev); }',
+  '  interface IMMDeviceEnumerator {',
+  '    int EnumAudioEndpoints(int df, int stateMask, out IMMDeviceCollection devices);',
+  '    int GetDefaultAudioEndpoint(int df, int role, out IMMDevice dev);',
+  '    int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice dev);',
+  '  }',
+  '  [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  '  interface IMMDeviceCollection { int GetCount(out uint count); int Item(uint index, out IMMDevice device); }',
   '  [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
-  '  interface IMMDevice { int Activate(ref Guid id, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object iface); }',
+  '  interface IMMDevice {',
+  '    int Activate(ref Guid id, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object iface);',
+  '    int OpenPropertyStore(int stgmAccess, out IPropertyStore props);',
+  '    int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);',
+  '  }',
+  '  [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  '  interface IPropertyStore { int GetCount(out uint c); int GetAt(uint i, out PropertyKey k); int GetValue(ref PropertyKey k, out PropVariant v); }',
   '  [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
   '  interface IAudioEndpointVolume {',
   '    int _0(); int _1(); int _2(); int _3();',
@@ -493,17 +567,62 @@ const WIN_AUDIO_CSHARP = [
   '    int SetMute([MarshalAs(UnmanagedType.Bool)] bool muted, Guid ctx);',
   '    int GetMute([MarshalAs(UnmanagedType.Bool)] out bool muted);',
   '  }',
-  '  static IAudioEndpointVolume Ep() {',
-  '    var en = (IMMDeviceEnumerator)(new DevEnum());',
-  '    IMMDevice dev; en.GetDefaultAudioEndpoint(0, 1, out dev);',
+  '  [ComImport, Guid("568b9108-44bf-40b4-9006-86afe5b5a620"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  '  interface IPolicyConfigVista {',
+  '    int _0(); int _1(); int _2(); int _3(); int _4(); int _5(); int _6(); int _7(); int _8();',
+  '    int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string wszDeviceId, int role);',
+  '  }',
+  '  static IAudioEndpointVolume EpFor(IMMDevice dev) {',
   '    var iid = typeof(IAudioEndpointVolume).GUID;',
   '    object o; dev.Activate(ref iid, 23, IntPtr.Zero, out o);',
   '    return (IAudioEndpointVolume)o;',
   '  }',
-  '  public static string Get() { var e = Ep(); float v; bool m; e.GetMasterVolumeLevelScalar(out v); e.GetMute(out m); return ((int)Math.Round(v * 100f)) + "\\t" + (m ? "true" : "false"); }',
-  '  public static void SetVol(int pct) { Ep().SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, pct)) / 100f, Guid.Empty); }',
-  '  public static void SetMute(bool m) { Ep().SetMute(m, Guid.Empty); }',
-  '  public static void ToggleMute() { var e = Ep(); bool m; e.GetMute(out m); e.SetMute(!m, Guid.Empty); }',
+  '  static IAudioEndpointVolume Ep(string id) {',
+  '    var en = (IMMDeviceEnumerator)(new DevEnum());',
+  '    IMMDevice dev;',
+  '    if (string.IsNullOrEmpty(id)) en.GetDefaultAudioEndpoint(0, 1, out dev);',
+  '    else en.GetDevice(id, out dev);',
+  '    return EpFor(dev);',
+  '  }',
+  '  static string FriendlyName(IMMDevice dev, string fallback) {',
+  '    try {',
+  '      IPropertyStore ps; dev.OpenPropertyStore(0, out ps);',
+  '      var pk = new PropertyKey { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 };',
+  '      PropVariant pv; ps.GetValue(ref pk, out pv);',
+  '      try { if (pv.vt == 31 && pv.p != IntPtr.Zero) return Marshal.PtrToStringUni(pv.p); } finally { PropVariantClear(ref pv); }',
+  '    } catch {}',
+  '    return fallback;',
+  '  }',
+  '  static string Clean(string s) { return string.IsNullOrEmpty(s) ? "" : s.Replace("\\t", " ").Replace("\\r", " ").Replace("\\n", " ").Trim(); }',
+  '  public static string Get() { var e = Ep(null); float v; bool m; e.GetMasterVolumeLevelScalar(out v); e.GetMute(out m); return ((int)Math.Round(v * 100f)) + "\\t" + (m ? "true" : "false"); }',
+  '  public static string List() {',
+  '    var en = (IMMDeviceEnumerator)(new DevEnum());',
+  '    string defId = "";',
+  '    try { IMMDevice defDev; en.GetDefaultAudioEndpoint(0, 1, out defDev); if (defDev != null) defDev.GetId(out defId); } catch {}',
+  '    IMMDeviceCollection col; en.EnumAudioEndpoints(0, 1, out col);',
+  '    uint count = 0; col.GetCount(out count);',
+  '    var sb = new StringBuilder();',
+  '    for (uint i = 0; i < count && i < 20; i++) {',
+  '      try {',
+  '        IMMDevice dev; col.Item(i, out dev);',
+  '        string id; dev.GetId(out id);',
+  '        string name = Clean(FriendlyName(dev, id));',
+  '        var ep = EpFor(dev);',
+  '        float v; bool m; ep.GetMasterVolumeLevelScalar(out v); ep.GetMute(out m);',
+  '        int pct = Math.Max(0, Math.Min(100, (int)Math.Round(v * 100f)));',
+  '        bool isDef = !string.IsNullOrEmpty(defId) && string.Equals(id, defId, StringComparison.OrdinalIgnoreCase);',
+  '        sb.Append(Clean(id)).Append("\\t").Append(name).Append("\\t").Append(pct).Append("\\t").Append(m ? "true" : "false").Append("\\t").Append(isDef ? "true" : "false").Append("\\n");',
+  '      } catch {}',
+  '    }',
+  '    return sb.ToString();',
+  '  }',
+  '  public static void SetVol(int pct) { Ep(null).SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, pct)) / 100f, Guid.Empty); }',
+  '  public static void SetVolFor(string id, int pct) { Ep(id).SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(100, pct)) / 100f, Guid.Empty); }',
+  '  public static void SetMute(bool m) { Ep(null).SetMute(m, Guid.Empty); }',
+  '  public static void SetMuteFor(string id, bool m) { Ep(id).SetMute(m, Guid.Empty); }',
+  '  public static void ToggleMute() { var e = Ep(null); bool m; e.GetMute(out m); e.SetMute(!m, Guid.Empty); }',
+  '  public static void ToggleMuteFor(string id) { var e = Ep(id); bool m; e.GetMute(out m); e.SetMute(!m, Guid.Empty); }',
+  '  public static void SetDefault(string id) { var p = (IPolicyConfigVista)(new PolicyConfigVistaClient()); p.SetDefaultEndpoint(id, 0); p.SetDefaultEndpoint(id, 1); p.SetDefaultEndpoint(id, 2); }',
   '}',
 ].join('\n');
 
@@ -594,11 +713,14 @@ function buildMediaSeekArgs(platform, rawPositionMs, options = {}) {
   return null;
 }
 
-function buildVolumeSetArgs(platform, volume) {
+function buildVolumeSetArgs(platform, volume, options = {}) {
   const clamped = clampVolume(volume);
   if (clamped === null) return null;
+  const outputId = normalizeAudioOutputId(options.outputId);
+  if (outputId === null) return null;
 
   if (platform === 'darwin') {
+    if (outputId) return null;
     return {
       file: 'osascript',
       args: ['-e', `set volume output volume ${clamped}`],
@@ -607,21 +729,25 @@ function buildVolumeSetArgs(platform, volume) {
   if (platform === 'linux') {
     return {
       file: 'pactl',
-      args: ['set-sink-volume', '@DEFAULT_SINK@', `${clamped}%`],
+      args: ['set-sink-volume', outputId || '@DEFAULT_SINK@', `${clamped}%`],
     };
   }
   if (platform === 'win32') {
-    return buildPowerShellCommand(
-      buildWinAudioScript(`[AbAudio]::SetVol(${clamped})`),
-    );
+    const callExpr = outputId
+      ? `[AbAudio]::SetVolFor('${outputId}', ${clamped})`
+      : `[AbAudio]::SetVol(${clamped})`;
+    return buildPowerShellCommand(buildWinAudioScript(callExpr));
   }
   return null;
 }
 
-function buildVolumeMuteArgs(platform, muted) {
+function buildVolumeMuteArgs(platform, muted, options = {}) {
   const explicit = typeof muted === 'boolean' ? muted : null;
+  const outputId = normalizeAudioOutputId(options.outputId);
+  if (outputId === null) return null;
 
   if (platform === 'darwin') {
+    if (outputId) return null;
     const script =
       explicit === null
         ? 'set volume output muted (not (output muted of (get volume settings)))'
@@ -635,17 +761,76 @@ function buildVolumeMuteArgs(platform, muted) {
     const arg = explicit === null ? 'toggle' : explicit ? '1' : '0';
     return {
       file: 'pactl',
-      args: ['set-sink-mute', '@DEFAULT_SINK@', arg],
+      args: ['set-sink-mute', outputId || '@DEFAULT_SINK@', arg],
     };
   }
   if (platform === 'win32') {
-    const callExpr =
-      explicit === null
+    const callExpr = outputId
+      ? explicit === null
+        ? `[AbAudio]::ToggleMuteFor('${outputId}')`
+        : `[AbAudio]::SetMuteFor('${outputId}', $${explicit ? 'true' : 'false'})`
+      : explicit === null
         ? '[AbAudio]::ToggleMute()'
         : `[AbAudio]::SetMute($${explicit ? 'true' : 'false'})`;
     return buildPowerShellCommand(buildWinAudioScript(callExpr));
   }
   return null;
+}
+
+function buildAudioOutputSelectArgs(platform, rawOutputId, options = {}) {
+  const outputId = normalizeAudioOutputId(rawOutputId, { required: true });
+  if (!outputId) return null;
+
+  if (platform === 'linux') {
+    return {
+      file: 'pactl',
+      args: ['set-default-sink', outputId],
+    };
+  }
+  if (platform === 'win32') {
+    return buildPowerShellCommand(
+      buildWinAudioScript(`[AbAudio]::SetDefault('${outputId}')`),
+    );
+  }
+  if (platform === 'darwin') {
+    const switchBin = options.audioSwitchBin || '';
+    if (!switchBin || !MAC_AUDIO_SWITCH_BINARIES.includes(switchBin)) {
+      return null;
+    }
+    const flag = /^\d+$/.test(outputId) ? '-i' : '-s';
+    return {
+      file: switchBin,
+      args: ['-t', 'output', flag, outputId],
+    };
+  }
+  return null;
+}
+
+function buildAudioOutputsStateArgs(platform, options = {}) {
+  if (platform === 'linux') {
+    return [
+      { file: 'pactl', args: ['list', 'sinks'] },
+      { file: 'pactl', args: ['get-default-sink'] },
+    ];
+  }
+  if (platform === 'win32') {
+    return [
+      buildPowerShellCommand(
+        buildWinAudioScript('Write-Output ([AbAudio]::List())'),
+      ),
+    ];
+  }
+  if (platform === 'darwin') {
+    const switchBin = options.audioSwitchBin || '';
+    if (!switchBin || !MAC_AUDIO_SWITCH_BINARIES.includes(switchBin)) {
+      return [];
+    }
+    return [
+      { file: switchBin, args: ['-a', '-t', 'output', '-f', 'json'] },
+      { file: switchBin, args: ['-c', '-t', 'output', '-f', 'json'] },
+    ];
+  }
+  return [];
 }
 
 function buildMediaStateArgs(platform, options = {}) {
@@ -979,6 +1164,167 @@ function parsePactlMuteOutput(stdout) {
   return null;
 }
 
+function parsePactlSinksOutput(listStdout, defaultSinkStdout = '') {
+  if (typeof listStdout !== 'string' || !listStdout.trim()) {
+    return [];
+  }
+  const defaultSink = String(defaultSinkStdout || '')
+    .split(/\r?\n/)[0]
+    .trim();
+  const blocks = listStdout.split(/(?=^Sink #\d+)/m);
+  const seen = new Set();
+  const outputs = [];
+
+  for (const block of blocks) {
+    if (!/^Sink #\d+/m.test(block)) continue;
+    let id = '';
+    let description = '';
+    let volume = null;
+    let muted = null;
+
+    for (const rawLine of block.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (line.startsWith('Name:')) {
+        id = normalizeAudioOutputId(line.slice(5)) || '';
+      } else if (line.startsWith('Description:')) {
+        description = line.slice(12).trim();
+      } else if (line.startsWith('Mute:')) {
+        muted = parsePactlMuteOutput(line.slice(5));
+      } else if (line.startsWith('Volume:') && volume === null) {
+        volume = parsePactlVolumeOutput(line.slice(7));
+      }
+    }
+
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    outputs.push({
+      id,
+      name: sanitizeAudioOutputName(description, id),
+      volume,
+      muted,
+      isDefault: Boolean(defaultSink && id === defaultSink),
+      canSetVolume: true,
+      canMute: true,
+    });
+    if (outputs.length >= MAX_AUDIO_OUTPUTS) break;
+  }
+
+  return outputs;
+}
+
+function parseWinAudioOutputs(stdout) {
+  if (typeof stdout !== 'string' || !stdout.trim()) {
+    return [];
+  }
+  const seen = new Set();
+  const outputs = [];
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split('\t');
+    if (parts.length < 5) continue;
+    const id = normalizeAudioOutputId(parts[0]);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const name = sanitizeAudioOutputName(parts[1], id);
+    const volNum = Number(String(parts[2] || '').trim());
+    const volume = Number.isFinite(volNum) ? clampVolume(volNum) : null;
+    const mutedStr = String(parts[3] || '')
+      .trim()
+      .toLowerCase();
+    const muted =
+      mutedStr === 'true' || mutedStr === '1'
+        ? true
+        : mutedStr === 'false' || mutedStr === '0'
+          ? false
+          : null;
+    const isDefault =
+      String(parts[4] || '')
+        .trim()
+        .toLowerCase() === 'true';
+
+    outputs.push({
+      id,
+      name,
+      volume,
+      muted,
+      isDefault,
+      canSetVolume: true,
+      canMute: true,
+    });
+    if (outputs.length >= MAX_AUDIO_OUTPUTS) break;
+  }
+
+  return outputs;
+}
+
+function parseMacSwitchAudioLine(line) {
+  const trimmed = String(line || '').trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('{')) {
+    try {
+      const obj = JSON.parse(trimmed);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+      const rawId =
+        obj.id !== undefined && obj.id !== null && String(obj.id).trim() !== ''
+          ? String(obj.id).trim()
+          : typeof obj.name === 'string'
+            ? obj.name.trim()
+            : '';
+      const id = normalizeAudioOutputId(rawId);
+      if (!id) return null;
+      const name = sanitizeAudioOutputName(
+        typeof obj.name === 'string' ? obj.name : rawId,
+        id,
+      );
+      return { id, name };
+    } catch {
+      return null;
+    }
+  }
+  const id = normalizeAudioOutputId(trimmed);
+  if (!id) return null;
+  return { id, name: sanitizeAudioOutputName(trimmed, id) };
+}
+
+function parseMacAudioOutputs(
+  listStdout,
+  currentStdout = '',
+  { masterVolume = null, masterMuted = null } = {},
+) {
+  if (typeof listStdout !== 'string' || !listStdout.trim()) {
+    return [];
+  }
+  const currentEntry = parseMacSwitchAudioLine(
+    String(currentStdout || '').split(/\r?\n/)[0] || '',
+  );
+  const seen = new Set();
+  const outputs = [];
+
+  for (const rawLine of listStdout.split(/\r?\n/)) {
+    const entry = parseMacSwitchAudioLine(rawLine);
+    if (!entry || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    const isDefault = Boolean(
+      currentEntry &&
+      (entry.id === currentEntry.id || entry.name === currentEntry.name),
+    );
+    outputs.push({
+      id: entry.id,
+      name: entry.name,
+      volume: isDefault ? masterVolume : null,
+      muted: isDefault ? masterMuted : null,
+      isDefault,
+      canSetVolume: isDefault,
+      canMute: isDefault,
+    });
+    if (outputs.length >= MAX_AUDIO_OUTPUTS) break;
+  }
+
+  return outputs;
+}
+
 function defaultExecFileAsync(
   file,
   args,
@@ -1014,6 +1360,8 @@ function createOsMediaController({
 } = {}) {
   const nowPlayingBin =
     platform === 'darwin' ? findMacNowPlayingBinary(whichSync) : null;
+  const audioSwitchBin =
+    platform === 'darwin' ? findMacAudioSwitchBinary(whichSync) : null;
   const capabilities = probeOsMediaCapabilities({ platform, whichSync });
   const artworkCache = createArtworkCache({ readFileFn: readArtworkFile });
   let selectedPlayer = '';
@@ -1036,6 +1384,7 @@ function createOsMediaController({
       artworkHash: null,
       volume: null,
       muted: null,
+      audioOutputs: [],
       capabilities: getCapabilities(),
       updatedAt: nowFn(),
     };
@@ -1045,6 +1394,7 @@ function createOsMediaController({
     return {
       player: selectedPlayer,
       nowPlayingBin,
+      audioSwitchBin,
     };
   }
 
@@ -1066,6 +1416,7 @@ function createOsMediaController({
     };
     let volume = null;
     let muted = null;
+    let audioOutputs = [];
 
     if (capabilities.media) {
       let listedPlayers = [];
@@ -1120,42 +1471,127 @@ function createOsMediaController({
       }
     }
 
-    if (capabilities.volume) {
-      const cmds = buildVolumeStateArgs(platform);
-      if (platform === 'linux' && cmds.length === 2) {
-        try {
-          const volOut = await execFileAsync(
-            cmds[0].file,
-            cmds[0].args,
-            timeoutMs,
-          );
-          volume = parsePactlVolumeOutput(volOut);
-        } catch {
-          volume = null;
+    if (capabilities.volume || capabilities.outputSwitch) {
+      if (platform === 'linux' && capabilities.outputSwitch) {
+        const listCmds = buildAudioOutputsStateArgs(platform);
+        if (listCmds.length === 2) {
+          let listOut = '';
+          let defaultOut = '';
+          try {
+            listOut = await execFileAsync(
+              listCmds[0].file,
+              listCmds[0].args,
+              timeoutMs,
+            );
+          } catch {
+            listOut = '';
+          }
+          if (listOut) {
+            try {
+              defaultOut = await execFileAsync(
+                listCmds[1].file,
+                listCmds[1].args,
+                timeoutMs,
+              );
+            } catch {
+              defaultOut = '';
+            }
+            audioOutputs = parsePactlSinksOutput(listOut, defaultOut);
+          }
         }
-        try {
-          const muteOut = await execFileAsync(
-            cmds[1].file,
-            cmds[1].args,
-            timeoutMs,
-          );
-          muted = parsePactlMuteOutput(muteOut);
-        } catch {
-          muted = null;
+      } else if (platform === 'win32' && capabilities.outputSwitch) {
+        const listCmds = buildAudioOutputsStateArgs(platform);
+        if (listCmds.length >= 1) {
+          try {
+            const listOut = await execFileAsync(
+              listCmds[0].file,
+              listCmds[0].args,
+              timeoutMs,
+            );
+            audioOutputs = parseWinAudioOutputs(listOut);
+          } catch {
+            audioOutputs = [];
+          }
         }
-      } else if (cmds.length >= 1) {
-        try {
-          const out = await execFileAsync(
-            cmds[0].file,
-            cmds[0].args,
-            timeoutMs,
-          );
-          const parsed = parseTabVolumeOutput(out);
-          volume = parsed.volume;
-          muted = parsed.muted;
-        } catch {
-          volume = null;
-          muted = null;
+      }
+
+      const defaultOutput = audioOutputs.find((o) => o.isDefault);
+      if (defaultOutput) {
+        volume = defaultOutput.volume;
+        muted = defaultOutput.muted;
+      }
+
+      if (capabilities.volume && (volume === null || muted === null)) {
+        const cmds = buildVolumeStateArgs(platform);
+        if (platform === 'linux' && cmds.length === 2) {
+          if (volume === null) {
+            try {
+              const volOut = await execFileAsync(
+                cmds[0].file,
+                cmds[0].args,
+                timeoutMs,
+              );
+              volume = parsePactlVolumeOutput(volOut);
+            } catch {
+              volume = null;
+            }
+          }
+          if (muted === null) {
+            try {
+              const muteOut = await execFileAsync(
+                cmds[1].file,
+                cmds[1].args,
+                timeoutMs,
+              );
+              muted = parsePactlMuteOutput(muteOut);
+            } catch {
+              muted = null;
+            }
+          }
+        } else if (cmds.length >= 1) {
+          try {
+            const out = await execFileAsync(
+              cmds[0].file,
+              cmds[0].args,
+              timeoutMs,
+            );
+            const parsed = parseTabVolumeOutput(out);
+            if (volume === null) volume = parsed.volume;
+            if (muted === null) muted = parsed.muted;
+          } catch {
+            // keep existing null values
+          }
+        }
+      }
+
+      if (platform === 'darwin' && capabilities.outputSwitch) {
+        const listCmds = buildAudioOutputsStateArgs(platform, {
+          audioSwitchBin,
+        });
+        if (listCmds.length === 2) {
+          try {
+            const listOut = await execFileAsync(
+              listCmds[0].file,
+              listCmds[0].args,
+              timeoutMs,
+            );
+            let currentOut = '';
+            try {
+              currentOut = await execFileAsync(
+                listCmds[1].file,
+                listCmds[1].args,
+                timeoutMs,
+              );
+            } catch {
+              currentOut = '';
+            }
+            audioOutputs = parseMacAudioOutputs(listOut, currentOut, {
+              masterVolume: volume,
+              masterMuted: muted,
+            });
+          } catch {
+            audioOutputs = [];
+          }
         }
       }
     }
@@ -1173,6 +1609,7 @@ function createOsMediaController({
       artworkHash: media.artworkHash,
       volume,
       muted,
+      audioOutputs,
       capabilities: getCapabilities(),
       updatedAt: nowFn(),
     };
@@ -1298,7 +1735,7 @@ function createOsMediaController({
     return { ok: true, state };
   }
 
-  async function setVolume(rawVolume) {
+  async function setVolume(rawVolume, rawOutputId) {
     const clamped = clampVolume(rawVolume);
     if (clamped === null) {
       return {
@@ -1308,15 +1745,32 @@ function createOsMediaController({
         message: 'Volume must be a number between 0 and 100',
       };
     }
+    const outputId = normalizeAudioOutputId(rawOutputId);
+    if (outputId === null) {
+      return {
+        ok: false,
+        code: 'INVALID_ARGUMENT',
+        reason: 'invalid_output_id',
+        message: 'Invalid audio output identifier',
+      };
+    }
+    if (outputId && !capabilities.perSinkVolume) {
+      return {
+        ok: false,
+        code: 'CAPABILITY_UNAVAILABLE',
+        reason: 'capability_unavailable',
+        message: 'Per-output volume control is unavailable on this host',
+      };
+    }
     return runControllerCommand({
       capability: 'volume',
-      buildCommand: () => buildVolumeSetArgs(platform, clamped),
+      buildCommand: () => buildVolumeSetArgs(platform, clamped, { outputId }),
       unavailableMessage: 'Volume control is unavailable on this host',
       failureMessage: 'Failed to update host volume',
     });
   }
 
-  async function setMute(rawMuted) {
+  async function setMute(rawMuted, rawOutputId) {
     if (
       rawMuted !== undefined &&
       rawMuted !== null &&
@@ -1329,15 +1783,52 @@ function createOsMediaController({
         message: 'Mute value must be a boolean or omitted to toggle',
       };
     }
+    const outputId = normalizeAudioOutputId(rawOutputId);
+    if (outputId === null) {
+      return {
+        ok: false,
+        code: 'INVALID_ARGUMENT',
+        reason: 'invalid_output_id',
+        message: 'Invalid audio output identifier',
+      };
+    }
+    if (outputId && !capabilities.perSinkVolume) {
+      return {
+        ok: false,
+        code: 'CAPABILITY_UNAVAILABLE',
+        reason: 'capability_unavailable',
+        message: 'Per-output mute control is unavailable on this host',
+      };
+    }
     return runControllerCommand({
       capability: 'volume',
       buildCommand: () =>
         buildVolumeMuteArgs(
           platform,
           typeof rawMuted === 'boolean' ? rawMuted : null,
+          { outputId },
         ),
       unavailableMessage: 'Volume mute control is unavailable on this host',
       failureMessage: 'Failed to toggle host mute',
+    });
+  }
+
+  async function selectAudioOutput(rawOutputId) {
+    const outputId = normalizeAudioOutputId(rawOutputId, { required: true });
+    if (!outputId) {
+      return {
+        ok: false,
+        code: 'INVALID_ARGUMENT',
+        reason: 'invalid_output_id',
+        message: 'Invalid audio output identifier',
+      };
+    }
+    return runControllerCommand({
+      capability: 'outputSwitch',
+      buildCommand: () =>
+        buildAudioOutputSelectArgs(platform, outputId, { audioSwitchBin }),
+      unavailableMessage: 'Audio output switching is unavailable on this host',
+      failureMessage: 'Failed to switch host audio output',
     });
   }
 
@@ -1358,6 +1849,7 @@ function createOsMediaController({
     selectPlayer,
     setVolume,
     setMute,
+    selectAudioOutput,
     getArtwork,
     storeArtwork,
   };
@@ -1378,8 +1870,11 @@ function mediaStateSignature(state) {
     artworkHash: state.artworkHash ?? null,
     volume: state.volume ?? null,
     muted: state.muted ?? null,
+    audioOutputs: Array.isArray(state.audioOutputs) ? state.audioOutputs : [],
     media: Boolean(state.capabilities?.media),
     volCap: Boolean(state.capabilities?.volume),
+    outputSwitch: Boolean(state.capabilities?.outputSwitch),
+    perSinkVolume: Boolean(state.capabilities?.perSinkVolume),
     nowPlaying: Boolean(state.capabilities?.nowPlaying),
   });
 }
@@ -1494,6 +1989,7 @@ function createOsMediaPoller({
           artworkHash: null,
           volume: null,
           muted: null,
+          audioOutputs: [],
           capabilities: controller.getCapabilities(),
           updatedAt: Date.now(),
         },
@@ -1544,10 +2040,14 @@ module.exports = {
   VALID_MEDIA_ACTIONS,
   MIN_POLL_INTERVAL_MS,
   MAX_ARTWORK_BYTES,
+  MAX_AUDIO_OUTPUTS,
+  MAX_AUDIO_OUTPUT_NAME_LEN,
   clampVolume,
   normalizeMediaAction,
   normalizePositionMs,
   normalizePlayerName,
+  normalizeAudioOutputId,
+  sanitizeAudioOutputName,
   normalizePlaybackStatus,
   isValidArtworkHash,
   detectArtworkMimeType,
@@ -1557,6 +2057,8 @@ module.exports = {
   buildMediaSeekArgs,
   buildVolumeSetArgs,
   buildVolumeMuteArgs,
+  buildAudioOutputSelectArgs,
+  buildAudioOutputsStateArgs,
   buildMediaStateArgs,
   buildListPlayersArgs,
   buildVolumeStateArgs,
@@ -1566,6 +2068,9 @@ module.exports = {
   parseTabVolumeOutput,
   parsePactlVolumeOutput,
   parsePactlMuteOutput,
+  parsePactlSinksOutput,
+  parseWinAudioOutputs,
+  parseMacAudioOutputs,
   mediaStateSignature,
   createOsMediaController,
   createOsMediaPoller,

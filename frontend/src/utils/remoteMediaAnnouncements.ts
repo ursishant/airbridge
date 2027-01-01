@@ -6,12 +6,13 @@ export interface RemoteMediaAnnouncementSnapshot {
   status: MediaPlaybackStatus | null;
   title: string;
   muted: boolean | null;
+  activeOutputName?: string;
 }
 
 export function getRemoteMediaStatusAnnouncement(
   prev: RemoteMediaAnnouncementSnapshot,
   next: RemoteMediaAnnouncementSnapshot,
-  t: (key: TranslationKey) => string,
+  t: (key: TranslationKey, params?: Record<string, string | number>) => string,
   volumePercent?: number | null
 ): string | null {
   const parts: string[] = [];
@@ -44,6 +45,14 @@ export function getRemoteMediaStatusAnnouncement(
             : t('common.enabled');
         parts.push(`${t('tools.mediaVolumeSliderAria')}: ${volText}`);
       }
+    }
+
+    if (
+      prev.activeOutputName &&
+      next.activeOutputName &&
+      prev.activeOutputName !== next.activeOutputName
+    ) {
+      parts.push(t('tools.mediaAudioOutputActive', { name: next.activeOutputName }));
     }
   }
 

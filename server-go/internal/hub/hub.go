@@ -1273,17 +1273,20 @@ func decodeTargetEnvelope(raw []byte, env wsEnvelope) (targetEnvelope, string) {
 }
 
 type mediaEnvelopeRaw struct {
-	Action string          `json:"action"`
-	Volume *float64        `json:"volume"`
-	Level  *float64        `json:"level"`
-	Muted  json.RawMessage `json:"muted"`
+	Action   string          `json:"action"`
+	Volume   *float64        `json:"volume"`
+	Level    *float64        `json:"level"`
+	Muted    json.RawMessage `json:"muted"`
+	OutputID json.RawMessage `json:"outputId"`
 }
 
 type mediaEnvelope struct {
-	Action      string
-	Volume      *float64
-	Muted       *bool
-	InvalidMute bool
+	Action          string
+	Volume          *float64
+	Muted           *bool
+	InvalidMute     bool
+	OutputID        string
+	InvalidOutputID bool
 }
 
 func decodeMediaEnvelope(raw []byte, env wsEnvelope) mediaEnvelope {
@@ -1324,6 +1327,21 @@ func decodeMediaEnvelope(raw []byte, env wsEnvelope) mediaEnvelope {
 			out.InvalidMute = true
 		} else {
 			out.Muted = &b
+		}
+	}
+
+	var outputRaw json.RawMessage
+	if trimmed := strings.TrimSpace(string(top.OutputID)); trimmed != "" && trimmed != "null" {
+		outputRaw = top.OutputID
+	} else if trimmed := strings.TrimSpace(string(sub.OutputID)); trimmed != "" && trimmed != "null" {
+		outputRaw = sub.OutputID
+	}
+	if len(outputRaw) > 0 {
+		var s string
+		if err := json.Unmarshal(outputRaw, &s); err != nil {
+			out.InvalidOutputID = true
+		} else {
+			out.OutputID = s
 		}
 	}
 	return out
@@ -1770,7 +1788,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"payload": st,
 		})
 
-	case "media_command", "media_seek", "media_select_player", "volume_set", "volume_mute":
+	case "media_command", "media_seek", "media_select_player", "volume_set", "volume_mute", "audio_output_select":
 		if !c.mediaCtrlLimiter.allow(time.Now(), mediaControlRateLimitMax, mediaControlRateLimitWindow) {
 			h.sendMediaError(c, "RATE_LIMITED", "rate_limited", "Too many media control requests. Please wait a moment.")
 			return
@@ -1844,6 +1862,17 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 				nextState, cmdErr = ctrl.SelectPlayer(context.Background(), playerStr)
 			}
 
+		case "audio_output_select":
+			if p.InvalidOutputID {
+				cmdErr = &osmedia.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_output_id",
+					Message: "Invalid audio output identifier",
+				}
+			} else {
+				nextState, cmdErr = ctrl.SelectAudioOutput(context.Background(), p.OutputID)
+			}
+
 		case "volume_set":
 			if p.Volume == nil {
 				cmdErr = &osmedia.CommandError{
@@ -1851,8 +1880,14 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 					Reason:  "invalid_volume",
 					Message: "Volume must be a number between 0 and 100",
 				}
+			} else if p.InvalidOutputID {
+				cmdErr = &osmedia.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_output_id",
+					Message: "Invalid audio output identifier",
+				}
 			} else {
-				nextState, cmdErr = ctrl.SetVolume(context.Background(), *p.Volume)
+				nextState, cmdErr = ctrl.SetVolumeForOutput(context.Background(), *p.Volume, p.OutputID)
 			}
 
 		case "volume_mute":
@@ -1862,8 +1897,14 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 					Reason:  "invalid_mute",
 					Message: "Mute value must be a boolean or omitted to toggle",
 				}
+			} else if p.InvalidOutputID {
+				cmdErr = &osmedia.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_output_id",
+					Message: "Invalid audio output identifier",
+				}
 			} else {
-				nextState, cmdErr = ctrl.SetMute(context.Background(), p.Muted)
+				nextState, cmdErr = ctrl.SetMuteForOutput(context.Background(), p.Muted, p.OutputID)
 			}
 		}
 

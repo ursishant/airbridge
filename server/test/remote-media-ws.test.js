@@ -369,4 +369,154 @@ describe('Node WebSocket remote media and volume parity', () => {
       await closeSocket(client.ws);
     }
   });
+
+  it('supports audio_output_select and per-sink volume/mute with strict outputId validation and permission gating', async () => {
+    let defaultSink = 'bluez_output.xm5';
+    const sinks = {
+      'bluez_output.xm5': {
+        name: 'Sony WH-1000XM5 Headphones',
+        volume: 72,
+        muted: false,
+      },
+      'alsa_output.desk': {
+        name: 'Desk Speakers (Line Out)',
+        volume: 45,
+        muted: false,
+      },
+    };
+    let osExecCount = 0;
+
+    const multiCtrl = createOsMediaController({
+      platform: 'linux',
+      whichSync: (bin) =>
+        bin === 'pactl' || bin === 'playerctl' ? `/usr/bin/${bin}` : null,
+      execFileAsync: async (file, args) => {
+        osExecCount += 1;
+        if (file === 'pactl') {
+          if (args[0] === 'list' && args[1] === 'sinks') {
+            return Object.entries(sinks)
+              .map(
+                ([id, s], idx) =>
+                  `Sink #${idx}\n\tName: ${id}\n\tDescription: ${s.name}\n\tMute: ${s.muted ? 'yes' : 'no'}\n\tVolume: front-left: 32768 /  ${s.volume}% / 0 dB`,
+              )
+              .join('\n');
+          }
+          if (args[0] === 'get-default-sink') {
+            return `${defaultSink}\n`;
+          }
+          if (args[0] === 'set-default-sink') {
+            defaultSink = args[1];
+            return '';
+          }
+          if (args[0] === 'set-sink-volume') {
+            const target = args[1] === '@DEFAULT_SINK@' ? defaultSink : args[1];
+            if (sinks[target]) {
+              sinks[target].volume = Number(String(args[2]).replace('%', ''));
+            }
+            return '';
+          }
+          if (args[0] === 'set-sink-mute') {
+            const target = args[1] === '@DEFAULT_SINK@' ? defaultSink : args[1];
+            if (sinks[target]) {
+              sinks[target].muted =
+                args[2] === 'toggle' ? !sinks[target].muted : args[2] === '1';
+            }
+            return '';
+          }
+        }
+        return '';
+      },
+    });
+    setOsMediaControllerForTest(multiCtrl);
+    stateStore.getState().roomSettings.allowRemoteMediaControl = false;
+
+    const client = await openClient();
+    try {
+      // Disabled -> audio_output_select returns PERMISSION_DENIED
+      const deniedP = client.waitForNextMessage(
+        (m) => m.type === 'media_error',
+      );
+      client.ws.send(
+        JSON.stringify({
+          type: 'audio_output_select',
+          outputId: 'alsa_output.desk',
+        }),
+      );
+      const denied = await deniedP;
+      assert.equal(denied.code, 'PERMISSION_DENIED');
+
+      // Enable remote media control
+      stateStore.getState().roomSettings.allowRemoteMediaControl = true;
+
+      // Invalid outputId -> INVALID_ARGUMENT with zero OS executions
+      const beforeInvalid = osExecCount;
+      const badIdP = client.waitForNextMessage((m) => m.type === 'media_error');
+      client.ws.send(
+        JSON.stringify({
+          type: 'audio_output_select',
+          outputId: 'alsa_output.desk; rm -rf /',
+        }),
+      );
+      const badId = await badIdP;
+      assert.equal(badId.code, 'INVALID_ARGUMENT');
+      assert.equal(osExecCount, beforeInvalid);
+
+      // Per-sink volume update on non-default sink keeps default volume untouched
+      const sinkVolP = client.waitForNextMessage(
+        (m) => m.type === 'media_state_update',
+      );
+      client.ws.send(
+        JSON.stringify({
+          type: 'volume_set',
+          outputId: 'alsa_output.desk',
+          volume: 60,
+        }),
+      );
+      const sinkVolState = await sinkVolP;
+      assert.equal(sinkVolState.payload.volume, 72);
+      const deskAfterVol = sinkVolState.payload.audioOutputs.find(
+        (o) => o.id === 'alsa_output.desk',
+      );
+      assert.equal(deskAfterVol.volume, 60);
+
+      // Per-sink mute on non-default sink
+      const sinkMuteP = client.waitForNextMessage(
+        (m) => m.type === 'media_state_update',
+      );
+      client.ws.send(
+        JSON.stringify({
+          type: 'volume_mute',
+          outputId: 'alsa_output.desk',
+          muted: true,
+        }),
+      );
+      const sinkMuteState = await sinkMuteP;
+      assert.equal(sinkMuteState.payload.muted, false);
+      const deskAfterMute = sinkMuteState.payload.audioOutputs.find(
+        (o) => o.id === 'alsa_output.desk',
+      );
+      assert.equal(deskAfterMute.muted, true);
+
+      // Switch default output -> top-level scalar volume & muted sync to new default
+      const switchP = client.waitForNextMessage(
+        (m) => m.type === 'media_state_update',
+      );
+      client.ws.send(
+        JSON.stringify({
+          type: 'audio_output_select',
+          outputId: 'alsa_output.desk',
+        }),
+      );
+      const switched = await switchP;
+      assert.equal(switched.payload.volume, 60);
+      assert.equal(switched.payload.muted, true);
+      assert.equal(
+        switched.payload.audioOutputs.find((o) => o.id === 'alsa_output.desk')
+          .isDefault,
+        true,
+      );
+    } finally {
+      await closeSocket(client.ws);
+    }
+  });
 });

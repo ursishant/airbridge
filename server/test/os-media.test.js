@@ -9,6 +9,8 @@ const {
   normalizeMediaAction,
   normalizePositionMs,
   normalizePlayerName,
+  normalizeAudioOutputId,
+  sanitizeAudioOutputName,
   detectArtworkMimeType,
   createArtworkCache,
   probeOsMediaCapabilities,
@@ -16,6 +18,8 @@ const {
   buildMediaSeekArgs,
   buildVolumeSetArgs,
   buildVolumeMuteArgs,
+  buildAudioOutputSelectArgs,
+  buildAudioOutputsStateArgs,
   buildMediaStateArgs,
   buildVolumeStateArgs,
   parseMediaStateOutput,
@@ -23,6 +27,9 @@ const {
   parseTabVolumeOutput,
   parsePactlVolumeOutput,
   parsePactlMuteOutput,
+  parsePactlSinksOutput,
+  parseWinAudioOutputs,
+  parseMacAudioOutputs,
   createOsMediaController,
   createOsMediaPoller,
 } = require('../lib/osMedia');
@@ -59,6 +66,8 @@ describe('osMedia helpers and OS adapter argument formatting', () => {
     assert.deepEqual(onlyVolume, {
       media: false,
       volume: true,
+      outputSwitch: true,
+      perSinkVolume: true,
       platform: 'linux',
     });
 
@@ -69,6 +78,8 @@ describe('osMedia helpers and OS adapter argument formatting', () => {
     assert.deepEqual(onlyMedia, {
       media: true,
       volume: false,
+      outputSwitch: false,
+      perSinkVolume: false,
       platform: 'linux',
     });
 
@@ -79,6 +90,8 @@ describe('osMedia helpers and OS adapter argument formatting', () => {
     assert.deepEqual(none, {
       media: false,
       volume: false,
+      outputSwitch: false,
+      perSinkVolume: false,
       platform: 'linux',
     });
 
@@ -89,6 +102,8 @@ describe('osMedia helpers and OS adapter argument formatting', () => {
     assert.deepEqual(unsupported, {
       media: false,
       volume: false,
+      outputSwitch: false,
+      perSinkVolume: false,
       platform: 'freebsd',
     });
   });
@@ -689,5 +704,205 @@ describe('osMedia helpers and OS adapter argument formatting', () => {
       normalizePlayerName('chromium.instance12'),
       'chromium.instance12',
     );
+  });
+
+  it('validates outputIds, parses multi-output state, and enforces safe per-sink execution across platforms', async () => {
+    // Allowlisted outputId validation
+    assert.equal(
+      normalizeAudioOutputId('alsa_output.pci-0000_00_1f.3.analog-stereo'),
+      'alsa_output.pci-0000_00_1f.3.analog-stereo',
+    );
+    assert.equal(
+      normalizeAudioOutputId(
+        '{0.0.0.00000000}.{12345678-1234-1234-1234-1234567890ab}',
+      ),
+      '{0.0.0.00000000}.{12345678-1234-1234-1234-1234567890ab}',
+    );
+    assert.equal(
+      normalizeAudioOutputId('MacBook Pro Speakers (Built-in)'),
+      'MacBook Pro Speakers (Built-in)',
+    );
+    // Reject injection attempts, leading dashes, control chars, and empty strings
+    for (const bad of [
+      '',
+      '   ',
+      '-s',
+      '--version',
+      'sink; rm -rf /',
+      'sink$(whoami)',
+      'sink`id`',
+      'sink|cat',
+      'sink\necho hi',
+      'a'.repeat(300),
+      123,
+      null,
+    ]) {
+      assert.equal(
+        normalizeAudioOutputId(bad, { required: true }),
+        null,
+        `Expected reject for ${String(bad)}`,
+      );
+    }
+
+    assert.equal(
+      sanitizeAudioOutputName(
+        `  Sony\tWH-1000XM5\x00 ${'x'.repeat(200)}`,
+        'fallback',
+      ).length,
+      128,
+    );
+
+    // Linux pactl sinks parser (3 sinks + default detection)
+    const pactlText = [
+      'Sink #42',
+      '\tState: RUNNING',
+      '\tName: bluez_output.AA_BB_CC.a2dp-sink',
+      '\tDescription: Sony WH-1000XM5 Headphones',
+      '\tMute: no',
+      '\tVolume: front-left: 47185 /  72% / -8.54 dB, front-right: 47185 /  72% / -8.54 dB',
+      'Sink #43',
+      '\tState: IDLE',
+      '\tName: alsa_output.pci-0000_00_1f.3.analog-stereo',
+      '\tDescription: Desk Speakers (Line Out)',
+      '\tMute: no',
+      '\tVolume: front-left: 29491 /  45% / -20.80 dB',
+      'Sink #44',
+      '\tState: SUSPENDED',
+      '\tName: alsa_output.usb-Apple_Studio_Display.analog-stereo',
+      '\tDescription: Studio Display Audio',
+      '\tMute: yes',
+      '\tVolume: front-left: 0 /   0% / -inf dB',
+    ].join('\n');
+    const linuxOutputs = parsePactlSinksOutput(
+      pactlText,
+      'bluez_output.AA_BB_CC.a2dp-sink',
+    );
+    assert.equal(linuxOutputs.length, 3);
+    assert.deepEqual(linuxOutputs[0], {
+      id: 'bluez_output.AA_BB_CC.a2dp-sink',
+      name: 'Sony WH-1000XM5 Headphones',
+      volume: 72,
+      muted: false,
+      isDefault: true,
+      canSetVolume: true,
+      canMute: true,
+    });
+    assert.equal(linuxOutputs[1].volume, 45);
+    assert.equal(linuxOutputs[1].isDefault, false);
+    assert.equal(linuxOutputs[2].muted, true);
+
+    // Cap at 20 outputs
+    const manySinks = Array.from(
+      { length: 25 },
+      (_, i) =>
+        `Sink #${i}\n\tName: sink_${i}\n\tDescription: Output ${i}\n\tMute: no\n\tVolume: front-left: 32768 /  50% / 0 dB`,
+    ).join('\n');
+    assert.equal(parsePactlSinksOutput(manySinks, 'sink_0').length, 20);
+
+    // Windows tab-delimited parser
+    const winOutputs = parseWinAudioOutputs(
+      [
+        '{0.0.0.00000000}.{1111}\tSony WH-1000XM5\t72\tfalse\ttrue',
+        '{0.0.0.00000000}.{2222}\tDesk Speakers\t45\ttrue\tfalse',
+      ].join('\n'),
+    );
+    assert.equal(winOutputs.length, 2);
+    assert.equal(winOutputs[0].isDefault, true);
+    assert.equal(winOutputs[1].muted, true);
+    assert.equal(winOutputs[1].canSetVolume, true);
+
+    // macOS SwitchAudioSource parser
+    const macOutputs = parseMacAudioOutputs(
+      'MacBook Pro Speakers\nSony WH-1000XM5\nStudio Display Speakers\n',
+      'Sony WH-1000XM5',
+      { masterVolume: 72, masterMuted: false },
+    );
+    assert.equal(macOutputs.length, 3);
+    assert.equal(macOutputs[0].isDefault, false);
+    assert.equal(macOutputs[0].canSetVolume, false);
+    assert.equal(macOutputs[1].isDefault, true);
+    assert.equal(macOutputs[1].volume, 72);
+    assert.equal(macOutputs[1].canSetVolume, true);
+
+    // Command builders with outputId
+    assert.deepEqual(
+      buildVolumeSetArgs('linux', 45, { outputId: 'alsa_output.pci-0' }),
+      { file: 'pactl', args: ['set-sink-volume', 'alsa_output.pci-0', '45%'] },
+    );
+    assert.deepEqual(
+      buildVolumeMuteArgs('linux', true, { outputId: 'alsa_output.pci-0' }),
+      { file: 'pactl', args: ['set-sink-mute', 'alsa_output.pci-0', '1'] },
+    );
+    assert.deepEqual(buildAudioOutputSelectArgs('linux', 'alsa_output.pci-0'), {
+      file: 'pactl',
+      args: ['set-default-sink', 'alsa_output.pci-0'],
+    });
+    assert.equal(buildAudioOutputSelectArgs('linux', 'bad;id'), null);
+
+    const winSel = buildAudioOutputSelectArgs(
+      'win32',
+      '{0.0.0.00000000}.{1111}',
+    );
+    assert.equal(winSel.file, 'powershell.exe');
+    assert.match(
+      winSel.args[5],
+      /SetDefault\('\{0\.0\.0\.00000000\}\.\{1111\}'\)/,
+    );
+
+    const macSel = buildAudioOutputSelectArgs('darwin', 'Sony WH-1000XM5', {
+      audioSwitchBin: 'SwitchAudioSource',
+    });
+    assert.deepEqual(macSel, {
+      file: 'SwitchAudioSource',
+      args: ['-t', 'output', '-s', 'Sony WH-1000XM5'],
+    });
+    assert.equal(buildAudioOutputSelectArgs('darwin', 'Sony WH-1000XM5'), null);
+    assert.equal(buildAudioOutputsStateArgs('darwin').length, 0);
+    assert.equal(
+      buildAudioOutputsStateArgs('darwin', {
+        audioSwitchBin: 'SwitchAudioSource',
+      }).length,
+      2,
+    );
+
+    // macOS capability probing: SwitchAudioSource present vs absent
+    const macWithSwitch = probeOsMediaCapabilities({
+      platform: 'darwin',
+      whichSync: (bin) =>
+        bin === 'osascript' || bin === 'SwitchAudioSource'
+          ? `/opt/homebrew/bin/${bin}`
+          : null,
+    });
+    assert.equal(macWithSwitch.outputSwitch, true);
+    assert.equal(macWithSwitch.perSinkVolume, false);
+
+    const macWithoutSwitch = probeOsMediaCapabilities({
+      platform: 'darwin',
+      whichSync: (bin) => (bin === 'osascript' ? '/usr/bin/osascript' : null),
+    });
+    assert.equal(macWithoutSwitch.volume, true);
+    assert.equal(macWithoutSwitch.outputSwitch, false);
+    assert.equal(macWithoutSwitch.perSinkVolume, false);
+
+    // Controller rejects invalid outputId with INVALID_ARGUMENT and 0 OS executions
+    let execCount = 0;
+    const ctrl = createOsMediaController({
+      platform: 'linux',
+      whichSync: (bin) => (bin === 'pactl' ? '/usr/bin/pactl' : null),
+      execFileAsync: async () => {
+        execCount += 1;
+        return '';
+      },
+    });
+    const badSel = await ctrl.selectAudioOutput('bad; rm -rf /');
+    assert.equal(badSel.ok, false);
+    assert.equal(badSel.code, 'INVALID_ARGUMENT');
+    const badVol = await ctrl.setVolume(50, { outputId: 'bad$(id)' });
+    assert.equal(badVol.ok, false);
+    assert.equal(badVol.code, 'INVALID_ARGUMENT');
+    const badMute = await ctrl.setMute(true, { outputId: '-evil' });
+    assert.equal(badMute.ok, false);
+    assert.equal(badMute.code, 'INVALID_ARGUMENT');
+    assert.equal(execCount, 0);
   });
 });
