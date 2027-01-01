@@ -61,9 +61,11 @@ import {
   verifyTransferIntegrity,
 } from '../utils/directDropStaging';
 import {
-  isAutoAcceptPeer,
   setAutoAcceptPeer,
+  shouldAutoAcceptDirectDrop,
 } from '../utils/directPrefs';
+import { getAllPeerPreferences } from '../utils/historyStore';
+import { indexPeerPreferences, type PeerPreference } from '../utils/peerPreferences';
 import { isMobileDevice } from '../utils/downloadCapabilities';
 import { formatByteCount } from '../utils/formatDuration';
 import {
@@ -263,6 +265,7 @@ function getStatusMeta(
 export interface DirectDropManagerProps {
   myDeviceName: string;
   myDeviceId?: string;
+  peerPreferences?: Record<string, PeerPreference>;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -280,6 +283,7 @@ export interface DirectDropManagerProps {
 const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
   myDeviceId,
+  peerPreferences,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -341,6 +345,23 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const resumeCheckpointsRef = useRef<Map<string, number>>(new Map());
   const offerSequenceRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
+  const peerPreferencesRef = useRef<Record<string, PeerPreference>>(peerPreferences ?? {});
+
+  useEffect(() => {
+    if (peerPreferences !== undefined) {
+      peerPreferencesRef.current = peerPreferences;
+      return;
+    }
+    let cancelled = false;
+    void getAllPeerPreferences().then((records) => {
+      if (!cancelled) {
+        peerPreferencesRef.current = indexPeerPreferences(records);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [peerPreferences]);
 
   const markThumbnailFailed = useCallback((key: string) => {
     setFailedThumbnails((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
@@ -1829,7 +1850,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         const downloadToken = typeof data.downloadToken === 'string' ? data.downloadToken : undefined;
         if (!offer?.pipeId) return;
         const batchMatches = Boolean(offer.batchId && offer.batchId === acceptedBatchIdRef.current);
-        const trusted = isAutoAcceptPeer(offer.senderId);
+        const trusted = shouldAutoAcceptDirectDrop(offer.senderId, {
+          peerPreferences: peerPreferencesRef.current,
+        });
         const senderName = offer.senderName || t('directDrop.lanDevice');
         const localizedOffer: DirectPipeOffer = { ...offer, senderName };
 
@@ -2126,7 +2149,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           typeof sig.folderName === 'string' && sig.folderName.trim()
             ? sig.folderName.trim()
             : built.folderName;
-        const trusted = isAutoAcceptPeer(fromId);
+        const trusted = shouldAutoAcceptDirectDrop(fromId, {
+          peerPreferences: peerPreferencesRef.current,
+        });
 
         clearQueueTimer();
         clearBatchAckTimer();
@@ -2283,7 +2308,9 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         const size = Number(sig.size) || 0;
         const mime = String(sig.mime || 'application/octet-stream');
         const thumbnailDataUrl = sanitizeThumbnailDataUrl(sig.thumbnailDataUrl);
-        const trusted = isAutoAcceptPeer(fromId);
+        const trusted = shouldAutoAcceptDirectDrop(fromId, {
+          peerPreferences: peerPreferencesRef.current,
+        });
         const batchMatches = Boolean(batchId && batchId === acceptedBatchIdRef.current);
 
         if (batchMatches && curBatch.phase === 'transferring' && fileId) {

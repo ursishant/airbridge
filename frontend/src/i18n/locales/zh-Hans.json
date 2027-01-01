@@ -1853,5 +1853,18 @@
   "app.iosShortcutUrlCopied": "已复制上传地址到剪贴板",
   "app.iosShortcutCopyToken": "复制令牌",
   "app.iosShortcutTokenCopied": "已复制快捷指令令牌到剪贴板",
-  "app.iosShortcutTokenReady": "快捷指令令牌已就绪"
+  "app.iosShortcutTokenReady": "快捷指令令牌已就绪",
+  "roomDirectory.quickSaveLabel": "直传快速保存",
+  "roomDirectory.quickSaveAria": "直传快速保存接收策略",
+  "roomDirectory.quickSaveScopeHint": "仅限直传 · 保险库审核保持独立",
+  "roomDirectory.quickSaveOff": "关闭",
+  "roomDirectory.quickSaveFavorites": "收藏设备",
+  "roomDirectory.quickSaveAll": "全部",
+  "roomDirectory.autoAcceptFavoriteBadgeTitle": "通过收藏设备自动接受（直传快速保存）",
+  "roomDirectory.autoAcceptOverrideBadgeTitle": "通过单设备规则自动接受（直传）",
+  "roomDirectory.trustStatusPausedOff": "快速保存关闭时已暂停",
+  "roomDirectory.trustStatusAll": "通过“快速保存：全部”生效",
+  "roomDirectory.trustStatusFavorite": "通过收藏设备信任",
+  "roomDirectory.trustStatusOverride": "通过单设备规则信任",
+  "roomDirectory.trustStatusFavoriteAndOverride": "通过收藏设备与单设备规则信任"
 }

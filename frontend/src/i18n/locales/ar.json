@@ -1853,5 +1853,18 @@
   "app.iosShortcutUrlCopied": "تم نسخ رابط الرفع إلى الحافظة",
   "app.iosShortcutCopyToken": "نسخ الرمز",
   "app.iosShortcutTokenCopied": "تم نسخ رمز الاختصار إلى الحافظة",
-  "app.iosShortcutTokenReady": "رمز الاختصار جاهز"
+  "app.iosShortcutTokenReady": "رمز الاختصار جاهز",
+  "roomDirectory.quickSaveLabel": "الحفظ السريع للإرسال المباشر",
+  "roomDirectory.quickSaveAria": "سياسة الاستلام للحفظ السريع للإرسال المباشر",
+  "roomDirectory.quickSaveScopeHint": "للإرسال المباشر فقط · مراجعة الخزنة تبقى منفصلة",
+  "roomDirectory.quickSaveOff": "إيقاف",
+  "roomDirectory.quickSaveFavorites": "المفضلة",
+  "roomDirectory.quickSaveAll": "الكل",
+  "roomDirectory.autoAcceptFavoriteBadgeTitle": "قبول تلقائي عبر المفضلة (الحفظ السريع للإرسال المباشر)",
+  "roomDirectory.autoAcceptOverrideBadgeTitle": "قبول تلقائي عبر استثناء لكل جهاز (الإرسال المباشر)",
+  "roomDirectory.trustStatusPausedOff": "متوقف مؤقتًا أثناء إيقاف الحفظ السريع",
+  "roomDirectory.trustStatusAll": "نشط عبر الحفظ السريع: الكل",
+  "roomDirectory.trustStatusFavorite": "موثوق عبر المفضلة",
+  "roomDirectory.trustStatusOverride": "موثوق عبر استثناء لكل جهاز",
+  "roomDirectory.trustStatusFavoriteAndOverride": "موثوق عبر المفضلة واستثناء لكل جهاز"
 }

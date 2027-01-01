@@ -1853,5 +1853,18 @@
   "app.iosShortcutUrlCopied": "アップロードURLをクリップボードにコピーしました",
   "app.iosShortcutCopyToken": "トークンをコピー",
   "app.iosShortcutTokenCopied": "ショートカットトークンをクリップボードにコピーしました",
-  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました"
+  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました",
+  "roomDirectory.quickSaveLabel": "ダイレクト送信クイック保存",
+  "roomDirectory.quickSaveAria": "ダイレクト送信クイック保存の受信ポリシー",
+  "roomDirectory.quickSaveScopeHint": "ダイレクト送信のみ・ボールト承認とは独立",
+  "roomDirectory.quickSaveOff": "オフ",
+  "roomDirectory.quickSaveFavorites": "お気に入り",
+  "roomDirectory.quickSaveAll": "すべて",
+  "roomDirectory.autoAcceptFavoriteBadgeTitle": "お気に入り経由で自動承認（ダイレクト送信クイック保存）",
+  "roomDirectory.autoAcceptOverrideBadgeTitle": "デバイス個別設定で自動承認（ダイレクト送信）",
+  "roomDirectory.trustStatusPausedOff": "クイック保存がオフのため一時停止中",
+  "roomDirectory.trustStatusAll": "クイック保存「すべて」で有効",
+  "roomDirectory.trustStatusFavorite": "お気に入り経由で信頼済み",
+  "roomDirectory.trustStatusOverride": "デバイス個別設定で信頼済み",
+  "roomDirectory.trustStatusFavoriteAndOverride": "お気に入りとデバイス個別設定で信頼済み"
 }

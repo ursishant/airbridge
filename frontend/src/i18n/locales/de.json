@@ -1853,5 +1853,18 @@
   "app.iosShortcutUrlCopied": "Upload-URL in die Zwischenablage kopiert",
   "app.iosShortcutCopyToken": "Token kopieren",
   "app.iosShortcutTokenCopied": "Shortcut-Token in die Zwischenablage kopiert",
-  "app.iosShortcutTokenReady": "Shortcut-Token bereit"
+  "app.iosShortcutTokenReady": "Shortcut-Token bereit",
+  "roomDirectory.quickSaveLabel": "Direktversand-Schnellspeichern",
+  "roomDirectory.quickSaveAria": "Empfangsrichtlinie für Direktversand-Schnellspeichern",
+  "roomDirectory.quickSaveScopeHint": "Nur Direktversand · Tresor-Prüfung bleibt getrennt",
+  "roomDirectory.quickSaveOff": "Aus",
+  "roomDirectory.quickSaveFavorites": "Favoriten",
+  "roomDirectory.quickSaveAll": "Alle",
+  "roomDirectory.autoAcceptFavoriteBadgeTitle": "Automatisch über Favoriten angenommen (Direktversand-Schnellspeichern)",
+  "roomDirectory.autoAcceptOverrideBadgeTitle": "Automatisch über Geräte-Ausnahme angenommen (Direktversand)",
+  "roomDirectory.trustStatusPausedOff": "Pausiert, solange Schnellspeichern Aus ist",
+  "roomDirectory.trustStatusAll": "Aktiv über Schnellspeichern: Alle",
+  "roomDirectory.trustStatusFavorite": "Vertrauenswürdig über Favoriten",
+  "roomDirectory.trustStatusOverride": "Vertrauenswürdig über Geräte-Ausnahme",
+  "roomDirectory.trustStatusFavoriteAndOverride": "Vertrauenswürdig über Favoriten & Geräte-Ausnahme"
 }

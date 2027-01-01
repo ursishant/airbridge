@@ -3035,6 +3035,7 @@ const RoomDashboardContent: React.FC = () => {
           <DirectDropManager
             myDeviceName={deviceName}
             myDeviceId={myDeviceId}
+            peerPreferences={peerPreferences}
             sendDirectSignal={sendDirectSignal}
             pendingSend={pendingDirectSend}
             onClearPendingSend={handleClearPendingDirectSend}

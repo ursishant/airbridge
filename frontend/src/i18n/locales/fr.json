@@ -1853,5 +1853,18 @@
   "app.iosShortcutUrlCopied": "URL d’envoi copiée dans le presse-papiers",
   "app.iosShortcutCopyToken": "Copier le jeton",
   "app.iosShortcutTokenCopied": "Jeton du raccourci copié dans le presse-papiers",
-  "app.iosShortcutTokenReady": "Jeton du raccourci prêt"
+  "app.iosShortcutTokenReady": "Jeton du raccourci prêt",
+  "roomDirectory.quickSaveLabel": "Enregistrement rapide Envoi direct",
+  "roomDirectory.quickSaveAria": "Politique de réception Enregistrement rapide Envoi direct",
+  "roomDirectory.quickSaveScopeHint": "Envoi direct uniquement · la validation du coffre reste séparée",
+  "roomDirectory.quickSaveOff": "Désactivé",
+  "roomDirectory.quickSaveFavorites": "Favoris",
+  "roomDirectory.quickSaveAll": "Tous",
+  "roomDirectory.autoAcceptFavoriteBadgeTitle": "Accepté automatiquement via Favoris (Enregistrement rapide Envoi direct)",
+  "roomDirectory.autoAcceptOverrideBadgeTitle": "Accepté automatiquement via exception par appareil (Envoi direct)",
+  "roomDirectory.trustStatusPausedOff": "En pause tant que l’enregistrement rapide est désactivé",
+  "roomDirectory.trustStatusAll": "Actif via Enregistrement rapide : Tous",
+  "roomDirectory.trustStatusFavorite": "Approuvé via Favoris",
+  "roomDirectory.trustStatusOverride": "Approuvé via exception par appareil",
+  "roomDirectory.trustStatusFavoriteAndOverride": "Approuvé via Favoris et exception par appareil"
 }

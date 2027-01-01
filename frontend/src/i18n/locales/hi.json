@@ -1853,5 +1853,18 @@
   "app.iosShortcutUrlCopied": "अपलोड URL क्लिपबोर्ड पर कॉपी हो गया",
   "app.iosShortcutCopyToken": "टोकन कॉपी करें",
   "app.iosShortcutTokenCopied": "शॉर्टकट टोकन क्लिपबोर्ड पर कॉपी हो गया",
-  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है"
+  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है",
+  "roomDirectory.quickSaveLabel": "डायरेक्ट ड्रॉप क्विक सेव",
+  "roomDirectory.quickSaveAria": "डायरेक्ट ड्रॉप क्विक सेव प्राप्ति नीति",
+  "roomDirectory.quickSaveScopeHint": "केवल डायरेक्ट ड्रॉप · वॉल्ट समीक्षा अलग रहती है",
+  "roomDirectory.quickSaveOff": "बंद",
+  "roomDirectory.quickSaveFavorites": "पसंदीदा",
+  "roomDirectory.quickSaveAll": "सभी",
+  "roomDirectory.autoAcceptFavoriteBadgeTitle": "पसंदीदा के माध्यम से स्वतः स्वीकृत (डायरेक्ट ड्रॉप क्विक सेव)",
+  "roomDirectory.autoAcceptOverrideBadgeTitle": "प्रति-डिवाइस नियम द्वारा स्वतः स्वीकृत (डायरेक्ट ड्रॉप)",
+  "roomDirectory.trustStatusPausedOff": "क्विक सेव बंद होने पर रुका हुआ",
+  "roomDirectory.trustStatusAll": "क्विक सेव: सभी द्वारा सक्रिय",
+  "roomDirectory.trustStatusFavorite": "पसंदीदा के माध्यम से विश्वसनीय",
+  "roomDirectory.trustStatusOverride": "प्रति-डिवाइस नियम द्वारा विश्वसनीय",
+  "roomDirectory.trustStatusFavoriteAndOverride": "पसंदीदा और प्रति-डिवाइस नियम द्वारा विश्वसनीय"
 }

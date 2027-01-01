@@ -1853,5 +1853,18 @@
   "app.iosShortcutUrlCopied": "URL de subida copiada al portapapeles",
   "app.iosShortcutCopyToken": "Copiar token",
   "app.iosShortcutTokenCopied": "Token del atajo copiado al portapapeles",
-  "app.iosShortcutTokenReady": "Token del atajo listo"
+  "app.iosShortcutTokenReady": "Token del atajo listo",
+  "roomDirectory.quickSaveLabel": "Guardado rápido de Envío Directo",
+  "roomDirectory.quickSaveAria": "Política de recepción de Guardado rápido de Envío Directo",
+  "roomDirectory.quickSaveScopeHint": "Solo Envío Directo · la revisión del almacén sigue separada",
+  "roomDirectory.quickSaveOff": "Desactivado",
+  "roomDirectory.quickSaveFavorites": "Favoritos",
+  "roomDirectory.quickSaveAll": "Todos",
+  "roomDirectory.autoAcceptFavoriteBadgeTitle": "Aceptado automáticamente por Favoritos (Guardado rápido de Envío Directo)",
+  "roomDirectory.autoAcceptOverrideBadgeTitle": "Aceptado automáticamente por regla por dispositivo (Envío Directo)",
+  "roomDirectory.trustStatusPausedOff": "En pausa mientras Guardado rápido está desactivado",
+  "roomDirectory.trustStatusAll": "Activo mediante Guardado rápido: Todos",
+  "roomDirectory.trustStatusFavorite": "De confianza mediante Favoritos",
+  "roomDirectory.trustStatusOverride": "De confianza mediante regla por dispositivo",
+  "roomDirectory.trustStatusFavoriteAndOverride": "De confianza mediante Favoritos y regla por dispositivo"
 }

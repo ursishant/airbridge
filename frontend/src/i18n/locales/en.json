@@ -1853,5 +1853,18 @@
   "app.iosShortcutUrlCopied": "Upload URL copied to clipboard",
   "app.iosShortcutCopyToken": "Copy Token",
   "app.iosShortcutTokenCopied": "Shortcut token copied to clipboard",
-  "app.iosShortcutTokenReady": "Shortcut token ready"
+  "app.iosShortcutTokenReady": "Shortcut token ready",
+  "roomDirectory.quickSaveLabel": "Direct Drop Quick Save",
+  "roomDirectory.quickSaveAria": "Direct Drop Quick Save receive policy",
+  "roomDirectory.quickSaveScopeHint": "Direct Drop only · Vault review stays separate",
+  "roomDirectory.quickSaveOff": "Off",
+  "roomDirectory.quickSaveFavorites": "Favorites",
+  "roomDirectory.quickSaveAll": "All",
+  "roomDirectory.autoAcceptFavoriteBadgeTitle": "Auto-accepted via Favorites (Direct Drop Quick Save)",
+  "roomDirectory.autoAcceptOverrideBadgeTitle": "Auto-accepted via per-peer override (Direct Drop)",
+  "roomDirectory.trustStatusPausedOff": "Paused while Quick Save is Off",
+  "roomDirectory.trustStatusAll": "Active via Quick Save: All",
+  "roomDirectory.trustStatusFavorite": "Trusted via Favorites",
+  "roomDirectory.trustStatusOverride": "Trusted via per-peer override",
+  "roomDirectory.trustStatusFavoriteAndOverride": "Trusted via Favorites & per-peer override"
 }

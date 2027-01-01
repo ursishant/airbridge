@@ -44,8 +44,14 @@ import { useStatusAnnouncement } from '../hooks/useStatusAnnouncement';
 import { getFocusableElements } from '../utils/focusManagement';
 import {
   DIRECT_PREFS_CHANGED_EVENT,
+  DIRECT_QUICK_SAVE_MODES,
+  evaluateDirectDropAutoAccept,
   loadAutoAcceptPeers,
+  loadDirectQuickSaveMode,
   setAutoAcceptPeer,
+  setDirectQuickSaveMode,
+  type AutoAcceptPeerPref,
+  type DirectQuickSaveMode,
 } from '../utils/directPrefs';
 
 const PeerRenamePopover = LazyPeerRenamePopover.Component;
@@ -191,16 +197,20 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const [aliasDraft, setAliasDraft] = useState('');
   const [aliasError, setAliasError] = useState<string | null>(null);
   const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
-  const [trustedDirectIds, setTrustedDirectIds] = useState<Set<string>>(
-    () => new Set(Object.keys(loadAutoAcceptPeers()))
+  const [autoAcceptPeers, setAutoAcceptPeers] = useState<Record<string, AutoAcceptPeerPref>>(
+    () => loadAutoAcceptPeers()
+  );
+  const [quickSaveMode, setQuickSaveMode] = useState<DirectQuickSaveMode>(
+    () => loadDirectQuickSaveMode()
   );
 
   useEffect(() => {
-    const syncTrusted = () => {
-      setTrustedDirectIds(new Set(Object.keys(loadAutoAcceptPeers())));
+    const syncDirectPrefs = () => {
+      setAutoAcceptPeers(loadAutoAcceptPeers());
+      setQuickSaveMode(loadDirectQuickSaveMode());
     };
-    window.addEventListener(DIRECT_PREFS_CHANGED_EVENT, syncTrusted);
-    return () => window.removeEventListener(DIRECT_PREFS_CHANGED_EVENT, syncTrusted);
+    window.addEventListener(DIRECT_PREFS_CHANGED_EVENT, syncDirectPrefs);
+    return () => window.removeEventListener(DIRECT_PREFS_CHANGED_EVENT, syncDirectPrefs);
   }, []);
   const [prevPendingRemovalIds, setPrevPendingRemovalIds] = useState<string[]>(() =>
     pendingRemovals.map((entry) => entry.deviceId)
@@ -505,7 +515,36 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
 
     const canEditLocalNickname = Boolean(isRemotePeer && onSetPeerNickname);
     const canRemoveLocalFavorite = Boolean(isRemotePeer && isFavorite && onToggleFavoritePeer);
-    const isDirectTrusted = isRemotePeer && trustedDirectIds.has(entry.deviceId);
+    const hasPeerOverride = isRemotePeer && Boolean(autoAcceptPeers[entry.deviceId]);
+    const trustEval = evaluateDirectDropAutoAccept({
+      peerId: entry.deviceId,
+      mode: quickSaveMode,
+      isFavorite,
+      autoAcceptPeers,
+    });
+    const showAutoAcceptBadge =
+      isRemotePeer &&
+      trustEval.shouldAutoAccept &&
+      (trustEval.source === 'favorite' || trustEval.source === 'peer_override');
+    const autoAcceptBadgeTitle =
+      trustEval.source === 'favorite'
+        ? t('roomDirectory.autoAcceptFavoriteBadgeTitle')
+        : trustEval.source === 'peer_override'
+          ? t('roomDirectory.autoAcceptOverrideBadgeTitle')
+          : t('roomDirectory.autoAcceptBadgeTitle');
+    const trustStatusCaption =
+      quickSaveMode === 'off'
+        ? t('roomDirectory.trustStatusPausedOff')
+        : quickSaveMode === 'all'
+          ? t('roomDirectory.trustStatusAll')
+          : isFavorite && hasPeerOverride
+            ? t('roomDirectory.trustStatusFavoriteAndOverride')
+            : isFavorite
+              ? t('roomDirectory.trustStatusFavorite')
+              : hasPeerOverride
+                ? t('roomDirectory.trustStatusOverride')
+                : null;
+    const isDirectTrustActive = isRemotePeer && trustEval.shouldAutoAccept;
     const canToggleDirectTrust = Boolean(isRemotePeer && onDirectDrop);
     const hasLocalMenuGroup = canEditLocalNickname || canRemoveLocalFavorite || canToggleDirectTrust;
 
@@ -612,15 +651,15 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                 <Pin className="w-3.5 h-3.5" fill="currentColor" aria-hidden="true" />
               </span>
             )}
-            {isDirectTrusted && (
+            {showAutoAcceptBadge && (
               <span
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
                 style={{
-                  background: 'rgba(16, 185, 129, 0.12)',
+                  background: 'rgba(16, 185, 129, 0.08)',
                   color: 'var(--status-success-text)',
-                  border: '1px solid rgba(16, 185, 129, 0.28)',
+                  border: '1px solid rgba(16, 185, 129, 0.3)',
                 }}
-                title={t('roomDirectory.autoAcceptBadgeTitle')}
+                title={autoAcceptBadgeTitle}
               >
                 <ShieldCheck className="w-3 h-3" aria-hidden="true" />
                 <span>{t('roomDirectory.autoAcceptBadge')}</span>
@@ -832,9 +871,9 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                       <button
                         type="button"
                         role="menuitemcheckbox"
-                        aria-checked={isDirectTrusted}
+                        aria-checked={hasPeerOverride}
                         onClick={() => {
-                          const next = !isDirectTrusted;
+                          const next = !hasPeerOverride;
                           setAutoAcceptPeer(entry.deviceId, resolvedName, next);
                           setOpenMenuDeviceId(null);
                           restoreTriggerFocus(entry.deviceId);
@@ -846,13 +885,29 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                           );
                         }}
                         className={`w-full text-start px-3 py-1.5 min-h-[32px] text-xs font-medium flex items-center justify-between gap-2 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${INTERACTIVE_FOCUS_RING_CLASS}`}
-                        style={{ color: isDirectTrusted ? 'var(--status-success-text)' : 'var(--text-primary)' }}
+                        style={{
+                          color: isDirectTrustActive
+                            ? 'var(--status-success-text)'
+                            : 'var(--text-primary)',
+                        }}
                       >
-                        <span className="inline-flex items-center gap-2.5 min-w-0">
-                          <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          <span className="truncate">{t('roomDirectory.menuAutoAcceptDirectDrops')}</span>
+                        <span className="inline-flex items-start gap-2.5 min-w-0">
+                          <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                          <span className="min-w-0">
+                            <span className="block truncate">
+                              {t('roomDirectory.menuAutoAcceptDirectDrops')}
+                            </span>
+                            {trustStatusCaption && (
+                              <span
+                                className="block text-[10px] font-normal leading-tight mt-0.5"
+                                style={{ color: 'var(--text-secondary)' }}
+                              >
+                                {trustStatusCaption}
+                              </span>
+                            )}
+                          </span>
                         </span>
-                        {isDirectTrusted && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                        {hasPeerOverride && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
                       </button>
                     )}
                     {canRemoveLocalFavorite && onToggleFavoritePeer && (
@@ -1089,6 +1144,85 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
           <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
             {t('roomDirectory.subtitle')}
           </p>
+        </div>
+      </div>
+
+      {/* Direct Drop Quick Save 3-way Policy Control */}
+      <div
+        className="mb-4 px-3 py-2 rounded-xl flex flex-wrap items-center justify-between gap-2"
+        style={{
+          background: 'var(--surface-alt)',
+          border: '1px solid var(--border)',
+        }}
+        data-testid="direct-drop-quick-save-bar"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <ShieldCheck
+            className="w-4 h-4 shrink-0"
+            style={{
+              color:
+                quickSaveMode === 'off' ? 'var(--text-tertiary)' : 'var(--accent)',
+            }}
+            aria-hidden="true"
+          />
+          <div className="min-w-0 text-start">
+            <span
+              className="block text-xs font-semibold leading-tight"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {t('roomDirectory.quickSaveLabel')}
+            </span>
+            <span
+              className="block text-[11px] leading-tight mt-0.5"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {t('roomDirectory.quickSaveScopeHint')}
+            </span>
+          </div>
+        </div>
+
+        <div
+          role="group"
+          aria-label={t('roomDirectory.quickSaveAria')}
+          className="inline-flex items-center gap-1 p-0.5 rounded-lg shrink-0"
+          style={{
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+          }}
+        >
+          {DIRECT_QUICK_SAVE_MODES.map((mode) => {
+            const isSelected = quickSaveMode === mode;
+            const modeLabel =
+              mode === 'off'
+                ? t('roomDirectory.quickSaveOff')
+                : mode === 'favorites'
+                  ? t('roomDirectory.quickSaveFavorites')
+                  : t('roomDirectory.quickSaveAll');
+            return (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={isSelected}
+                data-quick-save-mode={mode}
+                onClick={() => setDirectQuickSaveMode(mode)}
+                className={`apple-press px-2.5 h-7 min-h-[28px] rounded-md text-xs font-medium transition-colors ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={
+                  isSelected
+                    ? {
+                        background: 'var(--accent-soft)',
+                        color: 'var(--accent)',
+                        boxShadow: 'inset 0 0 0 1px var(--accent)',
+                      }
+                    : {
+                        background: 'transparent',
+                        color: 'var(--text-secondary)',
+                      }
+                }
+              >
+                {modeLabel}
+              </button>
+            );
+          })}
         </div>
       </div>
 
