@@ -19,6 +19,7 @@ const {
   PEER_RING_ACTION_PREFIX,
   ACTION_SEND_CLIPBOARD_TO_PEERS,
   ACTION_CLIPBOARD_SETTINGS_SUBMENU,
+  ACTION_REVOKE_REMOTE_INPUT,
   isMobileOs,
   peerRingActionId,
   peerMenuActionId,
@@ -2298,5 +2299,181 @@ describe('flat peer controls, 63-byte action IDs, PIN redaction, and clipboard s
       },
     });
     assert.deepEqual(linuxOk, { status: 'ok', text: 'copied snippet' });
+  });
+});
+
+describe('trayController remote control status and revoke action', () => {
+  it('renders remote control tooltip indicator and top-level revoke item only when allowRemoteInput is enabled', () => {
+    const disabledModel = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        roomSettings: { allowClipboard: true, allowRemoteInput: false },
+      },
+      capabilities: { submenu: true },
+    });
+    assert.equal(disabledModel.tooltip.includes('Remote Control'), false);
+    assert.equal(
+      disabledModel.items.some((i) => i.id === ACTION_REVOKE_REMOTE_INPUT),
+      false,
+    );
+    assert.equal(
+      disabledModel.items.some((i) => i.id === 'remote_input_info'),
+      false,
+    );
+
+    const enabledModel = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        officeSecurity: { enabled: true, pin: '4821' },
+        roomSettings: { allowClipboard: true, allowRemoteInput: true },
+        remoteInputActivity: {
+          active: true,
+          deviceName: 'Pixel 9 (4821)\nRemote',
+        },
+      },
+      capabilities: { submenu: true },
+    });
+    assert.match(enabledModel.tooltip, /Remote Control Active/);
+    assert.equal(enabledModel.tooltip.includes('4821'), false);
+    assert.ok(enabledModel.items.length <= 64);
+    assert.ok(
+      Buffer.byteLength(ACTION_REVOKE_REMOTE_INPUT, 'utf8') <=
+        MAX_ACTION_ID_BYTES,
+    );
+
+    const infoIdx = enabledModel.items.findIndex(
+      (i) => i.id === 'remote_input_info',
+    );
+    const revokeIdx = enabledModel.items.findIndex(
+      (i) => i.id === ACTION_REVOKE_REMOTE_INPUT,
+    );
+    const peersIdx = enabledModel.items.findIndex((i) => i.id === 'peers_info');
+    assert.ok(infoIdx >= 0 && revokeIdx > infoIdx && peersIdx > revokeIdx);
+    assert.equal(
+      enabledModel.items[infoIdx].label,
+      'Remote Control: Active (Pixel 9 ([redacted]) Remote)',
+    );
+    assert.equal(enabledModel.items[infoIdx].enabled, false);
+    assert.equal(enabledModel.items[revokeIdx].label, 'Revoke Remote Control');
+    assert.equal(enabledModel.items[revokeIdx].enabled, true);
+  });
+
+  it('handles revoke_remote_input via in-process callback and refreshes the tray immediately', async () => {
+    const fakeProc = createFakeTrayProcess();
+    let allowRemoteInput = true;
+    let revokeCalls = 0;
+
+    const controller = createTrayController({
+      platform: 'linux',
+      env: { DISPLAY: ':0' },
+      argv: [],
+      helperPath: '/fake/airbridge-tray',
+      pollIntervalMs: 0,
+      spawnImpl: () => fakeProc,
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 1,
+        roomSettings: { allowClipboard: true, allowRemoteInput },
+        remoteInputActivity: {
+          active: allowRemoteInput,
+          deviceName: allowRemoteInput ? 'Pixel 9' : '',
+        },
+      }),
+      revokeRemoteInput: async () => {
+        revokeCalls += 1;
+        allowRemoteInput = false;
+      },
+    });
+
+    controller.start();
+    await controller.refresh();
+    const beforeCmd = fakeProc.receivedCommands.at(-1);
+    assert.ok(
+      beforeCmd.items.some((i) => i.id === ACTION_REVOKE_REMOTE_INPUT),
+      'expected Revoke Remote Control before revoke',
+    );
+
+    await controller.handleAction(ACTION_REVOKE_REMOTE_INPUT);
+    assert.equal(revokeCalls, 1);
+    assert.equal(allowRemoteInput, false);
+
+    const afterCmd = fakeProc.receivedCommands.at(-1);
+    assert.equal(
+      afterCmd.items.some((i) => i.id === ACTION_REVOKE_REMOTE_INPUT),
+      false,
+      'expected Revoke Remote Control removed after revoke',
+    );
+    assert.match(afterCmd.tooltip, /Remote control revoked/);
+    controller.stop();
+  });
+
+  it('handles revoke_remote_input via local HTTP API fallback when no in-process callback is provided', async () => {
+    const fakeProc = createFakeTrayProcess();
+    const apiCalls = [];
+    let allowRemoteInput = true;
+
+    const controller = createTrayController({
+      platform: 'linux',
+      env: { DISPLAY: ':0' },
+      argv: [],
+      helperPath: '/fake/airbridge-tray',
+      pollIntervalMs: 0,
+      spawnImpl: () => fakeProc,
+      getHostToken: () => 'host-secret-token',
+      requestLocalApi: async (req) => {
+        apiCalls.push(req);
+        if (req.pathname === '/api/info') {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              port: 5050,
+              url: 'http://192.168.1.42:5050',
+              connectedCount: 1,
+              roomSettings: { allowClipboard: true, allowRemoteInput },
+            },
+          };
+        }
+        if (
+          req.method === 'POST' &&
+          req.pathname === '/api/office/room-settings'
+        ) {
+          allowRemoteInput = Boolean(req.body?.allowRemoteInput);
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              success: true,
+              roomSettings: { allowClipboard: true, allowRemoteInput },
+            },
+          };
+        }
+        return { ok: true, status: 200, data: { enabled: false } };
+      },
+    });
+
+    controller.start();
+    await controller.refresh();
+    await controller.handleAction(ACTION_REVOKE_REMOTE_INPUT);
+
+    const postCall = apiCalls.find(
+      (c) => c.method === 'POST' && c.pathname === '/api/office/room-settings',
+    );
+    assert.ok(postCall);
+    assert.deepEqual(postCall.body, { allowRemoteInput: false });
+    assert.equal(allowRemoteInput, false);
+
+    const lastCmd = fakeProc.receivedCommands.at(-1);
+    assert.equal(
+      lastCmd.items.some((i) => i.id === ACTION_REVOKE_REMOTE_INPUT),
+      false,
+    );
+    assert.match(lastCmd.tooltip, /Remote control revoked/);
+    controller.stop();
   });
 });

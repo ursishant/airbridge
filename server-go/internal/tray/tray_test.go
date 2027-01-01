@@ -820,3 +820,85 @@ func TestManagerRefreshDoesNotEscapeHTMLCharacters(t *testing.T) {
 		t.Fatal("timed out waiting for tray JSON payload")
 	}
 }
+
+func TestBuildMenuRemoteControlStatusAndRevokeAction(t *testing.T) {
+	// Disabled by default: no remote_input_info or revoke_remote_input item, normal tooltip.
+	disabledCmd := BuildMenuWithCapabilities(Snapshot{
+		LANURL:           "http://192.168.1.10:5050",
+		ConnectedPeers:   1,
+		AllowRemoteInput: false,
+	}, Capabilities{Submenu: true})
+	if strings.Contains(disabledCmd.Tooltip, "Remote Control") {
+		t.Fatalf("did not expect remote control indicator in tooltip when disabled: %q", disabledCmd.Tooltip)
+	}
+	for _, it := range disabledCmd.Items {
+		if it.ID == ActionRevokeRemoteInput || it.ID == "remote_input_info" {
+			t.Fatalf("did not expect remote control item %q when disabled", it.ID)
+		}
+	}
+
+	// Enabled without active controller: tooltip indicates remote control, top-level Revoke item appears before peers_info.
+	enabledCmd := BuildMenuWithCapabilities(Snapshot{
+		LANURL:           "http://192.168.1.10:5050",
+		ConnectedPeers:   2,
+		AllowRemoteInput: true,
+	}, Capabilities{Submenu: true})
+	if !strings.Contains(enabledCmd.Tooltip, "Remote Control Active") {
+		t.Fatalf("expected Remote Control Active in tooltip, got %q", enabledCmd.Tooltip)
+	}
+	if len(ActionRevokeRemoteInput) > MaxActionIDBytes {
+		t.Fatalf("ActionRevokeRemoteInput exceeds MaxActionIDBytes (%d)", MaxActionIDBytes)
+	}
+	if len(enabledCmd.Items) > 64 {
+		t.Fatalf("top-level items %d exceed maxTopLevelItems 64", len(enabledCmd.Items))
+	}
+
+	infoIdx, revokeIdx, peersIdx := -1, -1, -1
+	for i, it := range enabledCmd.Items {
+		switch it.ID {
+		case "remote_input_info":
+			infoIdx = i
+		case ActionRevokeRemoteInput:
+			revokeIdx = i
+		case "peers_info":
+			peersIdx = i
+		}
+	}
+	if infoIdx < 0 || revokeIdx < 0 || peersIdx < 0 {
+		t.Fatalf("expected remote_input_info, revoke_remote_input, and peers_info items, got indices (%d,%d,%d)", infoIdx, revokeIdx, peersIdx)
+	}
+	if !(infoIdx < revokeIdx && revokeIdx < peersIdx) {
+		t.Fatalf("expected remote control status and revoke action near top before peers_info, got (%d,%d,%d)", infoIdx, revokeIdx, peersIdx)
+	}
+	if enabledCmd.Items[infoIdx].Label != "Remote Control: Enabled" || enabledCmd.Items[infoIdx].Enabled {
+		t.Fatalf("unexpected remote_input_info item: %+v", enabledCmd.Items[infoIdx])
+	}
+	if enabledCmd.Items[revokeIdx].Label != "Revoke Remote Control" || !enabledCmd.Items[revokeIdx].Enabled {
+		t.Fatalf("unexpected revoke_remote_input item: %+v", enabledCmd.Items[revokeIdx])
+	}
+
+	// Enabled with active controller containing room PIN: controller name is sanitized and PIN-redacted, PIN never in tooltip.
+	activeCmd := BuildMenuWithCapabilities(Snapshot{
+		LANURL:                "http://192.168.1.10:5050",
+		ConnectedPeers:        1,
+		OfficePINEnabled:      true,
+		OfficePIN:             "4821",
+		AllowRemoteInput:      true,
+		RemoteInputController: "Pixel 9 (4821)\nController",
+		HostClipboardPaused:   true,
+	}, Capabilities{Submenu: false})
+	if strings.Contains(activeCmd.Tooltip, "4821") {
+		t.Fatalf("room PIN leaked into tooltip: %q", activeCmd.Tooltip)
+	}
+	if !strings.Contains(activeCmd.Tooltip, "Remote Control Active") || !strings.Contains(activeCmd.Tooltip, "Clipboard paused") {
+		t.Fatalf("expected both remote control and clipboard paused indicators in tooltip, got %q", activeCmd.Tooltip)
+	}
+	for _, it := range activeCmd.Items {
+		if strings.Contains(it.Label, "4821") {
+			t.Fatalf("room PIN leaked into menu item %+v", it)
+		}
+		if it.ID == "remote_input_info" && it.Label != "Remote Control: Active (Pixel 9 ([redacted]) Controller)" {
+			t.Fatalf("unexpected active controller label: %q", it.Label)
+		}
+	}
+}

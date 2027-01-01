@@ -1,23 +1,33 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { RoomSettings } from '../hooks/useWebSocket';
-import type { RemoteInputActivity } from '../utils/remoteInput';
+import {
+  getRemoteInputRevokeShortcutLabel,
+  isMacPlatform,
+  isRemoteInputRevokeShortcut,
+  type RemoteInputActivity,
+} from '../utils/remoteInput';
 import { useTranslation } from '../i18n';
 
 interface RemoteInputHostBannerProps {
   activity: RemoteInputActivity | null;
   onUpdateRoomSettings: (settings: Partial<RoomSettings>) => Promise<boolean>;
+  isMac?: boolean;
 }
 
 /**
  * Persistent active-session indicator on the host desktop whenever a peer is
- * sending remote input, plus a local emergency hotkey (Ctrl/Cmd+Shift+Escape)
- * and one-click Disable button to immediately revoke remote input.
+ * sending remote input, plus an in-tab emergency hotkey (Ctrl+Alt+Shift+R on
+ * Windows/Linux, Cmd+Option+Shift+R on macOS) and one-click Disable button to
+ * immediately revoke remote input.
  */
 export const RemoteInputHostBanner: React.FC<RemoteInputHostBannerProps> = ({
   activity,
   onUpdateRoomSettings,
+  isMac,
 }) => {
   const { t } = useTranslation();
+  const resolvedIsMac = isMac ?? isMacPlatform();
+  const shortcutLabel = getRemoteInputRevokeShortcutLabel(resolvedIsMac);
   const [disabling, setDisabling] = useState(false);
   const [expiredAt, setExpiredAt] = useState<number | null>(null);
   const disableRemoteInput = useCallback(
@@ -34,14 +44,14 @@ export const RemoteInputHostBanner: React.FC<RemoteInputHostBannerProps> = ({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && e.shiftKey && (e.ctrlKey || e.metaKey)) {
+      if (isRemoteInputRevokeShortcut(e, resolvedIsMac)) {
         e.preventDefault();
         void disableRemoteInput();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [disableRemoteInput]);
+  }, [disableRemoteInput, resolvedIsMac]);
 
   if (!activity?.active || expiredAt === activity.timestamp) {
     return null;
@@ -85,10 +95,10 @@ export const RemoteInputHostBanner: React.FC<RemoteInputHostBannerProps> = ({
           {t('tools.inputHostBannerActive', { name: peerName })}
         </p>
         <p
-          className="text-[11px] truncate"
+          className="text-[11px] leading-snug"
           style={{ color: 'var(--text-tertiary)' }}
         >
-          {t('tools.inputHostBannerShortcut')}
+          {t('tools.inputHostBannerShortcut', { shortcut: shortcutLabel })}
         </p>
       </div>
       <button

@@ -1822,7 +1822,7 @@
   "tools.inputPresenterPointerAria": "Präsentations-Zeigerfläche",
   "tools.inputPresenterPointerHint": "Halten und ziehen, um den Bildschirmzeiger zu bewegen",
   "tools.inputHostBannerActive": "{name} steuert diesen Computer",
-  "tools.inputHostBannerShortcut": "Drücke jederzeit Strg+Umschalt+Esc zum Sperren",
+  "tools.inputHostBannerShortcut": "{shortcut} in diesem Tab oder über das AirBridge-Systemtray widerrufen",
   "tools.inputHostBannerDisable": "Deaktivieren",
   "tools.inputUnknownPeer": "Ein verbundenes Gerät"
 }

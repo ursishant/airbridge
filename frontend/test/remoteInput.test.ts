@@ -13,6 +13,9 @@ import {
   normalizeRemoteInputActivity,
   resolveInputErrorTranslationKey,
   getRemoteInputCapabilities,
+  isMacPlatform,
+  getRemoteInputRevokeShortcutLabel,
+  isRemoteInputRevokeShortcut,
 } from '../src/utils/remoteInput.ts';
 import { isCapabilitySupported } from '../src/utils/serverCapabilities.ts';
 
@@ -140,5 +143,62 @@ describe('remoteInput utilities and 16ms gesture coalescing', () => {
       kind: 'input_pointer_delta',
       timestamp: 12345,
     });
+  });
+
+  it('matches Ctrl+Alt+Shift+R on Windows/Linux and Cmd+Option+Shift+R on macOS while rejecting Ctrl+Shift+Escape', () => {
+    assert.equal(isMacPlatform('MacIntel'), true);
+    assert.equal(isMacPlatform('Win32'), false);
+    assert.equal(isMacPlatform('Linux x86_64'), false);
+
+    assert.equal(getRemoteInputRevokeShortcutLabel(false), 'Ctrl+Alt+Shift+R');
+    assert.equal(getRemoteInputRevokeShortcutLabel(true), 'Cmd+Option+Shift+R');
+
+    // Windows/Linux: Ctrl+Alt+Shift+R matches
+    assert.equal(
+      isRemoteInputRevokeShortcut(
+        { key: 'R', code: 'KeyR', ctrlKey: true, altKey: true, shiftKey: true, metaKey: false },
+        false
+      ),
+      true
+    );
+    // Windows/Linux: Cmd+Option+Shift+R does not match
+    assert.equal(
+      isRemoteInputRevokeShortcut(
+        { key: 'R', code: 'KeyR', ctrlKey: false, altKey: true, shiftKey: true, metaKey: true },
+        false
+      ),
+      false
+    );
+    // macOS: Cmd+Option+Shift+R matches even when Option+Shift+R emits symbol key '‰'
+    assert.equal(
+      isRemoteInputRevokeShortcut(
+        { key: '‰', code: 'KeyR', ctrlKey: false, altKey: true, shiftKey: true, metaKey: true },
+        true
+      ),
+      true
+    );
+    // macOS: Ctrl+Alt+Shift+R does not match
+    assert.equal(
+      isRemoteInputRevokeShortcut(
+        { key: 'R', code: 'KeyR', ctrlKey: true, altKey: true, shiftKey: true, metaKey: false },
+        true
+      ),
+      false
+    );
+    // Legacy Ctrl+Shift+Escape / Cmd+Shift+Escape is no longer bound
+    assert.equal(
+      isRemoteInputRevokeShortcut(
+        { key: 'Escape', code: 'Escape', ctrlKey: true, altKey: false, shiftKey: true, metaKey: false },
+        false
+      ),
+      false
+    );
+    assert.equal(
+      isRemoteInputRevokeShortcut(
+        { key: 'Escape', code: 'Escape', ctrlKey: false, altKey: false, shiftKey: true, metaKey: true },
+        true
+      ),
+      false
+    );
   });
 });

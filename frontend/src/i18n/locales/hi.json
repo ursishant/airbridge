@@ -1822,7 +1822,7 @@
   "tools.inputPresenterPointerAria": "प्रेज़ेंटर पॉइंटर टचपैड",
   "tools.inputPresenterPointerHint": "ऑन-स्क्रीन पॉइंटर चलाने के लिए दबाकर ड्रैग करें",
   "tools.inputHostBannerActive": "{name} इस कंप्यूटर को नियंत्रित कर रहा है",
-  "tools.inputHostBannerShortcut": "रद्द करने के लिए कभी भी Ctrl+Shift+Esc दबाएँ",
+  "tools.inputHostBannerShortcut": "इस टैब में {shortcut} दबाएँ, या AirBridge सिस्टम ट्रे से रद्द करें",
   "tools.inputHostBannerDisable": "बंद करें",
   "tools.inputUnknownPeer": "एक जुड़ा हुआ उपकरण"
 }

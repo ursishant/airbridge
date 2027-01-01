@@ -1822,7 +1822,7 @@
   "tools.inputPresenterPointerAria": "Pavé pointeur de présentation",
   "tools.inputPresenterPointerHint": "Maintenez et glissez pour déplacer le pointeur à l’écran",
   "tools.inputHostBannerActive": "{name} contrôle cet ordinateur",
-  "tools.inputHostBannerShortcut": "Appuyez sur Ctrl+Shift+Échap à tout moment pour révoquer",
+  "tools.inputHostBannerShortcut": "{shortcut} dans cet onglet, ou révoquez depuis la barre d'état système d'AirBridge",
   "tools.inputHostBannerDisable": "Désactiver",
   "tools.inputUnknownPeer": "Un appareil connecté"
 }

@@ -82,6 +82,41 @@ export interface InputErrorPayload {
   message?: unknown;
 }
 
+export interface RevokeShortcutEvent {
+  key: string;
+  code?: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+}
+
+export function isMacPlatform(platform?: string): boolean {
+  const value =
+    platform ??
+    (typeof navigator !== 'undefined'
+      ? navigator.platform || navigator.userAgent || ''
+      : '');
+  return /mac|iphone|ipad|ipod/i.test(value);
+}
+
+export function getRemoteInputRevokeShortcutLabel(isMac: boolean): string {
+  return isMac ? 'Cmd+Option+Shift+R' : 'Ctrl+Alt+Shift+R';
+}
+
+export function isRemoteInputRevokeShortcut(
+  e: RevokeShortcutEvent,
+  isMac: boolean
+): boolean {
+  const isRKey =
+    e.code === 'KeyR' ||
+    (typeof e.key === 'string' && e.key.toLowerCase() === 'r');
+  if (!isRKey || !e.altKey || !e.shiftKey) {
+    return false;
+  }
+  return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+}
+
 function clampFiniteInt(value: number, maxAbs: number): number {
   if (!Number.isFinite(value)) return 0;
   const rounded = Math.round(value);

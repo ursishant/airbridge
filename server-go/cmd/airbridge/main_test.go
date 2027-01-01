@@ -854,3 +854,120 @@ func TestTrayExcludesHostClientsFromPeerListAndClipboardSend(t *testing.T) {
 		t.Fatalf("expected no overflow row for 3 remote peers + 1 host tab, got %+v", threeMenu.Items[peersIdx+4])
 	}
 }
+
+func TestHandleTrayActionRevokeRemoteInput(t *testing.T) {
+	st := state.New()
+	rs := st.RoomSettings()
+	rs.AllowRemoteInput = true
+	st.SetRoomSettings(rs)
+
+	hb := hub.New(st, nil)
+	var inputRefreshes atomic.Int32
+	hb.SetInputStateHook(func() {
+		inputRefreshes.Add(1)
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := ws.Upgrade(w, r, ws.DefaultMaxSize)
+		if err != nil {
+			return
+		}
+		isHost := r.URL.Query().Get("host") == "1"
+		devID := r.URL.Query().Get("id")
+		devName := r.URL.Query().Get("name")
+		hb.ServeConn(conn, state.DeviceInfo{ID: devID, Name: devName, OS: "Android"}, isHost, map[string]any{})
+	}))
+	defer srv.Close()
+
+	hostConn, hostRem := dialMainTestWS(t, srv.URL, "/ws?host=1&id=host_1&name=Host")
+	defer hostConn.Close()
+	_ = waitMainTestWSType(t, hostConn, hostRem, "init")
+
+	peerConn, peerRem := dialMainTestWS(t, srv.URL, "/ws?host=0&id=peer_1&name=Pixel+9")
+	defer peerConn.Close()
+	_ = waitMainTestWSType(t, peerConn, peerRem, "init")
+
+	var (
+		feedback     string
+		refreshCount int
+		dirtyCount   int
+	)
+	handleTrayAction(tray.ActionRevokeRemoteInput, trayActionDeps{
+		resolveURLs: func() (string, string, int) { return "http://192.168.1.10:5050", "", 5050 },
+		revokeRemoteInput: func() {
+			cur := st.RoomSettings()
+			cur.AllowRemoteInput = false
+			updated := st.SetRoomSettings(cur)
+			dirtyCount++
+			hb.NotifyInputSettingsChanged(false)
+			hb.Broadcast(map[string]any{
+				"type":         "room_settings_updated",
+				"roomSettings": updated,
+			})
+		},
+		setFeedback:   func(msg string) { feedback = msg },
+		clearFeedback: func() { feedback = "" },
+		refresh:       func() { refreshCount++ },
+	})
+
+	if st.RoomSettings().AllowRemoteInput {
+		t.Fatal("expected AllowRemoteInput to be false after revoke_remote_input")
+	}
+	if dirtyCount != 1 || refreshCount != 1 || feedback != "Remote control revoked" {
+		t.Fatalf("unexpected revoke side effects: dirty=%d refresh=%d feedback=%q", dirtyCount, refreshCount, feedback)
+	}
+	if inputRefreshes.Load() == 0 {
+		t.Fatal("expected Hub input state hook to trigger tray refresh on revoke")
+	}
+	if got := hb.ActiveRemoteInputController(); got != "" {
+		t.Fatalf("expected empty active controller after revoke, got %q", got)
+	}
+
+	// Host receives both inactive remote_input_activity and room_settings_updated.
+	var sawInactive, sawSettings bool
+	for i := 0; i < 8 && (!sawInactive || !sawSettings); i++ {
+		msg := readMainTestWSJSON(t, hostConn, hostRem)
+		switch msg["type"] {
+		case "remote_input_activity":
+			if msg["active"] == false {
+				sawInactive = true
+			}
+		case "room_settings_updated":
+			if settings, ok := msg["roomSettings"].(map[string]any); ok && settings["allowRemoteInput"] == false {
+				sawSettings = true
+			}
+		}
+	}
+	if !sawInactive || !sawSettings {
+		t.Fatalf("expected host to receive inactive remote_input_activity (%v) and room_settings_updated (%v)", sawInactive, sawSettings)
+	}
+
+	// Subsequent remote input from peer is blocked with PERMISSION_DENIED.
+	rawInput, _ := json.Marshal(map[string]any{
+		"type": "input_pointer_delta",
+		"dx":   5,
+		"dy":   5,
+	})
+	if err := writeMainTestWSClientText(peerConn, rawInput); err != nil {
+		t.Fatalf("failed to write peer input event: %v", err)
+	}
+	errMsg := waitMainTestWSType(t, peerConn, peerRem, "input_error")
+	if errMsg["code"] != "PERMISSION_DENIED" {
+		t.Fatalf("expected PERMISSION_DENIED after revoke, got %#v", errMsg)
+	}
+}
+
+func writeMainTestWSClientText(conn net.Conn, payload []byte) error {
+	if len(payload) > 125 {
+		return errors.New("test payload exceeds 125 bytes")
+	}
+	mask := [4]byte{0x12, 0x34, 0x56, 0x78}
+	frame := make([]byte, 0, 2+4+len(payload))
+	frame = append(frame, 0x81, 0x80|byte(len(payload)))
+	frame = append(frame, mask[:]...)
+	for i, b := range payload {
+		frame = append(frame, b^mask[i%4])
+	}
+	_, err := conn.Write(frame)
+	return err
+}

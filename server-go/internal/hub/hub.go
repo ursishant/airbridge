@@ -222,30 +222,32 @@ func (c *client) enqueue(msg outboundMsg) bool {
 }
 
 type Hub struct {
-	mu                     sync.RWMutex
-	clients                map[*client]struct{}
-	roomDir                map[string]RoomDirectoryEntry
-	presenceGen            uint64
-	lastDevicesMu          sync.Mutex
-	lastDevices            string
-	lastDevicesGen         uint64
-	sendQueueSize          int
-	pingInterval           time.Duration
-	pongWait               time.Duration
-	writeTimeout           time.Duration
-	state                  *state.Store
-	clips                  *clipimg.Store
-	onClientsChanged       func()
-	onPeerClipboard        func(text string)
-	onHostClipboard        func(text string)
-	onHistoryMutated       func()
-	mediaCtrl              *osmedia.Controller
-	onMediaSettingsChanged func()
-	onMediaStateBroadcast  func(osmedia.MediaState)
-	inputCtrl              *osinput.Controller
-	inputActivityMu        sync.Mutex
-	lastInputActivityAt    time.Time
-	lastInputActivityDevID string
+	mu                       sync.RWMutex
+	clients                  map[*client]struct{}
+	roomDir                  map[string]RoomDirectoryEntry
+	presenceGen              uint64
+	lastDevicesMu            sync.Mutex
+	lastDevices              string
+	lastDevicesGen           uint64
+	sendQueueSize            int
+	pingInterval             time.Duration
+	pongWait                 time.Duration
+	writeTimeout             time.Duration
+	state                    *state.Store
+	clips                    *clipimg.Store
+	onClientsChanged         func()
+	onPeerClipboard          func(text string)
+	onHostClipboard          func(text string)
+	onHistoryMutated         func()
+	mediaCtrl                *osmedia.Controller
+	onMediaSettingsChanged   func()
+	onMediaStateBroadcast    func(osmedia.MediaState)
+	inputCtrl                *osinput.Controller
+	onInputStateChanged      func()
+	inputActivityMu          sync.Mutex
+	lastInputActivityAt      time.Time
+	lastInputActivityDevID   string
+	lastInputActivityDevName string
 }
 
 // SetInputController attaches an OS input controller to the hub.
@@ -253,6 +255,34 @@ func (h *Hub) SetInputController(ctrl *osinput.Controller) {
 	h.mu.Lock()
 	h.inputCtrl = ctrl
 	h.mu.Unlock()
+}
+
+// SetInputStateHook attaches a callback invoked when remote input enabled state
+// or active controller state changes (e.g., to refresh the native system tray).
+func (h *Hub) SetInputStateHook(fn func()) {
+	h.mu.Lock()
+	h.onInputStateChanged = fn
+	h.mu.Unlock()
+}
+
+func (h *Hub) notifyInputStateChanged() {
+	h.mu.RLock()
+	fn := h.onInputStateChanged
+	h.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// ActiveRemoteInputController returns the display name of the peer currently
+// controlling remote input, or an empty string if no remote input session is active.
+func (h *Hub) ActiveRemoteInputController() string {
+	h.inputActivityMu.Lock()
+	defer h.inputActivityMu.Unlock()
+	if h.lastInputActivityAt.IsZero() || h.lastInputActivityDevID == "" {
+		return ""
+	}
+	return strings.TrimSpace(h.lastInputActivityDevName)
 }
 
 func (h *Hub) activeInputController() *osinput.Controller {
@@ -275,11 +305,16 @@ func (h *Hub) NotifyInputSettingsChanged(enabled bool) {
 		h.activeInputController().Shutdown()
 		h.notifyHostRemoteInputActivity(false, "", "", "disabled_by_host", true)
 	}
+	h.notifyInputStateChanged()
 }
 
 func (h *Hub) notifyHostRemoteInputActivity(active bool, deviceID, deviceName, kind string, force bool) {
 	now := time.Now()
+	trimmedName := strings.TrimSpace(deviceName)
 	h.inputActivityMu.Lock()
+	prevActive := !h.lastInputActivityAt.IsZero() && h.lastInputActivityDevID != ""
+	prevDevID := h.lastInputActivityDevID
+	prevDevName := h.lastInputActivityDevName
 	if active && !force && deviceID == h.lastInputActivityDevID && now.Sub(h.lastInputActivityAt) < time.Second {
 		h.inputActivityMu.Unlock()
 		return
@@ -287,11 +322,17 @@ func (h *Hub) notifyHostRemoteInputActivity(active bool, deviceID, deviceName, k
 	if active {
 		h.lastInputActivityAt = now
 		h.lastInputActivityDevID = deviceID
+		h.lastInputActivityDevName = trimmedName
 	} else {
 		h.lastInputActivityAt = time.Time{}
 		h.lastInputActivityDevID = ""
+		h.lastInputActivityDevName = ""
 	}
 	h.inputActivityMu.Unlock()
+
+	if active != prevActive || (active && (deviceID != prevDevID || trimmedName != prevDevName)) {
+		h.notifyInputStateChanged()
+	}
 
 	msg := map[string]any{
 		"type":      "remote_input_activity",

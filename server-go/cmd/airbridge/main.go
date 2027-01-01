@@ -313,6 +313,9 @@ func main() {
 	inputCtrl := osinput.New(osinput.Config{})
 	defer inputCtrl.Shutdown()
 	hb.SetInputController(inputCtrl)
+	hb.SetInputStateHook(func() {
+		go refreshTray()
+	})
 	hb.SetClipboardHooks(
 		func() {
 			clipWatcher.NotifyStateChanged()
@@ -521,17 +524,19 @@ func main() {
 					rs := st.RoomSettings()
 					devs := hb.RemoteDevices()
 					return tray.Snapshot{
-						LANURL:              lanURL,
-						HTTPSURL:            httpsURL,
-						ConnectedPeers:      len(devs),
-						Peers:               buildTrayPeersWithLimit(devs, tray.MaxVisibleSubmenuPeers),
-						OfficePINEnabled:    off.Enabled,
-						OfficePIN:           off.PIN,
-						HostClipboardPaused: hc.Paused,
-						ExcludePasswords:    hc.ExcludePasswords,
-						AllowClipboard:      rs.AllowClipboard,
-						AutostartEnabled:    autostartEnabled.Load(),
-						Restarting:          trayRestarting.Load() || lc.IsRebinding(),
+						LANURL:                lanURL,
+						HTTPSURL:              httpsURL,
+						ConnectedPeers:        len(devs),
+						Peers:                 buildTrayPeersWithLimit(devs, tray.MaxVisibleSubmenuPeers),
+						OfficePINEnabled:      off.Enabled,
+						OfficePIN:             off.PIN,
+						HostClipboardPaused:   hc.Paused,
+						ExcludePasswords:      hc.ExcludePasswords,
+						AllowClipboard:        rs.AllowClipboard,
+						AllowRemoteInput:      rs.AllowRemoteInput,
+						RemoteInputController: hb.ActiveRemoteInputController(),
+						AutostartEnabled:      autostartEnabled.Load(),
+						Restarting:            trayRestarting.Load() || lc.IsRebinding(),
 					}
 				},
 				OnAction: func(actionID string) {
@@ -581,6 +586,17 @@ func main() {
 								"roomSettings": updated,
 							})
 							clipWatcher.NotifyStateChanged()
+						},
+						revokeRemoteInput: func() {
+							rs := st.RoomSettings()
+							rs.AllowRemoteInput = false
+							updated := st.SetRoomSettings(rs)
+							configWriter.MarkDirty()
+							hb.NotifyInputSettingsChanged(false)
+							hb.Broadcast(map[string]any{
+								"type":         "room_settings_updated",
+								"roomSettings": updated,
+							})
 						},
 						toggleAutostart: func() error {
 							var status autostart.Status
@@ -832,6 +848,7 @@ type trayActionDeps struct {
 	toggleHostClip     func()
 	toggleExcludePwd   func()
 	toggleRoomClip     func()
+	revokeRemoteInput  func()
 	toggleAutostart    func() error
 	isRebinding        func() bool
 	isStopping         func() bool
@@ -938,6 +955,12 @@ func handleTrayAction(actionID string, deps trayActionDeps) {
 	case "toggle_room_clipboard":
 		deps.toggleRoomClip()
 		clearFeedback()
+		refresh()
+	case tray.ActionRevokeRemoteInput:
+		if deps.revokeRemoteInput != nil {
+			deps.revokeRemoteInput()
+		}
+		setFeedback("Remote control revoked")
 		refresh()
 	case "toggle_autostart":
 		if err := deps.toggleAutostart(); err != nil {

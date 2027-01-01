@@ -3117,6 +3117,7 @@ const RoomDashboardContent: React.FC = () => {
           <RemoteInputHostBanner
             activity={remoteInputActivity}
             onUpdateRoomSettings={updateRoomSettings}
+            isMac={Boolean(serverInfo?.isMac)}
           />
         </Suspense>
       )}

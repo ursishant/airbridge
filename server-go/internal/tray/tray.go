@@ -44,6 +44,7 @@ const (
 	PeerMenuActionPrefix       = "peer:menu:"
 	ActionSendClipboardToPeers = "send_clipboard_to_peers"
 	ActionClipboardSubmenu     = "clipboard_settings_submenu"
+	ActionRevokeRemoteInput    = "revoke_remote_input"
 )
 
 // Capabilities describes optional protocol features advertised by the native tray helper.
@@ -86,18 +87,20 @@ type helperEvent struct {
 
 // Snapshot carries the live state rendered in the OS menu bar / tray menu.
 type Snapshot struct {
-	LANURL              string
-	HTTPSURL            string
-	ConnectedPeers      int
-	Peers               []Peer
-	OfficePINEnabled    bool
-	OfficePIN           string
-	HostClipboardPaused bool
-	ExcludePasswords    bool
-	AllowClipboard      bool
-	AutostartEnabled    bool
-	Restarting          bool
-	Feedback            string
+	LANURL                string
+	HTTPSURL              string
+	ConnectedPeers        int
+	Peers                 []Peer
+	OfficePINEnabled      bool
+	OfficePIN             string
+	HostClipboardPaused   bool
+	ExcludePasswords      bool
+	AllowClipboard        bool
+	AllowRemoteInput      bool
+	RemoteInputController string
+	AutostartEnabled      bool
+	Restarting            bool
+	Feedback              string
 }
 
 // Config configures the optional native tray helper manager.
@@ -322,8 +325,13 @@ func BuildMenuWithCapabilities(s Snapshot, caps Capabilities) UpdateCommand {
 	tooltip := fmt.Sprintf("AirBridge (%d %s)", totalPeers, peerLabel)
 	if s.Restarting {
 		tooltip = "AirBridge - Restarting..."
-	} else if s.HostClipboardPaused {
-		tooltip += " - Clipboard paused"
+	} else {
+		if s.AllowRemoteInput {
+			tooltip += " - Remote Control Active"
+		}
+		if s.HostClipboardPaused {
+			tooltip += " - Clipboard paused"
+		}
 	}
 
 	header := "AirBridge"
@@ -344,6 +352,18 @@ func BuildMenuWithCapabilities(s Snapshot, caps Capabilities) UpdateCommand {
 	}
 	if fb != "" {
 		items = append(items, MenuItem{Type: "item", ID: "feedback_info", Label: fb, Enabled: false})
+	}
+	if s.AllowRemoteInput {
+		controller := redactPIN(sanitizeMenuLabel(s.RemoteInputController, 48), s.OfficePIN)
+		remoteStatusLabel := "Remote Control: Enabled"
+		if controller != "" {
+			remoteStatusLabel = "Remote Control: Active (" + controller + ")"
+		}
+		items = append(items,
+			MenuItem{Type: "separator"},
+			MenuItem{Type: "item", ID: "remote_input_info", Label: remoteStatusLabel, Enabled: false},
+			MenuItem{Type: "item", ID: ActionRevokeRemoteInput, Label: "Revoke Remote Control", Enabled: true},
+		)
 	}
 
 	items = append(items,

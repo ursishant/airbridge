@@ -1027,6 +1027,7 @@ const REMOTE_INPUT_WS_TYPES = new Set([
 ]);
 let lastRemoteInputActivityBroadcastAt = 0;
 let lastRemoteInputActivityDeviceId = '';
+let lastRemoteInputActivityDeviceName = '';
 function notifyHostRemoteInputActivity({
   active,
   deviceId = '',
@@ -1035,6 +1036,11 @@ function notifyHostRemoteInputActivity({
   force = false,
 } = {}) {
   const now = Date.now();
+  const prevActive = lastRemoteInputActivityBroadcastAt > 0;
+  const prevDeviceId = lastRemoteInputActivityDeviceId;
+  const prevDeviceName = lastRemoteInputActivityDeviceName;
+  const trimmedDeviceName =
+    typeof deviceName === 'string' ? deviceName.trim() : '';
   if (
     active &&
     !force &&
@@ -1046,9 +1052,19 @@ function notifyHostRemoteInputActivity({
   if (active) {
     lastRemoteInputActivityBroadcastAt = now;
     lastRemoteInputActivityDeviceId = deviceId;
+    lastRemoteInputActivityDeviceName = trimmedDeviceName;
   } else {
     lastRemoteInputActivityBroadcastAt = 0;
     lastRemoteInputActivityDeviceId = '';
+    lastRemoteInputActivityDeviceName = '';
+  }
+  const nextActive = Boolean(active);
+  if (
+    nextActive !== prevActive ||
+    (nextActive &&
+      (deviceId !== prevDeviceId || trimmedDeviceName !== prevDeviceName))
+  ) {
+    trayController?.scheduleRefresh();
   }
   const payload = JSON.stringify({
     type: 'remote_input_activity',
@@ -3385,6 +3401,11 @@ function getTrayStateSnapshot() {
   const devices = getUniqueDevices();
   const hostClipboardSync = getHostClipboardSyncPolicy();
   const allowClipboard = state.roomSettings?.allowClipboard !== false;
+  const allowRemoteInput = Boolean(
+    state.roomSettings?.allowRemoteInput === true,
+  );
+  const remoteInputActive =
+    allowRemoteInput && lastRemoteInputActivityBroadcastAt > 0;
   return {
     port: httpPort,
     url: `http://${net.primaryIp}:${httpPort}`,
@@ -3407,6 +3428,11 @@ function getTrayStateSnapshot() {
     },
     roomSettings: {
       allowClipboard,
+      allowRemoteInput,
+    },
+    remoteInputActivity: {
+      active: remoteInputActive,
+      deviceName: remoteInputActive ? lastRemoteInputActivityDeviceName : '',
     },
     officeSecurity: {
       enabled: isSecEnabled,
@@ -3459,6 +3485,37 @@ async function updateRoomClipboardSetting(allowClipboard) {
   return state.roomSettings.allowClipboard;
 }
 
+async function revokeRemoteInputSetting() {
+  const state = stateStore.getState();
+  if (!state.roomSettings || typeof state.roomSettings !== 'object') {
+    state.roomSettings = {
+      roomName: 'AirBridge Room',
+      maxParticipants: 0,
+      allowUploads: true,
+      allowChat: true,
+      allowClipboard: true,
+      collisionPolicy: 'auto_suffix',
+      requireReceiveReview: false,
+      allowRemoteMediaControl: false,
+      allowRemoteInput: false,
+    };
+  }
+  state.roomSettings.allowRemoteInput = false;
+  await stateStore.save();
+  getOsInputController().shutdown();
+  notifyHostRemoteInputActivity({
+    active: false,
+    kind: 'disabled_by_host',
+    force: true,
+  });
+  broadcast({
+    type: 'room_settings_updated',
+    roomSettings: state.roomSettings,
+  });
+  trayController.scheduleRefresh();
+  return false;
+}
+
 const trayController = createTrayController({
   getPort: () => activeHttpPort,
   appDataDir: stateStore.appDataDir,
@@ -3472,6 +3529,7 @@ const trayController = createTrayController({
   shareClipboardText: shareHostClipboardText,
   updateHostClipboardSync: updateHostClipboardSyncPolicy,
   updateRoomClipboard: updateRoomClipboardSetting,
+  revokeRemoteInput: revokeRemoteInputSetting,
 });
 
 const serverLifecycle = createServerLifecycleManager({

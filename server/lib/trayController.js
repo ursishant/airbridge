@@ -33,6 +33,7 @@ const PEER_RING_ACTION_PREFIX = 'peer:ring:';
 const PEER_MENU_ACTION_PREFIX = 'peer:menu:';
 const ACTION_SEND_CLIPBOARD_TO_PEERS = 'send_clipboard_to_peers';
 const ACTION_CLIPBOARD_SETTINGS_SUBMENU = 'clipboard_settings_submenu';
+const ACTION_REVOKE_REMOTE_INPUT = 'revoke_remote_input';
 
 const ACTION_FAILURE_MESSAGES = {
   open_dashboard: 'Failed to open AirBridge',
@@ -42,6 +43,7 @@ const ACTION_FAILURE_MESSAGES = {
   toggle_host_clipboard_sync: 'Failed to update Sync Host Clipboard',
   toggle_exclude_passwords: 'Failed to update Exclude Passwords',
   toggle_room_clipboard: 'Failed to update Allow Room Clipboard',
+  revoke_remote_input: 'Failed to revoke remote control',
   toggle_autostart: 'Failed to update Launch at Startup',
   restart_server: 'Failed to restart server',
   quit_airbridge: 'Failed to quit AirBridge',
@@ -331,6 +333,19 @@ function buildTrayMenuModel({
   const hostClipboardPaused = Boolean(info?.hostClipboardSync?.paused === true);
   const excludePasswords = info?.hostClipboardSync?.excludePasswords !== false;
   const allowClipboard = info?.roomSettings?.allowClipboard !== false;
+  const allowRemoteInput = Boolean(
+    info?.roomSettings?.allowRemoteInput === true,
+  );
+  let remoteInputController =
+    allowRemoteInput && info?.remoteInputActivity?.active === true
+      ? sanitizeMenuLabel(
+          info?.remoteInputActivity?.deviceName,
+          MAX_PEER_LABEL_RUNES,
+        )
+      : '';
+  if (remoteInputController && roomPin) {
+    remoteInputController = redactPin(remoteInputController, roomPin);
+  }
 
   let normalizedFeedback =
     typeof feedbackMessage === 'string' && feedbackMessage.trim()
@@ -348,13 +363,24 @@ function buildTrayMenuModel({
       : 'AirBridge Running';
 
   // Never include the room PIN in the top-level tooltip or menu item labels.
-  const tooltip = restarting
-    ? 'AirBridge — Restarting...'
-    : normalizedFeedback
-      ? `AirBridge — ${normalizedFeedback}`
-      : hostClipboardPaused
-        ? `AirBridge — Running (${lanUrl}, ${peerLabel}) — Clipboard paused`
+  let tooltip;
+  if (restarting) {
+    tooltip = 'AirBridge — Restarting...';
+  } else if (normalizedFeedback) {
+    tooltip = `AirBridge — ${normalizedFeedback}`;
+  } else {
+    const statusSuffixes = [];
+    if (allowRemoteInput) {
+      statusSuffixes.push('Remote Control Active');
+    }
+    if (hostClipboardPaused) {
+      statusSuffixes.push('Clipboard paused');
+    }
+    tooltip =
+      statusSuffixes.length > 0
+        ? `AirBridge — Running (${lanUrl}, ${peerLabel}) — ${statusSuffixes.join(' — ')}`
         : `AirBridge — Running (${lanUrl}, ${peerLabel})`;
+  }
 
   const items = [
     { type: 'item', id: 'status_header', label: statusLabel, enabled: false },
@@ -373,6 +399,27 @@ function buildTrayMenuModel({
       label: `HTTPS: ${httpsUrl}`,
       enabled: false,
     });
+  }
+
+  if (allowRemoteInput) {
+    const remoteStatusLabel = remoteInputController
+      ? `Remote Control: Active (${remoteInputController})`
+      : 'Remote Control: Enabled';
+    items.push(
+      { type: 'separator' },
+      {
+        type: 'item',
+        id: 'remote_input_info',
+        label: remoteStatusLabel,
+        enabled: false,
+      },
+      {
+        type: 'item',
+        id: ACTION_REVOKE_REMOTE_INPUT,
+        label: 'Revoke Remote Control',
+        enabled: true,
+      },
+    );
   }
 
   items.push({
@@ -721,6 +768,7 @@ function createTrayController(options = {}) {
     shareClipboardText = null,
     updateHostClipboardSync = null,
     updateRoomClipboard = null,
+    revokeRemoteInput = null,
     helperPath: explicitHelperPath = null,
     spawnImpl = defaultSpawn,
     execFileImpl = defaultExecFile,
@@ -1482,6 +1530,54 @@ function createTrayController(options = {}) {
         return;
       }
 
+      if (actionId === ACTION_REVOKE_REMOTE_INPUT) {
+        if (typeof revokeRemoteInput === 'function') {
+          await revokeRemoteInput();
+          await refresh();
+          setFeedback('Remote control revoked');
+          return;
+        }
+        token = readTokenForPort(port);
+        if (!token) {
+          warnActionFailure(actionId, 'missing_host_token');
+          setFeedback('Host auth token unavailable');
+          return;
+        }
+        const roomRes = await requestLocalApi({
+          port,
+          method: 'POST',
+          pathname: '/api/office/room-settings',
+          token,
+          body: { allowRemoteInput: false },
+        });
+        if (!roomRes || !roomRes.ok) {
+          warnActionFailure(
+            actionId,
+            'api_error',
+            `status=${roomRes?.status || 0}`,
+          );
+          setFeedback(ACTION_FAILURE_MESSAGES.revoke_remote_input);
+          return;
+        }
+        if (lastInfo && typeof lastInfo === 'object') {
+          lastInfo = {
+            ...lastInfo,
+            roomSettings: {
+              ...lastInfo.roomSettings,
+              allowRemoteInput: Boolean(
+                roomRes.data?.roomSettings?.allowRemoteInput === true,
+              ),
+            },
+            remoteInputActivity: {
+              active: false,
+              deviceName: '',
+            },
+          };
+        }
+        setFeedback('Remote control revoked');
+        return;
+      }
+
       token = readTokenForPort(port);
 
       if (actionId === 'toggle_autostart') {
@@ -1800,6 +1896,7 @@ module.exports = {
   PEER_MENU_ACTION_PREFIX,
   ACTION_SEND_CLIPBOARD_TO_PEERS,
   ACTION_CLIPBOARD_SETTINGS_SUBMENU,
+  ACTION_REVOKE_REMOTE_INPUT,
   isMobileOs,
   peerRingActionId,
   peerMenuActionId,
