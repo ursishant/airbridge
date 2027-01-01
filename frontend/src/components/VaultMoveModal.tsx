@@ -1,11 +1,18 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { ArrowLeft, ChevronRight, Folder, FolderInput, Loader2, X } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ChevronRight,
+  Folder,
+  FolderInput,
+  Loader2,
+  RotateCw,
+  X,
+} from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
 import { LiveStatusRegion } from './LiveStatusRegion';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import { useTranslation, getFallbackLang } from '../i18n';
-import { getAuthHeaders } from '../utils/device';
-import { serverUrl } from '../utils/serverUrl';
 import {
   getParentVaultDir,
   getVaultBreadcrumbs,
@@ -13,7 +20,7 @@ import {
   isSameOrDescendantPath,
   normalizeVaultDir,
 } from '../utils/vaultExplorer';
-import { moveVaultItemRequest } from '../utils/vaultExplorerActions';
+import { fetchVaultDirectoryListing, moveVaultItemRequest } from '../utils/vaultExplorerActions';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
 
 export interface VaultMoveTargetItem {
@@ -26,6 +33,7 @@ export interface VaultMoveModalProps {
   items: VaultMoveTargetItem[];
   currentDir: string;
   onMoved: (targetDir: string, movedCount: number) => void;
+  onPartialMoved?: (targetDir: string, movedItems: VaultMoveTargetItem[]) => void;
   onClose: () => void;
 }
 
@@ -33,28 +41,33 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
   items,
   currentDir,
   onMoved,
+  onPartialMoved,
   onClose,
 }) => {
   const { t, locale } = useTranslation();
   const [browseDir, setBrowseDir] = useState<string>(() => normalizeVaultDir(currentDir));
   const [folders, setFolders] = useState<VaultFileItem[]>([]);
-  const [loadedDir, setLoadedDir] = useState<string | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [loadErrorIsServer, setLoadErrorIsServer] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [hasNavigated, setHasNavigated] = useState(false);
-  const [hasFetchError, setHasFetchError] = useState(false);
   const [isMoving, setIsMoving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [errorIsServer, setErrorIsServer] = useState(false);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const folderListRef = useRef<HTMLDivElement | null>(null);
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
-  const isLoading = loadedDir !== browseDir;
+  const currentLoadKey = `${browseDir}::${loadAttempt}`;
+  const isLoading = loadedKey !== currentLoadKey;
 
   const navigateToDir = useCallback(
     (nextDir: string) => {
       const normalized = normalizeVaultDir(nextDir);
       if (normalized === browseDir) return;
       setHasNavigated(true);
-      setHasFetchError(false);
+      setLoadError('');
+      setLoadErrorIsServer(false);
       setErrorMsg('');
       setErrorIsServer(false);
       titleRef.current?.focus({ preventScroll: true });
@@ -63,9 +76,16 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
     [browseDir]
   );
 
+  const handleRetryLoad = useCallback(() => {
+    setHasNavigated(true);
+    setLoadError('');
+    setLoadErrorIsServer(false);
+    setLoadAttempt((prev) => prev + 1);
+  }, []);
+
   useFocusTransition({
-    transitionKey: loadedDir,
-    enabled: loadedDir !== null && hasNavigated && !isLoading,
+    transitionKey: loadedKey,
+    enabled: loadedKey !== null && hasNavigated && !isLoading,
     resolveTarget: () =>
       folderListRef.current?.querySelector<HTMLElement>('button:not([disabled])') ??
       titleRef.current,
@@ -75,51 +95,36 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
   useEffect(() => {
     const controller = new AbortController();
     const targetDir = browseDir;
+    const targetKey = `${targetDir}::${loadAttempt}`;
     const run = async () => {
       try {
-        const endpoint = targetDir
-          ? `/api/files?dir=${encodeURIComponent(targetDir)}`
-          : '/api/files';
-        const res = await fetch(serverUrl(endpoint), {
-          headers: getAuthHeaders({ Accept: 'application/json' }),
-          signal: controller.signal,
-        });
+        const result = await fetchVaultDirectoryListing(targetDir, controller.signal);
         if (controller.signal.aborted) return;
-        if (!res.ok) {
-          const errData = (await res.json().catch(() => ({}))) as { error?: unknown };
-          if (controller.signal.aborted) return;
-          const serverError =
-            typeof errData.error === 'string' && errData.error.trim()
-              ? errData.error.trim()
-              : '';
+        if (!result.ok) {
           setFolders([]);
-          setHasFetchError(true);
-          setErrorMsg(serverError || t('fileTransfer.loadFolderFailed'));
-          setErrorIsServer(Boolean(serverError));
-          setLoadedDir(targetDir);
+          setLoadError(result.error || t('fileTransfer.vaultLoadErrorTitle'));
+          setLoadErrorIsServer(Boolean(result.error));
+          setLoadedKey(targetKey);
           return;
         }
-        const data = (await res.json()) as { files?: VaultFileItem[] };
-        if (controller.signal.aborted) return;
-        const list = Array.isArray(data.files) ? data.files : [];
-        setFolders(list.filter((entry) => Boolean(entry.isDirectory)));
-        setHasFetchError(false);
+        setFolders(result.files.filter((entry) => Boolean(entry.isDirectory)));
+        setLoadError('');
+        setLoadErrorIsServer(false);
         setErrorMsg('');
         setErrorIsServer(false);
-        setLoadedDir(targetDir);
+        setLoadedKey(targetKey);
       } catch {
         if (!controller.signal.aborted) {
           setFolders([]);
-          setHasFetchError(true);
-          setErrorMsg(t('fileTransfer.loadFolderFailed'));
-          setErrorIsServer(false);
-          setLoadedDir(targetDir);
+          setLoadError(t('fileTransfer.vaultLoadErrorTitle'));
+          setLoadErrorIsServer(false);
+          setLoadedKey(targetKey);
         }
       }
     };
     void run();
     return () => controller.abort();
-  }, [browseDir, t]);
+  }, [browseDir, loadAttempt, t]);
 
   const isTargetForbidden = useCallback(
     (candidateDir: string): boolean => {
@@ -132,29 +137,37 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
   );
 
   const isNoOpDestination = normalizeVaultDir(browseDir) === normalizeVaultDir(currentDir);
-  const canMoveHere = !isMoving && !isNoOpDestination && !isTargetForbidden(browseDir);
+  const canMoveHere = !isMoving && !loadError && !isNoOpDestination && !isTargetForbidden(browseDir);
 
   const handleConfirmMove = async () => {
     if (!canMoveHere) return;
     setIsMoving(true);
     setErrorMsg('');
     setErrorIsServer(false);
-    let movedCount = 0;
+    const movedItems: VaultMoveTargetItem[] = [];
     try {
       for (const item of items) {
         const res = await moveVaultItemRequest(item.relPath, browseDir);
         if (!res.ok) {
-          const msg = res.error || t('fileTransfer.moveFailed');
-          setErrorMsg(msg);
-          setErrorIsServer(Boolean(res.error));
-          if (movedCount > 0) {
-            onMoved(browseDir, movedCount);
+          const rawError = res.error || t('fileTransfer.moveFailed');
+          if (movedItems.length > 0) {
+            setErrorMsg(
+              t('fileTransfer.movePartialError', {
+                count: movedItems.length,
+                error: rawError,
+              })
+            );
+            setErrorIsServer(false);
+            onPartialMoved?.(browseDir, movedItems);
+          } else {
+            setErrorMsg(rawError);
+            setErrorIsServer(Boolean(res.error));
           }
           return;
         }
-        movedCount++;
+        movedItems.push(item);
       }
-      onMoved(browseDir, movedCount);
+      onMoved(browseDir, movedItems.length);
     } finally {
       setIsMoving(false);
     }
@@ -273,8 +286,37 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
         data-testid="vault-move-folder-list"
       >
         <LiveStatusRegion
+          politeness="assertive"
+          active={Boolean(loadError)}
+          data-testid="vault-move-load-error"
+          className="py-6 px-4 flex flex-col items-center justify-center gap-2.5 text-center"
+        >
+          {loadError ? (
+            <>
+              <div
+                className="flex items-center gap-1.5 text-xs"
+                style={{ color: 'var(--status-danger-text)' }}
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span lang={loadErrorIsServer ? getFallbackLang(locale, true) : undefined}>
+                  {loadError}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="vault-move-retry-btn"
+                onClick={handleRetryLoad}
+                className="ab-btn ab-btn-ghost h-8 px-3 text-xs inline-flex items-center gap-1.5"
+              >
+                <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('common.retry')}</span>
+              </button>
+            </>
+          ) : null}
+        </LiveStatusRegion>
+        <LiveStatusRegion
           politeness="polite"
-          active={isLoading || (!hasFetchError && folders.length === 0)}
+          active={isLoading || (!loadError && folders.length === 0)}
           data-testid="vault-move-folder-status"
           className={
             isLoading
@@ -288,11 +330,11 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
               <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
               <span>{t('fileTransfer.vaultLoading')}</span>
             </>
-          ) : (
+          ) : folders.length === 0 ? (
             t('fileTransfer.noSubfoldersHere')
-          )}
+          ) : null}
         </LiveStatusRegion>
-        {!isLoading && folders.length > 0 && (
+        {!isLoading && !loadError && folders.length > 0 && (
           <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
             {folders.map((folder) => {
               const relPath = getVaultItemRelPath(folder, browseDir);

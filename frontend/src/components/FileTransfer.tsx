@@ -63,6 +63,7 @@ import {
 } from '../utils/vaultSearchSelection';
 
 const VAULT_SEARCH_ANNOUNCE_DEBOUNCE_MS = 300;
+const loadVaultExplorerActions = () => import('../utils/vaultExplorerActions');
 import type { ShareLinkModalConfig, ShareLinkTarget } from './ShareLinkModal';
 import { countPendingShareRequests, type ShareLinkRecord } from '../hooks/useShareLinks';
 import { ShareLinksContext, useShareLinksContext } from '../hooks/useShareLinksContext';
@@ -103,7 +104,7 @@ const VaultInlineRenameForm = LazyVaultInlineRenameForm.Component;
 const VaultMoveModal = LazyVaultMoveModal.Component;
 const VaultOptionsPopover = LazyVaultOptionsPopover.Component;
 import { InteractiveSurface } from './InteractiveSurface';
-import { getAuthHeaders, ensureDownloadToken, appendAuthQueryParams } from '../utils/device';
+import { appendAuthQueryParams } from '../utils/device';
 import {
   GRID_THUMBNAIL_WIDTH,
   canRequestGridThumbnail,
@@ -572,25 +573,34 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const pendingSubfolderFocusRef = useRef(false);
   const { scheduleFocus } = useFocusTransition();
 
+  const focusHeading = useCallback(
+    () => scheduleFocus(() => vaultHeadingRef.current),
+    [scheduleFocus]
+  );
+
+  const focusNewFolderBtn = useCallback(
+    () =>
+      scheduleFocus(() => newFolderBtnRef.current, {
+        fallback: () => vaultHeadingRef.current,
+      }),
+    [scheduleFocus]
+  );
+
   const focusBreadcrumbUp = useCallback(() => {
     scheduleFocus(
       () => {
         const upBtn = vaultContainerRef.current?.querySelector<HTMLElement>(
           '[data-testid="vault-breadcrumb-up"]'
         );
-        if (upBtn) {
-          pendingSubfolderFocusRef.current = false;
-          return upBtn;
-        }
-        return null;
+        if (upBtn) pendingSubfolderFocusRef.current = false;
+        return upBtn ?? null;
       },
       { fallback: () => vaultHeadingRef.current }
     );
   }, [scheduleFocus]);
 
   const handleBreadcrumbReady = useCallback(() => {
-    if (!pendingSubfolderFocusRef.current) return;
-    focusBreadcrumbUp();
+    if (pendingSubfolderFocusRef.current) focusBreadcrumbUp();
   }, [focusBreadcrumbUp]);
   const canMutateVault = Boolean(serverInfo?.isHost) || roomSettings?.allowUploads !== false;
   const canCreateSnippet = canMutateVault;
@@ -764,10 +774,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         focusBreadcrumbUp();
       } else {
         pendingSubfolderFocusRef.current = false;
-        scheduleFocus(() => vaultHeadingRef.current);
+        focusHeading();
       }
     },
-    [focusBreadcrumbUp, onCurrentDirChange, scheduleFocus]
+    [focusBreadcrumbUp, focusHeading, onCurrentDirChange]
   );
 
   const fetchDirListing = useCallback(
@@ -779,7 +789,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       dirFetchAbortRef.current = controller;
 
       try {
-        const { fetchVaultDirectoryListing } = await import('../utils/vaultExplorerActions');
+        const { fetchVaultDirectoryListing } = await loadVaultExplorerActions();
         const result = await fetchVaultDirectoryListing(normalized, controller.signal);
         if (controller.signal.aborted) return;
         if (!result.ok) {
@@ -960,15 +970,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     if (!trimmed || isCreatingFolder) return;
     setIsCreatingFolder(true);
     try {
-      const { createVaultFolderRequest } = await import('../utils/vaultExplorerActions');
+      const { createVaultFolderRequest } = await loadVaultExplorerActions();
       const result = await createVaultFolderRequest(currentDir, trimmed);
       if (result.ok) {
         showToast(t('fileTransfer.folderCreated', { name: trimmed }), 'success');
         setNewFolderName('');
         setShowNewFolderForm(false);
-        scheduleFocus(() => newFolderBtnRef.current, {
-          fallback: () => vaultHeadingRef.current,
-        });
+        focusNewFolderBtn();
         refreshActiveDir();
       } else {
         showToast(
@@ -988,7 +996,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   const handleDropMove = useCallback(
     async (sourceRelPath: string, targetDirRelPath: string) => {
-      const { moveVaultItemRequest } = await import('../utils/vaultExplorerActions');
+      const { moveVaultItemRequest } = await loadVaultExplorerActions();
       const result = await moveVaultItemRequest(sourceRelPath, targetDirRelPath);
       if (result.ok) {
         const leafName = sourceRelPath.split('/').pop() || sourceRelPath;
@@ -1024,11 +1032,31 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     [moveTargets, refreshActiveDir, showToast, t]
   );
 
+  const handleMoveModalPartial = useCallback(
+    (_targetDir: string, movedItems: VaultMoveTargetItem[]) => {
+      if (movedItems.length === 0) return;
+      const movedNames = new Set(movedItems.map((item) => item.name));
+      const movedRelPaths = new Set(movedItems.map((item) => item.relPath));
+      setSelectedFiles((prev) => {
+        const next = new Set(prev);
+        for (const name of movedNames) next.delete(name);
+        return next;
+      });
+      setMoveTargets((prev) => {
+        if (!prev) return prev;
+        const remaining = prev.filter((item) => !movedRelPaths.has(item.relPath));
+        return remaining.length > 0 ? remaining : null;
+      });
+      refreshActiveDir();
+    },
+    [refreshActiveDir]
+  );
+
   const executeDelete = async (target: { name: string; relPath: string }): Promise<boolean> => {
     const fallbackError = t('fileTransfer.deleteFileFailed');
     const deletePath = target.relPath || target.name;
     try {
-      const { deleteVaultItemRequest } = await import('../utils/vaultExplorerActions');
+      const { deleteVaultItemRequest } = await loadVaultExplorerActions();
       const result = await deleteVaultItemRequest(deletePath);
 
       if (result.ok) {
@@ -1172,16 +1200,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       acquireSaveHandleInGesture: true,
       emptyPassphraseError: 'Enter the passphrase used to encrypt this file.',
       fetchCiphertext: async (signal) => {
-        const dlToken = await ensureDownloadToken().catch(() => '');
-        const separator = target.path.includes('?') ? '&' : '?';
-        const fetchPath = dlToken
-          ? `${target.path}${separator}dlToken=${encodeURIComponent(dlToken)}`
-          : target.path;
-        const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders(), signal });
-        if (!res.ok) {
-          throw new Error(`Failed to fetch encrypted file (${res.status})`);
-        }
-        return res;
+        const { fetchEncryptedVaultFile } = await loadVaultExplorerActions();
+        return fetchEncryptedVaultFile(target.path, signal);
       },
       onSuccess: ({ decrypted, blobUrl, durationMs, totalBytes, deliveryMode }) => {
         recordCompletedDownload({
@@ -1387,7 +1407,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     if (relPaths.length === 0) return;
     setIsBulkDownloading(true);
     try {
-      const { downloadVaultBatchZipRequest } = await import('../utils/vaultExplorerActions');
+      const { downloadVaultBatchZipRequest } = await loadVaultExplorerActions();
       const result = await downloadVaultBatchZipRequest(
         relPaths,
         'AirBridge_Selected.zip'
@@ -1441,7 +1461,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     };
 
     try {
-      const { bulkDeleteVaultItemsRequest } = await import('../utils/vaultExplorerActions');
+      const { bulkDeleteVaultItemsRequest } = await loadVaultExplorerActions();
       const result = await bulkDeleteVaultItemsRequest(toDeleteRelPaths, MAX_BULK_DELETE_FILES);
       deletedPaths.push(...result.deletedPaths);
       totalDeleted = result.totalDeleted;
@@ -1555,22 +1575,23 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   const activeFolderLabel = currentDir ? currentDir.split('/').pop() || currentDir : '';
 
-  const [vaultStatusAnnouncement, setVaultStatusAnnouncement] = useState('');
-  const [prevAnnouncedDir, setPrevAnnouncedDir] = useState(currentDir);
-  const [prevAnnouncedSelectedCount, setPrevAnnouncedSelectedCount] = useState(
-    visibleSelectedFiles.size
-  );
-  if (prevAnnouncedDir !== currentDir) {
-    setPrevAnnouncedDir(currentDir);
-    setPrevAnnouncedSelectedCount(visibleSelectedFiles.size);
-    setVaultStatusAnnouncement(
-      currentDir ? activeFolderLabel : t('fileTransfer.sharedVault')
-    );
-  } else if (prevAnnouncedSelectedCount !== visibleSelectedFiles.size) {
-    setPrevAnnouncedSelectedCount(visibleSelectedFiles.size);
-    setVaultStatusAnnouncement(
-      t('fileTransfer.selectedCount', { count: visibleSelectedFiles.size })
-    );
+  const [explorerStatus, setExplorerStatus] = useState(() => ({
+    dir: currentDir,
+    count: visibleSelectedFiles.size,
+    msg: '',
+  }));
+  if (explorerStatus.dir !== currentDir) {
+    setExplorerStatus({
+      dir: currentDir,
+      count: visibleSelectedFiles.size,
+      msg: currentDir ? activeFolderLabel : t('fileTransfer.sharedVault'),
+    });
+  } else if (explorerStatus.count !== visibleSelectedFiles.size) {
+    setExplorerStatus({
+      dir: currentDir,
+      count: visibleSelectedFiles.size,
+      msg: t('fileTransfer.selectedCount', { count: visibleSelectedFiles.size }),
+    });
   }
 
   return (
@@ -1588,7 +1609,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         visuallyHidden
         data-testid="vault-explorer-status"
       >
-        {vaultStatusAnnouncement}
+        {explorerStatus.msg}
       </LiveStatusRegion>
       {/* Hidden file input for "Upload here" targeting currentDir */}
       {onUploadFiles && (
@@ -1867,9 +1888,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             onCancelNewFolder={() => {
               setShowNewFolderForm(false);
               setNewFolderName('');
-              scheduleFocus(() => newFolderBtnRef.current, {
-                fallback: () => vaultHeadingRef.current,
-              });
+              focusNewFolderBtn();
             }}
           />
         </Suspense>
@@ -2025,7 +2044,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             onToggleSelectAll={toggleSelectAll}
             onClearSelection={() => {
               setSelectedFiles(new Set());
-              scheduleFocus(() => vaultHeadingRef.current);
+              focusHeading();
             }}
             onBulkDownloadZip={() => void executeBulkDownloadZip()}
             onBulkMove={openBulkMoveModal}
@@ -2298,6 +2317,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             items={moveTargets}
             currentDir={currentDir}
             onMoved={handleMoveModalComplete}
+            onPartialMoved={handleMoveModalPartial}
             onClose={() => setMoveTargets(null)}
           />
         </Suspense>

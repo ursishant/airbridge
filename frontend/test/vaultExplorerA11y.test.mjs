@@ -395,6 +395,14 @@ async function main() {
       });
     });
 
+    await page.route('**/api/files/move', async (route) => {
+      await route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Destination already exists' }),
+      });
+    });
+
     await page.goto(`${baseUrl}/__vault-a11y`, { waitUntil: 'domcontentloaded' });
     await page.getByTestId('vault-new-folder-btn').waitFor({ state: 'visible' });
 
@@ -592,17 +600,31 @@ async function main() {
       () => (document.activeElement?.textContent || '').trim() === 'Archive'
     );
 
-    // Navigate into "Broken" (HTTP 500) -> assertive error announces failure, polite empty state stays inactive, focus on title
+    // Navigate into "Broken" (HTTP 500) -> assertive load error announces failure, polite empty state stays inactive, focus moves to retry button
     await folderList.getByRole('button', { name: 'Broken' }).click();
+    const moveLoadError = page.getByTestId('vault-move-load-error');
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="vault-move-load-error"]')?.textContent || '').trim().length > 0
+    );
+    assert.equal(await moveLoadError.getAttribute('role'), 'alert');
+    assert.equal(await moveLoadError.getAttribute('aria-live'), 'assertive');
+    assert.ok(((await moveLoadError.textContent()) || '').includes('Unable to load shared files'));
+    assert.equal(((await moveFolderStatus.textContent()) || '').trim(), '');
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('data-testid') === 'vault-move-retry-btn'
+    );
+
+    // Navigate back to "Projects" and trigger a move failure -> assertive vault-move-error announces failure
+    await moveDialog.locator('nav ol button', { hasText: 'Projects' }).click();
+    await folderList.getByRole('button', { name: 'Archive' }).waitFor({ state: 'visible' });
+    await page.getByTestId('vault-move-confirm-btn').click();
     const moveError = page.getByTestId('vault-move-error');
     await page.waitForFunction(
       () => (document.querySelector('[data-testid="vault-move-error"]')?.textContent || '').trim().length > 0
     );
     assert.equal(await moveError.getAttribute('role'), 'alert');
     assert.equal(await moveError.getAttribute('aria-live'), 'assertive');
-    assert.equal(((await moveError.textContent()) || '').trim(), 'Could not load folder contents');
-    assert.equal(((await moveFolderStatus.textContent()) || '').trim(), '');
-    await page.waitForFunction(() => document.activeElement?.id === 'vault-move-modal-title');
+    assert.equal(((await moveError.textContent()) || '').trim(), 'Destination already exists');
 
     // 6. Verify error banner contrast >= 4.5:1 across default light, soft light, and dark themes
     const defaultLightRatio = await measureErrorBannerContrast(page);

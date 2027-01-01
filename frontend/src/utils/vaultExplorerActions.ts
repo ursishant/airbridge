@@ -1,7 +1,23 @@
-import { getAuthHeaders } from './device.ts';
+import { ensureDownloadToken, getAuthHeaders } from './device.ts';
 import { serverUrl } from './serverUrl.ts';
 import { encodeVaultPathSegments, joinVaultPath, normalizeVaultDir } from './vaultExplorer.ts';
 import type { VaultFileItem } from '../hooks/useVaultFiles.ts';
+
+export async function fetchEncryptedVaultFile(
+  filePath: string,
+  signal?: AbortSignal
+): Promise<Response> {
+  const dlToken = await ensureDownloadToken().catch(() => '');
+  const separator = filePath.includes('?') ? '&' : '?';
+  const fetchPath = dlToken
+    ? `${filePath}${separator}dlToken=${encodeURIComponent(dlToken)}`
+    : filePath;
+  const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders(), signal });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch encrypted file (${res.status})`);
+  }
+  return res;
+}
 
 export async function fetchVaultDirectoryListing(
   dir: string,
