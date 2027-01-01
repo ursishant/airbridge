@@ -15,8 +15,9 @@ const INDEX_HTML_PATH = path.join(PUBLIC_DIR, 'index.html');
 const ENTRY_BUDGET_BYTES = 350_000;
 // Initial dashboard static JS gzipped budget (adjusted for PRs #360, #413-#416, #420,
 // #425-#500, #477/#485/#495/#508/#510/#516/#522, lazy /join, iOS Wake Lock notice,
-// standalone sha256Sync, Wave 2B PRs #1097/#1104/#1114/#1127/#1129/#1130, shared focus handoff, and lazy remote input banner)
-const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 266_000;
+// standalone sha256Sync, Wave 2B PRs #1097/#1104/#1114/#1127/#1129/#1130, shared focus handoff,
+// lazy remote input banner, and shared directory focus hook)
+const INITIAL_DASHBOARD_GZIP_BUDGET_BYTES = 267_500;
 
 function listSourceFiles(dir: string): string[] {
   const results: string[] = [];
@@ -225,12 +226,12 @@ describe('frontend production bundle budget', () => {
     const dashboardRawBytes = dashboardBuf.length;
     const dashboardGzipBytes = zlib.gzipSync(dashboardBuf, { level: 9 }).length;
     assert.ok(
-      dashboardRawBytes <= 163_000,
-      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 163.00 kB regression budget`
+      dashboardRawBytes <= 164_500,
+      `RoomDashboardApp chunk (${(dashboardRawBytes / 1000).toFixed(2)} kB raw) exceeded 164.50 kB regression budget`
     );
     assert.ok(
-      dashboardGzipBytes <= 46_000,
-      `RoomDashboardApp chunk (${(dashboardGzipBytes / 1000).toFixed(2)} kB gzip) exceeded 46.00 kB regression budget`
+      dashboardGzipBytes <= 47_000,
+      `RoomDashboardApp chunk (${(dashboardGzipBytes / 1000).toFixed(2)} kB gzip) exceeded 47.00 kB regression budget`
     );
 
     // Verify dedicated lazy chunks were emitted

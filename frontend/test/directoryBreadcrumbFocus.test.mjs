@@ -135,6 +135,8 @@ function MoveModalHarness() {
 
 function ShareFolderHarness() {
   const { t } = useTranslation();
+  const [currentPath, setCurrentPath] = React.useState('');
+  const [expandedEncryptPath, setExpandedEncryptPath] = React.useState(null);
   return React.createElement(
     'main',
     {
@@ -149,6 +151,14 @@ function ShareFolderHarness() {
       mode: 'send',
       verified: true,
       accessToken: 'acc-1',
+      currentPath,
+      onNavigatePath: (nextPath) => {
+        setCurrentPath(nextPath);
+        setExpandedEncryptPath(null);
+      },
+      expandedEncryptPath,
+      onExpandEncryptPath: (entryPath) => setExpandedEncryptPath(entryPath),
+      onDismissEncrypt: () => setExpandedEncryptPath(null),
       autoAccept: true,
       singleUse: false,
       maxDownloads: null,
