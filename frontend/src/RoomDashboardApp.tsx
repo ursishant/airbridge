@@ -1042,16 +1042,16 @@ const RoomDashboardContent: React.FC = () => {
     _isFromInput = false,
     explicitTargetIds?: string[],
     explicitTargetDir?: string
-  ) => {
-    if (!items || (items as any).length === 0) return;
+  ): boolean => {
+    if (!items || (items as any).length === 0) return false;
 
     if (isOfficeLocked) {
       showToast(t('app.roomLockedStage'), 'error');
-      return;
+      return false;
     }
     if (!serverInfo?.isHost && roomSettings.allowUploads === false) {
       showToast(t('app.uploadsDisabledByHost'), 'error');
-      return;
+      return false;
     }
 
     let normalized: TraversedFile[] = [];
@@ -1068,12 +1068,12 @@ const RoomDashboardContent: React.FC = () => {
       }
     }
 
-    if (normalized.length === 0) return;
+    if (normalized.length === 0) return false;
 
     const { shareable: rawShareable, skippedHidden } = partitionHiddenFiles(normalized);
     if (rawShareable.length === 0) {
       showToast(t('app.hiddenFilesBlocked'), 'error');
-      return;
+      return false;
     }
 
     const effectiveTargetDir = normalizeVaultDir(
@@ -1110,7 +1110,7 @@ const RoomDashboardContent: React.FC = () => {
           'info',
         );
       }
-      return;
+      return true;
     }
 
     const { addedCount, duplicateCount } = stageFiles(shareable);
@@ -1160,7 +1160,13 @@ const RoomDashboardContent: React.FC = () => {
         'info',
       );
     }
+    return true;
   }, [isOfficeLocked, serverInfo?.isHost, serverInfo?.availableUploadBytes, roomSettings.allowUploads, currentVaultDir, instantSend, encryptEnabled, stagedItems.length, selectedTargetIds, dispatchUpload, stageFiles, refreshInfo, handleTabChange, showToast, t]);
+
+  const handleSendCameraSnap = useCallback(
+    (files: TraversedFile[]) => handleGlobalUpload(files, true),
+    [handleGlobalUpload]
+  );
 
   const handleVaultUploadFiles = useCallback(
     (files: FileList | File[], targetDir?: string) => {
@@ -2985,7 +2991,8 @@ const RoomDashboardContent: React.FC = () => {
           <CameraRapidSnap
             isOpen={isCameraSnapOpen}
             onClose={() => setIsCameraSnapOpen(false)}
-            onSendSnap={dispatchUpload}
+            onSendSnap={handleSendCameraSnap}
+            willStage={!instantSend || encryptEnabled || stagedItems.length > 0}
           />
         </Suspense>
       )}

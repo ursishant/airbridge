@@ -348,6 +348,7 @@
   "camera.title": "快速拍照",
   "camera.capture": "拍摄并发送",
   "camera.send": "发送到保险库",
+  "camera.stage": "暂存照片",
   "camera.retake": "重拍",
   "camera.clearPhoto": "清除已拍摄的照片",
   "camera.notePlaceholder": "可选标签（例如：收据、护照、笔记）...",

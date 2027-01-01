@@ -348,6 +348,7 @@
   "camera.title": "クイックカメラ撮影",
   "camera.capture": "撮影して送信",
   "camera.send": "ボールトに送信",
+  "camera.stage": "写真をステージ",
   "camera.retake": "撮り直す",
   "camera.clearPhoto": "撮影した写真をクリア",
   "camera.notePlaceholder": "任意のラベル（例：領収書、パスポート、メモ）...",

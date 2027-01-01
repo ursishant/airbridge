@@ -9,13 +9,15 @@ import type { TraversedFile } from '../utils/folderUpload';
 interface CameraRapidSnapProps {
   isOpen: boolean;
   onClose: () => void;
-  onSendSnap: (files: TraversedFile[]) => void;
+  onSendSnap: (files: TraversedFile[]) => boolean;
+  willStage?: boolean;
 }
 
 export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
   isOpen,
   onClose,
   onSendSnap,
+  willStage = false,
 }) => {
   const { t } = useTranslation();
   const titleId = useId();
@@ -59,11 +61,12 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
     if (!capturedFile) return;
     const trimmedNote = note.trim();
     const preparedFile = createCameraSnapFile(capturedFile, trimmedNote);
+    const accepted = onSendSnap([{ file: preparedFile, relativePath: preparedFile.name }]);
+    if (!accepted) return;
     setCapturedFile(null);
     setPreviewUrl(null);
     setNote('');
     resetFileInput();
-    onSendSnap([{ file: preparedFile, relativePath: preparedFile.name }]);
     onClose();
   };
 
@@ -155,7 +158,7 @@ export const CameraRapidSnap: React.FC<CameraRapidSnapProps> = ({
               className="ab-btn ab-btn-primary flex-[2] py-2.5 px-5 text-xs sm:text-sm"
             >
               <M3SendIcon className="w-4 h-4" />
-              <span>{t('camera.send')}</span>
+              <span>{willStage ? t('camera.stage') : t('camera.send')}</span>
             </button>
           </div>
         </div>

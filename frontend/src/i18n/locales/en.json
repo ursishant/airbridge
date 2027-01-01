@@ -348,6 +348,7 @@
   "camera.title": "Rapid Camera Snap",
   "camera.capture": "Capture & Beam",
   "camera.send": "Send to Vault",
+  "camera.stage": "Stage Photo",
   "camera.retake": "Retake",
   "camera.clearPhoto": "Clear captured photo",
   "camera.notePlaceholder": "Optional label (e.g. Receipt, Passport, Note)...",

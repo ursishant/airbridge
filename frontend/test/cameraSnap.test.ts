@@ -1,5 +1,8 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createServer, type ViteDevServer } from 'vite';
 import {
   sanitizeCameraSnapLabel,
@@ -7,6 +10,9 @@ import {
   createCameraSnapFile,
 } from '../src/utils/cameraSnap.ts';
 import type { TraversedFile } from '../src/utils/folderUpload.ts';
+
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+const srcDir = path.resolve(testDir, '../src');
 
 function makeFile(name: string, content = 'jpeg-bytes', type = 'image/jpeg'): File {
   return new File([content], name, { type });
@@ -248,5 +254,67 @@ describe('transferManager Receive Review waiting and declined preflight retry', 
         (globalThis as Record<string, unknown>).window = originalWindow;
       }
     }
+  });
+});
+
+describe('CameraRapidSnap Transfer Stage routing and acceptance gating', () => {
+  it('routes RoomDashboardApp CameraRapidSnap through handleGlobalUpload with boolean acceptance and willStage', () => {
+    const dashboardSrc = fs.readFileSync(path.join(srcDir, 'RoomDashboardApp.tsx'), 'utf8');
+
+    assert.match(
+      dashboardSrc,
+      /const handleGlobalUpload = useCallback\([\s\S]*?\): boolean => \{/,
+      'Expected handleGlobalUpload to explicitly return boolean acceptance',
+    );
+    assert.match(
+      dashboardSrc,
+      /if \(isOfficeLocked\) \{\s*showToast\(t\('app\.roomLockedStage'\), 'error'\);\s*return false;\s*\}/,
+      'Expected handleGlobalUpload to return false when room is locked',
+    );
+    assert.match(
+      dashboardSrc,
+      /if \(!serverInfo\?\.isHost && roomSettings\.allowUploads === false\) \{\s*showToast\(t\('app\.uploadsDisabledByHost'\), 'error'\);\s*return false;\s*\}/,
+      'Expected handleGlobalUpload to return false when host uploads are disabled',
+    );
+    assert.match(
+      dashboardSrc,
+      /const handleSendCameraSnap = useCallback\(\s*\(files: TraversedFile\[\]\) => handleGlobalUpload\(files, true\),\s*\[handleGlobalUpload\]\s*\);/,
+      'Expected handleSendCameraSnap to delegate to handleGlobalUpload and return its boolean result',
+    );
+    assert.match(
+      dashboardSrc,
+      /<CameraRapidSnap[\s\S]*?onSendSnap=\{handleSendCameraSnap\}[\s\S]*?willStage=\{!instantSend \|\| encryptEnabled \|\| stagedItems\.length > 0\}[\s\S]*?\/>/,
+      'Expected CameraRapidSnap to receive handleSendCameraSnap and willStage instead of dispatchUpload',
+    );
+    assert.equal(
+      dashboardSrc.includes('onSendSnap={dispatchUpload}'),
+      false,
+      'CameraRapidSnap must no longer wire onSendSnap directly to dispatchUpload',
+    );
+  });
+
+  it('gates CameraRapidSnap state reset and modal close on onSendSnap returning true and switches CTA label', () => {
+    const snapSrc = fs.readFileSync(path.join(srcDir, 'components/CameraRapidSnap.tsx'), 'utf8');
+
+    assert.match(
+      snapSrc,
+      /onSendSnap:\s*\(files:\s*TraversedFile\[\]\)\s*=>\s*boolean;/,
+      'Expected CameraRapidSnap onSendSnap prop to return boolean',
+    );
+    assert.match(
+      snapSrc,
+      /const accepted = onSendSnap\(\[\{ file: preparedFile, relativePath: preparedFile\.name \}\]\);\s*if \(!accepted\) return;/,
+      'Expected handleSend to invoke onSendSnap before clearing state or closing modal',
+    );
+    assert.match(
+      snapSrc,
+      /URL\.revokeObjectURL\(previewUrl\)/,
+      'Expected URL.revokeObjectURL cleanup to remain intact',
+    );
+    assert.match(
+      snapSrc,
+      /\{willStage \? t\('camera\.stage'\) : t\('camera\.send'\)\}/,
+      'Expected primary button to switch between camera.stage and camera.send based on willStage',
+    );
   });
 });
