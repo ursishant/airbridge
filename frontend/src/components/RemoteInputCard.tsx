@@ -93,9 +93,13 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
   onUpdateRoomSettings,
 }) => {
   const { t } = useTranslation();
-  const keyboardInputId = useId();
-  const expandedTitleId = useId();
-  const touchpadHintBaseId = useId();
+  const baseId = useId();
+  const cardTitleId = `${baseId}-title`;
+  const cardDescId = `${baseId}-desc`;
+  const hostToggleStateId = `${baseId}-state`;
+  const keyboardInputId = `${baseId}-keyboard`;
+  const expandedTitleId = `${baseId}-expanded-title`;
+  const touchpadHintBaseId = `${baseId}-touchpad-hint`;
   const [mode, setMode] = useState<RemoteInputMode>('touchpad');
   const [isExpanded, setIsExpanded] = useState(false);
   const [togglingSetting, setTogglingSetting] = useState(false);
@@ -194,16 +198,13 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
   const effectiveExpanded =
     isExpanded && allowRemoteInput && !permissionRequired && !noneAvailable;
 
-  const hostToggleState = getAsyncActionControlState(false, togglingSetting);
+  const hostToggleControlState = getAsyncActionControlState(
+    !isHost || !canUpdateRoomSettings || !onUpdateRoomSettings,
+    togglingSetting
+  );
 
   const handleToggleHostOptIn = async () => {
-    if (
-      !onUpdateRoomSettings ||
-      !canUpdateRoomSettings ||
-      !hostToggleState.isInteractive
-    ) {
-      return;
-    }
+    if (!hostToggleControlState.isInteractive || !onUpdateRoomSettings) return;
     setTogglingSetting(true);
     try {
       await onUpdateRoomSettings({
@@ -880,12 +881,14 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
           />
           <div className="min-w-0">
             <p
+              id={cardTitleId}
               className="font-display text-sm font-semibold"
               style={{ color: 'var(--text-primary)' }}
             >
               {t('tools.inputTitle')}
             </p>
             <p
+              id={cardDescId}
               className="text-xs truncate"
               style={{ color: 'var(--text-tertiary)' }}
             >
@@ -926,17 +929,24 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
               type="button"
               role="switch"
               aria-checked={allowRemoteInput}
-              aria-label={t('tools.inputHostToggleAria')}
+              aria-labelledby={`${hostToggleStateId} ${cardTitleId}`}
+              aria-describedby={cardDescId}
               data-testid="remote-input-host-toggle"
-              disabled={hostToggleState.disabled}
-              aria-disabled={hostToggleState['aria-disabled']}
-              aria-busy={hostToggleState['aria-busy']}
-              onClick={() => void handleToggleHostOptIn()}
+              disabled={hostToggleControlState.disabled}
+              aria-disabled={hostToggleControlState['aria-disabled']}
+              aria-busy={hostToggleControlState['aria-busy']}
+              onClick={() => {
+                if (hostToggleControlState.isInteractive) {
+                  void handleToggleHostOptIn();
+                }
+              }}
               className={`ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2 ${
-                hostToggleState.isBusyOnly ? 'opacity-60 cursor-wait' : ''
+                hostToggleControlState.isInteractive
+                  ? 'cursor-pointer'
+                  : 'opacity-50 cursor-not-allowed'
               }`}
             >
-              <span>
+              <span id={hostToggleStateId}>
                 {allowRemoteInput ? t('common.enabled') : t('common.disabled')}
               </span>
               <SwitchTrack checked={allowRemoteInput} />
