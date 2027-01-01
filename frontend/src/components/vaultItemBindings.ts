@@ -1,6 +1,9 @@
 import { useCallback } from 'react';
 import type { VaultFileItem } from '../hooks/useVaultFiles';
-import type { VaultFileClassification } from '../utils/fileClassification';
+import { indexVaultFiles, type VaultFileClassification } from '../utils/fileClassification';
+import { isPreviewableFile } from '../utils/filePreview';
+import { isEncryptedPayloadFilename } from '../utils/e2ee';
+import { canRequestGridThumbnail, getGridImageKey } from '../utils/thumbnailGuard';
 import type { VaultDecryptProgressState, VaultDecryptStage } from '../utils/vaultItemActions';
 import type { ShareLinkTarget } from './ShareLinkModal';
 import type { VaultInlineRenameFormProps } from './VaultInlineRenameForm';
@@ -9,7 +12,11 @@ import type { VaultMoveTargetItem } from './VaultMoveModal';
 import type { ShowToastOptions } from '../hooks/useWebSocket';
 import { useActiveDownloadForKey } from '../hooks/useTransferManager';
 import { getFallbackLang, useTranslation } from '../i18n';
-import { VAULT_MOVE_MIME, isSameOrDescendantPath } from '../utils/vaultExplorer';
+import {
+  VAULT_MOVE_MIME,
+  getVaultItemRelPath,
+  isSameOrDescendantPath,
+} from '../utils/vaultExplorer';
 
 export interface TransferTimingRecord {
   kind: 'upload' | 'download';
@@ -28,6 +35,34 @@ export interface VaultRowEntry {
   downloadKey: string;
   gridImageKey: string;
   canRequestThumbnail: boolean;
+}
+
+export function buildVaultRowIndex(allFiles: VaultFileItem[], currentDir: string) {
+  const baseIndex = indexVaultFiles(allFiles);
+  const entries: VaultRowEntry[] = new Array(baseIndex.entries.length);
+  for (let i = 0; i < baseIndex.entries.length; i += 1) {
+    const { file, classification, nameLower } = baseIndex.entries[i];
+    const relPath = getVaultItemRelPath(file, currentDir);
+    const isDirectory = !!file.isDirectory;
+    entries[i] = {
+      file,
+      relPath,
+      classification,
+      nameLower,
+      isDirectory,
+      isEncrypted: !isDirectory && isEncryptedPayloadFilename(file.name),
+      canPreview: isPreviewableFile(file.name, isDirectory),
+      downloadKey: isDirectory ? `${file.name}.zip` : file.name,
+      gridImageKey: getGridImageKey(relPath, file.modifiedAt, file.size),
+      canRequestThumbnail: canRequestGridThumbnail(file.name, isDirectory),
+    };
+  }
+  return {
+    entries,
+    folderCount: baseIndex.folderCount,
+    mediaCount: baseIndex.mediaCount,
+    docCount: baseIndex.docCount,
+  };
 }
 
 export interface VaultItemBaseProps {

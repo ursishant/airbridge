@@ -616,18 +616,19 @@ async function testVaultMoveModalFlow(browser, baseUrl, captureScreenshots) {
       { timeout: 2000 }
     );
 
-    // Navigate into BrokenDir -> HTTP 500 populates assertive error LiveStatusRegion
+    // Navigate into BrokenDir -> HTTP 500 populates inline load-error alert with retry button
     await page.getByRole('button', { name: 'BrokenDir' }).click();
-    const errorAlert = page.getByTestId('vault-move-error');
+    const errorAlert = page.getByTestId('vault-move-load-error');
     await page.waitForFunction(
-      () => (document.querySelector('[data-testid="vault-move-error"]')?.textContent || '').includes('Disk read failed'),
+      () => (document.querySelector('[data-testid="vault-move-load-error"]')?.textContent || '').includes('Disk read failed'),
       undefined,
       { timeout: 2000 }
     );
     assert.equal(await errorAlert.getAttribute('role'), 'alert');
+    assert.equal(await page.getByTestId('vault-move-retry-btn').isVisible(), true);
 
     // Verify WCAG 2.2 AA contrast (>= 4.5:1) in default light, soft light, and dark themes
-    const lightContrast = await measureContrast(page, '[data-testid="vault-move-error"]');
+    const lightContrast = await measureContrast(page, '[data-testid="vault-move-load-error"] > div');
     assert.ok(lightContrast && lightContrast.ratio >= 4.5, `Default light contrast too low: ${JSON.stringify(lightContrast)}`);
     if (captureScreenshots) {
       await page.screenshot({ path: '/tmp/vault-move-modal-error-light.png' });
@@ -642,7 +643,7 @@ async function testVaultMoveModalFlow(browser, baseUrl, captureScreenshots) {
       undefined,
       { timeout: 2000 }
     );
-    const softLightContrast = await measureContrast(page, '[data-testid="vault-move-error"]');
+    const softLightContrast = await measureContrast(page, '[data-testid="vault-move-load-error"] > div');
     assert.ok(softLightContrast && softLightContrast.ratio >= 4.5, `Soft light contrast too low: ${JSON.stringify(softLightContrast)}`);
 
     await page.evaluate(() => {
@@ -654,7 +655,7 @@ async function testVaultMoveModalFlow(browser, baseUrl, captureScreenshots) {
       undefined,
       { timeout: 2000 }
     );
-    const darkContrast = await measureContrast(page, '[data-testid="vault-move-error"]');
+    const darkContrast = await measureContrast(page, '[data-testid="vault-move-load-error"] > div');
     assert.ok(darkContrast && darkContrast.ratio >= 4.5, `Dark contrast too low: ${JSON.stringify(darkContrast)}`);
     if (captureScreenshots) {
       await page.screenshot({ path: '/tmp/vault-move-modal-error-dark.png' });

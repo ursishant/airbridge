@@ -1,4 +1,4 @@
-import { getAuthHeaders } from './device.ts';
+import { ensureDownloadToken, getAuthHeaders } from './device.ts';
 import { serverUrl } from './serverUrl.ts';
 import { encodeVaultPathSegments, joinVaultPath, normalizeVaultDir } from './vaultExplorer.ts';
 import type { VaultFileItem } from '../hooks/useVaultFiles.ts';
@@ -157,6 +157,84 @@ export async function moveVaultItemRequest(
   } catch {
     return { ok: false };
   }
+}
+
+export async function runBulkDeleteVaultItems(params: {
+  names: string[];
+  files: VaultFileItem[];
+  currentDir: string;
+  chunkSize: number;
+  getRelPath: (file: VaultFileItem, currentDir: string) => string;
+}): Promise<{
+  deletedLeafNames: string[];
+  totalDeleted: number;
+  serverError?: string;
+  failed: boolean;
+}> {
+  const fileByName = new Map(params.files.map((f) => [f.name, f]));
+  const toDeleteRelPaths = params.names.map((name) => {
+    const file = fileByName.get(name);
+    return file
+      ? params.getRelPath(file, params.currentDir)
+      : params.currentDir
+        ? `${params.currentDir}/${name}`
+        : name;
+  });
+  const result = await bulkDeleteVaultItemsRequest(toDeleteRelPaths, params.chunkSize);
+  return {
+    deletedLeafNames: result.deletedPaths.map((p) => p.split('/').pop() || p),
+    totalDeleted: result.totalDeleted,
+    serverError: result.serverError,
+    failed: result.failed,
+  };
+}
+
+export async function fetchEncryptedVaultCiphertext(
+  targetPath: string,
+  signal?: AbortSignal
+): Promise<Response> {
+  const dlToken = await ensureDownloadToken().catch(() => '');
+  const separator = targetPath.includes('?') ? '&' : '?';
+  const fetchPath = dlToken
+    ? `${targetPath}${separator}dlToken=${encodeURIComponent(dlToken)}`
+    : targetPath;
+  const res = await fetch(serverUrl(fetchPath), { headers: getAuthHeaders(), signal });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch encrypted file (${res.status})`);
+  }
+  return res;
+}
+
+export function buildEncryptedDownloadRecord(params: {
+  decrypted: { name: string; bytes: Uint8Array; mimeType: string };
+  blobUrl?: string | null;
+  durationMs: number;
+  totalBytes?: number;
+  deliveryMode: string;
+  isMobile: boolean;
+  mobileSaveHint: string;
+  target: { path: string; name: string; size?: number };
+}) {
+  return {
+    filename: params.decrypted.name,
+    totalBytes: params.totalBytes ?? params.decrypted.bytes.byteLength,
+    durationMs: params.durationMs,
+    mode: (params.deliveryMode === 'direct_disk' ? 'disk' : 'parallel') as 'disk' | 'parallel',
+    blobUrl: params.blobUrl || undefined,
+    mimeType: params.decrypted.mimeType,
+    saveHint:
+      params.deliveryMode === 'direct_disk'
+        ? 'Saved to chosen location'
+        : params.isMobile
+          ? params.mobileSaveHint
+          : 'Browser Downloads folder',
+    isEncryptedSource: true,
+    encryptedSource: {
+      path: params.target.path,
+      name: params.target.name,
+      size: params.target.size,
+    },
+  };
 }
 
 export async function downloadVaultBatchZipRequest(
