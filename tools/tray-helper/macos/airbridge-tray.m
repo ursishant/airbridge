@@ -1,11 +1,31 @@
 // Native macOS menu bar tray helper for AirBridge (NSStatusBar + NSMenu).
 // Communicates with server/lib/trayController.js using NDJSON over stdin/stdout.
-// Build: clang -fobjc-arc -O2 -Wall -Wextra -framework Cocoa -o airbridge-tray airbridge-tray.m
+// Build: clang -fobjc-arc -O2 -Wall -Wextra -framework Cocoa -framework UserNotifications -o airbridge-tray airbridge-tray.m
 
 #import <Cocoa/Cocoa.h>
+#import <UserNotifications/UserNotifications.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static const NSUInteger kMaxNotifyTextBytes = 255;
+
+static NSString *truncateUtf8Bytes(NSString *str, NSUInteger maxBytes) {
+  if (!str) return @"";
+  NSData *data = [str dataUsingEncoding:NSUTF8StringEncoding];
+  if (!data || data.length <= maxBytes) {
+    return str;
+  }
+  const unsigned char *bytes = (const unsigned char *)data.bytes;
+  NSUInteger cut = maxBytes;
+  while (cut > 0 && (bytes[cut] & 0xC0u) == 0x80u) {
+    cut--;
+  }
+  NSString *trimmed = [[NSString alloc] initWithBytes:bytes
+                                               length:cut
+                                             encoding:NSUTF8StringEncoding];
+  return trimmed ? trimmed : @"";
+}
 
 static void emitJsonLine(NSDictionary *payload) {
   NSError *err = nil;
@@ -90,7 +110,7 @@ static NSImage *createAirBridgeTemplateIcon(void) {
   return image;
 }
 
-@interface AirBridgeTrayDelegate : NSObject <NSApplicationDelegate>
+@interface AirBridgeTrayDelegate : NSObject <NSApplicationDelegate, UNUserNotificationCenterDelegate>
 @property(nonatomic, strong) NSStatusItem *statusItem;
 @property(nonatomic, strong) NSMenu *menu;
 @end
@@ -119,13 +139,93 @@ static NSImage *createAirBridgeTemplateIcon(void) {
   self.menu.autoenablesItems = NO;
   self.statusItem.menu = self.menu;
 
+  [self setupNotifications];
+
   emitJsonLine(@{
     @"type" : @"ready",
     @"backend" : @"nsstatusbar",
-    @"protocolVersion" : @2,
-    @"capabilities" : @{@"submenu" : @YES}
+    @"protocolVersion" : @3,
+    @"capabilities" : @{@"submenu" : @YES, @"notify" : @YES}
   });
   [self startStdinReader];
+}
+
+- (void)setupNotifications {
+  if ([[NSBundle mainBundle] bundleIdentifier].length == 0) {
+    return;
+  }
+  @try {
+    UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+    center.delegate = self;
+    [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                          completionHandler:^(BOOL granted, NSError *error) {
+                            (void)granted;
+                            (void)error;
+                          }];
+  } @catch (NSException *exception) {
+    (void)exception;
+  }
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:
+             (void (^)(UNNotificationPresentationOptions options))completionHandler {
+  (void)center;
+  (void)notification;
+  if (@available(macOS 11.0, *)) {
+    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
+  } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    completionHandler(UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound);
+#pragma clang diagnostic pop
+  }
+}
+
+- (void)handleNotify:(NSDictionary *)cmd {
+  NSString *title = cmd[@"title"];
+  NSString *body = cmd[@"body"];
+  NSString *level = cmd[@"level"];
+  if (![title isKindOfClass:[NSString class]] || title.length == 0) {
+    return;
+  }
+  if (![body isKindOfClass:[NSString class]] || body.length == 0) {
+    return;
+  }
+  if (![level isKindOfClass:[NSString class]] ||
+      (![level isEqualToString:@"info"] && ![level isEqualToString:@"error"])) {
+    return;
+  }
+  if ([[NSBundle mainBundle] bundleIdentifier].length == 0) {
+    return;
+  }
+
+  NSString *safeTitle = truncateUtf8Bytes(title, kMaxNotifyTextBytes);
+  NSString *safeBody = truncateUtf8Bytes(body, kMaxNotifyTextBytes);
+  if (safeTitle.length == 0 || safeBody.length == 0) {
+    return;
+  }
+
+  @try {
+    UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+    UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+    content.title = safeTitle;
+    content.body = safeBody;
+    if ([level isEqualToString:@"error"]) {
+      content.sound = [UNNotificationSound defaultSound];
+    }
+    NSString *identifier = [NSUUID UUID].UUIDString;
+    UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:identifier
+                                                                          content:content
+                                                                          trigger:nil];
+    [center addNotificationRequest:request
+             withCompletionHandler:^(NSError *error) {
+               (void)error;
+             }];
+  } @catch (NSException *exception) {
+    (void)exception;
+  }
 }
 
 - (void)handleMenuItemClick:(NSMenuItem *)sender {
@@ -276,6 +376,10 @@ static NSImage *createAirBridgeTemplateIcon(void) {
       if ([type isEqualToString:@"update"]) {
         dispatch_async(dispatch_get_main_queue(), ^{
           [self applyUpdate:cmd];
+        });
+      } else if ([type isEqualToString:@"notify"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          [self handleNotify:cmd];
         });
       }
     }

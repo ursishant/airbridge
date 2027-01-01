@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -25,7 +26,7 @@ const (
 	defaultFeedbackDuration = 6 * time.Second
 
 	// ProtocolVersion is the current NDJSON tray helper protocol version.
-	ProtocolVersion = 2
+	ProtocolVersion = 3
 	// MaxVisiblePeers bounds how many connected peers are rendered as flat rows
 	// in the tray menu before collapsing the remainder into an overflow entry.
 	MaxVisiblePeers = 3
@@ -39,9 +40,14 @@ const (
 	// MaxActionIDBytes matches MAX_ID_LEN - 1 in tools/tray-helper/common/tray_protocol.h
 	// so every emitted action ID fits inside char id[64] including its NUL terminator.
 	MaxActionIDBytes = 63
+	// MaxTextBytes matches MAX_TEXT_LEN - 1 in tools/tray-helper/common/tray_protocol.h
+	// so every emitted tooltip, label, or notification text fits inside char[256].
+	MaxTextBytes = 255
 
 	PeerRingActionPrefix       = "peer:ring:"
 	PeerMenuActionPrefix       = "peer:menu:"
+	PeerOpenActionPrefix       = "peer:open:"
+	PeerClipboardActionPrefix  = "peer:clipboard:"
 	ActionSendClipboardToPeers = "send_clipboard_to_peers"
 	ActionClipboardSubmenu     = "clipboard_settings_submenu"
 )
@@ -49,6 +55,7 @@ const (
 // Capabilities describes optional protocol features advertised by the native tray helper.
 type Capabilities struct {
 	Submenu bool `json:"submenu,omitempty"`
+	Notify  bool `json:"notify,omitempty"`
 }
 
 // Peer represents a connected device shown as a flat row or per-device submenu in the tray menu.
@@ -74,6 +81,14 @@ type UpdateCommand struct {
 	Type    string     `json:"type"`
 	Tooltip string     `json:"tooltip"`
 	Items   []MenuItem `json:"items"`
+}
+
+// NotifyCommand is sent as a single NDJSON line to v3+ native tray helpers to display an OS notification.
+type NotifyCommand struct {
+	Type  string `json:"type"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	Level string `json:"level"`
 }
 
 type helperEvent struct {
@@ -244,20 +259,72 @@ func PeerMenuActionID(deviceID string) string {
 	return buildBoundedPeerActionID(PeerMenuActionPrefix, deviceID)
 }
 
+// PeerOpenActionID returns a deterministic action ID for opening deviceID in AirBridge
+// that always fits within MaxActionIDBytes (63 bytes).
+func PeerOpenActionID(deviceID string) string {
+	return buildBoundedPeerActionID(PeerOpenActionPrefix, deviceID)
+}
+
+// PeerClipboardActionID returns a deterministic action ID for sending host clipboard text
+// to deviceID that always fits within MaxActionIDBytes (63 bytes).
+func PeerClipboardActionID(deviceID string) string {
+	return buildBoundedPeerActionID(PeerClipboardActionPrefix, deviceID)
+}
+
 // ParseHelperCapabilities extracts negotiated protocol capabilities from a helper ready event.
 func ParseHelperCapabilities(protocolVersion int, caps *Capabilities) Capabilities {
 	if caps != nil {
-		return Capabilities{Submenu: caps.Submenu}
+		return Capabilities{
+			Submenu: caps.Submenu,
+			Notify:  caps.Notify,
+		}
 	}
-	if protocolVersion >= ProtocolVersion {
-		return Capabilities{Submenu: true}
+	return Capabilities{
+		Submenu: protocolVersion >= 2,
+		Notify:  protocolVersion >= ProtocolVersion,
 	}
-	return Capabilities{Submenu: false}
 }
 
 // IsPeerRingAction reports whether actionID is a targeted peer ring action.
 func IsPeerRingAction(actionID string) bool {
 	return strings.HasPrefix(actionID, PeerRingActionPrefix) && len(actionID) > len(PeerRingActionPrefix)
+}
+
+// IsPeerOpenAction reports whether actionID is a targeted peer open action.
+func IsPeerOpenAction(actionID string) bool {
+	return strings.HasPrefix(actionID, PeerOpenActionPrefix) && len(actionID) > len(PeerOpenActionPrefix)
+}
+
+// IsPeerClipboardAction reports whether actionID is a targeted peer clipboard action.
+func IsPeerClipboardAction(actionID string) bool {
+	return strings.HasPrefix(actionID, PeerClipboardActionPrefix) && len(actionID) > len(PeerClipboardActionPrefix)
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func inferNotifyLevel(msg string) string {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if strings.HasPrefix(lower, "failed") ||
+		strings.Contains(lower, "offline") ||
+		strings.Contains(lower, "unavailable") ||
+		strings.Contains(lower, "disabled") ||
+		strings.Contains(lower, "excluded") ||
+		strings.Contains(lower, "empty") ||
+		strings.Contains(lower, "too large") ||
+		strings.Contains(lower, "no connected peers") ||
+		strings.Contains(lower, "error") {
+		return "error"
+	}
+	return "info"
 }
 
 func sanitizeMenuLabel(raw string, maxRunes int) string {
@@ -375,7 +442,12 @@ func BuildMenuWithCapabilities(s Snapshot, caps Capabilities) UpdateCommand {
 		}
 
 		if caps.Submenu {
-			children := make([]MenuItem, 0, 2)
+			openActionID := PeerOpenActionID(p.ID)
+			if openActionID == "" {
+				openActionID = "open_dashboard"
+			}
+			clipActionID := PeerClipboardActionID(p.ID)
+			children := make([]MenuItem, 0, 3)
 			if ringActionID != "" {
 				children = append(children, MenuItem{
 					Type:    "item",
@@ -384,12 +456,20 @@ func BuildMenuWithCapabilities(s Snapshot, caps Capabilities) UpdateCommand {
 					Enabled: true,
 				})
 			}
-			children = append(children, MenuItem{
-				Type:    "item",
-				ID:      "open_dashboard",
-				Label:   "Open in AirBridge",
-				Enabled: true,
-			})
+			children = append(children,
+				MenuItem{
+					Type:    "item",
+					ID:      clipActionID,
+					Label:   "Send Clipboard",
+					Enabled: s.AllowClipboard && clipActionID != "",
+				},
+				MenuItem{
+					Type:    "item",
+					ID:      openActionID,
+					Label:   "Open in AirBridge",
+					Enabled: true,
+				},
+			)
 			items = append(items, MenuItem{
 				Type:    "submenu",
 				ID:      PeerMenuActionID(p.ID),
@@ -614,15 +694,77 @@ func (m *Manager) readLoop(stdout io.ReadCloser) {
 	}
 }
 
-// SetFeedback sets a transient feedback message that auto-clears after FeedbackDuration
-// and immediately refreshes the tray menu.
+// Notify emits a native OS notification command when the connected helper supports v3 notifications.
+// Room PIN values are redacted from both title and body, and fields are capped at MaxTextBytes (255 bytes).
+func (m *Manager) Notify(title, body, level string) bool {
+	if m == nil {
+		return false
+	}
+	var pin string
+	if m.cfg.Snapshot != nil {
+		pin = m.cfg.Snapshot().OfficePIN
+	}
+	safeTitle := truncateUTF8Bytes(strings.TrimSpace(redactPIN(title, pin)), MaxTextBytes)
+	if safeTitle == "" {
+		safeTitle = "AirBridge"
+	}
+	safeBody := truncateUTF8Bytes(strings.TrimSpace(redactPIN(body, pin)), MaxTextBytes)
+	if safeBody == "" {
+		return false
+	}
+	normLevel := "info"
+	if level == "error" {
+		normLevel = "error"
+	}
+
+	cmd := NotifyCommand{
+		Type:  "notify",
+		Title: safeTitle,
+		Body:  safeBody,
+		Level: normLevel,
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(cmd); err != nil {
+		return false
+	}
+	serialized := strings.TrimSuffix(buf.String(), "\n")
+
+	m.mu.Lock()
+	if m.stopped || m.stdin == nil || !m.caps.Notify {
+		m.mu.Unlock()
+		return false
+	}
+	stdin := m.stdin
+	_, writeErr := io.WriteString(stdin, serialized+"\n")
+	m.mu.Unlock()
+	return writeErr == nil
+}
+
+// SetFeedback emits a native notification when connected to a v3+ helper (capabilities.notify == true),
+// or falls back to a transient disabled menu row that auto-clears after FeedbackDuration for v1/v2 helpers.
 func (m *Manager) SetFeedback(msg string) {
+	m.SetFeedbackWithLevel(msg, inferNotifyLevel(msg))
+}
+
+// SetFeedbackWithLevel emits a native notification with the specified level ("info" or "error")
+// when connected to a v3+ helper, or falls back to the transient in-menu feedback row for v1/v2 helpers.
+func (m *Manager) SetFeedbackWithLevel(msg, level string) {
 	if m == nil {
 		return
 	}
 	trimmed := strings.TrimSpace(msg)
 	if trimmed == "" {
 		m.ClearFeedback()
+		return
+	}
+
+	m.mu.Lock()
+	notifySupported := m.caps.Notify
+	m.mu.Unlock()
+	if notifySupported {
+		m.Notify("AirBridge", trimmed, level)
 		return
 	}
 

@@ -18,6 +18,7 @@
 #define WM_TRAY_ICON (WM_APP + 1)
 #define WM_TRAY_UPDATE (WM_APP + 2)
 #define WM_TRAY_QUIT (WM_APP + 3)
+#define WM_TRAY_NOTIFY (WM_APP + 4)
 #define TRAY_ICON_UID 1001
 #define CMD_BASE_ID 2000
 #define CMD_SUBMENU_BASE_ID 3000
@@ -27,6 +28,7 @@ static NOTIFYICONDATAW g_nid;
 static HICON g_icon = NULL;
 static CRITICAL_SECTION g_lock;
 static TrayState g_state;
+static TrayNotify g_notify;
 static int g_icon_added = 0;
 
 static void utf8_to_wide(const char *src, wchar_t *dst, int dst_chars) {
@@ -232,6 +234,22 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
       return 0;
     }
 
+    case WM_TRAY_NOTIFY: {
+      TrayNotify n;
+      EnterCriticalSection(&g_lock);
+      n = g_notify;
+      LeaveCriticalSection(&g_lock);
+      if (g_icon_added && n.title[0] && n.body[0]) {
+        NOTIFYICONDATAW nid = g_nid;
+        nid.uFlags = NIF_INFO;
+        utf8_to_wide(n.title, nid.szInfoTitle, (int)(sizeof(nid.szInfoTitle) / sizeof(nid.szInfoTitle[0])));
+        utf8_to_wide(n.body, nid.szInfo, (int)(sizeof(nid.szInfo) / sizeof(nid.szInfo[0])));
+        nid.dwInfoFlags = (strcmp(n.level, "error") == 0) ? NIIF_ERROR : NIIF_INFO;
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+      }
+      return 0;
+    }
+
     case WM_TRAY_QUIT:
       DestroyWindow(hwnd);
       return 0;
@@ -276,6 +294,14 @@ static DWORD WINAPI stdin_reader_thread(LPVOID param) {
       g_state = *next;
       LeaveCriticalSection(&g_lock);
       if (g_hwnd) PostMessageW(g_hwnd, WM_TRAY_UPDATE, 0, 0);
+    } else if (strcmp(cmd_type, "notify") == 0) {
+      TrayNotify parsed;
+      if (parse_notify_command(line, &parsed)) {
+        EnterCriticalSection(&g_lock);
+        g_notify = parsed;
+        LeaveCriticalSection(&g_lock);
+        if (g_hwnd) PostMessageW(g_hwnd, WM_TRAY_NOTIFY, 0, 0);
+      }
     }
   }
   free(line);

@@ -177,6 +177,34 @@ static void test_parse_command_end_to_end(void) {
   (void)emit_action;
 }
 
+static void test_parse_notify_command(void) {
+  TrayNotify n;
+  // Valid info notification
+  assert(parse_notify_command(
+             "{\"type\":\"notify\",\"title\":\"AirBridge\",\"body\":\"Sent clipboard to Studio Mac\",\"level\":\"info\"}",
+             &n) == 1);
+  assert(strcmp(n.title, "AirBridge") == 0);
+  assert(strcmp(n.body, "Sent clipboard to Studio Mac") == 0);
+  assert(strcmp(n.level, "info") == 0);
+
+  // Valid error notification with escaped Unicode
+  assert(parse_notify_command(
+             "{\"level\":\"error\",\"body\":\"Alice \\u0026 Bob is offline\",\"title\":\"AirBridge\",\"type\":\"notify\"}",
+             &n) == 1);
+  assert(strcmp(n.title, "AirBridge") == 0);
+  assert(strcmp(n.body, "Alice & Bob is offline") == 0);
+  assert(strcmp(n.level, "error") == 0);
+
+  // Malformed payloads must be rejected safely
+  assert(parse_notify_command("not json", &n) == 0);
+  assert(parse_notify_command("{\"type\":\"notify\",\"title\":\"\",\"body\":\"Hi\",\"level\":\"info\"}", &n) == 0);
+  assert(parse_notify_command("{\"type\":\"notify\",\"title\":\"AirBridge\",\"body\":\"\",\"level\":\"info\"}", &n) == 0);
+  assert(parse_notify_command("{\"type\":\"notify\",\"title\":\"AirBridge\",\"body\":\"Hi\",\"level\":\"warn\"}", &n) == 0);
+  assert(parse_notify_command("{\"type\":\"notify\",\"title\":123,\"body\":\"Hi\",\"level\":\"info\"}", &n) == 0);
+  assert(parse_notify_command("{\"type\":\"notify\",\"title\":\"AirBridge\",\"body\":\"Hi\"}", &n) == 0);
+  assert(parse_notify_command("{\"type\":\"update\",\"title\":\"AirBridge\",\"body\":\"Hi\",\"level\":\"info\"}", &n) == 0);
+}
+
 int main(void) {
   test_html_and_basic_escapes();
   test_non_ascii_bmp_escapes();
@@ -184,6 +212,7 @@ int main(void) {
   test_malformed_and_lone_surrogates();
   test_boundary_no_utf8_split();
   test_parse_command_end_to_end();
+  test_parse_notify_command();
   printf("tray_protocol_test: all tests passed\n");
   return 0;
 }

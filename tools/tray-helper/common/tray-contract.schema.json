@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://airbridge.local/schemas/tray-contract.v2.schema.json",
-  "title": "AirBridge Native Tray Helper NDJSON Contract (v2)",
+  "$id": "https://airbridge.local/schemas/tray-contract.v3.schema.json",
+  "title": "AirBridge Native Tray Helper NDJSON Contract (v3)",
   "description": "Shared wire contract for Node.js (server/lib/trayController.js), Go (server-go/internal/tray/tray.go), and native tray helpers (macOS, Windows, Linux).",
   "x-airbridge-contract": {
-    "protocolVersion": 2,
+    "protocolVersion": 3,
     "legacyProtocolVersion": 1,
     "limits": {
       "maxTopLevelItems": 64,
@@ -18,7 +18,8 @@
       "maxSubmenuDepth": 1
     },
     "capabilities": {
-      "submenu": "Helper supports one-level nested submenu items with child items arrays"
+      "submenu": "Helper supports one-level nested submenu items with child items arrays",
+      "notify": "Helper supports native OS notifications via the notify command"
     },
     "itemTypes": ["item", "checkbox", "separator", "submenu"],
     "leafItemTypes": ["item", "checkbox", "separator"],
@@ -37,7 +38,9 @@
     },
     "actionPrefixes": {
       "peerRing": "peer:ring:",
-      "peerMenu": "peer:menu:"
+      "peerMenu": "peer:menu:",
+      "peerOpen": "peer:open:",
+      "peerClipboard": "peer:clipboard:"
     },
     "infoIds": {
       "statusHeader": "status_header",
@@ -49,6 +52,7 @@
     },
     "submenuLabels": {
       "ringDevice": "Ring Device",
+      "sendClipboard": "Send Clipboard",
       "openInAirBridge": "Open in AirBridge",
       "clipboardSettings": "Clipboard Settings",
       "sendClipboardToPeers": "Send Clipboard to Peers",
@@ -59,6 +63,7 @@
   },
   "oneOf": [
     { "$ref": "#/$defs/updateCommand" },
+    { "$ref": "#/$defs/notifyCommand" },
     { "$ref": "#/$defs/quitCommand" },
     { "$ref": "#/$defs/readyEvent" },
     { "$ref": "#/$defs/actionEvent" },
@@ -154,6 +159,28 @@
       },
       "additionalProperties": false
     },
+    "notifyCommand": {
+      "type": "object",
+      "required": ["type", "title", "body", "level"],
+      "properties": {
+        "type": { "const": "notify" },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "level": {
+          "type": "string",
+          "enum": ["info", "error"]
+        }
+      },
+      "additionalProperties": false
+    },
     "quitCommand": {
       "type": "object",
       "required": ["type"],
@@ -183,7 +210,8 @@
         "capabilities": {
           "type": "object",
           "properties": {
-            "submenu": { "type": "boolean" }
+            "submenu": { "type": "boolean" },
+            "notify": { "type": "boolean" }
           },
           "additionalProperties": true
         }

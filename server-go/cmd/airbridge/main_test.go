@@ -762,6 +762,58 @@ func TestHandleTrayActionRingPeerAndSendClipboard(t *testing.T) {
 	if sharedClip != "" || feedback != "No connected peers" {
 		t.Fatalf("expected no connected peers feedback, got shared=%q feedback=%q", sharedClip, feedback)
 	}
+
+	// 10. peer:open: opens http://localhost:<port>/?peer=<encoded_id>#chat
+	var openedURL string
+	peerCount = len(liveDevices)
+	openDeps := makeDeps()
+	openDeps.openBrowser = func(u string) error {
+		openedURL = u
+		return nil
+	}
+	handleTrayAction(tray.PeerOpenActionID("phone_1"), openDeps)
+	if openedURL != "http://localhost:5050/?peer=phone_1#chat" {
+		t.Fatalf("unexpected peer:open URL: %q", openedURL)
+	}
+
+	// 11. peer:open: with >63-byte device ID resolves via hashed action ID.
+	openedURL = ""
+	handleTrayAction(tray.PeerOpenActionID(longDeviceID), openDeps)
+	expectedLongURL := "http://localhost:5050/?peer=" + longDeviceID + "#chat"
+	if openedURL != expectedLongURL {
+		t.Fatalf("expected hashed peer:open URL %q, got %q", expectedLongURL, openedURL)
+	}
+
+	// 12. peer:clipboard: sends host clipboard directly to targeted peer via sendToDevice.
+	sentTargetID = ""
+	sentPayload = nil
+	clipText = "direct snippet"
+	clipErr = nil
+	allowClip = true
+	handleTrayAction(tray.PeerClipboardActionID("phone_1"), makeDeps())
+	if sentTargetID != "phone_1" {
+		t.Fatalf("expected peer:clipboard target phone_1, got %q", sentTargetID)
+	}
+	if sentPayload["type"] != "clipboard_sync" {
+		t.Fatalf("expected clipboard_sync payload, got %+v", sentPayload)
+	}
+	if feedback != "Sent clipboard to Pixel 9" {
+		t.Fatalf("unexpected peer:clipboard feedback: %q", feedback)
+	}
+
+	// 13. peer:clipboard: respects password exclusion and AllowClipboard=false.
+	sentTargetID = ""
+	clipErr = osclip.ErrClipboardExcluded
+	handleTrayAction(tray.PeerClipboardActionID("phone_1"), makeDeps())
+	if sentTargetID != "" || feedback != "Clipboard excluded (password protection)" {
+		t.Fatalf("expected excluded feedback for peer:clipboard, got target=%q feedback=%q", sentTargetID, feedback)
+	}
+	clipErr = nil
+	allowClip = false
+	handleTrayAction(tray.PeerClipboardActionID("phone_1"), makeDeps())
+	if sentTargetID != "" || feedback != "Room clipboard sync is disabled" {
+		t.Fatalf("expected room disabled feedback for peer:clipboard, got target=%q feedback=%q", sentTargetID, feedback)
+	}
 }
 
 func TestTrayExcludesHostClientsFromPeerListAndClipboardSend(t *testing.T) {

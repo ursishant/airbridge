@@ -5,12 +5,18 @@
 #include <stdio.h>
 #include <string.h>
 
-#define TRAY_PROTOCOL_VERSION 2
+#define TRAY_PROTOCOL_VERSION 3
 #define MAX_MENU_ITEMS 64
 #define MAX_SUBMENU_ITEMS 16
 #define MAX_SUBMENU_TOTAL_ITEMS 128
 #define MAX_TEXT_LEN 256
 #define MAX_ID_LEN 64
+
+typedef struct {
+  char title[MAX_TEXT_LEN];
+  char body[MAX_TEXT_LEN];
+  char level[16];
+} TrayNotify;
 
 typedef struct {
   int is_separator;
@@ -54,7 +60,7 @@ static void emit_ready(const char *backend) {
     if (*p == '"' || *p == '\\') putchar('\\');
     putchar(*p);
   }
-  printf("\",\"protocolVersion\":%d,\"capabilities\":{\"submenu\":true}}\n",
+  printf("\",\"protocolVersion\":%d,\"capabilities\":{\"submenu\":true,\"notify\":true}}\n",
          TRAY_PROTOCOL_VERSION);
   fflush(stdout);
 }
@@ -408,6 +414,57 @@ static int parse_command(const char *line, TrayState *next, char *cmd_type, size
     if (!p) return 0;
   }
   return 1;
+}
+
+static int parse_notify_command(const char *line, TrayNotify *out) {
+  if (!line || !out) return 0;
+  memset(out, 0, sizeof(*out));
+  const char *p = skip_ws(line);
+  if (*p != '{') return 0;
+  p++;
+  int has_type = 0;
+  int has_title = 0;
+  int has_body = 0;
+  int has_level = 0;
+  while (*p) {
+    p = skip_ws(p);
+    if (*p == '}') {
+      if (!has_type || !has_title || !has_body || !has_level) return 0;
+      if (!out->title[0] || !out->body[0]) return 0;
+      if (strcmp(out->level, "info") != 0 && strcmp(out->level, "error") != 0) return 0;
+      return 1;
+    }
+    if (*p == ',') { p++; continue; }
+    char key[64] = {0};
+    p = parse_json_string(p, key, sizeof(key));
+    if (!p) return 0;
+    p = skip_ws(p);
+    if (*p != ':') return 0;
+    p = skip_ws(p + 1);
+
+    if (strcmp(key, "type") == 0) {
+      char val[32] = {0};
+      p = parse_json_string(p, val, sizeof(val));
+      if (!p || strcmp(val, "notify") != 0) return 0;
+      has_type = 1;
+    } else if (strcmp(key, "title") == 0) {
+      p = parse_json_string(p, out->title, sizeof(out->title));
+      if (!p) return 0;
+      has_title = 1;
+    } else if (strcmp(key, "body") == 0) {
+      p = parse_json_string(p, out->body, sizeof(out->body));
+      if (!p) return 0;
+      has_body = 1;
+    } else if (strcmp(key, "level") == 0) {
+      p = parse_json_string(p, out->level, sizeof(out->level));
+      if (!p) return 0;
+      has_level = 1;
+    } else {
+      p = skip_json_value(p);
+      if (!p) return 0;
+    }
+  }
+  return 0;
 }
 
 #endif // AIRBRIDGE_TRAY_PROTOCOL_H

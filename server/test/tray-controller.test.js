@@ -16,13 +16,18 @@ const {
   MAX_VISIBLE_PEERS_FLAT,
   MAX_VISIBLE_PEERS_SUBMENU,
   MAX_ACTION_ID_BYTES,
+  MAX_TEXT_BYTES,
   PEER_RING_ACTION_PREFIX,
   ACTION_SEND_CLIPBOARD_TO_PEERS,
   ACTION_CLIPBOARD_SETTINGS_SUBMENU,
   isMobileOs,
   peerRingActionId,
   peerMenuActionId,
+  peerOpenActionId,
+  peerClipboardActionId,
   isPeerRingAction,
+  isPeerOpenAction,
+  isPeerClipboardAction,
   sanitizeMenuLabel,
   parseHelperCapabilities,
   parseServerCliFlags,
@@ -323,15 +328,26 @@ describe('buildTrayMenuModel', () => {
     assert.ok(androidSub);
     assert.equal(androidSub.label, 'Pixel 9 ([redacted])');
     assert.deepEqual(
-      androidSub.items.map((c) => ({ id: c.id, label: c.label })),
+      androidSub.items.map((c) => ({
+        id: c.id,
+        label: c.label,
+        enabled: c.enabled,
+      })),
       [
         {
           id: peerRingActionId('dev_android'),
           label: contract.submenuLabels.ringDevice,
+          enabled: true,
         },
         {
-          id: contract.actionIds.openDashboard,
+          id: peerClipboardActionId('dev_android'),
+          label: contract.submenuLabels.sendClipboard,
+          enabled: true,
+        },
+        {
+          id: peerOpenActionId('dev_android'),
           label: contract.submenuLabels.openInAirBridge,
+          enabled: true,
         },
       ],
     );
@@ -341,14 +357,39 @@ describe('buildTrayMenuModel', () => {
     );
     assert.ok(macSub);
     assert.deepEqual(
-      macSub.items.map((c) => ({ id: c.id, label: c.label })),
+      macSub.items.map((c) => ({
+        id: c.id,
+        label: c.label,
+        enabled: c.enabled,
+      })),
       [
         {
-          id: contract.actionIds.openDashboard,
+          id: peerClipboardActionId('dev_mac'),
+          label: contract.submenuLabels.sendClipboard,
+          enabled: true,
+        },
+        {
+          id: peerOpenActionId('dev_mac'),
           label: contract.submenuLabels.openInAirBridge,
+          enabled: true,
         },
       ],
     );
+
+    // Send Clipboard inside peer submenus must be disabled when allowClipboard is false.
+    const disabledClipModel = buildTrayMenuModel({
+      info: {
+        ...info,
+        roomSettings: { allowClipboard: false },
+      },
+      capabilities: { submenu: true },
+    });
+    const disabledMacSub = disabledClipModel.items.find(
+      (i) => i.type === 'submenu' && i.id === peerMenuActionId('dev_mac'),
+    );
+    assert.ok(disabledMacSub);
+    assert.equal(disabledMacSub.items[0].id, peerClipboardActionId('dev_mac'));
+    assert.equal(disabledMacSub.items[0].enabled, false);
 
     const longPhoneSub = submenuModel.items.find(
       (i) => i.type === 'submenu' && i.id === peerMenuActionId(longId),
@@ -359,6 +400,10 @@ describe('buildTrayMenuModel', () => {
     );
     assert.equal(longPhoneSub.items[0].id, peerRingActionId(longId));
     assert.equal(isPeerRingAction(longPhoneSub.items[0].id), true);
+    assert.equal(longPhoneSub.items[1].id, peerClipboardActionId(longId));
+    assert.equal(isPeerClipboardAction(longPhoneSub.items[1].id), true);
+    assert.equal(longPhoneSub.items[2].id, peerOpenActionId(longId));
+    assert.equal(isPeerOpenAction(longPhoneSub.items[2].id), true);
 
     const clipSub = submenuModel.items.find(
       (i) =>
@@ -427,13 +472,21 @@ describe('buildTrayMenuModel', () => {
     );
     assert.equal(MAX_VISIBLE_PEERS_FLAT, 3);
     assert.equal(MAX_VISIBLE_PEERS_SUBMENU, 12);
-    assert.equal(TRAY_PROTOCOL_VERSION, 2);
+    assert.equal(TRAY_PROTOCOL_VERSION, 3);
+    assert.ok(contractSchema.$defs.notifyCommand);
+    assert.deepEqual(contractSchema.$defs.notifyCommand.properties.level.enum, [
+      'info',
+      'error',
+    ]);
+    assert.ok(
+      contractSchema.$defs.readyEvent.properties.capabilities.properties.notify,
+    );
   });
 
   it('negotiates helper capabilities from ready payloads safely', () => {
     assert.deepEqual(
       parseHelperCapabilities({ type: 'ready', backend: 'nsstatusbar' }),
-      { submenu: false },
+      { submenu: false, notify: false },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -442,7 +495,7 @@ describe('buildTrayMenuModel', () => {
         protocolVersion: 2,
         capabilities: { submenu: true },
       }),
-      { submenu: true },
+      { submenu: true, notify: false },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -451,7 +504,7 @@ describe('buildTrayMenuModel', () => {
         protocolVersion: 2,
         capabilities: { submenu: false },
       }),
-      { submenu: false },
+      { submenu: false, notify: false },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -459,7 +512,25 @@ describe('buildTrayMenuModel', () => {
         backend: 'shell_notify_icon',
         protocolVersion: 2,
       }),
-      { submenu: true },
+      { submenu: true, notify: false },
+    );
+    assert.deepEqual(
+      parseHelperCapabilities({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 3,
+        capabilities: { submenu: true, notify: true },
+      }),
+      { submenu: true, notify: true },
+    );
+    assert.deepEqual(
+      parseHelperCapabilities({
+        type: 'ready',
+        backend: 'appindicator',
+        protocolVersion: 3,
+        capabilities: { submenu: true, notify: false },
+      }),
+      { submenu: true, notify: false },
     );
   });
 });
@@ -1134,7 +1205,15 @@ int main(void) {
   assert(st.submenu_items[st.items[3].child_offset + 2].checked == 1);
   assert(st.submenu_item_count == 6);
 
-  // 2. Verify emit_ready, emit_action, and emit_json_raw output JSON lines.
+  // 2. Verify parse_notify_command accepts valid v3 notify payloads and rejects malformed ones.
+  TrayNotify notif;
+  assert(parse_notify_command("{\\"type\\":\\"notify\\",\\"title\\":\\"AirBridge\\",\\"body\\":\\"Sent clipboard\\",\\"level\\":\\"info\\"}", &notif) == 1);
+  assert(strcmp(notif.title, "AirBridge") == 0);
+  assert(strcmp(notif.body, "Sent clipboard") == 0);
+  assert(strcmp(notif.level, "info") == 0);
+  assert(parse_notify_command("{\\"type\\":\\"notify\\",\\"title\\":\\"AirBridge\\",\\"body\\":\\"Oops\\",\\"level\\":\\"invalid\\"}", &notif) == 0);
+
+  // 3. Verify emit_ready, emit_action, and emit_json_raw output JSON lines.
   emit_ready("appindicator");
   emit_action("peer:ring:p1");
   emit_json_raw("{\\"type\\":\\"unavailable\\",\\"reason\\":\\"test\\"}");
@@ -1171,8 +1250,8 @@ int main(void) {
       assert.deepEqual(readyEvt, {
         type: 'ready',
         backend: 'appindicator',
-        protocolVersion: 2,
-        capabilities: { submenu: true },
+        protocolVersion: 3,
+        capabilities: { submenu: true, notify: true },
       });
       const actionEvt = JSON.parse(lines[1]);
       assert.deepEqual(actionEvt, { type: 'action', id: 'peer:ring:p1' });
@@ -1678,7 +1757,10 @@ describe('createTrayController event-driven in-process updates and coalescing', 
       await new Promise((resolve) => setTimeout(resolve, 25));
 
       // Before ready: flat menu fallback for legacy compatibility.
-      assert.deepEqual(controller.getCapabilities(), { submenu: false });
+      assert.deepEqual(controller.getCapabilities(), {
+        submenu: false,
+        notify: false,
+      });
       const initialCmd =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
       assert.equal(
@@ -1689,7 +1771,10 @@ describe('createTrayController event-driven in-process updates and coalescing', 
       // Legacy ready keeps flat menu.
       fakeProc.emitEvent({ type: 'ready', backend: 'nsstatusbar' });
       await new Promise((resolve) => setTimeout(resolve, 25));
-      assert.deepEqual(controller.getCapabilities(), { submenu: false });
+      assert.deepEqual(controller.getCapabilities(), {
+        submenu: false,
+        notify: false,
+      });
       const legacyCmd =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
       assert.equal(
@@ -1705,7 +1790,10 @@ describe('createTrayController event-driven in-process updates and coalescing', 
         capabilities: { submenu: true },
       });
       await new Promise((resolve) => setTimeout(resolve, 25));
-      assert.deepEqual(controller.getCapabilities(), { submenu: true });
+      assert.deepEqual(controller.getCapabilities(), {
+        submenu: true,
+        notify: false,
+      });
       let latest =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
       assert.ok(
@@ -2298,5 +2386,132 @@ describe('flat peer controls, 63-byte action IDs, PIN redaction, and clipboard s
       },
     });
     assert.deepEqual(linuxOk, { status: 'ok', text: 'copied snippet' });
+  });
+
+  it('routes v3 notify commands with PIN redaction and handles peer:open: and peer:clipboard:', async () => {
+    const sentCommands = [];
+    const openedUrls = [];
+    const sentToDevice = [];
+    const fakeChild = new EventEmitter();
+    fakeChild.stdin = new PassThrough();
+    fakeChild.stdout = new PassThrough();
+    fakeChild.stderr = new PassThrough();
+    fakeChild.killed = false;
+    fakeChild.kill = () => {
+      fakeChild.killed = true;
+    };
+    fakeChild.stdin.on('data', (chunk) => {
+      for (const line of String(chunk).trim().split('\n')) {
+        if (line.trim()) {
+          sentCommands.push(JSON.parse(line));
+        }
+      }
+    });
+
+    const secretPin = '619482';
+    let allowClipboard = true;
+    let clipStatus = { status: 'ok', text: 'hello peer' };
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      helperPath: '/fake/airbridge-tray',
+      pollIntervalMs: 0,
+      feedbackDurationMs: 50,
+      spawnImpl: () => fakeChild,
+      openUrlImpl: (u) => openedUrls.push(u),
+      getHostName: () => 'Studio-Host',
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.42:5050',
+        connectedCount: 2,
+        peers: [
+          { id: 'dev mac/1', name: `Studio Mac (${secretPin})`, os: 'macOS' },
+          { id: 'dev_pixel', name: 'Pixel 9', os: 'Android' },
+        ],
+        officeSecurity: { enabled: true, pin: secretPin },
+        hostClipboardSync: { paused: false, excludePasswords: true },
+        roomSettings: { allowClipboard },
+      }),
+      sendToDevice: (id, msg) => {
+        sentToDevice.push({ id, msg });
+        return true;
+      },
+      readClipboardWithStatusImpl: async () => clipStatus,
+    });
+
+    controller.start();
+    // Advertise v3 capabilities
+    fakeChild.stdout.write(
+      `${JSON.stringify({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 3,
+        capabilities: { submenu: true, notify: true },
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(controller.getCapabilities(), {
+      submenu: true,
+      notify: true,
+    });
+
+    // 1. peer:open: opens encoded peer URL focused on #chat
+    await controller.handleAction(peerOpenActionId('dev mac/1'));
+    assert.deepEqual(openedUrls, [
+      'http://localhost:5050/?peer=dev%20mac%2F1#chat',
+    ]);
+
+    // 2. peer:clipboard: delivers via sendToDevice and emits PIN-redacted v3 notify command
+    sentCommands.length = 0;
+    await controller.handleAction(peerClipboardActionId('dev mac/1'));
+    assert.equal(sentToDevice.length, 1);
+    assert.equal(sentToDevice[0].id, 'dev mac/1');
+    assert.equal(sentToDevice[0].msg.type, 'clipboard_sync');
+    assert.equal(sentToDevice[0].msg.payload.text, 'hello peer');
+    const notifyCmd = sentCommands.find((c) => c.type === 'notify');
+    assert.ok(notifyCmd, 'expected v3 notify command');
+    assert.equal(notifyCmd.title, 'AirBridge');
+    assert.equal(notifyCmd.level, 'info');
+    assert.equal(notifyCmd.body.includes(secretPin), false);
+    assert.ok(Buffer.byteLength(notifyCmd.body, 'utf8') <= MAX_TEXT_BYTES);
+
+    // 3. Excluded password emits error notify
+    sentCommands.length = 0;
+    clipStatus = { status: 'excluded', text: '' };
+    await controller.handleAction(peerClipboardActionId('dev_pixel'));
+    const errNotify = sentCommands.find((c) => c.type === 'notify');
+    assert.ok(errNotify);
+    assert.equal(errNotify.level, 'error');
+    assert.equal(errNotify.body, 'Clipboard excluded (password protection)');
+
+    // 4. Downgrading to v2 helper falls back to in-menu feedback update instead of notify
+    fakeChild.stdout.write(
+      `${JSON.stringify({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 2,
+        capabilities: { submenu: true },
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(controller.getCapabilities(), {
+      submenu: true,
+      notify: false,
+    });
+    sentCommands.length = 0;
+    allowClipboard = false;
+    await controller.handleAction(peerClipboardActionId('dev_pixel'));
+    assert.equal(
+      sentCommands.some((c) => c.type === 'notify'),
+      false,
+    );
+    const fallbackUpdate = sentCommands.find((c) => c.type === 'update');
+    assert.ok(fallbackUpdate);
+    assert.ok(
+      fallbackUpdate.tooltip.includes('Room clipboard sync is disabled'),
+    );
+
+    controller.stop();
   });
 });

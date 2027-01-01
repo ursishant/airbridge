@@ -23,14 +23,17 @@ const DEFAULT_FALLBACK_POLL_INTERVAL_MS = 60000;
 const DEFAULT_REFRESH_DEBOUNCE_MS = 50;
 const REQUEST_TIMEOUT_MS = 3000;
 const DEFAULT_FEEDBACK_DURATION_MS = 6000;
-const TRAY_PROTOCOL_VERSION = 2;
+const TRAY_PROTOCOL_VERSION = 3;
 const MAX_VISIBLE_PEERS = 3;
 const MAX_VISIBLE_PEERS_FLAT = MAX_VISIBLE_PEERS;
 const MAX_VISIBLE_PEERS_SUBMENU = 12;
 const MAX_ACTION_ID_BYTES = 63;
+const MAX_TEXT_BYTES = 255;
 const MAX_PEER_LABEL_RUNES = 48;
 const PEER_RING_ACTION_PREFIX = 'peer:ring:';
 const PEER_MENU_ACTION_PREFIX = 'peer:menu:';
+const PEER_OPEN_ACTION_PREFIX = 'peer:open:';
+const PEER_CLIPBOARD_ACTION_PREFIX = 'peer:clipboard:';
 const ACTION_SEND_CLIPBOARD_TO_PEERS = 'send_clipboard_to_peers';
 const ACTION_CLIPBOARD_SETTINGS_SUBMENU = 'clipboard_settings_submenu';
 
@@ -72,12 +75,65 @@ function peerMenuActionId(deviceId) {
   return buildBoundedPeerActionId(PEER_MENU_ACTION_PREFIX, deviceId);
 }
 
+function peerOpenActionId(deviceId) {
+  return buildBoundedPeerActionId(PEER_OPEN_ACTION_PREFIX, deviceId);
+}
+
+function peerClipboardActionId(deviceId) {
+  return buildBoundedPeerActionId(PEER_CLIPBOARD_ACTION_PREFIX, deviceId);
+}
+
 function isPeerRingAction(actionId) {
   return (
     typeof actionId === 'string' &&
     actionId.startsWith(PEER_RING_ACTION_PREFIX) &&
     actionId.length > PEER_RING_ACTION_PREFIX.length
   );
+}
+
+function isPeerOpenAction(actionId) {
+  return (
+    typeof actionId === 'string' &&
+    actionId.startsWith(PEER_OPEN_ACTION_PREFIX) &&
+    actionId.length > PEER_OPEN_ACTION_PREFIX.length
+  );
+}
+
+function isPeerClipboardAction(actionId) {
+  return (
+    typeof actionId === 'string' &&
+    actionId.startsWith(PEER_CLIPBOARD_ACTION_PREFIX) &&
+    actionId.length > PEER_CLIPBOARD_ACTION_PREFIX.length
+  );
+}
+
+function truncateUtf8Bytes(text, maxBytes = MAX_TEXT_BYTES) {
+  if (typeof text !== 'string' || !text) return '';
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) return text;
+  let cut = maxBytes;
+  while (cut > 0 && (buf[cut] & 0xc0) === 0x80) {
+    cut -= 1;
+  }
+  return buf.subarray(0, cut).toString('utf8');
+}
+
+function inferNotifyLevel(message) {
+  const lower = typeof message === 'string' ? message.trim().toLowerCase() : '';
+  if (
+    lower.startsWith('failed') ||
+    lower.includes('offline') ||
+    lower.includes('unavailable') ||
+    lower.includes('disabled') ||
+    lower.includes('excluded') ||
+    lower.includes('empty') ||
+    lower.includes('too large') ||
+    lower.includes('no connected peers') ||
+    lower.includes('error')
+  ) {
+    return 'error';
+  }
+  return 'info';
 }
 
 function sanitizeMenuLabel(raw, maxChars = 0) {
@@ -117,21 +173,22 @@ function redactPin(text, pin) {
 
 function parseHelperCapabilities(msg) {
   if (msg && typeof msg === 'object') {
-    if (
-      msg.capabilities &&
-      typeof msg.capabilities === 'object' &&
-      typeof msg.capabilities.submenu === 'boolean'
-    ) {
-      return { submenu: msg.capabilities.submenu };
-    }
-    if (
-      Number.isInteger(msg.protocolVersion) &&
-      msg.protocolVersion >= TRAY_PROTOCOL_VERSION
-    ) {
-      return { submenu: true };
-    }
+    const version = Number.isInteger(msg.protocolVersion)
+      ? msg.protocolVersion
+      : 1;
+    const caps =
+      msg.capabilities && typeof msg.capabilities === 'object'
+        ? msg.capabilities
+        : null;
+    const submenu =
+      caps && typeof caps.submenu === 'boolean' ? caps.submenu : version >= 2;
+    const notify =
+      caps && typeof caps.notify === 'boolean'
+        ? caps.notify
+        : version >= TRAY_PROTOCOL_VERSION;
+    return { submenu, notify };
   }
-  return { submenu: false };
+  return { submenu: false, notify: false };
 }
 function sanitizeLogDetail(errOrMessage, secrets = []) {
   let raw = '';
@@ -401,6 +458,8 @@ function buildTrayMenuModel({
 
     const ringActionId = isMobileOs(peer.os) ? peerRingActionId(peer.id) : '';
     if (submenuSupported) {
+      const openActionId = peerOpenActionId(peer.id) || 'open_dashboard';
+      const clipActionId = peerClipboardActionId(peer.id);
       const childItems = [];
       if (ringActionId) {
         childItems.push({
@@ -410,9 +469,17 @@ function buildTrayMenuModel({
           enabled: true,
         });
       }
-      childItems.push({
+      const sendClipChild = {
         type: 'item',
-        id: 'open_dashboard',
+        label: 'Send Clipboard',
+        enabled: allowClipboard && Boolean(clipActionId),
+      };
+      if (clipActionId) {
+        sendClipChild.id = clipActionId;
+      }
+      childItems.push(sendClipChild, {
+        type: 'item',
+        id: openActionId,
         label: 'Open in AirBridge',
         enabled: true,
       });
@@ -760,7 +827,7 @@ function createTrayController(options = {}) {
   let feedbackMessage = null;
   let stdoutBuffer = '';
   let lastSentPayload = '';
-  let helperCapabilities = { submenu: false };
+  let helperCapabilities = { submenu: false, notify: false };
 
   function warnOnce(message) {
     if (warnedOnce) return;
@@ -797,13 +864,53 @@ function createTrayController(options = {}) {
     }
   }
 
-  function setFeedback(message) {
+  function sendNotify(title, body, level = 'info') {
+    const roomPin =
+      typeof lastInfo?.officeSecurity?.pin === 'string' &&
+      lastInfo.officeSecurity.pin.length > 0
+        ? lastInfo.officeSecurity.pin
+        : null;
+    const rawTitle =
+      typeof title === 'string' && title.trim() ? title.trim() : 'AirBridge';
+    const rawBody = typeof body === 'string' ? body.trim() : '';
+    if (!rawBody) return false;
+    const safeTitle =
+      truncateUtf8Bytes(
+        roomPin ? redactPin(rawTitle, roomPin) : rawTitle,
+        MAX_TEXT_BYTES,
+      ) || 'AirBridge';
+    const safeBody = truncateUtf8Bytes(
+      roomPin ? redactPin(rawBody, roomPin) : rawBody,
+      MAX_TEXT_BYTES,
+    );
+    if (!safeBody) return false;
+    const safeLevel = level === 'error' ? 'error' : 'info';
+    return sendCommand({
+      type: 'notify',
+      title: safeTitle,
+      body: safeBody,
+      level: safeLevel,
+    });
+  }
+
+  function setFeedback(message, level) {
+    const trimmed =
+      typeof message === 'string' && message.trim() ? message.trim() : null;
+    if (helperCapabilities.notify && trimmed) {
+      if (!stopped) {
+        const resolvedLevel =
+          level === 'info' || level === 'error'
+            ? level
+            : inferNotifyLevel(trimmed);
+        sendNotify('AirBridge', trimmed, resolvedLevel);
+      }
+      return;
+    }
     if (feedbackTimer) {
       clearTimeout(feedbackTimer);
       feedbackTimer = null;
     }
-    feedbackMessage =
-      typeof message === 'string' && message.trim() ? message.trim() : null;
+    feedbackMessage = trimmed;
     if (!stopped) {
       pushMenuUpdate();
     }
@@ -1029,6 +1136,121 @@ function createTrayController(options = {}) {
           platform,
           execFile: execFileImpl,
         });
+        return;
+      }
+
+      if (isPeerOpenAction(actionId)) {
+        if (hasInProcessSnapshot) {
+          await readInProcessSnapshot();
+        }
+        const peers = Array.isArray(lastInfo?.peers)
+          ? lastInfo.peers.filter((peer) => peer && typeof peer === 'object')
+          : [];
+        const target = peers.find(
+          (peer) => peerOpenActionId(peer.id) === actionId,
+        );
+        if (!target) {
+          setFeedback('Peer is offline', 'error');
+          void refresh();
+          return;
+        }
+        const peerUrl = `http://localhost:${port}/?peer=${encodeURIComponent(target.id)}#chat`;
+        openUrlImpl(peerUrl, {
+          platform,
+          execFile: execFileImpl,
+        });
+        clearFeedback({ push: true });
+        return;
+      }
+
+      if (isPeerClipboardAction(actionId)) {
+        if (hasInProcessSnapshot) {
+          await readInProcessSnapshot();
+        }
+        const allowClipboard = lastInfo?.roomSettings?.allowClipboard !== false;
+        if (!allowClipboard) {
+          setFeedback('Room clipboard sync is disabled', 'error');
+          return;
+        }
+        if (typeof sendToDevice !== 'function') {
+          setFeedback('Peer is offline', 'error');
+          void refresh();
+          return;
+        }
+        const peers = Array.isArray(lastInfo?.peers)
+          ? lastInfo.peers.filter((peer) => peer && typeof peer === 'object')
+          : [];
+        const target = peers.find(
+          (peer) => peerClipboardActionId(peer.id) === actionId,
+        );
+        if (!target) {
+          setFeedback('Peer is offline', 'error');
+          void refresh();
+          return;
+        }
+        const excludePasswords =
+          lastInfo?.hostClipboardSync?.excludePasswords !== false;
+        const clipResult = await readClipboardWithStatusImpl({
+          platform,
+          env,
+          execFile: execFileImpl,
+          excludePasswords,
+        });
+        if (!clipResult || clipResult.status === 'unavailable') {
+          setFeedback('Host clipboard unavailable', 'error');
+          return;
+        }
+        if (clipResult.status === 'excluded') {
+          setFeedback('Clipboard excluded (password protection)', 'error');
+          return;
+        }
+        if (clipResult.status === 'too_large') {
+          setFeedback('Host clipboard text is too large', 'error');
+          return;
+        }
+        if (clipResult.status === 'error') {
+          warnActionFailure(actionId, 'clipboard_read_failed');
+          setFeedback('Failed to read host clipboard', 'error');
+          return;
+        }
+        const text = typeof clipResult.text === 'string' ? clipResult.text : '';
+        if (clipResult.status === 'empty' || !text.trim()) {
+          setFeedback('Host clipboard is empty', 'error');
+          return;
+        }
+        if (Buffer.byteLength(text, 'utf8') > MAX_CLIPBOARD_TEXT_BYTES) {
+          setFeedback('Host clipboard text is too large', 'error');
+          return;
+        }
+        const displayName =
+          sanitizeMenuLabel(target.name, 48) ||
+          sanitizeMenuLabel(target.id, 32) ||
+          'LAN Device';
+        const hostName =
+          typeof getHostName === 'function'
+            ? String(getHostName() || '').trim() || 'Host'
+            : 'Host';
+        const clipItem = {
+          id: `clip_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+          kind: 'text',
+          text,
+          from: hostName,
+          timestamp: Date.now(),
+          isUrl: /^https?:\/\//i.test(text.trim()),
+          isPhone: /^\+?[0-9\s-]{7,15}$/.test(text.trim()),
+        };
+        const sent = Boolean(
+          sendToDevice(target.id, {
+            type: 'clipboard_sync',
+            payload: clipItem,
+          }),
+        );
+        if (!sent) {
+          setFeedback(`${displayName} is offline`, 'error');
+          void refresh();
+          return;
+        }
+        setFeedback(`Sent clipboard to ${displayName}`, 'info');
         return;
       }
 
@@ -1733,7 +1955,7 @@ function createTrayController(options = {}) {
     clearAllTimers();
     child = null;
     ready = false;
-    helperCapabilities = { submenu: false };
+    helperCapabilities = { submenu: false, notify: false };
   }
 
   function updatePort(nextPort) {
@@ -1754,7 +1976,7 @@ function createTrayController(options = {}) {
     const activeChild = child;
     child = null;
     ready = false;
-    helperCapabilities = { submenu: false };
+    helperCapabilities = { submenu: false, notify: false };
     if (!activeChild) {
       return;
     }
@@ -1795,15 +2017,24 @@ module.exports = {
   MAX_VISIBLE_PEERS_FLAT,
   MAX_VISIBLE_PEERS_SUBMENU,
   MAX_ACTION_ID_BYTES,
+  MAX_TEXT_BYTES,
   MAX_PEER_LABEL_RUNES,
   PEER_RING_ACTION_PREFIX,
   PEER_MENU_ACTION_PREFIX,
+  PEER_OPEN_ACTION_PREFIX,
+  PEER_CLIPBOARD_ACTION_PREFIX,
   ACTION_SEND_CLIPBOARD_TO_PEERS,
   ACTION_CLIPBOARD_SETTINGS_SUBMENU,
   isMobileOs,
   peerRingActionId,
   peerMenuActionId,
+  peerOpenActionId,
+  peerClipboardActionId,
   isPeerRingAction,
+  isPeerOpenAction,
+  isPeerClipboardAction,
+  truncateUtf8Bytes,
+  inferNotifyLevel,
   sanitizeMenuLabel,
   redactPin,
   parseHelperCapabilities,

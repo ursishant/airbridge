@@ -627,19 +627,43 @@ func TestBuildMenuWithCapabilitiesSubmenuMatchesSharedContract(t *testing.T) {
 	if androidSub.Label != "Pixel 9 ([redacted])" {
 		t.Fatalf("expected PIN-redacted Android submenu label, got %q", androidSub.Label)
 	}
-	if len(androidSub.Items) != 2 ||
+	if len(androidSub.Items) != 3 ||
 		androidSub.Items[0].ID != PeerRingActionID("dev_android") ||
 		androidSub.Items[0].Label != c.SubmenuLabels["ringDevice"] ||
-		androidSub.Items[1].ID != c.ActionIDs["openDashboard"] ||
-		androidSub.Items[1].Label != c.SubmenuLabels["openInAirBridge"] {
+		androidSub.Items[1].ID != PeerClipboardActionID("dev_android") ||
+		androidSub.Items[1].Label != c.SubmenuLabels["sendClipboard"] || !androidSub.Items[1].Enabled ||
+		androidSub.Items[2].ID != PeerOpenActionID("dev_android") ||
+		androidSub.Items[2].Label != c.SubmenuLabels["openInAirBridge"] {
 		t.Fatalf("unexpected Android submenu children: %+v", androidSub.Items)
 	}
 
-	if macSub == nil || len(macSub.Items) != 1 || macSub.Items[0].ID != c.ActionIDs["openDashboard"] {
+	if macSub == nil || len(macSub.Items) != 2 ||
+		macSub.Items[0].ID != PeerClipboardActionID("dev_mac") ||
+		macSub.Items[0].Label != c.SubmenuLabels["sendClipboard"] || !macSub.Items[0].Enabled ||
+		macSub.Items[1].ID != PeerOpenActionID("dev_mac") ||
+		macSub.Items[1].Label != c.SubmenuLabels["openInAirBridge"] {
 		t.Fatalf("unexpected macOS submenu: %+v", macSub)
 	}
-	if longPhoneSub == nil || len(longPhoneSub.Items) != 2 || longPhoneSub.Items[0].ID != PeerRingActionID(longID) {
+	if longPhoneSub == nil || len(longPhoneSub.Items) != 3 ||
+		longPhoneSub.Items[0].ID != PeerRingActionID(longID) ||
+		longPhoneSub.Items[1].ID != PeerClipboardActionID(longID) ||
+		longPhoneSub.Items[2].ID != PeerOpenActionID(longID) {
 		t.Fatalf("unexpected long-ID iOS submenu: %+v", longPhoneSub)
+	}
+
+	// Verify Send Clipboard is disabled in peer submenus when AllowClipboard == false.
+	disabledClipCmd := BuildMenuWithCapabilities(Snapshot{
+		LANURL:         "http://192.168.1.10:5050",
+		ConnectedPeers: 1,
+		AllowClipboard: false,
+		Peers:          []Peer{{ID: "dev_mac", Name: "Studio Mac", OS: "macOS"}},
+	}, Capabilities{Submenu: true})
+	for _, it := range disabledClipCmd.Items {
+		if it.Type == "submenu" && it.ID == PeerMenuActionID("dev_mac") {
+			if len(it.Items) != 2 || it.Items[0].ID != PeerClipboardActionID("dev_mac") || it.Items[0].Enabled {
+				t.Fatalf("expected peer Send Clipboard disabled when AllowClipboard=false, got %+v", it.Items)
+			}
+		}
 	}
 
 	if clipSub == nil || clipSub.Label != c.SubmenuLabels["clipboardSettings"] {
@@ -758,14 +782,121 @@ func TestManagerCapabilityNegotiationAndLegacyFallback(t *testing.T) {
 		t.Fatal("expected Submenu capability to remain false for legacy ready")
 	}
 
-	// 2. v2 ready with submenu capability switches to nested submenus.
+	// 2. v2 ready with submenu capability switches to nested submenus without notify.
 	_, _ = io.WriteString(outW, "{\"type\":\"ready\",\"backend\":\"appindicator\",\"protocolVersion\":2,\"capabilities\":{\"submenu\":true}}\n")
 	v2Cmd := nextUpdate()
 	if !hasSubmenu(v2Cmd) {
 		t.Fatal("expected submenu items after v2 ready event")
 	}
-	if !m.Capabilities().Submenu {
-		t.Fatal("expected Submenu capability to be true after v2 ready")
+	if !m.Capabilities().Submenu || m.Capabilities().Notify {
+		t.Fatalf("expected Submenu=true Notify=false after v2 ready, got %+v", m.Capabilities())
+	}
+
+	// 3. v3 ready with notify capability enables native notifications.
+	_, _ = io.WriteString(outW, "{\"type\":\"ready\",\"backend\":\"appindicator\",\"protocolVersion\":3,\"capabilities\":{\"submenu\":true,\"notify\":true}}\n")
+	v3Cmd := nextUpdate()
+	if !hasSubmenu(v3Cmd) {
+		t.Fatal("expected submenu items after v3 ready event")
+	}
+	if !m.Capabilities().Submenu || !m.Capabilities().Notify {
+		t.Fatalf("expected Submenu=true Notify=true after v3 ready, got %+v", m.Capabilities())
+	}
+}
+
+func TestManagerV3NotifyAndV2Fallback(t *testing.T) {
+	inR, inW := io.Pipe()
+	rawLines := make(chan string, 16)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		scanner := bufio.NewScanner(inR)
+		scanner.Buffer(make([]byte, 0, 4096), 64*1024)
+		for scanner.Scan() {
+			rawLines <- scanner.Text()
+		}
+	}()
+
+	m := New(Config{
+		FeedbackDuration: 80 * time.Millisecond,
+		Snapshot: func() Snapshot {
+			return Snapshot{
+				LANURL:           "http://192.168.1.10:5050",
+				OfficePINEnabled: true,
+				OfficePIN:        "847291",
+			}
+		},
+	})
+	m.mu.Lock()
+	m.stdin = inW
+	m.caps = Capabilities{Submenu: true, Notify: true}
+	m.mu.Unlock()
+	defer func() {
+		m.Stop()
+		_ = inR.Close()
+		<-readDone
+	}()
+
+	nextLine := func() string {
+		t.Helper()
+		select {
+		case line := <-rawLines:
+			return line
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for tray command")
+			return ""
+		}
+	}
+
+	// 1. v3 SetFeedback emits notify command with PIN redaction and inferred info level.
+	m.SetFeedback("Sent clipboard to Studio Mac (847291)")
+	var notifyCmd NotifyCommand
+	if err := json.Unmarshal([]byte(nextLine()), &notifyCmd); err != nil {
+		t.Fatalf("failed to parse notify command: %v", err)
+	}
+	if notifyCmd.Type != "notify" || notifyCmd.Title != "AirBridge" || notifyCmd.Level != "info" {
+		t.Fatalf("unexpected notify command: %+v", notifyCmd)
+	}
+	if strings.Contains(notifyCmd.Body, "847291") || notifyCmd.Body != "Sent clipboard to Studio Mac ([redacted])" {
+		t.Fatalf("expected PIN redacted notify body, got %q", notifyCmd.Body)
+	}
+	if m.Feedback() != "" {
+		t.Fatalf("expected in-menu feedback to stay empty when using v3 notify, got %q", m.Feedback())
+	}
+
+	// 2. Error message infers level="error" and enforces 255-byte UTF-8 cap.
+	longErr := "Failed: " + strings.Repeat("é", 200)
+	m.SetFeedback(longErr)
+	var errCmd NotifyCommand
+	if err := json.Unmarshal([]byte(nextLine()), &errCmd); err != nil {
+		t.Fatalf("failed to parse error notify command: %v", err)
+	}
+	if errCmd.Type != "notify" || errCmd.Level != "error" {
+		t.Fatalf("expected error notify command, got %+v", errCmd)
+	}
+	if len(errCmd.Body) > MaxTextBytes {
+		t.Fatalf("notify body exceeded %d bytes: len=%d", MaxTextBytes, len(errCmd.Body))
+	}
+
+	// 3. v2 helper (Notify=false) falls back to in-menu feedback_info row.
+	m.mu.Lock()
+	m.caps = Capabilities{Submenu: true, Notify: false}
+	m.mu.Unlock()
+	m.SetFeedback("Peer is offline")
+	var upd UpdateCommand
+	if err := json.Unmarshal([]byte(nextLine()), &upd); err != nil {
+		t.Fatalf("failed to parse fallback update command: %v", err)
+	}
+	if upd.Type != "update" {
+		t.Fatalf("expected update command for v2 fallback, got %q", upd.Type)
+	}
+	foundFeedback := false
+	for _, it := range upd.Items {
+		if it.ID == "feedback_info" && it.Label == "Peer is offline" {
+			foundFeedback = true
+		}
+	}
+	if !foundFeedback {
+		t.Fatalf("expected feedback_info row in v2 fallback menu: %+v", upd.Items)
 	}
 }
 

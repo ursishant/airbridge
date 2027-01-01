@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"runtime"
@@ -555,6 +556,10 @@ func main() {
 							return st.RoomSettings().AllowClipboard
 						},
 						readHostClipboard: clipWatcher.ReadText,
+						newTextClip: func(text string) state.ClipboardItem {
+							clipWatcher.SetLastText(text)
+							return st.NewTextClip(text, info.Hostname, "", 0)
+						},
 						shareClipboardText: func(text string) {
 							clipWatcher.SetLastText(text)
 							item := st.NewTextClip(text, info.Hostname, "", 0)
@@ -828,6 +833,7 @@ type trayActionDeps struct {
 	hostName           string
 	roomAllowClipboard func() bool
 	readHostClipboard  func() (string, error)
+	newTextClip        func(text string) state.ClipboardItem
 	shareClipboardText func(text string)
 	toggleHostClip     func()
 	toggleExcludePwd   func()
@@ -978,8 +984,128 @@ func handleTrayAction(actionID string, deps trayActionDeps) {
 	default:
 		if tray.IsPeerRingAction(actionID) {
 			handleTrayRingPeer(actionID, deps, setFeedback, refresh)
+		} else if tray.IsPeerOpenAction(actionID) {
+			handleTrayOpenPeer(actionID, port, deps, setFeedback, clearFeedback, refresh)
+		} else if tray.IsPeerClipboardAction(actionID) {
+			handleTrayClipboardPeer(actionID, deps, setFeedback, refresh)
 		}
 	}
+}
+
+func handleTrayOpenPeer(actionID string, port int, deps trayActionDeps, setFeedback func(string), clearFeedback func(), refresh func()) {
+	if deps.devices == nil || deps.openBrowser == nil {
+		setFeedback("Peer is offline")
+		refresh()
+		return
+	}
+	var target *state.DeviceInfo
+	for _, dev := range deps.devices() {
+		if tray.PeerOpenActionID(dev.ID) == actionID {
+			d := dev
+			target = &d
+			break
+		}
+	}
+	if target == nil {
+		setFeedback("Peer is offline")
+		refresh()
+		return
+	}
+	peerURL := fmt.Sprintf("http://localhost:%d/?peer=%s#chat", port, url.QueryEscape(target.ID))
+	if err := deps.openBrowser(peerURL); err != nil {
+		log.Printf("warning: failed to open peer in AirBridge: %v", err)
+		setFeedback("Failed to open AirBridge")
+		return
+	}
+	clearFeedback()
+}
+
+func handleTrayClipboardPeer(actionID string, deps trayActionDeps, setFeedback func(string), refresh func()) {
+	if deps.roomAllowClipboard != nil && !deps.roomAllowClipboard() {
+		setFeedback("Room clipboard sync is disabled")
+		return
+	}
+	if deps.devices == nil || deps.sendToDevice == nil {
+		setFeedback("Peer is offline")
+		refresh()
+		return
+	}
+	var target *state.DeviceInfo
+	for _, dev := range deps.devices() {
+		if tray.PeerClipboardActionID(dev.ID) == actionID {
+			d := dev
+			target = &d
+			break
+		}
+	}
+	if target == nil {
+		setFeedback("Peer is offline")
+		refresh()
+		return
+	}
+	if deps.readHostClipboard == nil {
+		setFeedback("Host clipboard unavailable")
+		return
+	}
+	text, err := deps.readHostClipboard()
+	if err != nil {
+		if errors.Is(err, osclip.ErrClipboardExcluded) {
+			setFeedback("Clipboard excluded (password protection)")
+			return
+		}
+		if errors.Is(err, osclip.ErrClipboardUnavailable) {
+			setFeedback("Host clipboard unavailable")
+			return
+		}
+		log.Printf("warning: failed to read host clipboard: %v", err)
+		setFeedback("Failed to read host clipboard")
+		return
+	}
+	if strings.TrimSpace(text) == "" {
+		setFeedback("Host clipboard is empty")
+		return
+	}
+	if len(text) > state.MaxClipboardBytes {
+		setFeedback("Host clipboard text is too large")
+		return
+	}
+
+	displayName := strings.TrimSpace(target.Name)
+	if displayName == "" {
+		displayName = target.ID
+	}
+	hostName := strings.TrimSpace(deps.hostName)
+	if hostName == "" {
+		hostName = "Host"
+	}
+
+	var clipItem any
+	if deps.newTextClip != nil {
+		clipItem = deps.newTextClip(text)
+	} else {
+		trimmed := strings.TrimSpace(text)
+		lower := strings.ToLower(trimmed)
+		clipItem = map[string]any{
+			"id":        fmt.Sprintf("clip_%d", time.Now().UnixMilli()),
+			"kind":      "text",
+			"text":      text,
+			"from":      hostName,
+			"timestamp": time.Now().UnixMilli(),
+			"isUrl":     strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"),
+			"isPhone":   false,
+		}
+	}
+
+	sent := deps.sendToDevice(target.ID, map[string]any{
+		"type":    "clipboard_sync",
+		"payload": clipItem,
+	})
+	if !sent {
+		setFeedback(fmt.Sprintf("%s is offline", displayName))
+		refresh()
+		return
+	}
+	setFeedback(fmt.Sprintf("Sent clipboard to %s", displayName))
 }
 
 func handleTrayRingPeer(actionID string, deps trayActionDeps, setFeedback func(string), refresh func()) {
