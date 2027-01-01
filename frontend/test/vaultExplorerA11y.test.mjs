@@ -280,6 +280,7 @@ async function main() {
 
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
+      reducedMotion: 'reduce',
       serviceWorkers: 'block',
     });
     const page = await context.newPage();
@@ -620,8 +621,13 @@ async function main() {
     );
 
     // Soft light theme
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
       document.documentElement.setAttribute('data-surface-style', 'soft');
+      void document.documentElement.offsetHeight;
+      await Promise.all(
+        document.getAnimations({ subtree: true }).map((anim) => anim.finished.catch(() => {}))
+      );
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
     const softLightRatio = await measureErrorBannerContrast(page);
     assert.ok(
@@ -630,9 +636,14 @@ async function main() {
     );
 
     // Dark theme
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
       document.documentElement.removeAttribute('data-surface-style');
       document.documentElement.classList.add('dark');
+      void document.documentElement.offsetHeight;
+      await Promise.all(
+        document.getAnimations({ subtree: true }).map((anim) => anim.finished.catch(() => {}))
+      );
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
     const darkRatio = await measureErrorBannerContrast(page);
     assert.ok(
