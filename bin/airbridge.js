@@ -1765,6 +1765,7 @@ async function runCli(argv, io = {}) {
           name: parsed.sender || 'AirBridge CLI',
           decrypt: parsed.decrypt,
           keepEncrypted: parsed.keepEncrypted,
+          noDirect: parsed.noDirect,
           passphrase: parsed.passphrase,
           passphraseEnv: parsed.passphraseEnv,
           passphraseFile: parsed.passphraseFile,
@@ -1823,6 +1824,9 @@ async function runCli(argv, io = {}) {
             decrypted,
             sender,
             senderDeviceId,
+            transport,
+            pipeId,
+            batchId,
           }) => {
             const relLocal = path
               .relative(outDir, localPath)
@@ -1836,6 +1840,9 @@ async function runCli(argv, io = {}) {
                   size,
                   renamed,
                   ...(decrypted ? { decrypted: true } : {}),
+                  ...(transport ? { transport } : {}),
+                  ...(pipeId ? { pipeId } : {}),
+                  ...(batchId ? { batchId } : {}),
                   sender,
                   senderDeviceId,
                 })}\n`,
@@ -1845,7 +1852,15 @@ async function runCli(argv, io = {}) {
                 renamed || (decrypted && relLocal !== remotePath)
                   ? `${remotePath} -> ${relLocal}`
                   : remotePath;
-              const statusSuffix = decrypted ? ', decrypted' : '';
+              const statusTags = [];
+              if (transport === 'direct') {
+                statusTags.push('direct');
+              }
+              if (decrypted) {
+                statusTags.push('decrypted');
+              }
+              const statusSuffix =
+                statusTags.length > 0 ? `, ${statusTags.join(', ')}` : '';
               const fromPart = sender ? ` from ${sender}` : '';
               stdout.write(
                 `Received ${namePart} (${formatBytes(size)}${statusSuffix})${fromPart}\n`,
@@ -1859,7 +1874,34 @@ async function runCli(argv, io = {}) {
               ).catch(() => {});
             }
           },
-          onFileError: ({ remotePath, error, sender }) => {
+          onDirectPipeDeclined: ({
+            pipeId,
+            remotePath,
+            sender,
+            senderDeviceId,
+            transport,
+            batchId,
+          }) => {
+            if (parsed.json) {
+              stdout.write(
+                `${JSON.stringify({
+                  type: 'direct_pipe_declined',
+                  transport: transport || 'direct',
+                  pipeId,
+                  remotePath,
+                  sender,
+                  senderDeviceId,
+                  ...(batchId ? { batchId } : {}),
+                })}\n`,
+              );
+            } else {
+              const fromPart = sender ? ` from ${sender}` : '';
+              stdout.write(
+                `Declined direct transfer ${remotePath}${fromPart} (--no-direct)\n`,
+              );
+            }
+          },
+          onFileError: ({ remotePath, error, sender, transport, pipeId }) => {
             const message =
               error && error.message ? error.message : String(error);
             if (parsed.json) {
@@ -1869,6 +1911,8 @@ async function runCli(argv, io = {}) {
                   remotePath,
                   error: message,
                   sender,
+                  ...(transport ? { transport } : {}),
+                  ...(pipeId ? { pipeId } : {}),
                 })}\n`,
               );
             } else {
@@ -2317,7 +2361,78 @@ async function runCli(argv, io = {}) {
 
       try {
         await runWithTransferAbortSignal(io.signal, async (signal) => {
-          if (isStdinMode) {
+          if (parsed.direct) {
+            const {
+              sendPathsDirect,
+              sendStdinDirect,
+            } = require('./lib/directPipe');
+            const targetPeerId = parsed.recipients[0];
+            if (isStdinMode) {
+              response = await sendStdinDirect({
+                baseUrl: target.baseUrl,
+                targetId: targetPeerId,
+                stdin,
+                filename: parsed.name,
+                sender: parsed.sender || undefined,
+                pin: target.pin,
+                fetchImpl: effectiveFetchImpl,
+                signal,
+                progress,
+                throttleBytesPerSec: parsed.throttleBytesPerSec,
+                encrypt: parsed.encrypt,
+                passphrase: encryptPassphrase,
+                ...(io.abencChunkSize !== undefined
+                  ? { abencChunkSize: io.abencChunkSize }
+                  : {}),
+              });
+            } else {
+              response = await sendPathsDirect({
+                baseUrl: target.baseUrl,
+                inputPaths: parsed.paths,
+                targetId: targetPeerId,
+                cwd,
+                excludePatterns,
+                git: parsed.git,
+                ...(io.gitBin !== undefined ? { gitBin: io.gitBin } : {}),
+                env,
+                followSymlinks: parsed.followSymlinks,
+                sender: parsed.sender || undefined,
+                pin: target.pin,
+                fetchImpl: effectiveFetchImpl,
+                signal,
+                progress,
+                concurrency: parsed.concurrency,
+                throttleBytesPerSec: parsed.throttleBytesPerSec,
+                highWaterMark: io.highWaterMark,
+                encrypt: parsed.encrypt,
+                passphrase: encryptPassphrase,
+                ...(io.abencChunkSize !== undefined
+                  ? { abencChunkSize: io.abencChunkSize }
+                  : {}),
+              });
+              skippedHidden = Array.isArray(response && response.skippedHidden)
+                ? response.skippedHidden
+                : [];
+              skippedSymlinks = Array.isArray(
+                response && response.skippedSymlinks,
+              )
+                ? response.skippedSymlinks
+                : [];
+              skippedSymlinkDetails = Array.isArray(
+                response && response.skippedSymlinkDetails,
+              )
+                ? response.skippedSymlinkDetails
+                : skippedSymlinks.map((symlinkPath) => ({
+                    path: symlinkPath,
+                    reason: parsed.followSymlinks ? 'broken' : 'not_followed',
+                  }));
+              excludedCount = Number.isFinite(
+                response && response.excludedCount,
+              )
+                ? response.excludedCount
+                : 0;
+            }
+          } else if (isStdinMode) {
             response = await uploadStdin({
               baseUrl: target.baseUrl,
               stdin,
@@ -2546,10 +2661,16 @@ async function runCli(argv, io = {}) {
         if (serverState.started) {
           stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
         }
-        const verb = response && response.staged ? 'Staged' : 'Uploaded';
-        stdout.write(
-          `${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${target.baseUrl}:\n`,
-        );
+        if (response && response.transport === 'direct') {
+          stdout.write(
+            `Streamed ${uploaded.length} file(s) (${formatBytes(totalBytes)}) directly to ${response.targetId || parsed.recipients[0]} via ${target.baseUrl} (no Vault disk write):\n`,
+          );
+        } else {
+          const verb = response && response.staged ? 'Staged' : 'Uploaded';
+          stdout.write(
+            `${verb} ${uploaded.length} file(s) (${formatBytes(totalBytes)}) to ${target.baseUrl}:\n`,
+          );
+        }
         for (const file of uploaded) {
           const suffix = file.resumed ? ', resumed' : '';
           stdout.write(

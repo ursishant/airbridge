@@ -9,7 +9,10 @@ const {
   formatWsErrorMessage,
   closeSocketSafely,
 } = require('./wsPeers');
-const { mapWithConcurrency } = require('../../server/lib/concurrency');
+const {
+  createConcurrencyLimiter,
+  mapWithConcurrency,
+} = require('../../server/lib/concurrency');
 const {
   DEFAULT_CONCURRENCY,
   normalizeSafeRelativePath,
@@ -17,6 +20,10 @@ const {
   encodeRemotePath,
   downloadAndMaybeDecryptFile,
 } = require('./receive');
+const {
+  buildDirectAuthHeaders,
+  declineDirectPipeOffer,
+} = require('./directPipe');
 const { createCachedPassphraseResolver } = require('./e2ee');
 
 const DEFAULT_INITIAL_RECONNECT_DELAY_MS = 500;
@@ -97,6 +104,7 @@ function watchFiles(options) {
     name = 'AirBridge CLI',
     decrypt = false,
     keepEncrypted = false,
+    noDirect = false,
     passphrase = null,
     passphraseEnv = null,
     passphraseFile = null,
@@ -116,6 +124,7 @@ function watchFiles(options) {
     onConnected = null,
     onFileReceived = null,
     onFileError = null,
+    onDirectPipeDeclined = null,
     onReconnecting = null,
   } = options;
 
@@ -156,6 +165,9 @@ function watchFiles(options) {
   const createdDirs = new Set();
   const inFlightDirs = new Map();
   const inFlightBatches = new Set();
+  const runDirectLimited = createConcurrencyLimiter(
+    Math.max(1, Math.floor(Number(concurrency) || DEFAULT_CONCURRENCY)),
+  );
 
   const getPassphrase = createCachedPassphraseResolver({
     passphrase,
@@ -178,6 +190,8 @@ function watchFiles(options) {
     let reconnectAttempt = 0;
     let hasConnectedOnce = false;
     let downloadsCompleted = 0;
+    let activeClientId = null;
+    let activeDeviceToken = null;
 
     const detachActiveSocket = (forceClose = false) => {
       for (const unsub of activeUnsubscribers.splice(0)) {
@@ -328,6 +342,173 @@ function watchFiles(options) {
       });
     };
 
+    const handleDirectPipeOffer = (msg) => {
+      if (stopping || settled) return;
+      const offer = msg && typeof msg.offer === 'object' ? msg.offer : null;
+      const pipeId =
+        offer && typeof offer.pipeId === 'string' ? offer.pipeId.trim() : '';
+      if (!pipeId) return;
+
+      const downloadToken =
+        typeof msg.downloadToken === 'string' ? msg.downloadToken.trim() : '';
+      const sender =
+        typeof offer.senderName === 'string' && offer.senderName.trim()
+          ? offer.senderName.trim()
+          : null;
+      const senderDeviceId =
+        typeof offer.senderId === 'string' && offer.senderId.trim()
+          ? offer.senderId.trim()
+          : null;
+      const batchId =
+        typeof offer.batchId === 'string' && offer.batchId.trim()
+          ? offer.batchId.trim()
+          : null;
+      const rawRelPath =
+        typeof offer.relativePath === 'string' && offer.relativePath.trim()
+          ? offer.relativePath.trim()
+          : typeof offer.filename === 'string' && offer.filename.trim()
+            ? offer.filename.trim()
+            : 'transfer.bin';
+      const identity =
+        activeDeviceToken || activeClientId
+          ? {
+              ...(activeDeviceToken ? { deviceToken: activeDeviceToken } : {}),
+              ...(activeClientId ? { deviceId: activeClientId } : {}),
+            }
+          : null;
+
+      if (noDirect) {
+        const declinePromise = declineDirectPipeOffer({
+          baseUrl,
+          pipeId,
+          reason: 'declined',
+          pin,
+          identity,
+          fetchImpl,
+          signal,
+        })
+          .then(() => {
+            if (typeof onDirectPipeDeclined === 'function') {
+              onDirectPipeDeclined({
+                pipeId,
+                remotePath: rawRelPath,
+                sender,
+                senderDeviceId,
+                transport: 'direct',
+                ...(batchId ? { batchId } : {}),
+              });
+            }
+          })
+          .catch((err) => {
+            if ((stopping || (signal && signal.aborted)) && isAbortError(err)) {
+              return;
+            }
+            if (typeof onFileError === 'function') {
+              onFileError({
+                remotePath: rawRelPath,
+                error: err instanceof Error ? err : new Error(String(err)),
+                sender,
+                senderDeviceId,
+                transport: 'direct',
+                pipeId,
+              });
+            }
+          });
+
+        inFlightBatches.add(declinePromise);
+        declinePromise.finally(() => {
+          inFlightBatches.delete(declinePromise);
+        });
+        return;
+      }
+
+      const transferPromise = runDirectLimited(async () => {
+        if (stopping || settled || (signal && signal.aborted)) {
+          return;
+        }
+        try {
+          let safeRel;
+          let destPath;
+          try {
+            safeRel = normalizeSafeRelativePath(rawRelPath);
+            ({ destPath } = resolveSafeOutputPath(resolvedOutDir, safeRel));
+          } catch (pathErr) {
+            await declineDirectPipeOffer({
+              baseUrl,
+              pipeId,
+              reason: 'declined',
+              pin,
+              identity,
+              fetchImpl,
+            }).catch(() => {});
+            throw pathErr;
+          }
+
+          const downloadUrl = `${baseUrl}/api/direct-pipe/${encodeURIComponent(pipeId)}/download${downloadToken ? `?tok=${encodeURIComponent(downloadToken)}` : ''}`;
+          const extraHeaders = identity
+            ? buildDirectAuthHeaders(null, identity)
+            : {};
+
+          const res = await downloadAndMaybeDecryptFile({
+            url: downloadUrl,
+            destPath,
+            remotePath: safeRel,
+            outDir: resolvedOutDir,
+            overwrite,
+            rename,
+            resume: false,
+            verify,
+            pin,
+            extraHeaders,
+            decrypt,
+            keepEncrypted,
+            getPassphrase,
+            createdDirs,
+            inFlightDirs,
+            fetchImpl,
+            signal,
+            maxRetries: 0,
+          });
+          downloadsCompleted += 1;
+          if (typeof onFileReceived === 'function') {
+            onFileReceived({
+              remotePath: safeRel,
+              localPath: res.localPath,
+              size: res.size,
+              renamed: res.decrypted
+                ? Boolean(res.renamed)
+                : res.localPath !== destPath,
+              ...(res.decrypted ? { decrypted: true } : {}),
+              sender,
+              senderDeviceId,
+              transport: 'direct',
+              pipeId,
+              ...(batchId ? { batchId } : {}),
+            });
+          }
+        } catch (err) {
+          if ((stopping || (signal && signal.aborted)) && isAbortError(err)) {
+            return;
+          }
+          if (typeof onFileError === 'function') {
+            onFileError({
+              remotePath: rawRelPath,
+              error: err instanceof Error ? err : new Error(String(err)),
+              sender,
+              senderDeviceId,
+              transport: 'direct',
+              pipeId,
+            });
+          }
+        }
+      });
+
+      inFlightBatches.add(transferPromise);
+      transferPromise.finally(() => {
+        inFlightBatches.delete(transferPromise);
+      });
+    };
+
     const scheduleReconnect = (reason) => {
       if (stopping || settled) return;
       clearReconnectTimer();
@@ -387,6 +568,14 @@ function watchFiles(options) {
             if (msg.type === 'init') {
               const clientId =
                 msg.clientId || (msg.deviceInfo && msg.deviceInfo.id) || null;
+              activeClientId = clientId;
+              activeDeviceToken =
+                (typeof msg.deviceToken === 'string' &&
+                  msg.deviceToken.trim()) ||
+                (msg.serverInfo &&
+                  typeof msg.serverInfo.deviceToken === 'string' &&
+                  msg.serverInfo.deviceToken.trim()) ||
+                null;
               const reconnected = hasConnectedOnce;
               hasConnectedOnce = true;
               reconnectAttempt = 0;
@@ -403,6 +592,11 @@ function watchFiles(options) {
 
             if (msg.type === 'files_uploaded') {
               handleFilesUploaded(msg);
+              return;
+            }
+
+            if (msg.type === 'direct_pipe_offer') {
+              handleDirectPipeOffer(msg);
               return;
             }
 

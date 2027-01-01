@@ -61,6 +61,7 @@ const CLI_SPEC = Object.freeze({
       ]),
       examples: Object.freeze([
         'airbridge send ./report.pdf ./photos',
+        'airbridge send --direct --to <deviceId> ./archive.tar.zst',
         'airbridge send --qr --qr-pin 1234 ./archive.zip',
         'echo "hello" | airbridge send --name note.txt -',
       ]),
@@ -112,6 +113,7 @@ const CLI_SPEC = Object.freeze({
       examples: Object.freeze([
         'airbridge watch --out ./incoming',
         'airbridge receive --rename --notify',
+        'airbridge watch --out ./incoming --no-direct',
       ]),
     }),
     Object.freeze({
@@ -573,6 +575,15 @@ const CLI_SPEC = Object.freeze({
       description: 'Disable streaming ZIP extraction for folder/--all pulls',
     }),
     Object.freeze({
+      flags: Object.freeze(['--no-direct']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Download & Watch',
+      commands: Object.freeze(['watch']),
+      description:
+        'Decline incoming Direct Pipe offers instead of streaming them directly',
+    }),
+    Object.freeze({
       flags: Object.freeze(['--encrypt']),
       valueType: 'boolean',
       repeatable: false,
@@ -637,6 +648,15 @@ const CLI_SPEC = Object.freeze({
       commands: Object.freeze(['send']),
       description:
         'Restrict upload to comma-separated device ID(s) (repeatable)',
+    }),
+    Object.freeze({
+      flags: Object.freeze(['--direct']),
+      valueType: 'boolean',
+      repeatable: false,
+      group: 'Upload & QR Share',
+      commands: Object.freeze(['send']),
+      description:
+        'Stream directly to one online peer without writing to host Vault disk (requires single --to)',
     }),
     Object.freeze({
       flags: Object.freeze(['--name']),
@@ -1524,6 +1544,39 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
   }
 
   if (parsed.command === 'send') {
+    if (parsed.direct) {
+      if (parsed.recipients.length === 0) {
+        throw new Error(
+          '--direct requires a single target peer via --to <deviceId> (run "airbridge peers" to find online device IDs).',
+        );
+      }
+      if (parsed.recipients.length > 1) {
+        throw new Error(
+          `--direct supports only a single --to recipient (received ${parsed.recipients.length}). Omit --direct to share with multiple peers via Vault.`,
+        );
+      }
+      if (parsed.qr) {
+        throw new Error(
+          'Cannot combine --direct with --qr (Direct Pipe transfers do not store files in host Vault).',
+        );
+      }
+      if (parsed.wait || parsed.waitTimeoutMs !== null) {
+        throw new Error(
+          'Cannot combine --direct with --wait (Direct Pipe streams directly to the peer without a Vault share link).',
+        );
+      }
+      if (parsed.ephemeral) {
+        throw new Error(
+          'Cannot combine --direct with --ephemeral (Direct Pipe transfers never write to host Vault disk).',
+        );
+      }
+      if (parsed.resume) {
+        throw new Error(
+          'Cannot combine --direct with --resume (resumable uploads are only supported for Vault transfers).',
+        );
+      }
+    }
+
     if (
       parsed.qrSingleUse &&
       parsed.qrMaxDownloads !== null &&
@@ -2370,6 +2423,8 @@ function parseArgs(argv, env = process.env) {
     waitTimeout: null,
     waitTimeoutMs: null,
     ephemeral: false,
+    direct: false,
+    noDirect: false,
     recipients: [],
     host: envHost || DEFAULT_HOST,
     port: defaultPort,
@@ -2566,6 +2621,18 @@ function parseArgs(argv, env = process.env) {
 
     if (arg === '--ephemeral') {
       parsed.ephemeral = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--direct') {
+      parsed.direct = true;
+      explicitFlags.push(arg);
+      continue;
+    }
+
+    if (arg === '--no-direct') {
+      parsed.noDirect = true;
       explicitFlags.push(arg);
       continue;
     }
