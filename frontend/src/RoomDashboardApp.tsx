@@ -2332,6 +2332,7 @@ const RoomDashboardContent: React.FC = () => {
               isMobile={isAndroid || isMobileDevice()}
               onInstall={handleInstallPwa}
               onDismiss={handleDismissPwaBanner}
+              capabilities={serverInfo?.capabilities}
             />
           </Suspense>
         )}

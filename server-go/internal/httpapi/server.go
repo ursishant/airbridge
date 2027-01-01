@@ -727,6 +727,7 @@ func (s *Server) serverCapabilities() map[string]any {
 		"remoteHostCommands":       true,
 		"remoteHostCommandPresets": s.supportedRemoteHostCommandPresets(),
 		"remoteInputControl":       s.hub.InputCapabilities(),
+		"iosShortcutShare":         false,
 	}
 }
 

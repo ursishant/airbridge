@@ -230,6 +230,7 @@ describe('remote host commands stateStore & serverInfo', () => {
 
     const info = buildInfo({ req: null, state: {} });
     assert.equal(info.capabilities.remoteHostCommands, true);
+    assert.equal(info.capabilities.iosShortcutShare, true);
     assert.deepEqual(info.capabilities.remoteHostCommandPresets, [
       'lock',
       'sleep',

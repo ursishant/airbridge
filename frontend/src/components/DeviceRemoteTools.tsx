@@ -16,6 +16,7 @@ import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { getRemoteInputCapabilities } from '../utils/remoteInput';
 import { normalizeHandoffUrl } from '../utils/urlLinks';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
+import { IosShortcutGuideCard } from './IosShortcutGuideCard';
 import { RemoteHostCommandsCard } from './RemoteHostCommandsCard';
 import { RemoteInputCard } from './RemoteInputCard';
 import { RemoteMediaCard } from './RemoteMediaCard';
@@ -132,6 +133,10 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const supportsRemoteInput = isCapabilitySupported(
     serverInfo?.capabilities,
     'remoteInputControl'
+  );
+  const supportsIosShortcut = isCapabilitySupported(
+    serverInfo?.capabilities,
+    'iosShortcutShare'
   );
   const remoteInputCapabilities = getRemoteInputCapabilities(
     serverInfo?.capabilities
@@ -595,6 +600,13 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               </p>
             )}
           </div>
+
+          {supportsIosShortcut && (
+            <IosShortcutGuideCard
+              variant="tools"
+              isConnected={isConnected}
+            />
+          )}
         </div>
       </div>
     </div>

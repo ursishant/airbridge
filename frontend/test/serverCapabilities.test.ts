@@ -9,6 +9,10 @@ import {
   type ServerCapabilityKey,
 } from '../src/utils/serverCapabilities.ts';
 import { requestHostAction } from '../src/utils/hostActions.ts';
+import {
+  ShortcutTokenError,
+  defaultMintShortcutToken,
+} from '../src/utils/iosShortcut.ts';
 import { runNetworkDiagnostics } from '../src/utils/networkDiagnostics.ts';
 import { mintJoinTicket } from '../src/utils/pairing.ts';
 
@@ -26,6 +30,7 @@ const ALL_CAPABILITY_KEYS: ServerCapabilityKey[] = [
   'openInFinder',
   'folderPicker',
   'openUrl',
+  'iosShortcutShare',
 ];
 
 describe('serverCapabilities defaults and lookup', () => {
@@ -43,12 +48,14 @@ describe('serverCapabilities defaults and lookup', () => {
       applyFirewallRule: false,
       openInFinder: false,
       openUrl: false,
+      iosShortcutShare: false,
       hostDiagnostics: true,
     };
     assert.equal(isCapabilitySupported(partial, 'qrJoinTickets'), false);
     assert.equal(isCapabilitySupported(partial, 'applyFirewallRule'), false);
     assert.equal(isCapabilitySupported(partial, 'openInFinder'), false);
     assert.equal(isCapabilitySupported(partial, 'openUrl'), false);
+    assert.equal(isCapabilitySupported(partial, 'iosShortcutShare'), false);
     assert.equal(isCapabilitySupported(partial, 'hostDiagnostics'), true);
     assert.equal(isCapabilitySupported(partial, 'roomSettings'), true);
     assert.equal(isCapabilitySupported(partial, 'networkSettings'), true);
@@ -239,5 +246,62 @@ describe('capability-gated utilities', () => {
     const diagProbe = result.probes.find((p) => p.id === 'host_diagnostics');
     assert.equal(diagProbe?.status, 'pass');
     assert.match(diagProbe?.summary || '', /not available/i);
+  });
+
+  it('defaultMintShortcutToken maps HTTP 501 / FEATURE_UNAVAILABLE to a non-retryable ShortcutTokenError', async () => {
+    await assert.rejects(
+      () =>
+        defaultMintShortcutToken({
+          fallbackMessage: 'Could not mint shortcut token. Tap Retry.',
+          unavailableMessage: 'This action is not available on this server.',
+          headers: { 'Content-Type': 'application/json' },
+          fetchImpl: async () =>
+            new Response(
+              JSON.stringify({
+                code: FEATURE_UNAVAILABLE_CODE,
+                error: 'Not implemented yet in Go server',
+              }),
+              { status: 501, headers: { 'Content-Type': 'application/json' } }
+            ),
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof ShortcutTokenError);
+        assert.equal(err.status, 501);
+        assert.equal(err.unavailable, true);
+        assert.equal(err.message, 'This action is not available on this server.');
+        return true;
+      }
+    );
+
+    await assert.rejects(
+      () =>
+        defaultMintShortcutToken({
+          fallbackMessage: 'Could not mint shortcut token. Tap Retry.',
+          unavailableMessage: 'This action is not available on this server.',
+          headers: { 'Content-Type': 'application/json' },
+          fetchImpl: async () =>
+            new Response(JSON.stringify({ error: 'Temporary error' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof ShortcutTokenError);
+        assert.equal(err.status, 500);
+        assert.equal(err.unavailable, false);
+        assert.equal(err.message, 'Temporary error');
+        return true;
+      }
+    );
+
+    const okResult = await defaultMintShortcutToken({
+      headers: { 'Content-Type': 'application/json' },
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ token: 'sc_tok_123', expiresInMs: 60000 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+    assert.deepEqual(okResult, { token: 'sc_tok_123', expiresInMs: 60000 });
   });
 });

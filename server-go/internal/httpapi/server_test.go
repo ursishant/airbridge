@@ -297,6 +297,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 		"openUrl":            true,
 		"remoteMediaControl": true,
 		"remoteHostCommands": true,
+		"iosShortcutShare":   false,
 	}
 	if len(info.Capabilities) != len(expectedFlags)+2 {
 		t.Fatalf("expected %d capability entries, got %d: %#v", len(expectedFlags)+2, len(info.Capabilities), info.Capabilities)
@@ -335,6 +336,7 @@ func TestInfoCapabilitiesAndUnmatchedAPI(t *testing.T) {
 	}{
 		{http.MethodGet, "/api"},
 		{http.MethodPost, "/api/nonexistent-endpoint"},
+		{http.MethodPost, "/api/shortcut-token"},
 	}
 	for _, tc := range unmatchedCases {
 		req, err := http.NewRequest(tc.method, srv.URL+tc.path, nil)

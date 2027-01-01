@@ -25,6 +25,9 @@ import type { TranslationKey } from '../src/i18n/types.ts';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MANIFEST_PATH = path.resolve(__dirname, '../public/manifest.webmanifest');
 const PWA_BANNER_PATH = path.resolve(__dirname, '../src/components/PwaInstallBanner.tsx');
+const SHORTCUT_CARD_PATH = path.resolve(__dirname, '../src/components/IosShortcutGuideCard.tsx');
+const REMOTE_TOOLS_PATH = path.resolve(__dirname, '../src/components/DeviceRemoteTools.tsx');
+const ROOM_DASHBOARD_PATH = path.resolve(__dirname, '../src/RoomDashboardApp.tsx');
 
 describe('PWA install eligibility and helpers', () => {
   it('shows native install banner on desktop and Android when beforeinstallprompt is available', () => {
@@ -311,12 +314,15 @@ describe('PWA install eligibility and helpers', () => {
       'app.iosShortcutGuideTitle',
       'app.iosShortcutGuideSubtitle',
       'app.iosShortcutUrlLabel',
+      'app.iosShortcutHeaderLabel',
       'app.iosShortcutTokenLabel',
       'app.iosShortcutTokenLoading',
       'app.iosShortcutTokenError',
       'app.iosShortcutStep1',
       'app.iosShortcutStep2',
       'app.iosShortcutStep3',
+      'app.iosShortcutAdvancedSummary',
+      'app.iosShortcutAdvancedBody',
       'app.shortcutUploadedOne',
       'app.shortcutUploadedMany',
     ];
@@ -329,11 +335,36 @@ describe('PWA install eligibility and helpers', () => {
       }
     }
 
+    // English setup steps use plain Apple Shortcuts language rather than raw JSON / header jargon
+    const enStep2 = translate('en', 'app.iosShortcutStep2');
+    const enStep3 = translate('en', 'app.iosShortcutStep3');
+    const enAdvanced = translate('en', 'app.iosShortcutAdvancedBody');
+    assert.equal(enStep2.includes('JSON'), false);
+    assert.equal(enStep2.includes('X-AirBridge-Shortcut-Token'), false);
+    assert.equal(enStep3.includes('JSON'), false);
+    assert.ok(enAdvanced.includes('deepLink'));
+
     const bannerSource = fs.readFileSync(PWA_BANNER_PATH, 'utf8');
     assert.ok(bannerSource.includes('data-ios-shortcut-toggle="true"'));
     assert.ok(bannerSource.includes('data-ios-shortcut-guide="true"'));
     assert.ok(bannerSource.includes('onMintShortcutToken'));
     assert.ok(bannerSource.includes('shortcutEndpointUrl'));
+    assert.ok(bannerSource.includes("isCapabilitySupported(capabilities, 'iosShortcutShare')"));
+    assert.ok(bannerSource.includes('IosShortcutGuideCard'));
+
+    const dashboardSource = fs.readFileSync(ROOM_DASHBOARD_PATH, 'utf8');
+    assert.ok(dashboardSource.includes('capabilities={serverInfo?.capabilities}'));
+
+    const remoteToolsSource = fs.readFileSync(REMOTE_TOOLS_PATH, 'utf8');
+    assert.ok(remoteToolsSource.includes("'iosShortcutShare'"));
+    assert.ok(remoteToolsSource.includes('IosShortcutGuideCard'));
+
+    const cardSource = fs.readFileSync(SHORTCUT_CARD_PATH, 'utf8');
+    assert.ok(cardSource.includes('data-ios-shortcut-copy="url"'));
+    assert.ok(cardSource.includes('data-ios-shortcut-copy="header"'));
+    assert.ok(cardSource.includes('data-ios-shortcut-copy="token"'));
+    assert.ok(cardSource.includes('data-ios-shortcut-advanced="true"'));
+    assert.ok(cardSource.includes('isFeatureUnavailable'));
   });
 
   it('clears deferredPrompt on accepted, dismissed, and rejected install prompt outcomes', async () => {
