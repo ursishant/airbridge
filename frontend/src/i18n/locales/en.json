@@ -1787,7 +1787,6 @@
   "ws.inputErrorFailed": "Remote input failed on host",
   "tools.inputTitle": "Remote Input",
   "tools.inputDesc": "Touchpad, keyboard & presenter for {host}",
-  "tools.inputHostToggleAria": "Allow remote input on this host",
   "tools.inputDisabledHostHint": "Off by default. Enable to allow remote cursor, keyboard & slides.",
   "tools.inputDisabledPeerNotice": "Remote input is off on {host}. Ask the host to enable it.",
   "tools.inputPermissionTitle": "OS input permission required",
@@ -1824,5 +1823,16 @@
   "tools.inputHostBannerActive": "{name} is controlling this computer",
   "tools.inputHostBannerShortcut": "Ctrl+Shift+Esc to revoke",
   "tools.inputHostBannerDisable": "Disable",
-  "tools.inputUnknownPeer": "A connected device"
+  "tools.inputUnknownPeer": "A connected device",
+  "tools.inputPointerControls": "Pointer Controls",
+  "tools.inputStepSizeAria": "Pointer step size",
+  "tools.inputStepFine": "Fine",
+  "tools.inputStepCoarse": "Coarse",
+  "tools.inputMoveUp": "Move pointer up",
+  "tools.inputMoveDown": "Move pointer down",
+  "tools.inputMoveLeft": "Move pointer left",
+  "tools.inputMoveRight": "Move pointer right",
+  "tools.inputScrollUp": "Scroll Up",
+  "tools.inputScrollDown": "Scroll Down",
+  "tools.inputEscapeToClose": "Escape to close"
 }

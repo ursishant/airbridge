@@ -185,4 +185,51 @@ describe('ARIA menu & aria-busy focus-preservation contracts', () => {
     assert.equal(src.includes('bg-emerald-500'), false, 'RemoteMediaCard must not hardcode bg-emerald-500');
     assert.equal(src.includes('bg-zinc-500/70'), false, 'RemoteMediaCard must not hardcode bg-zinc-500/70');
   });
+
+  it('RemoteInputCard adopts useTabList, AccessiblePointerPad, RemoteInputDialog, SwitchTrack, getAsyncActionControlState, and --accent-on', () => {
+    const src = readSrc('components/RemoteInputCard.tsx');
+    const padSrc = readSrc('components/AccessiblePointerPad.tsx');
+    const dialogSrc = readSrc('components/RemoteInputDialog.tsx');
+
+    assert.match(src, /import\s*\{[^}]*useTabList[^}]*\}\s*from\s*'\.\.\/hooks\/useTabList'/);
+    assert.match(src, /import\s*\{[^}]*SwitchTrack[^}]*\}\s*from\s*'\.\/InteractiveSurface'/);
+    assert.match(src, /import\s*\{\s*AccessiblePointerPad\s*\}\s*from\s*'\.\/AccessiblePointerPad'/);
+    assert.match(src, /import\s*\{\s*RemoteInputDialog\s*\}\s*from\s*'\.\/RemoteInputDialog'/);
+    assert.match(src, /getAsyncActionControlState\(\s*!isHost \|\| !canUpdateRoomSettings \|\| !onUpdateRoomSettings,\s*togglingSetting\s*\)/s);
+    assert.equal(src.includes('disabled={togglingSetting}'), false, 'RemoteInputCard host switch must not bind native disabled directly to togglingSetting');
+    assert.equal(src.includes('text-white'), false, 'RemoteInputCard must use --accent-on instead of text-white');
+    assert.equal(src.includes('role="application"'), false, 'RemoteInputCard must not use role="application"');
+    assert.equal(src.includes('bg-emerald-500'), false, 'RemoteInputCard must not hardcode bg-emerald-500');
+    assert.equal(src.includes('bg-zinc-500/70'), false, 'RemoteInputCard must not hardcode bg-zinc-500/70');
+
+    const toggleMatch = src.match(/<button[\s\S]*?data-testid="remote-input-host-toggle"[\s\S]*?<\/button>/);
+    assert.ok(toggleMatch, 'Expected remote-input-host-toggle button in RemoteInputCard.tsx');
+    assert.match(toggleMatch[0], /disabled=\{hostToggleControlState\.disabled\}/);
+    assert.match(toggleMatch[0], /aria-disabled=\{hostToggleControlState\['aria-disabled'\]\}/);
+    assert.match(toggleMatch[0], /aria-busy=\{hostToggleControlState\['aria-busy'\]\}/);
+    assert.match(toggleMatch[0], /<SwitchTrack checked=\{allowRemoteInput\} \/>/);
+
+    assert.match(padSrc, /role="group"/);
+    assert.equal(padSrc.includes('role="application"'), false, 'AccessiblePointerPad must use role="group" instead of role="application"');
+    assert.match(padSrc, /tabIndex=\{0\}/);
+    assert.match(padSrc, /INTERACTIVE_FOCUS_RING_CLASS/);
+    assert.match(padSrc, /text-\[var\(--accent-on\)\]/);
+
+    assert.match(dialogSrc, /import\s*\{\s*AccessibleModal\s*\}\s*from\s*'\.\/AccessibleModal'/);
+    assert.match(dialogSrc, /<AccessibleModal/);
+    assert.match(dialogSrc, /ariaLabelledBy=\{titleId\}/);
+  });
+
+  it('RemoteInputHostBanner mounts LiveStatusRegion persistently and preserves focus on emergency disable via getAsyncActionControlState', () => {
+    const src = readSrc('components/RemoteInputHostBanner.tsx');
+    assert.match(src, /import\s*\{\s*LiveStatusRegion\s*\}\s*from\s*'\.\/LiveStatusRegion'/);
+    assert.match(src, /import\s*\{\s*getAsyncActionControlState\s*\}\s*from\s*'\.\.\/utils\/aria'/);
+    assert.match(src, /<LiveStatusRegion[\s\S]*?politeness="polite"[\s\S]*?active=\{isActive\}/);
+    assert.equal(src.includes('return null;'), false, 'RemoteInputHostBanner must keep LiveStatusRegion persistently mounted');
+    assert.equal(src.includes('disabled={disabling}'), false, 'Emergency disable button must not use native disabled={disabling}');
+    assert.match(src, /getAsyncActionControlState\(false,\s*disabling\)/);
+    assert.match(src, /disabled=\{disableControlState\.disabled\}/);
+    assert.match(src, /aria-disabled=\{disableControlState\['aria-disabled'\]\}/);
+    assert.match(src, /aria-busy=\{disableControlState\['aria-busy'\]\}/);
+  });
 });

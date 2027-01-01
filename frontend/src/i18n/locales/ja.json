@@ -1787,7 +1787,6 @@
   "ws.inputErrorFailed": "ホストでのリモート入力の実行に失敗しました",
   "tools.inputTitle": "タッチパッド・キーボード・プレゼンター",
   "tools.inputDesc": "{host} のカーソル・入力・スライドを操作",
-  "tools.inputHostToggleAria": "接続端末からのマウス・キーボード・スライド操作を許可",
   "tools.inputDisabledHostHint": "安全のため初期状態は無効です。上で有効にするとカーソル・キーボード・スライド操作を許可します。",
   "tools.inputDisabledPeerNotice": "{host} ではリモート入力が無効です。ホスト側で有効にしてください。",
   "tools.inputPermissionTitle": "OSの入力権限が必要です",
@@ -1824,5 +1823,16 @@
   "tools.inputHostBannerActive": "{name} がこのコンピューターを操作中",
   "tools.inputHostBannerShortcut": "Ctrl+Shift+Esc でいつでも無効化できます",
   "tools.inputHostBannerDisable": "無効化",
-  "tools.inputUnknownPeer": "接続中のデバイス"
+  "tools.inputUnknownPeer": "接続中のデバイス",
+  "tools.inputPointerControls": "ポインター操作",
+  "tools.inputStepSizeAria": "ポインター移動量",
+  "tools.inputStepFine": "精密",
+  "tools.inputStepCoarse": "高速",
+  "tools.inputMoveUp": "ポインターを上へ移動",
+  "tools.inputMoveDown": "ポインターを下へ移動",
+  "tools.inputMoveLeft": "ポインターを左へ移動",
+  "tools.inputMoveRight": "ポインターを右へ移動",
+  "tools.inputScrollUp": "上へスクロール",
+  "tools.inputScrollDown": "下へスクロール",
+  "tools.inputEscapeToClose": "Escapeで閉じる"
 }

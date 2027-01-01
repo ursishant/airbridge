@@ -1787,7 +1787,6 @@
   "ws.inputErrorFailed": "Ferneingabe auf dem Host fehlgeschlagen",
   "tools.inputTitle": "Touchpad, Tastatur & Präsentation",
   "tools.inputDesc": "Steuere Mauszeiger, Tastatur und Folien auf {host}",
-  "tools.inputHostToggleAria": "Gekoppelten Geräten Maus-, Tastatur- und Foliensteuerung erlauben",
   "tools.inputDisabledHostHint": "Standardmäßig aus Sicherheitsgründen deaktiviert. Oben aktivieren für Maus-, Tastatur- und Foliensteuerung.",
   "tools.inputDisabledPeerNotice": "Ferneingabe ist auf {host} deaktiviert. Bitte den Host, sie zu aktivieren.",
   "tools.inputPermissionTitle": "Systemberechtigung erforderlich",
@@ -1824,5 +1823,16 @@
   "tools.inputHostBannerActive": "{name} steuert diesen Computer",
   "tools.inputHostBannerShortcut": "Drücke jederzeit Strg+Umschalt+Esc zum Sperren",
   "tools.inputHostBannerDisable": "Deaktivieren",
-  "tools.inputUnknownPeer": "Ein verbundenes Gerät"
+  "tools.inputUnknownPeer": "Ein verbundenes Gerät",
+  "tools.inputPointerControls": "Zeigersteuerung",
+  "tools.inputStepSizeAria": "Zeiger-Schrittweite",
+  "tools.inputStepFine": "Fein",
+  "tools.inputStepCoarse": "Grob",
+  "tools.inputMoveUp": "Zeiger nach oben bewegen",
+  "tools.inputMoveDown": "Zeiger nach unten bewegen",
+  "tools.inputMoveLeft": "Zeiger nach links bewegen",
+  "tools.inputMoveRight": "Zeiger nach rechts bewegen",
+  "tools.inputScrollUp": "Nach oben scrollen",
+  "tools.inputScrollDown": "Nach unten scrollen",
+  "tools.inputEscapeToClose": "Escape zum Schließen"
 }

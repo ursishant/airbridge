@@ -1787,7 +1787,6 @@
   "ws.inputErrorFailed": "Échec de l’exécution de la saisie à distance",
   "tools.inputTitle": "Pavé tactile, clavier et présentateur",
   "tools.inputDesc": "Contrôlez le curseur, le clavier et les diapositives sur {host}",
-  "tools.inputHostToggleAria": "Autoriser les appareils à contrôler la souris, le clavier et les diapositives",
   "tools.inputDisabledHostHint": "Désactivé par défaut par sécurité. Activez ci-dessus pour autoriser le contrôle du curseur, du clavier et des diapositives.",
   "tools.inputDisabledPeerNotice": "La saisie à distance est désactivée sur {host}. Demandez à l’hôte de l’activer.",
   "tools.inputPermissionTitle": "Autorisation système requise",
@@ -1824,5 +1823,16 @@
   "tools.inputHostBannerActive": "{name} contrôle cet ordinateur",
   "tools.inputHostBannerShortcut": "Appuyez sur Ctrl+Shift+Échap à tout moment pour révoquer",
   "tools.inputHostBannerDisable": "Désactiver",
-  "tools.inputUnknownPeer": "Un appareil connecté"
+  "tools.inputUnknownPeer": "Un appareil connecté",
+  "tools.inputPointerControls": "Commandes du pointeur",
+  "tools.inputStepSizeAria": "Pas de déplacement du pointeur",
+  "tools.inputStepFine": "Fin",
+  "tools.inputStepCoarse": "Large",
+  "tools.inputMoveUp": "Déplacer le pointeur vers le haut",
+  "tools.inputMoveDown": "Déplacer le pointeur vers le bas",
+  "tools.inputMoveLeft": "Déplacer le pointeur vers la gauche",
+  "tools.inputMoveRight": "Déplacer le pointeur vers la droite",
+  "tools.inputScrollUp": "Défiler vers le haut",
+  "tools.inputScrollDown": "Défiler vers le bas",
+  "tools.inputEscapeToClose": "Échap pour fermer"
 }

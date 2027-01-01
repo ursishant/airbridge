@@ -1787,7 +1787,6 @@
   "ws.inputErrorFailed": "在主机上执行远程输入失败",
   "tools.inputTitle": "远程触控板、键盘与演示器",
   "tools.inputDesc": "控制 {host} 的光标、输入和幻灯片",
-  "tools.inputHostToggleAria": "允许配对设备控制此主机的鼠标、键盘和幻灯片",
   "tools.inputDisabledHostHint": "出于安全默认关闭。开启后允许配对设备控制光标、键盘和幻灯片。",
   "tools.inputDisabledPeerNotice": "{host} 已关闭远程输入。请让主机开启此功能。",
   "tools.inputPermissionTitle": "需要系统输入权限",
@@ -1824,5 +1823,16 @@
   "tools.inputHostBannerActive": "{name} 正在控制此电脑",
   "tools.inputHostBannerShortcut": "随时按 Ctrl+Shift+Esc 立即撤销",
   "tools.inputHostBannerDisable": "禁用",
-  "tools.inputUnknownPeer": "已连接的设备"
+  "tools.inputUnknownPeer": "已连接的设备",
+  "tools.inputPointerControls": "指针控制",
+  "tools.inputStepSizeAria": "指针步长",
+  "tools.inputStepFine": "精细",
+  "tools.inputStepCoarse": "快速",
+  "tools.inputMoveUp": "向上移动指针",
+  "tools.inputMoveDown": "向下移动指针",
+  "tools.inputMoveLeft": "向左移动指针",
+  "tools.inputMoveRight": "向右移动指针",
+  "tools.inputScrollUp": "向上滚动",
+  "tools.inputScrollDown": "向下滚动",
+  "tools.inputEscapeToClose": "按 Escape 关闭"
 }

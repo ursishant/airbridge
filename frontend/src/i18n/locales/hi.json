@@ -1787,7 +1787,6 @@
   "ws.inputErrorFailed": "होस्ट पर रिमोट इनपुट चलाने में विफल",
   "tools.inputTitle": "रिमोट टचपैड, कीबोर्ड और प्रेज़ेंटर",
   "tools.inputDesc": "{host} पर कर्सर, टाइपिंग और स्लाइड नियंत्रित करें",
-  "tools.inputHostToggleAria": "अन्य उपकरणों को माउस, कीबोर्ड और स्लाइड नियंत्रित करने की अनुमति दें",
   "tools.inputDisabledHostHint": "सुरक्षा के लिए डिफ़ॉल्ट रूप से बंद है। कर्सर, कीबोर्ड और स्लाइड नियंत्रण के लिए ऊपर चालू करें।",
   "tools.inputDisabledPeerNotice": "{host} पर रिमोट इनपुट बंद है। होस्ट से इसे चालू करने के लिए कहें।",
   "tools.inputPermissionTitle": "OS इनपुट अनुमति आवश्यक है",
@@ -1824,5 +1823,16 @@
   "tools.inputHostBannerActive": "{name} इस कंप्यूटर को नियंत्रित कर रहा है",
   "tools.inputHostBannerShortcut": "रद्द करने के लिए कभी भी Ctrl+Shift+Esc दबाएँ",
   "tools.inputHostBannerDisable": "बंद करें",
-  "tools.inputUnknownPeer": "एक जुड़ा हुआ उपकरण"
+  "tools.inputUnknownPeer": "एक जुड़ा हुआ उपकरण",
+  "tools.inputPointerControls": "पॉइंटर नियंत्रण",
+  "tools.inputStepSizeAria": "पॉइंटर चरण आकार",
+  "tools.inputStepFine": "सूक्ष्म",
+  "tools.inputStepCoarse": "बड़ा",
+  "tools.inputMoveUp": "पॉइंटर ऊपर ले जाएं",
+  "tools.inputMoveDown": "पॉइंटर नीचे ले जाएं",
+  "tools.inputMoveLeft": "पॉइंटर बाएं ले जाएं",
+  "tools.inputMoveRight": "पॉइंटर दाएं ले जाएं",
+  "tools.inputScrollUp": "ऊपर स्क्रॉल करें",
+  "tools.inputScrollDown": "नीचे स्क्रॉल करें",
+  "tools.inputEscapeToClose": "बंद करने के लिए Escape दबाएं"
 }

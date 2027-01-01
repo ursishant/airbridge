@@ -1787,7 +1787,6 @@
   "ws.inputErrorFailed": "فشل تنفيذ الإدخال عن بُعد على المضيف",
   "tools.inputTitle": "لوحة اللمس ولوحة المفاتيح والعرض عن بُعد",
   "tools.inputDesc": "تحكم في المؤشر والكتابة والشرائح على {host}",
-  "tools.inputHostToggleAria": "السماح للأجهزة بالتحكم في الماوس ولوحة المفاتيح والشرائح",
   "tools.inputDisabledHostHint": "معطل افتراضياً للأمان. فعّله أعلاه للسماح بالتحكم في المؤشر ولوحة المفاتيح والشرائح.",
   "tools.inputDisabledPeerNotice": "الإدخال عن بُعد متوقف على {host}. اطلب من المضيف تفعيله.",
   "tools.inputPermissionTitle": "مطلوب إذن الإدخال من النظام",
@@ -1824,5 +1823,16 @@
   "tools.inputHostBannerActive": "{name} يتحكم في هذا الحاسوب",
   "tools.inputHostBannerShortcut": "اضغط Ctrl+Shift+Esc في أي وقت للإلغاء",
   "tools.inputHostBannerDisable": "تعطيل",
-  "tools.inputUnknownPeer": "جهاز متصل"
+  "tools.inputUnknownPeer": "جهاز متصل",
+  "tools.inputPointerControls": "عناصر تحكم المؤشر",
+  "tools.inputStepSizeAria": "حجم خطوة المؤشر",
+  "tools.inputStepFine": "دقيق",
+  "tools.inputStepCoarse": "واسع",
+  "tools.inputMoveUp": "تحريك المؤشر لأعلى",
+  "tools.inputMoveDown": "تحريك المؤشر لأسفل",
+  "tools.inputMoveLeft": "تحريك المؤشر لليسار",
+  "tools.inputMoveRight": "تحريك المؤشر لليمين",
+  "tools.inputScrollUp": "التمرير لأعلى",
+  "tools.inputScrollDown": "التمرير لأسفل",
+  "tools.inputEscapeToClose": "Escape للإغلاق"
 }
