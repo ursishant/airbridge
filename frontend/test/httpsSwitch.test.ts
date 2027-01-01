@@ -62,7 +62,7 @@ describe('HTTPS origin stability and plain-HTTP upgrade controls', () => {
     assert.ok(!directDropSource.includes('Switch to HTTP'));
   });
 
-  it('wires FileTransfer Switch to HTTPS action to buildHttpsSwitchUrl, transferGuard, and ConfirmModal', () => {
+  it('wires FileTransfer Switch to HTTPS action to buildHttpsSwitchUrl, transferGuard, and HttpsSwitchModal', () => {
     const fileTransferSource = fs.readFileSync(
       path.join(COMPONENTS_DIR, 'FileTransfer.tsx'),
       'utf8'
@@ -75,6 +75,44 @@ describe('HTTPS origin stability and plain-HTTP upgrade controls', () => {
     assert.ok(fileTransferSource.includes('ios-transfer-awake-banner'));
     assert.ok(fileTransferSource.includes('disabled={hasActiveTransfers}'));
     assert.ok(fileTransferSource.includes('showHttpsSwitchConfirm'));
+    assert.ok(fileTransferSource.includes('LazyHttpsSwitchModal'));
+    assert.ok(fileTransferSource.includes('<HttpsSwitchModal'));
+    assert.ok(fileTransferSource.includes("certDownloadHref={serverUrl('/api/office/tls-cert')}"));
+    assert.ok(
+      fileTransferSource.includes("profileDownloadHref={serverUrl('/api/office/tls-cert?format=mobileconfig')}")
+    );
+  });
+
+  it('passes certDownloadHref and profileDownloadHref to TlsFingerprintCard in SecurityTabPanel', () => {
+    const securitySource = fs.readFileSync(
+      path.join(COMPONENTS_DIR, 'SecurityTabPanel.tsx'),
+      'utf8'
+    );
+    const cardMatch = securitySource.match(/<TlsFingerprintCard[\s\S]*?\/>/);
+    assert.ok(cardMatch, 'Expected TlsFingerprintCard in SecurityTabPanel.tsx');
+    assert.ok(
+      cardMatch[0].includes("certDownloadHref={serverUrl('/api/office/tls-cert')}"),
+      'SecurityTabPanel must pass certDownloadHref to TlsFingerprintCard'
+    );
+    assert.ok(
+      cardMatch[0].includes("profileDownloadHref={serverUrl('/api/office/tls-cert?format=mobileconfig')}"),
+      'SecurityTabPanel must pass profileDownloadHref to TlsFingerprintCard'
+    );
+  });
+
+  it('uses tlsTrust helpers and OS tabs inside HttpsSwitchModal', () => {
+    const modalSource = fs.readFileSync(
+      path.join(COMPONENTS_DIR, 'HttpsSwitchModal.tsx'),
+      'utf8'
+    );
+    assert.ok(modalSource.includes('detectTlsTrustPlatform'));
+    assert.ok(modalSource.includes('buildTlsCertInstallTarget'));
+    assert.ok(modalSource.includes("t('tlsTrust.osIos')"));
+    assert.ok(modalSource.includes("t('tlsTrust.osAndroid')"));
+    assert.ok(modalSource.includes("t('tlsTrust.osDesktop')"));
+    assert.ok(modalSource.includes("t('tlsTrust.iosStep1')"));
+    assert.ok(modalSource.includes("t('tlsTrust.androidStep1')"));
+    assert.ok(modalSource.includes("t('tlsTrust.desktopStep1')"));
   });
 
   it('builds valid HTTPS switch URLs for IPv4, hostname, and IPv6 origins', () => {

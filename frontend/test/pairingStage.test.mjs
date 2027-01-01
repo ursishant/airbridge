@@ -667,10 +667,27 @@ try {
   });
   assert.ok(ticketCounter >= 3, 'Expected ticket to rotate upon credential_consumed SSE event');
 
-  // 6. Test SecurityTabPanel exposes 4x4 visual TLS fingerprint card to non-host remote clients while keeping audit log host-only
+  // 6. Test SecurityTabPanel exposes 4x4 visual TLS fingerprint card, cert download, and Trust Setup drawer to non-host remote clients while keeping audit log host-only
   await page.goto(`${baseUrl}/pairing-stage-harness.html?mode=security-remote&theme=dark`, { waitUntil: 'domcontentloaded' });
   await page.getByTestId('tls-fingerprint-grid').waitFor({ state: 'visible' });
   assert.equal(await page.getByTestId('tls-fingerprint-grid').locator('[data-testid="tls-fingerprint-cell"]').count(), 16);
+  const remoteCertLink = page.getByTestId('tls-cert-install-link');
+  await remoteCertLink.waitFor({ state: 'visible' });
+  const remoteCertHref = await remoteCertLink.getAttribute('href');
+  assert.ok(
+    remoteCertHref && remoteCertHref.endsWith('/api/office/tls-cert'),
+    `Expected SecurityTabPanel cert link ending with /api/office/tls-cert, got ${remoteCertHref}`,
+  );
+  const remoteTrustToggle = page.getByTestId('tls-trust-drawer-toggle');
+  await remoteTrustToggle.waitFor({ state: 'visible' });
+  await remoteTrustToggle.click();
+  await page.getByTestId('tls-trust-drawer').waitFor({ state: 'visible' });
+  await page.getByTestId('tls-trust-os-ios').click();
+  const remoteIosHref = await page.getByTestId('tls-trust-drawer-install-link').getAttribute('href');
+  assert.ok(
+    remoteIosHref && remoteIosHref.endsWith('/api/office/tls-cert?format=mobileconfig'),
+    `Expected iOS drawer install href ending with /api/office/tls-cert?format=mobileconfig, got ${remoteIosHref}`,
+  );
   await page.getByTestId('tls-fingerprint-toggle').click();
   await page.getByTestId('tls-fingerprint-hex').waitFor({ state: 'visible' });
   assert.equal((await page.getByTestId('tls-fingerprint-hex').textContent())?.trim(), 'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99');
