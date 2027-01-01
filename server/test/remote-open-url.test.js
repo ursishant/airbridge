@@ -271,13 +271,13 @@ describe('POST /api/open-url opt-in direct launch, validation, rate limiting, an
       assert.equal(validHttpBody.success, true);
       assert.equal(validHttpBody.opened, 'http://example.com/one');
       assert.equal(launchedUrls.at(-1), 'http://example.com/one');
-      assert.ok(
-        auditEvents.some(
-          (e) =>
-            e.type === 'remote_open_url_executed' &&
-            e.detail.includes('dev_phone_1') &&
-            e.detail.includes('http://example.com/one'),
-        ),
+      const executedEvent = auditEvents.find(
+        (e) => e.type === 'remote_open_url_executed',
+      );
+      assert.ok(executedEvent);
+      assert.equal(
+        executedEvent.detail,
+        'Opened remote URL "http://example.com/one" requested by dev_phone_1',
       );
 
       // 5. Reject unsafe schemes, empty hostnames, control chars, and oversized URLs with 400
