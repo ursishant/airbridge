@@ -528,6 +528,10 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		canon := share.NormalizeCanonicalRelPath(st.Path)
+		if !st.IsDirectory && s.isShareTargetedExcluded(canon) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Targeted files cannot be shared via public link"})
+			return
+		}
 		if _, dup := seen[canon]; dup {
 			continue
 		}
@@ -1088,10 +1092,10 @@ func (s *Server) resolveShareTarget(w http.ResponseWriter, r *http.Request, link
 		}
 		targetRel = target.RelPath + "/" + subPath
 		baseName = path.Base(subPath)
-		if !opts.requireDirectory && s.isShareTargetedExcluded(targetRel) {
-			writeShareTargetError(w, http.StatusNotFound, "not_found", "The requested item was not found", "", opts.omitStatusField)
-			return shareTargetResult{}, false
-		}
+	}
+	if !opts.requireDirectory && (subPath != "" || !target.IsDirectory) && s.isShareTargetedExcluded(targetRel) {
+		writeShareTargetError(w, http.StatusNotFound, "not_found", "The requested item was not found", "", opts.omitStatusField)
+		return shareTargetResult{}, false
 	}
 
 	return shareTargetResult{
@@ -1593,7 +1597,9 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 		for _, it := range items {
 			rawPaths = append(rawPaths, it.RelPath)
 		}
-		plan, err := store.PlanBatchPaths(rawPaths)
+		plan, err := store.PlanBatchPathsFiltered(rawPaths, func(vaultRel string) bool {
+			return !s.isShareTargetedExcluded(vaultRel)
+		})
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
 			return
@@ -1609,9 +1615,15 @@ func (s *Server) handleShareDownload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if res.subPath == "" && res.target.IsDirectory {
-		plan, err := store.PlanFolderZip(res.target.RelPath)
+		plan, err := store.PlanFolderZipFiltered(res.target.RelPath, func(vaultRel string) bool {
+			return !s.isShareTargetedExcluded(vaultRel)
+		})
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "The shared item is no longer available"})
+			return
+		}
+		if len(plan.Entries) == 0 {
+			writeJSON(w, http.StatusNotFound, map[string]string{"status": "not_found", "error": "No files available in shared folder"})
 			return
 		}
 		s.serveSharePlannedZip(w, r, store, tok, plan, func(share.Link) string {
