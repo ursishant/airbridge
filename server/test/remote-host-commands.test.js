@@ -445,3 +445,313 @@ describe('POST /api/remote-commands/preset and host-only room-settings', () => {
     }
   });
 });
+
+describe('custom host commands config loader, reload, and execution', () => {
+  beforeEach(() => {
+    clearSecurityEvents();
+  });
+
+  it('loads and validates custom-commands.json, skips malformed entries with warnings, enforces 32-command cap, and hides executable/args', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-customcmd-'));
+    try {
+      const warnings = [];
+      const warn = (msg) => warnings.push(msg);
+
+      // Missing file returns empty cleanly without warning
+      const emptyExec = createRemoteHostCommandExecutor({
+        appDataDir: tmpDir,
+        warn,
+      });
+      assert.deepEqual(emptyExec.getCustomCommands(), []);
+      assert.equal(warnings.length, 0);
+
+      // Write file with valid + malformed entries + duplicate + >32 cap
+      const configPath = path.join(tmpDir, 'custom-commands.json');
+      const entries = [
+        {
+          id: 'dev_server',
+          name: 'Start Dev Server',
+          executable: '/usr/bin/env',
+          args: ['node', 'dev.js'],
+          confirm: true,
+          timeoutMs: 15000,
+        },
+        {
+          id: 'quick_ping',
+          name: 'Quick Ping',
+          executable: '/bin/true',
+          args: [],
+          confirm: false,
+          timeoutMs: 99999, // clamped to 30000
+        },
+        // Malformed: relative executable path
+        {
+          id: 'bad_rel',
+          name: 'Relative Exec',
+          executable: './run.sh',
+          args: [],
+        },
+        // Malformed: missing args array
+        {
+          id: 'bad_args',
+          name: 'Missing Args',
+          executable: '/bin/true',
+        },
+        // Malformed: duplicate id
+        {
+          id: 'dev_server',
+          name: 'Duplicate',
+          executable: '/bin/true',
+          args: [],
+        },
+        // Malformed: invalid id chars
+        {
+          id: 'bad id; rm -rf /',
+          name: 'Bad ID',
+          executable: '/bin/true',
+          args: [],
+        },
+      ];
+      // Add 35 more valid entries to test 32-command cap
+      for (let i = 0; i < 35; i += 1) {
+        entries.push({
+          id: `cmd_${i}`,
+          name: `Command ${i}`,
+          executable: '/bin/true',
+          args: [],
+        });
+      }
+
+      fs.writeFileSync(configPath, JSON.stringify({ commands: entries }));
+
+      const loaded = emptyExec.reloadCustomCommands();
+      assert.equal(loaded.length, 32);
+      assert.ok(
+        warnings.length >= 5,
+        'expected warnings for malformed/capped entries',
+      );
+
+      // Verify public metadata never exposes executable, args, or timeoutMs
+      assert.deepEqual(loaded[0], {
+        id: 'dev_server',
+        name: 'Start Dev Server',
+        confirm: true,
+      });
+      assert.equal('executable' in loaded[0], false);
+      assert.equal('args' in loaded[0], false);
+      assert.equal('timeoutMs' in loaded[0], false);
+
+      assert.deepEqual(loaded[1], {
+        id: 'quick_ping',
+        name: 'Quick Ping',
+        confirm: false,
+      });
+      // Verify timeoutMs was clamped to 30000
+      assert.equal(
+        emptyExec.getCustomCommandById('quick_ping').timeoutMs,
+        30000,
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('exposes only read-only customHostCommands metadata in serverInfo', () => {
+    const buildInfo = createServerInfoBuilder({
+      getNetworkIps: () => ({ primaryIp: '192.168.1.10', allIps: [] }),
+      PORT: 5050,
+      getSanitizedHostname: () => 'TestHost',
+      isWindows: false,
+      isMac: true,
+      isLinux: false,
+      getSanitizedDownloadsDir: () => '~/Downloads',
+      getUniqueDevices: () => [],
+      getHostClipboardStatus: () => ({ available: false }),
+      getCustomHostCommands: () => [
+        {
+          id: 'backup',
+          name: 'Backup Notes',
+          confirm: true,
+          executable: '/secret/path/backup.sh',
+          args: ['--token=secret'],
+        },
+      ],
+    });
+
+    const info = buildInfo({ req: null, state: {} });
+    assert.deepEqual(info.customHostCommands, [
+      { id: 'backup', name: 'Backup Notes', confirm: true },
+    ]);
+    assert.equal('executable' in info.customHostCommands[0], false);
+    assert.equal('args' in info.customHostCommands[0], false);
+  });
+
+  it('enforces host-only reload, allowRemoteHostCommands, shell-free execution, exitCode reporting, cooldown, rate limit, and audit logging', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-customroute-'));
+    const configPath = path.join(tmpDir, 'custom-commands.json');
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify([
+        {
+          id: 'ok_cmd',
+          name: 'OK Command',
+          executable: '/usr/bin/ok',
+          args: ['--flag'],
+          confirm: true,
+          timeoutMs: 8000,
+        },
+        {
+          id: 'fail_cmd',
+          name: 'Fail Command',
+          executable: '/usr/bin/fail',
+          args: [],
+          confirm: false,
+        },
+      ]),
+    );
+
+    const execCalls = [];
+    const broadcasts = [];
+    const executor = createRemoteHostCommandExecutor({
+      appDataDir: tmpDir,
+      execFileImpl: (file, args, opts, cb) => {
+        execCalls.push({ file, args, opts });
+        if (file === '/usr/bin/fail') {
+          const err = new Error('exit 2');
+          err.code = 2;
+          err.killed = false;
+          cb(err, 'secret stdout', 'secret stderr');
+          return;
+        }
+        cb(null, 'stdout should not leak', 'stderr should not leak');
+      },
+    });
+
+    const state = {
+      roomSettings: {
+        allowRemoteHostCommands: false,
+        remoteHostCommandPresets: {
+          lock: false,
+          sleep: false,
+          displayOff: false,
+        },
+      },
+    };
+    const stateStore = { getState: () => state };
+    let currentTime = 1_700_000_000_000;
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/remote-commands',
+      createRemoteCommandsRouter({
+        stateStore,
+        executor,
+        broadcast: (msg) => broadcasts.push(msg),
+        now: () => currentTime,
+        cooldownMs: 5000,
+        rateLimitWindowMs: 60000,
+        rateLimitMaxRequests: 4,
+      }),
+    );
+
+    const { server, baseUrl } = await startTestServer(app);
+    try {
+      // 1. Non-host reload is rejected with 403 HOST_ONLY
+      const unauthReload = await fetch(
+        `${baseUrl}/api/remote-commands/custom/reload`,
+        { method: 'POST' },
+      );
+      assert.equal(unauthReload.status, 403);
+      assert.equal((await unauthReload.json()).code, 'HOST_ONLY');
+
+      // 2. Host reload succeeds, returns metadata without executable/args, and broadcasts
+      const hostReload = await fetch(
+        `${baseUrl}/api/remote-commands/custom/reload`,
+        {
+          method: 'POST',
+          headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+        },
+      );
+      assert.equal(hostReload.status, 200);
+      const reloadBody = await hostReload.json();
+      assert.equal(reloadBody.success, true);
+      assert.equal(reloadBody.commands.length, 2);
+      assert.equal('executable' in reloadBody.commands[0], false);
+      assert.equal(broadcasts.length, 1);
+      assert.equal(broadcasts[0].type, 'custom_host_commands_updated');
+
+      // 3. Run blocked when allowRemoteHostCommands is false
+      const disabledRun = await fetch(
+        `${baseUrl}/api/remote-commands/custom/ok_cmd/run`,
+        { method: 'POST' },
+      );
+      assert.equal(disabledRun.status, 403);
+      assert.equal(
+        (await disabledRun.json()).code,
+        'REMOTE_HOST_COMMANDS_DISABLED',
+      );
+
+      // Enable remote host commands
+      state.roomSettings.allowRemoteHostCommands = true;
+
+      // 4. Unknown command returns 404
+      const missingRun = await fetch(
+        `${baseUrl}/api/remote-commands/custom/unknown_cmd/run`,
+        { method: 'POST' },
+      );
+      assert.equal(missingRun.status, 404);
+      assert.equal((await missingRun.json()).code, 'CUSTOM_COMMAND_NOT_FOUND');
+
+      // 5. Valid command runs with shell:false and returns exitCode 0 without stdout/stderr
+      const okRun = await fetch(
+        `${baseUrl}/api/remote-commands/custom/ok_cmd/run`,
+        { method: 'POST' },
+      );
+      assert.equal(okRun.status, 200);
+      const okBody = await okRun.json();
+      assert.equal(okBody.success, true);
+      assert.equal(okBody.commandId, 'ok_cmd');
+      assert.equal(okBody.exitCode, 0);
+      assert.equal(typeof okBody.executedAt, 'number');
+      assert.equal('stdout' in okBody, false);
+      assert.equal('stderr' in okBody, false);
+      assert.equal(execCalls[0].file, '/usr/bin/ok');
+      assert.deepEqual(execCalls[0].args, ['--flag']);
+      assert.equal(execCalls[0].opts.shell, false);
+      assert.equal(execCalls[0].opts.timeout, 8000);
+
+      // 6. Immediate repeat hits per-command cooldown (429 COMMAND_COOLDOWN)
+      currentTime += 1000;
+      const coolRun = await fetch(
+        `${baseUrl}/api/remote-commands/custom/ok_cmd/run`,
+        { method: 'POST' },
+      );
+      assert.equal(coolRun.status, 429);
+      assert.equal((await coolRun.json()).code, 'COMMAND_COOLDOWN');
+
+      // 7. Non-zero exit code returns success:false with numeric exitCode
+      const failRun = await fetch(
+        `${baseUrl}/api/remote-commands/custom/fail_cmd/run`,
+        { method: 'POST' },
+      );
+      assert.equal(failRun.status, 200);
+      const failBody = await failRun.json();
+      assert.equal(failBody.success, false);
+      assert.equal(failBody.commandId, 'fail_cmd');
+      assert.equal(failBody.exitCode, 2);
+
+      // 8. Audit log recorded executed, failed, rejected, and rate_limited events
+      const events = getSecurityEvents(50);
+      assert.ok(events.some((e) => e.type === 'remote_host_command_executed'));
+      assert.ok(events.some((e) => e.type === 'remote_host_command_failed'));
+      assert.ok(events.some((e) => e.type === 'remote_host_command_rejected'));
+      assert.ok(
+        events.some((e) => e.type === 'remote_host_command_rate_limited'),
+      );
+    } finally {
+      await closeServer(server);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

@@ -1,6 +1,21 @@
 import React, { useId, useState } from 'react';
-import { Lock, Power } from 'lucide-react';
+import { Lock, Power, RefreshCw } from 'lucide-react';
 import type { RoomSettings, ShowToastOptions } from '../hooks/useWebSocket';
+
+const TerminalIcon: React.FC<React.SVGProps<SVGSVGElement>> = (props) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    {...props}
+  >
+    <polyline points="4 17 10 11 4 5" />
+    <line x1="12" x2="20" y1="19" y2="19" />
+  </svg>
+);
 
 const Moon: React.FC<React.SVGProps<SVGSVGElement>> = (props) => (
   <svg
@@ -36,9 +51,13 @@ const MonitorOff: React.FC<React.SVGProps<SVGSVGElement>> = (props) => (
 import {
   REMOTE_HOST_COMMAND_PRESET_META,
   getEnabledSupportedPresets,
+  normalizeCustomHostCommands,
   normalizeRemoteHostCommandPresets,
   normalizeSupportedHostCommandPresets,
+  reloadCustomHostCommands,
+  triggerCustomHostCommand,
   triggerRemoteHostCommandPreset,
+  type CustomHostCommand,
   type RemoteHostCommandPresetFlags,
   type RemoteHostCommandPresetId,
 } from '../utils/remoteHostCommands';
@@ -54,6 +73,7 @@ interface RemoteHostCommandsCardProps {
   allowRemoteHostCommands: boolean;
   presetFlags?: Partial<RemoteHostCommandPresetFlags> | null;
   supportedPresets?: readonly RemoteHostCommandPresetId[] | null;
+  customCommands?: readonly CustomHostCommand[] | null;
   canUpdateRoomSettings: boolean;
   onUpdateRoomSettings?: (updates: Partial<RoomSettings>) => Promise<boolean>;
   showToast: (
@@ -70,6 +90,7 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
   allowRemoteHostCommands,
   presetFlags,
   supportedPresets,
+  customCommands,
   canUpdateRoomSettings,
   onUpdateRoomSettings,
   showToast,
@@ -80,10 +101,19 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
   const cardDescId = `${baseId}-desc`;
   const hostToggleStateId = `${baseId}-state`;
   const [togglingSetting, setTogglingSetting] = useState(false);
+  const [reloadingCustom, setReloadingCustom] = useState(false);
+  const [reloadedCustomState, setReloadedCustomState] = useState<{
+    baseProp: readonly CustomHostCommand[] | null | undefined;
+    commands: CustomHostCommand[];
+  } | null>(null);
   const [confirmPreset, setConfirmPreset] =
     useState<RemoteHostCommandPresetId | null>(null);
   const [runningPreset, setRunningPreset] =
     useState<RemoteHostCommandPresetId | null>(null);
+  const [confirmCustom, setConfirmCustom] = useState<CustomHostCommand | null>(
+    null
+  );
+  const [runningCustomId, setRunningCustomId] = useState<string | null>(null);
 
   const normalizedFlags = normalizeRemoteHostCommandPresets(presetFlags);
   const normalizedSupported = normalizeSupportedHostCommandPresets(supportedPresets);
@@ -92,10 +122,19 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
     normalizedFlags,
     normalizedSupported
   );
+  const propCustomCommands = normalizeCustomHostCommands(customCommands);
+  const normalizedCustomCommands =
+    reloadedCustomState && reloadedCustomState.baseProp === customCommands
+      ? reloadedCustomState.commands
+      : propCustomCommands;
 
   const hostToggleControlState = getAsyncActionControlState(
     !isHost || !canUpdateRoomSettings || !onUpdateRoomSettings,
     togglingSetting
+  );
+  const reloadCustomControlState = getAsyncActionControlState(
+    !isHost || !isConnected,
+    reloadingCustom
   );
 
   const handleToggleMaster = async () => {
@@ -124,6 +163,35 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
       });
     } finally {
       setTogglingSetting(false);
+    }
+  };
+
+  const buildActionOptions = (fallbackError: string) => ({
+    fallbackError,
+    forbiddenError: t('tools.hostCmdErrorForbidden'),
+    networkError: t('tools.hostCmdErrorNetwork'),
+    unavailableError: t('tools.hostCmdErrorUnavailable'),
+  });
+
+  const handleReloadCustomCommands = async () => {
+    if (!reloadCustomControlState.isInteractive) return;
+    setReloadingCustom(true);
+    try {
+      const result = await reloadCustomHostCommands(
+        buildActionOptions(t('tools.hostCmdCustomReloadError'))
+      );
+      if (result.ok) {
+        const reloaded = normalizeCustomHostCommands(result.data?.commands);
+        setReloadedCustomState({ baseProp: customCommands, commands: reloaded });
+        showToast(
+          t('tools.hostCmdCustomReloadedToast', { count: reloaded.length }),
+          'success'
+        );
+        return;
+      }
+      showToast(result.error || t('tools.hostCmdCustomReloadError'), 'error');
+    } finally {
+      setReloadingCustom(false);
     }
   };
 
@@ -185,12 +253,10 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
   const executePreset = async (preset: RemoteHostCommandPresetId) => {
     setRunningPreset(preset);
     try {
-      const result = await triggerRemoteHostCommandPreset(preset, {
-        fallbackError: t('tools.hostCmdErrorGeneric'),
-        forbiddenError: t('tools.hostCmdErrorForbidden'),
-        networkError: t('tools.hostCmdErrorNetwork'),
-        unavailableError: t('tools.hostCmdErrorUnavailable'),
-      });
+      const result = await triggerRemoteHostCommandPreset(
+        preset,
+        buildActionOptions(t('tools.hostCmdErrorGeneric'))
+      );
       if (result.ok) {
         showToast(getPresetSuccessToast(preset), 'success');
         return true;
@@ -202,9 +268,42 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
     }
   };
 
+  const executeCustomCommand = async (cmd: CustomHostCommand) => {
+    setRunningCustomId(cmd.id);
+    try {
+      const result = await triggerCustomHostCommand(
+        cmd.id,
+        buildActionOptions(t('tools.hostCmdCustomErrorGeneric'))
+      );
+      if (result.ok && result.data) {
+        const exitCode =
+          typeof result.data.exitCode === 'number' ? result.data.exitCode : 0;
+        if (result.data.success !== false && exitCode === 0) {
+          showToast(
+            t('tools.hostCmdCustomSuccessExit', { name: cmd.name, exitCode }),
+            'success'
+          );
+        } else {
+          showToast(
+            t('tools.hostCmdCustomFailedExit', { name: cmd.name, exitCode }),
+            'error'
+          );
+        }
+        return true;
+      }
+      showToast(result.error || t('tools.hostCmdCustomErrorGeneric'), 'error');
+      return true;
+    } finally {
+      setRunningCustomId(null);
+    }
+  };
+
   const confirmMeta = confirmPreset
     ? REMOTE_HOST_COMMAND_PRESET_META.find((item) => item.id === confirmPreset) || null
     : null;
+  const isActionBusy = runningPreset !== null || runningCustomId !== null;
+  const hasAnyPeerActions =
+    enabledSupportedPresets.length > 0 || normalizedCustomCommands.length > 0;
 
   return (
     <div
@@ -296,7 +395,7 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
           </span>
         </div>
       ) : isHost ? (
-        <div className="space-y-2" data-testid="remote-host-commands-host-presets">
+        <div className="space-y-4" data-testid="remote-host-commands-host-presets">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {REMOTE_HOST_COMMAND_PRESET_META.map((meta) => {
               const supported = supportedSet.has(meta.id);
@@ -367,8 +466,95 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
               );
             })}
           </div>
+
+          <div
+            className="pt-3 border-t space-y-3"
+            style={{ borderColor: 'var(--border)' }}
+            data-testid="remote-host-commands-custom-host-section"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p
+                  className="text-xs font-semibold"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {t('tools.hostCmdCustomReadOnlyTitle')}
+                </p>
+                <p
+                  className="text-[11px] mt-0.5"
+                  style={{ color: 'var(--text-tertiary)' }}
+                  data-testid="remote-host-commands-custom-status"
+                >
+                  {normalizedCustomCommands.length === 0
+                    ? t('tools.hostCmdCustomEmptyHint')
+                    : normalizedCustomCommands.length === 1
+                      ? t('tools.hostCmdCustomLoadedOne')
+                      : t('tools.hostCmdCustomLoadedMany', {
+                          count: normalizedCustomCommands.length,
+                        })}
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="remote-host-commands-reload-btn"
+                disabled={reloadCustomControlState.disabled}
+                aria-disabled={reloadCustomControlState['aria-disabled']}
+                aria-busy={reloadCustomControlState['aria-busy']}
+                onClick={() => {
+                  if (reloadCustomControlState.isInteractive) {
+                    void handleReloadCustomCommands();
+                  }
+                }}
+                className={`ab-btn ab-btn-ghost h-8 px-3 text-xs gap-1.5 shrink-0 ${
+                  reloadCustomControlState.isInteractive
+                    ? 'cursor-pointer'
+                    : 'opacity-50 cursor-not-allowed'
+                }`}
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 shrink-0 ${reloadingCustom ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{t('tools.hostCmdCustomReloadBtn')}</span>
+              </button>
+            </div>
+
+            {normalizedCustomCommands.length > 0 && (
+              <div
+                className="flex flex-wrap gap-2"
+                data-testid="remote-host-commands-custom-host-list"
+              >
+                {normalizedCustomCommands.map((cmd) => (
+                  <div
+                    key={cmd.id}
+                    data-testid={`remote-host-command-custom-item-${cmd.id}`}
+                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs"
+                    style={{
+                      background: 'var(--surface-alt)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <TerminalIcon
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: 'var(--accent)' }}
+                      aria-hidden="true"
+                    />
+                    <span className="font-medium">{cmd.name}</span>
+                    {cmd.confirm && (
+                      <Lock
+                        className="w-3 h-3 shrink-0"
+                        style={{ color: 'var(--text-tertiary)' }}
+                        aria-label={t('tools.hostCmdCustomConfirmBadge')}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
-      ) : enabledSupportedPresets.length === 0 ? (
+      ) : !hasAnyPeerActions ? (
         <div
           className="rounded-xl px-3.5 py-3 text-xs"
           style={{
@@ -381,23 +567,79 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
           {t('tools.hostCmdNoneEnabledPeerNotice', { host: hostLabel })}
         </div>
       ) : (
-        <div
-          className="flex flex-wrap items-center gap-2"
-          data-testid="remote-host-commands-peer-actions"
-        >
-          {enabledSupportedPresets.map((preset) => (
-            <button
-              key={preset}
-              type="button"
-              disabled={!isConnected || runningPreset !== null}
-              data-testid={`remote-host-command-btn-${preset}`}
-              onClick={() => setConfirmPreset(preset)}
-              className="ab-btn ab-btn-ghost h-9 px-3.5 text-xs gap-2"
+        <div className="space-y-3" data-testid="remote-host-commands-peer-actions">
+          {enabledSupportedPresets.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {enabledSupportedPresets.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  disabled={!isConnected || isActionBusy}
+                  data-testid={`remote-host-command-btn-${preset}`}
+                  onClick={() => setConfirmPreset(preset)}
+                  className="ab-btn ab-btn-ghost h-9 px-3.5 text-xs gap-2"
+                >
+                  {renderPresetIcon(preset)}
+                  <span>{getPresetLabel(preset)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {normalizedCustomCommands.length > 0 && (
+            <div
+              className={
+                enabledSupportedPresets.length > 0
+                  ? 'pt-3 border-t space-y-2'
+                  : 'space-y-2'
+              }
+              style={
+                enabledSupportedPresets.length > 0
+                  ? { borderColor: 'var(--border)' }
+                  : undefined
+              }
+              data-testid="remote-host-commands-custom-peer-section"
             >
-              {renderPresetIcon(preset)}
-              <span>{getPresetLabel(preset)}</span>
-            </button>
-          ))}
+              <p
+                className="text-xs font-semibold"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {t('tools.hostCmdCustomPeerTitle')}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {normalizedCustomCommands.map((cmd) => (
+                  <button
+                    key={cmd.id}
+                    type="button"
+                    disabled={!isConnected || isActionBusy}
+                    data-testid={`remote-host-command-custom-btn-${cmd.id}`}
+                    onClick={() => {
+                      if (cmd.confirm) {
+                        setConfirmCustom(cmd);
+                      } else {
+                        void executeCustomCommand(cmd);
+                      }
+                    }}
+                    className="ab-btn ab-btn-ghost h-9 px-3.5 text-xs gap-2"
+                  >
+                    <TerminalIcon
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: 'var(--accent)' }}
+                      aria-hidden="true"
+                    />
+                    <span>{cmd.name}</span>
+                    {cmd.confirm && (
+                      <Lock
+                        className="w-3 h-3 shrink-0"
+                        style={{ color: 'var(--text-tertiary)' }}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -410,6 +652,24 @@ export const RemoteHostCommandsCard: React.FC<RemoteHostCommandsCardProps> = ({
           isDestructive={confirmMeta.isDestructive}
           onConfirm={() => executePreset(confirmPreset)}
           onClose={() => setConfirmPreset(null)}
+        />
+      )}
+
+      {confirmCustom && (
+        <ConfirmModal
+          isOpen={true}
+          title={t('tools.hostCmdCustomConfirmTitle', {
+            name: confirmCustom.name,
+            host: hostLabel,
+          })}
+          message={t('tools.hostCmdCustomConfirmMessage', {
+            name: confirmCustom.name,
+            host: hostLabel,
+          })}
+          confirmLabel={confirmCustom.name}
+          isDestructive={false}
+          onConfirm={() => executeCustomCommand(confirmCustom)}
+          onClose={() => setConfirmCustom(null)}
         />
       )}
     </div>

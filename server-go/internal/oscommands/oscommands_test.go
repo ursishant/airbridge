@@ -2,7 +2,11 @@ package oscommands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -95,5 +99,119 @@ func TestExecutePresetDispatchesDirectBinary(t *testing.T) {
 	}
 	if err := ex.ExecutePreset(context.Background(), "lock"); !errors.Is(err, ErrPresetUnsupported) {
 		t.Fatalf("expected ErrPresetUnsupported, got %v", err)
+	}
+}
+
+func TestCustomCommandsConfigValidationAndCap(t *testing.T) {
+	tmpDir := t.TempDir()
+	var warnings []string
+	warn := func(msg string) { warnings = append(warnings, msg) }
+
+	// Missing file returns empty with no warnings
+	cfgPath := filepath.Join(tmpDir, CustomCommandsFilename)
+	empty := LoadCustomCommandsFromFile(cfgPath, warn)
+	if len(empty) != 0 || len(warnings) != 0 {
+		t.Fatalf("expected empty list and 0 warnings for missing file, got %d cmds, %d warnings", len(empty), len(warnings))
+	}
+
+	entries := []map[string]any{
+		{
+			"id":         "start_dev",
+			"name":       "Start Dev Server",
+			"executable": "/usr/bin/env",
+			"args":       []string{"node", "dev.js"},
+			"confirm":    true,
+			"timeoutMs":  15000,
+		},
+		{
+			"id":         "quick_ping",
+			"name":       "Quick Ping",
+			"executable": "/bin/true",
+			"args":       []string{},
+			"confirm":    false,
+			"timeoutMs":  99999,
+		},
+		// Malformed: relative path
+		{
+			"id":         "bad_rel",
+			"name":       "Relative",
+			"executable": "./run.sh",
+			"args":       []string{},
+		},
+		// Malformed: missing args
+		{
+			"id":         "bad_args",
+			"name":       "Missing Args",
+			"executable": "/bin/true",
+		},
+		// Duplicate ID
+		{
+			"id":         "start_dev",
+			"name":       "Duplicate",
+			"executable": "/bin/true",
+			"args":       []string{},
+		},
+	}
+	for i := 0; i < 35; i++ {
+		entries = append(entries, map[string]any{
+			"id":         fmt.Sprintf("cmd_%d", i),
+			"name":       fmt.Sprintf("Command %d", i),
+			"executable": "/bin/true",
+			"args":       []string{},
+		})
+	}
+
+	raw, err := json.Marshal(map[string]any{"commands": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded := LoadCustomCommandsFromFile(cfgPath, warn)
+	if len(loaded) != MaxCustomCommands {
+		t.Fatalf("expected %d commands (cap), got %d", MaxCustomCommands, len(loaded))
+	}
+	if len(warnings) < 4 {
+		t.Fatalf("expected warnings for malformed/duplicate/capped entries, got %d", len(warnings))
+	}
+	if loaded[1].Timeout != MaxCustomCommandTimeout {
+		t.Fatalf("expected timeout clamped to %v, got %v", MaxCustomCommandTimeout, loaded[1].Timeout)
+	}
+	if loaded[1].Confirm != false {
+		t.Fatalf("expected confirm=false for quick_ping")
+	}
+
+	ex := &Executor{
+		CustomCommandsPath: cfgPath,
+		Warn:               warn,
+		CustomRunner: func(_ context.Context, file string, args ...string) (int, error) {
+			if file == "/bin/true" {
+				return 0, nil
+			}
+			return 5, nil
+		},
+	}
+	meta := ex.ReloadCustomCommands()
+	if len(meta) != MaxCustomCommands {
+		t.Fatalf("expected %d metadata items, got %d", MaxCustomCommands, len(meta))
+	}
+	res, err := ex.ExecuteCustomCommand(context.Background(), "start_dev")
+	if err != nil {
+		t.Fatalf("unexpected error executing start_dev: %v", err)
+	}
+	if res.Success || res.ExitCode != 5 {
+		t.Fatalf("expected success=false exitCode=5, got %+v", res)
+	}
+	resOk, err := ex.ExecuteCustomCommand(context.Background(), "quick_ping")
+	if err != nil {
+		t.Fatalf("unexpected error executing quick_ping: %v", err)
+	}
+	if !resOk.Success || resOk.ExitCode != 0 {
+		t.Fatalf("expected success=true exitCode=0, got %+v", resOk)
+	}
+	if _, err := ex.ExecuteCustomCommand(context.Background(), "nonexistent"); !errors.Is(err, ErrCustomCommandNotFound) {
+		t.Fatalf("expected ErrCustomCommandNotFound, got %v", err)
 	}
 }

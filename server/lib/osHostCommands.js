@@ -1,6 +1,8 @@
 'use strict';
 
 const { execFile } = require('child_process');
+const fs = require('fs');
+const path = require('path');
 const { whichSync: defaultWhichSync } = require('./whichSync');
 
 const VALID_HOST_COMMAND_PRESETS = Object.freeze([
@@ -24,6 +26,12 @@ const DEFAULT_REMOTE_HOST_COMMAND_PRESETS = Object.freeze({
 });
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 5000;
+const CUSTOM_COMMANDS_FILENAME = 'custom-commands.json';
+const MAX_CUSTOM_COMMANDS = 32;
+const DEFAULT_CUSTOM_COMMAND_TIMEOUT_MS = 10000;
+const MAX_CUSTOM_COMMAND_TIMEOUT_MS = 30000;
+const MAX_CUSTOM_COMMAND_NAME_LENGTH = 100;
+const CUSTOM_COMMAND_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
 const MAC_CGSESSION_PATH =
   '/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession';
@@ -193,15 +201,227 @@ function probeRemoteHostCommandCapabilities({
   };
 }
 
+function normalizeCustomCommandId(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim();
+  return CUSTOM_COMMAND_ID_RE.test(cleaned) ? cleaned : null;
+}
+
+function validateCustomCommandEntry(entry, index, seenIds, warn) {
+  const logWarn = typeof warn === 'function' ? warn : console.warn;
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    logWarn(
+      `[osHostCommands] Skipping custom command at index ${index}: entry must be an object`,
+    );
+    return null;
+  }
+
+  const id = normalizeCustomCommandId(entry.id);
+  if (!id) {
+    logWarn(
+      `[osHostCommands] Skipping custom command at index ${index}: invalid or missing id`,
+    );
+    return null;
+  }
+  if (seenIds.has(id)) {
+    logWarn(`[osHostCommands] Skipping custom command "${id}": duplicate id`);
+    return null;
+  }
+
+  const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+  if (!name || name.length > MAX_CUSTOM_COMMAND_NAME_LENGTH) {
+    logWarn(
+      `[osHostCommands] Skipping custom command "${id}": invalid or missing name`,
+    );
+    return null;
+  }
+
+  const executable =
+    typeof entry.executable === 'string' ? entry.executable.trim() : '';
+  if (
+    !executable ||
+    executable.includes('\0') ||
+    !path.isAbsolute(executable)
+  ) {
+    logWarn(
+      `[osHostCommands] Skipping custom command "${id}": executable must be an absolute path`,
+    );
+    return null;
+  }
+
+  if (!Array.isArray(entry.args)) {
+    logWarn(
+      `[osHostCommands] Skipping custom command "${id}": args must be a string array`,
+    );
+    return null;
+  }
+  const args = [];
+  for (const arg of entry.args) {
+    if (typeof arg !== 'string' || arg.includes('\0')) {
+      logWarn(
+        `[osHostCommands] Skipping custom command "${id}": all args must be valid strings`,
+      );
+      return null;
+    }
+    args.push(arg);
+  }
+
+  let confirm = true;
+  if (entry.confirm !== undefined) {
+    if (typeof entry.confirm !== 'boolean') {
+      logWarn(
+        `[osHostCommands] Skipping custom command "${id}": confirm must be a boolean`,
+      );
+      return null;
+    }
+    confirm = entry.confirm;
+  }
+
+  let timeoutMs = DEFAULT_CUSTOM_COMMAND_TIMEOUT_MS;
+  if (entry.timeoutMs !== undefined) {
+    if (
+      typeof entry.timeoutMs !== 'number' ||
+      !Number.isFinite(entry.timeoutMs) ||
+      entry.timeoutMs <= 0
+    ) {
+      logWarn(
+        `[osHostCommands] Skipping custom command "${id}": timeoutMs must be a positive number`,
+      );
+      return null;
+    }
+    timeoutMs = Math.min(
+      Math.round(entry.timeoutMs),
+      MAX_CUSTOM_COMMAND_TIMEOUT_MS,
+    );
+  }
+
+  seenIds.add(id);
+  return Object.freeze({
+    id,
+    name,
+    executable,
+    args: Object.freeze(args),
+    confirm,
+    timeoutMs,
+  });
+}
+
+function loadCustomCommandsFromFile(filePath, { warn = console.warn } = {}) {
+  if (!filePath || typeof filePath !== 'string') {
+    return [];
+  }
+  const logWarn = typeof warn === 'function' ? warn : console.warn;
+
+  let rawText;
+  try {
+    rawText = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return [];
+    }
+    logWarn(
+      `[osHostCommands] Failed to read ${CUSTOM_COMMANDS_FILENAME}: ${err?.message || err}`,
+    );
+    return [];
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    logWarn(
+      `[osHostCommands] Malformed JSON in ${CUSTOM_COMMANDS_FILENAME}: ${err?.message || err}`,
+    );
+    return [];
+  }
+
+  let rawList;
+  if (Array.isArray(parsed)) {
+    rawList = parsed;
+  } else if (
+    parsed &&
+    typeof parsed === 'object' &&
+    Array.isArray(parsed.commands)
+  ) {
+    rawList = parsed.commands;
+  } else {
+    logWarn(
+      `[osHostCommands] Invalid ${CUSTOM_COMMANDS_FILENAME}: expected a JSON array or { "commands": [...] }`,
+    );
+    return [];
+  }
+
+  const seenIds = new Set();
+  const commands = [];
+  for (let i = 0; i < rawList.length; i += 1) {
+    if (commands.length >= MAX_CUSTOM_COMMANDS) {
+      logWarn(
+        `[osHostCommands] Maximum of ${MAX_CUSTOM_COMMANDS} custom commands reached; ignoring remaining entries`,
+      );
+      break;
+    }
+    const validated = validateCustomCommandEntry(
+      rawList[i],
+      i,
+      seenIds,
+      logWarn,
+    );
+    if (validated) {
+      commands.push(validated);
+    }
+  }
+
+  return commands;
+}
+
+function toPublicCustomCommandMeta(cmd) {
+  return {
+    id: cmd.id,
+    name: cmd.name,
+    confirm: cmd.confirm !== false,
+  };
+}
+
 function createRemoteHostCommandExecutor({
   platform = process.platform,
   whichSync = defaultWhichSync,
   execFileImpl = execFile,
   timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+  appDataDir = '',
+  customCommandsPath = '',
+  warn = console.warn,
 } = {}) {
+  const resolvedCustomPath =
+    customCommandsPath ||
+    (appDataDir ? path.join(appDataDir, CUSTOM_COMMANDS_FILENAME) : '');
+
+  let customCommands = [];
+  let customCommandMap = new Map();
+
+  function reloadCustomCommands() {
+    const loaded = resolvedCustomPath
+      ? loadCustomCommandsFromFile(resolvedCustomPath, { warn })
+      : [];
+    customCommands = loaded;
+    customCommandMap = new Map(loaded.map((cmd) => [cmd.id, cmd]));
+    return customCommands.map(toPublicCustomCommandMeta);
+  }
+
+  reloadCustomCommands();
+
   function getSupportedPresets() {
     return probeRemoteHostCommandCapabilities({ platform, whichSync })
       .supportedPresets;
+  }
+
+  function getCustomCommands() {
+    return customCommands.map(toPublicCustomCommandMeta);
+  }
+
+  function getCustomCommandById(rawId) {
+    const id = normalizeCustomCommandId(rawId);
+    if (!id) return null;
+    return customCommandMap.get(id) || null;
   }
 
   function executePreset(rawPreset) {
@@ -242,9 +462,63 @@ function createRemoteHostCommandExecutor({
     });
   }
 
+  function executeCustomCommand(rawId) {
+    const cmd = getCustomCommandById(rawId);
+    if (!cmd) {
+      const err = new Error('Custom host command not found');
+      err.code = 'CUSTOM_COMMAND_NOT_FOUND';
+      return Promise.reject(err);
+    }
+
+    return new Promise((resolve, reject) => {
+      execFileImpl(
+        cmd.executable,
+        [...cmd.args],
+        {
+          shell: false,
+          timeout: cmd.timeoutMs,
+          windowsHide: true,
+        },
+        (error) => {
+          const executedAt = Date.now();
+          if (!error) {
+            resolve({
+              success: true,
+              commandId: cmd.id,
+              exitCode: 0,
+              executedAt,
+            });
+            return;
+          }
+          if (typeof error.code === 'number' && !error.killed) {
+            resolve({
+              success: error.code === 0,
+              commandId: cmd.id,
+              exitCode: error.code,
+              executedAt,
+            });
+            return;
+          }
+          const wrapped = new Error(
+            error.killed
+              ? 'Custom host command timed out'
+              : 'Failed to execute custom host command',
+          );
+          wrapped.code = error.killed ? 'COMMAND_TIMEOUT' : 'EXECUTION_FAILED';
+          wrapped.cause = error;
+          reject(wrapped);
+        },
+      );
+    });
+  }
+
   return {
     getSupportedPresets,
+    getCustomCommands,
+    getCustomCommandById,
+    reloadCustomCommands,
     executePreset,
+    executeCustomCommand,
     resolveCommandSpec: (preset) =>
       resolveCommandSpecForPreset(preset, { platform, whichSync }),
   };
@@ -255,10 +529,16 @@ module.exports = {
   PRESET_TO_SETTING_KEY,
   DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
   DEFAULT_COMMAND_TIMEOUT_MS,
+  CUSTOM_COMMANDS_FILENAME,
+  MAX_CUSTOM_COMMANDS,
+  DEFAULT_CUSTOM_COMMAND_TIMEOUT_MS,
+  MAX_CUSTOM_COMMAND_TIMEOUT_MS,
   normalizeHostCommandPreset,
   normalizeRemoteHostCommandPresets,
+  normalizeCustomCommandId,
   isPresetAllowedBySettings,
   resolveCommandSpecForPreset,
   probeRemoteHostCommandCapabilities,
+  loadCustomCommandsFromFile,
   createRemoteHostCommandExecutor,
 };

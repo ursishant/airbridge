@@ -12,7 +12,10 @@ import {
   type MediaAction,
   type RemoteMediaState,
 } from '../utils/remoteMedia';
-import type { RemoteHostCommandPresetFlags } from '../utils/remoteHostCommands';
+import type {
+  CustomHostCommand,
+  RemoteHostCommandPresetFlags,
+} from '../utils/remoteHostCommands';
 import type { RemoteInputActivity } from '../utils/remoteInput';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -334,6 +337,7 @@ export interface ServerInfo {
   pendingApprovalRequests?: Array<{ id: string; name: string; ip: string; requestedAt: number }>;
   capabilities?: ServerCapabilities;
   hostClipboard?: HostClipboardStatus;
+  customHostCommands?: CustomHostCommand[];
 }
 
 export interface ClipboardItem {
@@ -1536,6 +1540,29 @@ export function useWebSocket(options?: UseWebSocketOptions) {
                 ...(typeof data.url === 'string' && data.url ? { url: data.url } : {}),
                 ...(typeof data.httpsUrl === 'string' ? { httpsUrl: data.httpsUrl } : {}),
               } : prev);
+              break;
+            }
+
+            case 'custom_host_commands_updated': {
+              const rawList = Array.isArray(data.commands) ? data.commands : [];
+              const updatedCommands: CustomHostCommand[] = [];
+              for (const item of rawList) {
+                if (item && typeof item === 'object' && typeof item.id === 'string' && typeof item.name === 'string') {
+                  updatedCommands.push({
+                    id: item.id,
+                    name: item.name,
+                    confirm: item.confirm !== false,
+                  });
+                }
+              }
+              setServerInfo((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      customHostCommands: updatedCommands,
+                    }
+                  : prev
+              );
               break;
             }
 

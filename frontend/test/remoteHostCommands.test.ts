@@ -4,8 +4,11 @@ import {
   DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
   getEnabledSupportedPresets,
   isPresetEnabled,
+  normalizeCustomHostCommands,
   normalizeRemoteHostCommandPresets,
   normalizeSupportedHostCommandPresets,
+  reloadCustomHostCommands,
+  triggerCustomHostCommand,
   triggerRemoteHostCommandPreset,
 } from '../src/utils/remoteHostCommands.ts';
 
@@ -131,5 +134,72 @@ describe('remoteHostCommands helpers', () => {
       deniedRes.error,
       'This remote host command preset is not enabled by the host.'
     );
+  });
+
+  it('normalizes custom host commands and strips duplicates/invalid entries', () => {
+    assert.deepEqual(normalizeCustomHostCommands(null), []);
+    assert.deepEqual(
+      normalizeCustomHostCommands([
+        { id: 'dev', name: 'Start Dev Server', confirm: true, executable: '/secret' },
+        { id: 'dev', name: 'Duplicate', confirm: false },
+        { id: 'ping', name: 'Quick Ping', confirm: false },
+        { id: '', name: 'Missing ID' },
+        { id: 'no_name', name: '   ' },
+        'invalid',
+      ]),
+      [
+        { id: 'dev', name: 'Start Dev Server', confirm: true },
+        { id: 'ping', name: 'Quick Ping', confirm: false },
+      ]
+    );
+  });
+
+  it('posts custom command run and reload requests with expected URLs and exitCode payloads', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const runRes = await triggerCustomHostCommand('backup_notes', {
+      fallbackError: 'Failed',
+      forbiddenError: 'Forbidden',
+      networkError: 'Network error',
+      unavailableError: 'Unavailable',
+      headers: { 'Content-Type': 'application/json' },
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: String(url), init });
+        return new Response(
+          JSON.stringify({
+            success: true,
+            commandId: 'backup_notes',
+            exitCode: 0,
+            executedAt: 99999,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(runRes.ok, true);
+    assert.equal(runRes.data?.exitCode, 0);
+    assert.equal(runRes.data?.commandId, 'backup_notes');
+    assert.ok(calls[0].url.endsWith('/api/remote-commands/custom/backup_notes/run'));
+
+    const reloadRes = await reloadCustomHostCommands({
+      fallbackError: 'Reload failed',
+      forbiddenError: 'Forbidden',
+      networkError: 'Network error',
+      unavailableError: 'Unavailable',
+      headers: { 'Content-Type': 'application/json' },
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: String(url), init });
+        return new Response(
+          JSON.stringify({
+            success: true,
+            commands: [{ id: 'backup_notes', name: 'Backup Notes', confirm: true }],
+            reloadedAt: 100000,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(reloadRes.ok, true);
+    assert.equal(reloadRes.data?.commands?.length, 1);
+    assert.ok(calls[1].url.endsWith('/api/remote-commands/custom/reload'));
   });
 });

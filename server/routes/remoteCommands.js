@@ -4,12 +4,14 @@ const express = require('express');
 const {
   normalizeHostCommandPreset,
   normalizeRemoteHostCommandPresets,
+  normalizeCustomCommandId,
   PRESET_TO_SETTING_KEY,
   createRemoteHostCommandExecutor,
 } = require('../lib/osHostCommands');
 const {
   getNormalizedRemoteAddress,
   getClientDeviceId,
+  isHostRequest,
   recordSecurityEvent,
 } = require('../middleware/auth');
 
@@ -22,6 +24,7 @@ function createRemoteCommandsRouter(options = {}) {
     stateStore,
     executor = createRemoteHostCommandExecutor(),
     recordSecurityEvent: recordEvent = recordSecurityEvent,
+    broadcast = null,
     cooldownMs = DEFAULT_PRESET_COOLDOWN_MS,
     rateLimitWindowMs = DEFAULT_RATE_LIMIT_WINDOW_MS,
     rateLimitMaxRequests = DEFAULT_RATE_LIMIT_MAX_REQUESTS,
@@ -181,6 +184,173 @@ function createRemoteCommandsRouter(options = {}) {
       return res.status(500).json({
         code: 'EXECUTION_FAILED',
         error: 'Failed to run host command preset.',
+      });
+    }
+  });
+
+  router.post('/custom/reload', (req, res) => {
+    const ip = getNormalizedRemoteAddress(req);
+    const deviceId = getClientDeviceId(req) || 'unknown';
+    if (!isHostRequest(req, true)) {
+      recordEvent('remote_host_command_rejected', {
+        ip,
+        detail: `Custom command reload blocked (host-only) for ${deviceId.slice(0, 24)}`,
+      });
+      return res.status(403).json({
+        code: 'HOST_ONLY',
+        error: 'Only the host can reload custom commands.',
+      });
+    }
+
+    const commands =
+      typeof executor.reloadCustomCommands === 'function'
+        ? executor.reloadCustomCommands()
+        : [];
+    const reloadedAt = now();
+
+    recordEvent('remote_host_command_executed', {
+      ip,
+      detail: `Reloaded custom host commands config (${commands.length} loaded) by host`,
+    });
+
+    if (typeof broadcast === 'function') {
+      broadcast({
+        type: 'custom_host_commands_updated',
+        commands,
+      });
+    }
+
+    return res.json({
+      success: true,
+      commands,
+      reloadedAt,
+    });
+  });
+
+  router.post('/custom/:id/run', async (req, res) => {
+    const ip = getNormalizedRemoteAddress(req);
+    const deviceId = getClientDeviceId(req) || 'unknown';
+    const clientKey = `${ip}|${deviceId}`;
+    const commandId = normalizeCustomCommandId(req.params?.id);
+
+    if (!commandId) {
+      recordEvent('remote_host_command_rejected', {
+        ip,
+        detail: `Invalid custom command id requested by ${deviceId.slice(0, 24)}`,
+      });
+      return res.status(404).json({
+        code: 'CUSTOM_COMMAND_NOT_FOUND',
+        error: 'Custom host command not found.',
+      });
+    }
+
+    const state = stateStore.getState();
+    const roomSettings = state?.roomSettings || {};
+    if (roomSettings.allowRemoteHostCommands !== true) {
+      recordEvent('remote_host_command_rejected', {
+        ip,
+        detail: `Custom command "${commandId}" blocked (remote host commands disabled) for ${deviceId.slice(0, 24)}`,
+      });
+      return res.status(403).json({
+        code: 'REMOTE_HOST_COMMANDS_DISABLED',
+        error: 'Remote host commands are disabled by the host.',
+      });
+    }
+
+    const existing =
+      typeof executor.getCustomCommandById === 'function'
+        ? executor.getCustomCommandById(commandId)
+        : null;
+    if (!existing) {
+      recordEvent('remote_host_command_rejected', {
+        ip,
+        detail: `Unknown custom command "${commandId}" requested by ${deviceId.slice(0, 24)}`,
+      });
+      return res.status(404).json({
+        code: 'CUSTOM_COMMAND_NOT_FOUND',
+        error: 'Custom host command not found.',
+      });
+    }
+
+    const ts = now();
+    const rateCheck = checkAndRecordClientRateLimit(clientKey, ts);
+    if (!rateCheck.allowed) {
+      const retrySec = Math.max(1, Math.ceil(rateCheck.retryAfterMs / 1000));
+      res.set('Retry-After', String(retrySec));
+      recordEvent('remote_host_command_rate_limited', {
+        ip,
+        detail: `Rate limit exceeded for custom command "${commandId}" by ${deviceId.slice(0, 24)}`,
+      });
+      return res.status(429).json({
+        code: 'RATE_LIMITED',
+        error:
+          'Too many remote host command requests. Please wait and try again.',
+        retryAfterMs: rateCheck.retryAfterMs,
+      });
+    }
+
+    const cooldownKey = `custom:${commandId}`;
+    const lastExec = lastPresetExecutedAt.get(cooldownKey) || 0;
+    if (cooldownMs > 0 && lastExec > 0 && ts - lastExec < cooldownMs) {
+      const retryAfterMs = Math.max(1, cooldownMs - (ts - lastExec));
+      const retrySec = Math.max(1, Math.ceil(retryAfterMs / 1000));
+      res.set('Retry-After', String(retrySec));
+      recordEvent('remote_host_command_rate_limited', {
+        ip,
+        detail: `Cooldown active for custom command "${commandId}" (${retrySec}s remaining) by ${deviceId.slice(0, 24)}`,
+      });
+      return res.status(429).json({
+        code: 'COMMAND_COOLDOWN',
+        error: 'Please wait before triggering this command again.',
+        retryAfterMs,
+      });
+    }
+
+    lastPresetExecutedAt.set(cooldownKey, ts);
+
+    try {
+      const result = await executor.executeCustomCommand(commandId);
+      const exitCode = Number.isInteger(result?.exitCode)
+        ? result.exitCode
+        : -1;
+      const success = exitCode === 0;
+      const executedAt = result?.executedAt || ts;
+
+      if (success) {
+        recordEvent('remote_host_command_executed', {
+          ip,
+          detail: `Executed custom command "${commandId}" (exit code 0) requested by ${deviceId.slice(0, 24)}`,
+        });
+      } else {
+        recordEvent('remote_host_command_failed', {
+          ip,
+          detail: `Custom command "${commandId}" exited with code ${exitCode} for ${deviceId.slice(0, 24)}`,
+        });
+      }
+
+      return res.json({
+        success,
+        commandId,
+        exitCode,
+        executedAt,
+      });
+    } catch (err) {
+      const isTimeout = err && err.code === 'COMMAND_TIMEOUT';
+      recordEvent('remote_host_command_failed', {
+        ip,
+        detail: isTimeout
+          ? `Custom command "${commandId}" timed out for ${deviceId.slice(0, 24)}`
+          : `Failed to execute custom command "${commandId}" for ${deviceId.slice(0, 24)}`,
+      });
+      return res.status(isTimeout ? 504 : 500).json({
+        success: false,
+        commandId,
+        exitCode: -1,
+        executedAt: ts,
+        code: isTimeout ? 'COMMAND_TIMEOUT' : 'EXECUTION_FAILED',
+        error: isTimeout
+          ? 'Custom host command timed out.'
+          : 'Failed to run custom host command.',
       });
     }
   });

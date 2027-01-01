@@ -451,6 +451,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               allowRemoteHostCommands={allowRemoteHostCommands}
               presetFlags={remoteHostCommandPresetFlags}
               supportedPresets={supportedHostCommandPresets}
+              customCommands={serverInfo?.customHostCommands}
               canUpdateRoomSettings={canUpdateRoomSettings}
               onUpdateRoomSettings={onUpdateRoomSettings}
               showToast={showToast}

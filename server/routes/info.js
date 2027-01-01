@@ -246,6 +246,7 @@ function createServerInfoBuilder(options) {
     getHostClipboardStatus: getHostClipboardStatusOpt,
     getHostClipboardSyncPolicy,
     getRemoteHostCommandCapabilities: getRemoteHostCommandCapabilitiesOpt,
+    getCustomHostCommands: getCustomHostCommandsOpt,
     getRemoteInputCapabilities: getRemoteInputCapabilitiesOpt,
     getGlobalRevokeHotkeyActive: getGlobalRevokeHotkeyActiveOpt,
   } = options;
@@ -263,6 +264,25 @@ function createServerInfoBuilder(options) {
     return Array.isArray(caps?.supportedPresets)
       ? [...caps.supportedPresets]
       : [];
+  };
+  const resolveCustomHostCommands = () => {
+    if (typeof getCustomHostCommandsOpt !== 'function') {
+      return [];
+    }
+    const list = getCustomHostCommandsOpt();
+    if (!Array.isArray(list)) {
+      return [];
+    }
+    return list
+      .filter(
+        (item) =>
+          item && typeof item.id === 'string' && typeof item.name === 'string',
+      )
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        confirm: item.confirm !== false,
+      }));
   };
   const resolveRemoteInputCapabilities = () =>
     typeof getRemoteInputCapabilitiesOpt === 'function'
@@ -429,6 +449,7 @@ function createServerInfoBuilder(options) {
         iosShortcutShare: true,
       },
       hostClipboard: resolveHostClipboardStatus(),
+      customHostCommands: resolveCustomHostCommands(),
       roomSettings: safeState.roomSettings || {
         ...DEFAULT_ROOM_SETTINGS,
         remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },

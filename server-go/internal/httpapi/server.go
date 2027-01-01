@@ -297,7 +297,7 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		thumbs:                 thumbnails.New(thumbnails.Options{}),
 		pairingSSE:             newPairingSSEBroker(maxPairingSSEClientsTotal, maxPairingSSEClientsPerIP),
 		ephemeralTimers:        make(map[string]*time.Timer),
-		hostCmdExec:            oscommands.New(),
+		hostCmdExec:            oscommands.NewWithDataDir(cfg.DataDir),
 		hostCmdCooldown:        make(map[string]time.Time),
 		hostCmdRateHits:        make(map[string][]time.Time),
 		hostCmdNow:             time.Now,
@@ -673,6 +673,7 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 		"skipClientUploadHash": true,
 		"capabilities":         s.serverCapabilities(),
 		"hostClipboard":        s.hostClipboardCapabilities(),
+		"customHostCommands":   s.customRemoteHostCommands(),
 	}
 	if httpsPort > 0 {
 		out["httpsPort"] = httpsPort

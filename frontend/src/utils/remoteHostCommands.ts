@@ -87,6 +87,42 @@ export function getEnabledSupportedPresets(
   );
 }
 
+export interface CustomHostCommand {
+  id: string;
+  name: string;
+  confirm: boolean;
+}
+
+export function normalizeCustomHostCommands(raw?: unknown): CustomHostCommand[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: CustomHostCommand[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      continue;
+    }
+    const candidate = item as {
+      id?: unknown;
+      name?: unknown;
+      confirm?: unknown;
+    };
+    const id = typeof candidate.id === 'string' ? candidate.id.trim() : '';
+    const name = typeof candidate.name === 'string' ? candidate.name.trim() : '';
+    if (!id || !name || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    out.push({
+      id,
+      name,
+      confirm: candidate.confirm !== false,
+    });
+  }
+  return out;
+}
+
 export interface TriggerRemoteHostCommandOptions {
   fallbackError: string;
   forbiddenError: string;
@@ -104,6 +140,24 @@ export interface TriggerRemoteHostCommandResponse {
   retryAfterMs?: number;
 }
 
+export interface TriggerCustomHostCommandResponse {
+  success?: boolean;
+  commandId?: string;
+  exitCode?: number;
+  executedAt?: number;
+  code?: string;
+  retryAfterMs?: number;
+  error?: string;
+}
+
+export interface ReloadCustomHostCommandsResponse {
+  success?: boolean;
+  commands?: CustomHostCommand[];
+  reloadedAt?: number;
+  code?: string;
+  error?: string;
+}
+
 export function triggerRemoteHostCommandPreset(
   preset: RemoteHostCommandPresetId,
   options: TriggerRemoteHostCommandOptions
@@ -111,13 +165,27 @@ export function triggerRemoteHostCommandPreset(
   return requestHostAction<TriggerRemoteHostCommandResponse>(
     '/api/remote-commands/preset',
     { preset },
-    {
-      fallbackError: options.fallbackError,
-      forbiddenError: options.forbiddenError,
-      networkError: options.networkError,
-      unavailableError: options.unavailableError,
-      fetchImpl: options.fetchImpl,
-      headers: options.headers,
-    }
+    options
+  );
+}
+
+export function triggerCustomHostCommand(
+  commandId: string,
+  options: TriggerRemoteHostCommandOptions
+): Promise<HostActionResult<TriggerCustomHostCommandResponse>> {
+  return requestHostAction<TriggerCustomHostCommandResponse>(
+    `/api/remote-commands/custom/${encodeURIComponent(commandId)}/run`,
+    {},
+    options
+  );
+}
+
+export function reloadCustomHostCommands(
+  options: TriggerRemoteHostCommandOptions
+): Promise<HostActionResult<ReloadCustomHostCommandsResponse>> {
+  return requestHostAction<ReloadCustomHostCommandsResponse>(
+    '/api/remote-commands/custom/reload',
+    {},
+    options
   );
 }

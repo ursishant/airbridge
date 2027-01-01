@@ -145,6 +145,7 @@ const { createFilesRouter } = require('./routes/files');
 const { createDirectPipeRouter } = require('./routes/directPipe');
 const { createHostStageRouter } = require('./routes/hostStage');
 const { createRemoteCommandsRouter } = require('./routes/remoteCommands');
+const { createRemoteHostCommandExecutor } = require('./lib/osHostCommands');
 const { createDirectPipeManager } = require('./lib/directPipe');
 const {
   writeHostRuntimeToken,
@@ -3351,6 +3352,10 @@ const mdnsResponder = createMdnsResponder({
   getDisplayName: () => getSanitizedHostname(),
 });
 
+const remoteHostCommandExecutor = createRemoteHostCommandExecutor({
+  appDataDir: stateStore.appDataDir,
+});
+
 const sharedInfoOptions = {
   getNetworkIps,
   PORT,
@@ -3368,6 +3373,7 @@ const sharedInfoOptions = {
   getHostClipboardStatus: () =>
     formatHostClipboardStatus(probeOsClipboardCapabilities()),
   getHostClipboardSyncPolicy,
+  getCustomHostCommands: () => remoteHostCommandExecutor.getCustomCommands(),
   getRemoteInputCapabilities: () => getOsInputController().getCapabilities(),
   getGlobalRevokeHotkeyActive: () =>
     Boolean(
@@ -3794,12 +3800,14 @@ app.use(
   }),
 );
 
-// Authenticated built-in remote host command presets (fail-closed, host opt-in)
+// Authenticated built-in and custom remote host commands (fail-closed, host opt-in)
 app.use(
   '/api/remote-commands',
   requireOfficeAuth,
   createRemoteCommandsRouter({
     stateStore,
+    executor: remoteHostCommandExecutor,
+    broadcast,
   }),
 );
 
