@@ -369,4 +369,94 @@ describe('Node WebSocket remote media and volume parity', () => {
       await closeSocket(client.ws);
     }
   });
+
+  it('handles audio_output_select with opt-in enforcement, validation, and volume/mute refresh broadcast', async () => {
+    let activeSink = 'alsa_output.speakers';
+    const sinkState = {
+      'alsa_output.speakers': { volume: 40, muted: false },
+      'bluez_output.headphones': { volume: 68, muted: true },
+    };
+    const outCtrl = createOsMediaController({
+      platform: 'linux',
+      whichSync: (bin) => (bin === 'pactl' ? '/usr/bin/pactl' : null),
+      execFileAsync: async (file, args) => {
+        if (file !== 'pactl') return '';
+        if (args[0] === 'list' && args[1] === 'sinks') {
+          return [
+            'Sink #0',
+            '\tName: alsa_output.speakers',
+            '\tDescription: Desk Speakers',
+            'Sink #1',
+            '\tName: bluez_output.headphones',
+            '\tDescription: Sony Headphones',
+          ].join('\n');
+        }
+        if (args[0] === 'get-default-sink') return `${activeSink}\n`;
+        if (args[0] === 'set-default-sink') {
+          activeSink = args[1];
+          return '';
+        }
+        if (args[0] === 'get-sink-volume') {
+          return `Volume: front-left: 32768 / ${sinkState[activeSink].volume}% / -12 dB\n`;
+        }
+        if (args[0] === 'get-sink-mute') {
+          return `Mute: ${sinkState[activeSink].muted ? 'yes' : 'no'}\n`;
+        }
+        return '';
+      },
+    });
+    setOsMediaControllerForTest(outCtrl);
+    stateStore.getState().roomSettings.allowRemoteMediaControl = false;
+
+    const c1 = await openClient();
+    const c2 = await openClient();
+    try {
+      // Host opt-in disabled -> PERMISSION_DENIED
+      const deniedPromise = c1.waitForNextMessage(
+        (m) => m.type === 'media_error',
+      );
+      c1.ws.send(
+        JSON.stringify({
+          type: 'audio_output_select',
+          outputId: 'bluez_output.headphones',
+        }),
+      );
+      const denied = await deniedPromise;
+      assert.equal(denied.code, 'PERMISSION_DENIED');
+
+      // Enable host opt-in
+      stateStore.getState().roomSettings.allowRemoteMediaControl = true;
+
+      // Malformed outputId -> INVALID_ARGUMENT
+      const badPromise = c1.waitForNextMessage((m) => m.type === 'media_error');
+      c1.ws.send(
+        JSON.stringify({
+          type: 'audio_output_select',
+          outputId: 'bad; whoami',
+        }),
+      );
+      const bad = await badPromise;
+      assert.equal(bad.code, 'INVALID_ARGUMENT');
+
+      // Valid switch -> broadcasts updated activeAudioOutputId, volume, and muted to all peers
+      const p1 = c1.waitForNextMessage((m) => m.type === 'media_state_update');
+      const p2 = c2.waitForNextMessage((m) => m.type === 'media_state_update');
+      c1.ws.send(
+        JSON.stringify({
+          type: 'audio_output_select',
+          outputId: 'bluez_output.headphones',
+        }),
+      );
+      const [u1, u2] = await Promise.all([p1, p2]);
+      assert.equal(u1.payload.activeAudioOutputId, 'bluez_output.headphones');
+      assert.equal(u2.payload.activeAudioOutputId, 'bluez_output.headphones');
+      assert.equal(u2.payload.volume, 68);
+      assert.equal(u2.payload.muted, true);
+      assert.equal(u2.payload.capabilities.outputSwitch, true);
+      assert.equal(u2.payload.audioOutputs.length, 2);
+    } finally {
+      await closeSocket(c1.ws);
+      await closeSocket(c2.ws);
+    }
+  });
 });

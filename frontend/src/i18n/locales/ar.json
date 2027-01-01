@@ -1771,6 +1771,7 @@
   "fileTransfer.emptyFolderHint": "أسقط الملفات هنا أو أنشئ مجلدًا فرعيًا.",
   "tools.mediaSeekSliderAria": "موضع التشغيل",
   "tools.mediaPlayerSelectAria": "مشغل الوسائط النشط",
+  "tools.mediaOutputDevice": "جهاز الإخراج",
   "tools.mediaArtworkAlt": "غلاف الألبوم لـ {title}",
   "tools.mediaArtworkAltGeneric": "غلاف ألبوم المقطع",
   "header.perm.remoteInput": "الإدخال عن بُعد",

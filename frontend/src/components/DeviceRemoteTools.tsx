@@ -43,6 +43,7 @@ interface DeviceRemoteToolsProps {
     sendCommand?: (action: MediaAction) => boolean;
     seek?: (positionMs: number) => boolean;
     selectPlayer?: (player: string) => boolean;
+    selectAudioOutput?: (outputId: string) => boolean;
     setVolume?: (volume: number) => boolean;
     setMute?: (muted?: boolean) => boolean;
   };
@@ -50,6 +51,7 @@ interface DeviceRemoteToolsProps {
   onSendMediaCommand?: (action: MediaAction) => boolean;
   onSeekMedia?: (positionMs: number) => boolean;
   onSelectMediaPlayer?: (player: string) => boolean;
+  onSelectAudioOutput?: (outputId: string) => boolean;
   onSetHostVolume?: (volume: number) => boolean;
   onSetHostMute?: (muted?: boolean) => boolean;
   onSendRemoteInput?: (payload: Record<string, unknown>) => boolean;
@@ -89,6 +91,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onSendMediaCommand,
   onSeekMedia,
   onSelectMediaPlayer,
+  onSelectAudioOutput,
   onSetHostVolume,
   onSetHostMute,
   onSendRemoteInput,
@@ -437,6 +440,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               onSendMediaCommand={onSendMediaCommand ?? mediaControls?.sendCommand}
               onSeekMedia={onSeekMedia ?? mediaControls?.seek}
               onSelectMediaPlayer={onSelectMediaPlayer ?? mediaControls?.selectPlayer}
+              onSelectAudioOutput={onSelectAudioOutput ?? mediaControls?.selectAudioOutput}
               onSetHostVolume={onSetHostVolume ?? mediaControls?.setVolume}
               onSetHostMute={onSetHostMute ?? mediaControls?.setMute}
               onUpdateRoomSettings={onUpdateRoomSettings}

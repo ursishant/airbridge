@@ -89,7 +89,9 @@ describe('remoteMedia frontend utilities and capability gating', () => {
       artworkHash: null,
       volume: 100,
       muted: false,
-      capabilities: { media: true, volume: false, platform: 'linux' },
+      audioOutputs: [],
+      activeAudioOutputId: '',
+      capabilities: { media: true, volume: false, outputSwitch: false, platform: 'linux' },
       updatedAt: 1700000000000,
     });
 
@@ -107,7 +109,19 @@ describe('remoteMedia frontend utilities and capability gating', () => {
       artworkHash: validHash.toUpperCase(),
       volume: 80,
       muted: false,
-      capabilities: { media: true, volume: true, platform: 'darwin', nowPlaying: true },
+      audioOutputs: [
+        { id: 'BuiltInSpeakerDevice', name: 'MacBook Speakers', isDefault: false },
+        { id: 'AA-BB-CC:output', name: 'Sony WH-1000XM5', isDefault: true },
+        { id: 'AA-BB-CC:output', name: 'Duplicate', isDefault: false },
+      ],
+      activeAudioOutputId: 'AA-BB-CC:output',
+      capabilities: {
+        media: true,
+        volume: true,
+        outputSwitch: true,
+        platform: 'darwin',
+        nowPlaying: true,
+      },
       updatedAt: 1700000000000,
     });
     assert.deepEqual(rich, {
@@ -123,9 +137,35 @@ describe('remoteMedia frontend utilities and capability gating', () => {
       artworkHash: validHash,
       volume: 80,
       muted: false,
-      capabilities: { media: true, volume: true, platform: 'darwin', nowPlaying: true },
+      audioOutputs: [
+        { id: 'BuiltInSpeakerDevice', name: 'MacBook Speakers', isDefault: false },
+        { id: 'AA-BB-CC:output', name: 'Sony WH-1000XM5', isDefault: true },
+      ],
+      activeAudioOutputId: 'AA-BB-CC:output',
+      capabilities: {
+        media: true,
+        volume: true,
+        outputSwitch: true,
+        platform: 'darwin',
+        nowPlaying: true,
+      },
       updatedAt: 1700000000000,
     });
+
+    // Caps audioOutputs at 20 entries and truncates names to 128 chars
+    const manyOutputs = Array.from({ length: 25 }, (_, i) => ({
+      id: `sink_${i}`,
+      name: `${'D'.repeat(150)}_${i}`,
+      isDefault: i === 1,
+    }));
+    const capped = normalizeRemoteMediaState({
+      enabled: true,
+      audioOutputs: manyOutputs,
+      capabilities: { volume: true, outputSwitch: true },
+    });
+    assert.equal(capped?.audioOutputs.length, 20);
+    assert.equal(capped?.audioOutputs[0].name.length, 128);
+    assert.equal(capped?.activeAudioOutputId, 'sink_1');
   });
 
   it('formats media times, artwork URLs, player names, and live interpolated positions', () => {
@@ -278,6 +318,16 @@ describe('remoteMedia frontend utilities and capability gating', () => {
       cardSrc,
       /<LiveStatusRegion[\s\S]*?politeness="polite"[\s\S]*?visuallyHidden[\s\S]*?data-testid="remote-media-status-live"/
     );
+
+    const outputSelectMatch = cardSrc.match(
+      /<select[\s\S]*?data-testid="remote-media-output-select"[\s\S]*?<\/select>/
+    );
+    assert.ok(outputSelectMatch, 'Expected remote-media-output-select in RemoteMediaCard.tsx');
+    assert.match(cardSrc, /htmlFor=\{audioOutputSelectId\}/);
+    assert.match(
+      cardSrc,
+      /const canSwitchAudioOutput =\s*Boolean\(mediaState\?\.capabilities\.outputSwitch\) && audioOutputs\.length >= 2;/
+    );
   });
 
   it('computes concise polite live-region announcements only for meaningful state transitions', () => {
@@ -290,6 +340,7 @@ describe('remoteMedia frontend utilities and capability gating', () => {
       'tools.mediaStatusStopped': 'Stopped',
       'tools.mediaVolumeSliderAria': 'Host volume level',
       'tools.mediaMutedShort': 'Muted',
+      'tools.mediaOutputDevice': 'Output device',
     };
     const t = (key: TranslationKey) => mockStrings[key] ?? key;
 
@@ -382,6 +433,17 @@ describe('remoteMedia frontend utilities and capability gating', () => {
         65
       ),
       'Playing: Midnight City'
+    );
+
+    // Output device change announces new output name
+    assert.equal(
+      getRemoteMediaStatusAnnouncement(
+        { ...base, activeAudioOutputName: 'Desk Speakers' },
+        { ...base, activeAudioOutputName: 'Sony WH-1000XM5 Headphones' },
+        t,
+        68
+      ),
+      'Output device: Sony WH-1000XM5 Headphones'
     );
   });
 });

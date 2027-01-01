@@ -1771,6 +1771,7 @@
   "fileTransfer.emptyFolderHint": "Suelta archivos aquí o crea una subcarpeta.",
   "tools.mediaSeekSliderAria": "Posición de reproducción",
   "tools.mediaPlayerSelectAria": "Reproductor multimedia activo",
+  "tools.mediaOutputDevice": "Dispositivo de salida",
   "tools.mediaArtworkAlt": "Carátula del álbum de {title}",
   "tools.mediaArtworkAltGeneric": "Carátula del álbum",
   "header.perm.remoteInput": "Entrada remota",

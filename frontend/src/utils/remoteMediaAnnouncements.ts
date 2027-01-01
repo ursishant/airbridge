@@ -6,6 +6,7 @@ export interface RemoteMediaAnnouncementSnapshot {
   status: MediaPlaybackStatus | null;
   title: string;
   muted: boolean | null;
+  activeAudioOutputName?: string;
 }
 
 export function getRemoteMediaStatusAnnouncement(
@@ -32,6 +33,14 @@ export function getRemoteMediaStatusAnnouncement(
             : 'tools.mediaStatusStopped'
       );
       parts.push(next.title ? `${statusText}: ${next.title}` : statusText);
+    }
+
+    if (
+      prev.activeAudioOutputName &&
+      next.activeAudioOutputName &&
+      prev.activeAudioOutputName !== next.activeAudioOutputName
+    ) {
+      parts.push(`${t('tools.mediaOutputDevice')}: ${next.activeAudioOutputName}`);
     }
 
     if (prev.muted !== next.muted && next.muted !== null) {

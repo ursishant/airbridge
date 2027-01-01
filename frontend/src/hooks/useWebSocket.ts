@@ -3290,6 +3290,9 @@ export function useWebSocket(options?: UseWebSocketOptions) {
           : false,
       selectPlayer: (player: string): boolean =>
         sendMediaWs({ type: 'media_select_player', player: player.trim() }),
+      selectAudioOutput: (outputId: string): boolean =>
+        Boolean(outputId.trim()) &&
+        sendMediaWs({ type: 'audio_output_select', outputId: outputId.trim() }),
       setVolume: (volume: number): boolean =>
         sendMediaWs({ type: 'volume_set', volume: clampVolumePercent(volume) }),
       setMute: (muted?: boolean): boolean =>

@@ -1771,6 +1771,7 @@
   "fileTransfer.emptyFolderHint": "Drop files here or create a subfolder.",
   "tools.mediaSeekSliderAria": "Playback position",
   "tools.mediaPlayerSelectAria": "Active media player",
+  "tools.mediaOutputDevice": "Output device",
   "tools.mediaArtworkAlt": "Album artwork for {title}",
   "tools.mediaArtworkAltGeneric": "Track album artwork",
   "header.perm.remoteInput": "Remote Input",

@@ -282,6 +282,94 @@ func TestHubSeekAndPlayerSelection(t *testing.T) {
 	}
 }
 
+func TestHubAudioOutputSelect(t *testing.T) {
+	st := state.New()
+	h := New(st, nil)
+
+	activeSink := "alsa_output.speakers"
+	ctrl := osmedia.New(osmedia.Config{
+		GOOS: "linux",
+		LookPath: func(bin string) (string, error) {
+			if bin == "pactl" {
+				return "/usr/bin/pactl", nil
+			}
+			return "", errors.New("missing")
+		},
+		Runner: func(_ context.Context, file string, args ...string) (string, error) {
+			if file != "pactl" || len(args) == 0 {
+				return "", nil
+			}
+			switch args[0] {
+			case "list":
+				return "Sink #0\n\tName: alsa_output.speakers\n\tDescription: Desk Speakers\nSink #1\n\tName: bluez_output.headphones\n\tDescription: Sony Headphones\n", nil
+			case "get-default-sink":
+				return activeSink + "\n", nil
+			case "set-default-sink":
+				activeSink = args[1]
+				return "", nil
+			case "get-sink-volume":
+				if activeSink == "bluez_output.headphones" {
+					return "Volume: front-left: 32768 / 68% / -12 dB\n", nil
+				}
+				return "Volume: front-left: 32768 / 40% / -18 dB\n", nil
+			case "get-sink-mute":
+				if activeSink == "bluez_output.headphones" {
+					return "Mute: yes\n", nil
+				}
+				return "Mute: no\n", nil
+			}
+			return "", nil
+		},
+	})
+	h.SetMediaHooks(ctrl, nil, nil)
+
+	c1 := newTestMediaClient("dev_1", false)
+	c2 := newTestMediaClient("dev_2", false)
+	h.mu.Lock()
+	h.clients[c1] = struct{}{}
+	h.clients[c2] = struct{}{}
+	h.mu.Unlock()
+
+	// Disabled opt-in -> PERMISSION_DENIED
+	h.handleMessage(c1, []byte(`{"type":"audio_output_select","outputId":"bluez_output.headphones"}`))
+	denied := readOutboundJSON(t, c1)
+	if denied["type"] != "media_error" || denied["code"] != "PERMISSION_DENIED" {
+		t.Fatalf("expected PERMISSION_DENIED when disabled, got %+v", denied)
+	}
+
+	rs := st.RoomSettings()
+	rs.AllowRemoteMediaControl = true
+	st.SetRoomSettings(rs)
+
+	// Invalid payloads -> INVALID_ARGUMENT
+	for _, raw := range []string{
+		`{"type":"audio_output_select"}`,
+		`{"type":"audio_output_select","outputId":123}`,
+		`{"type":"audio_output_select","outputId":"bad; rm -rf /"}`,
+	} {
+		h.handleMessage(c1, []byte(raw))
+		errMsg := readOutboundJSON(t, c1)
+		if errMsg["type"] != "media_error" || errMsg["code"] != "INVALID_ARGUMENT" {
+			t.Fatalf("expected INVALID_ARGUMENT for %s, got %+v", raw, errMsg)
+		}
+	}
+
+	// Valid switch -> broadcasts updated activeAudioOutputId, volume, and muted
+	h.handleMessage(c1, []byte(`{"type":"audio_output_select","outputId":"bluez_output.headphones"}`))
+	u1 := readOutboundJSON(t, c1)
+	u2 := readOutboundJSON(t, c2)
+	if u1["type"] != "media_state_update" || u2["type"] != "media_state_update" {
+		t.Fatalf("expected media_state_update broadcast, got %+v / %+v", u1, u2)
+	}
+	payload := u2["payload"].(map[string]any)
+	if payload["activeAudioOutputId"] != "bluez_output.headphones" {
+		t.Fatalf("expected activeAudioOutputId=bluez_output.headphones, got %+v", payload)
+	}
+	if payload["volume"].(float64) != 68 || payload["muted"] != true {
+		t.Fatalf("expected refreshed volume=68 muted=true, got %+v", payload)
+	}
+}
+
 func TestSlidingWindowLimiterAllow(t *testing.T) {
 	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	window := 10 * time.Second

@@ -2665,7 +2665,8 @@ wss.on('connection', (ws, req, wsAuthContext) => {
         case 'media_seek':
         case 'media_select_player':
         case 'volume_set':
-        case 'volume_mute': {
+        case 'volume_mute':
+        case 'audio_output_select': {
           if (!allowMediaControlRequest(ws)) {
             ws.send(
               JSON.stringify({
@@ -2726,6 +2727,12 @@ wss.on('connection', (ws, req, wsAuthContext) => {
                     ? payloadSource.volume
                     : payloadSource.level;
             result = await mediaCtrl.setVolume(rawVol);
+          } else if (msg.type === 'audio_output_select') {
+            const rawOutputId =
+              msg.outputId !== undefined
+                ? msg.outputId
+                : payloadSource.outputId;
+            result = await mediaCtrl.selectAudioOutput(rawOutputId);
           } else {
             const rawMuted =
               msg.muted !== undefined ? msg.muted : payloadSource.muted;

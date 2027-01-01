@@ -1771,6 +1771,7 @@
   "fileTransfer.emptyFolderHint": "ここにファイルをドロップするか、サブフォルダを作成してください。",
   "tools.mediaSeekSliderAria": "再生位置",
   "tools.mediaPlayerSelectAria": "アクティブなメディアプレーヤー",
+  "tools.mediaOutputDevice": "出力デバイス",
   "tools.mediaArtworkAlt": "{title} のアルバムアートワーク",
   "tools.mediaArtworkAltGeneric": "トラックのアルバムアートワーク",
   "header.perm.remoteInput": "リモート入力",

@@ -1770,7 +1770,7 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			"payload": st,
 		})
 
-	case "media_command", "media_seek", "media_select_player", "volume_set", "volume_mute":
+	case "media_command", "media_seek", "media_select_player", "volume_set", "volume_mute", "audio_output_select":
 		if !c.mediaCtrlLimiter.allow(time.Now(), mediaControlRateLimitMax, mediaControlRateLimitWindow) {
 			h.sendMediaError(c, "RATE_LIMITED", "rate_limited", "Too many media control requests. Please wait a moment.")
 			return
@@ -1842,6 +1842,41 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 			}
 			if cmdErr == nil {
 				nextState, cmdErr = ctrl.SelectPlayer(context.Background(), playerStr)
+			}
+
+		case "audio_output_select":
+			var top map[string]json.RawMessage
+			_ = json.Unmarshal(raw, &top)
+			var outputRaw json.RawMessage
+			hasOutput := false
+			if v, ok := top["outputId"]; ok && string(v) != "null" {
+				outputRaw = v
+				hasOutput = true
+			} else if len(env.Payload) > 0 {
+				var sub map[string]json.RawMessage
+				if err := json.Unmarshal(env.Payload, &sub); err == nil {
+					if v, ok := sub["outputId"]; ok && string(v) != "null" {
+						outputRaw = v
+						hasOutput = true
+					}
+				}
+			}
+			var outputID string
+			if !hasOutput {
+				cmdErr = &osmedia.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_output_id",
+					Message: "Invalid audio output identifier",
+				}
+			} else if err := json.Unmarshal(outputRaw, &outputID); err != nil {
+				cmdErr = &osmedia.CommandError{
+					Code:    "INVALID_ARGUMENT",
+					Reason:  "invalid_output_id",
+					Message: "Invalid audio output identifier",
+				}
+			}
+			if cmdErr == nil {
+				nextState, cmdErr = ctrl.SelectAudioOutput(context.Background(), outputID)
 			}
 
 		case "volume_set":

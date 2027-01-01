@@ -1771,6 +1771,7 @@
   "fileTransfer.emptyFolderHint": "Déposez des fichiers ici ou créez un sous-dossier.",
   "tools.mediaSeekSliderAria": "Position de lecture",
   "tools.mediaPlayerSelectAria": "Lecteur multimédia actif",
+  "tools.mediaOutputDevice": "Périphérique de sortie",
   "tools.mediaArtworkAlt": "Pochette de l’album pour {title}",
   "tools.mediaArtworkAltGeneric": "Pochette de la piste",
   "header.perm.remoteInput": "Saisie à distance",

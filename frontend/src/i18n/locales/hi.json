@@ -1771,6 +1771,7 @@
   "fileTransfer.emptyFolderHint": "फ़ाइलें यहाँ छोड़ें या एक उप-फ़ोल्डर बनाएँ।",
   "tools.mediaSeekSliderAria": "प्लेबैक स्थिति",
   "tools.mediaPlayerSelectAria": "सक्रिय मीडिया प्लेयर",
+  "tools.mediaOutputDevice": "आउटपुट डिवाइस",
   "tools.mediaArtworkAlt": "{title} के लिए एल्बम आर्टवर्क",
   "tools.mediaArtworkAltGeneric": "ट्रैक एल्बम आर्टवर्क",
   "header.perm.remoteInput": "रिमोट इनपुट",

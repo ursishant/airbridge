@@ -407,3 +407,123 @@ func TestBuildMacMediaStateScript(t *testing.T) {
 		t.Fatalf("macOS media state script mismatch:\ngot:\n%s\nwant:\n%s", spec.Args[1], want)
 	}
 }
+
+func TestAudioOutputValidationParsersAndSwitching(t *testing.T) {
+	for _, valid := range []string{
+		"alsa_output.pci-0000_00_1f.3.analog-stereo",
+		"{0.0.0.00000000}.{12345678-1234-1234-1234-123456789abc}",
+		"AppleHDAEngineOutput:1B,0,1,2:0",
+	} {
+		if got, ok := NormalizeAudioOutputID(valid); !ok || got != valid {
+			t.Fatalf("expected valid output ID %q, got (%q, %v)", valid, got, ok)
+		}
+	}
+	for _, invalid := range []string{"", "   ", "--help", "sink'; calc.exe", "sink$(whoami)", "sink\nnext"} {
+		if _, ok := NormalizeAudioOutputID(invalid); ok {
+			t.Fatalf("expected invalid output ID %q to be rejected", invalid)
+		}
+	}
+
+	macNoSwitch := ProbeCapabilities("darwin", func(bin string) (string, error) {
+		if bin == "osascript" {
+			return "/usr/bin/osascript", nil
+		}
+		return "", errors.New("not found")
+	})
+	if macNoSwitch.OutputSwitch {
+		t.Fatalf("expected macOS outputSwitch=false without SwitchAudioSource, got %+v", macNoSwitch)
+	}
+
+	macWithSwitch := ProbeCapabilities("darwin", func(bin string) (string, error) {
+		if bin == "osascript" || bin == "SwitchAudioSource" {
+			return "/usr/local/bin/" + bin, nil
+		}
+		return "", errors.New("not found")
+	})
+	if !macWithSwitch.OutputSwitch {
+		t.Fatalf("expected macOS outputSwitch=true with SwitchAudioSource, got %+v", macWithSwitch)
+	}
+
+	winSpec, ok := BuildAudioOutputSelectArgs("windows", "{0.0.0.00000000}.{12345678-1234-1234-1234-123456789abc}", CommandOptions{})
+	if !ok || winSpec.File != "powershell.exe" || !strings.Contains(winSpec.Args[5], "[AbAudio]::SetDefault('{0.0.0.00000000}.{12345678-1234-1234-1234-123456789abc}')") {
+		t.Fatalf("unexpected Windows output select spec: %+v", winSpec)
+	}
+
+	longDesc := strings.Repeat("A", 160)
+	sinksOut := strings.Join([]string{
+		"Sink #0",
+		"\tState: RUNNING",
+		"\tName: alsa_output.speakers",
+		"\tDescription: " + longDesc,
+		"Sink #1",
+		"\tState: IDLE",
+		"\tName: bluez_output.headphones",
+		"\tDescription: Sony WH-1000XM5",
+	}, "\n")
+	outputs, activeID := ParsePactlSinksOutput(sinksOut, "bluez_output.headphones\n")
+	if activeID != "bluez_output.headphones" || len(outputs) != 2 {
+		t.Fatalf("unexpected parsed Linux outputs: active=%q outputs=%+v", activeID, outputs)
+	}
+	if len([]rune(outputs[0].Name)) != MaxAudioOutputNameLen || outputs[0].IsDefault {
+		t.Fatalf("expected truncated non-default first output, got %+v", outputs[0])
+	}
+	if !outputs[1].IsDefault || outputs[1].Name != "Sony WH-1000XM5" {
+		t.Fatalf("unexpected second output: %+v", outputs[1])
+	}
+
+	macList := `{"name":"MacBook Speakers","type":"output","id":"82","uid":"BuiltInSpeakerDevice"}` + "\n" +
+		`{"name":"AirPods Pro","type":"output","id":"94","uid":"AA-BB-CC:output"}`
+	macCur := `{"name":"AirPods Pro","type":"output","id":"94","uid":"AA-BB-CC:output"}`
+	macOutputs, macActive := ParseSwitchAudioSourceOutputs(macList, macCur)
+	if macActive != "AA-BB-CC:output" || len(macOutputs) != 2 || !macOutputs[1].IsDefault {
+		t.Fatalf("unexpected parsed macOS outputs: active=%q outputs=%+v", macActive, macOutputs)
+	}
+
+	// Controller switch updates activeAudioOutputId, volume, and muted
+	currentSink := "alsa_output.speakers"
+	ctrl := New(Config{
+		GOOS: "linux",
+		LookPath: func(bin string) (string, error) {
+			if bin == "pactl" {
+				return "/usr/bin/pactl", nil
+			}
+			return "", errors.New("missing")
+		},
+		Runner: func(_ context.Context, file string, args ...string) (string, error) {
+			if file != "pactl" || len(args) == 0 {
+				return "", nil
+			}
+			switch args[0] {
+			case "list":
+				return "Sink #0\n\tName: alsa_output.speakers\n\tDescription: Speakers\nSink #1\n\tName: bluez_output.headphones\n\tDescription: Headphones\n", nil
+			case "get-default-sink":
+				return currentSink + "\n", nil
+			case "set-default-sink":
+				currentSink = args[1]
+				return "", nil
+			case "get-sink-volume":
+				if currentSink == "bluez_output.headphones" {
+					return "Volume: front-left: 32768 / 68% / -12 dB\n", nil
+				}
+				return "Volume: front-left: 32768 / 40% / -18 dB\n", nil
+			case "get-sink-mute":
+				if currentSink == "bluez_output.headphones" {
+					return "Mute: yes\n", nil
+				}
+				return "Mute: no\n", nil
+			}
+			return "", nil
+		},
+	})
+
+	if _, cmdErr := ctrl.SelectAudioOutput(context.Background(), "bad; whoami"); cmdErr == nil || cmdErr.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT for malformed outputId, got %+v", cmdErr)
+	}
+	nextState, cmdErr := ctrl.SelectAudioOutput(context.Background(), "bluez_output.headphones")
+	if cmdErr != nil {
+		t.Fatalf("unexpected SelectAudioOutput error: %+v", cmdErr)
+	}
+	if nextState.ActiveAudioOutputID != "bluez_output.headphones" || nextState.Volume == nil || *nextState.Volume != 68 || nextState.Muted == nil || !*nextState.Muted {
+		t.Fatalf("unexpected state after SelectAudioOutput: %+v", nextState)
+	}
+}

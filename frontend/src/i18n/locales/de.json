@@ -1771,6 +1771,7 @@
   "fileTransfer.emptyFolderHint": "Dateien hier ablegen oder einen Unterordner erstellen.",
   "tools.mediaSeekSliderAria": "Wiedergabeposition",
   "tools.mediaPlayerSelectAria": "Aktiver Mediaplayer",
+  "tools.mediaOutputDevice": "Ausgabegerät",
   "tools.mediaArtworkAlt": "Albumcover für {title}",
   "tools.mediaArtworkAltGeneric": "Albumcover des Titels",
   "header.perm.remoteInput": "Ferneingabe",

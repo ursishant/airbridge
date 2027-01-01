@@ -4,9 +4,16 @@ export type MediaPlaybackStatus = 'playing' | 'paused' | 'stopped' | 'unknown';
 
 export type MediaAction = 'play' | 'pause' | 'play_pause' | 'next' | 'previous';
 
+export interface AudioOutputDevice {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
 export interface RemoteMediaCapabilities {
   media: boolean;
   volume: boolean;
+  outputSwitch: boolean;
   platform?: string;
   nowPlaying?: boolean;
 }
@@ -24,6 +31,8 @@ export interface RemoteMediaState {
   artworkHash: string | null;
   volume: number | null;
   muted: boolean | null;
+  audioOutputs: AudioOutputDevice[];
+  activeAudioOutputId: string;
   capabilities: RemoteMediaCapabilities;
   updatedAt: number;
 }
@@ -49,9 +58,11 @@ export function clampVolumePercent(value: number): number {
   return Math.max(0, Math.min(100, Math.round(value)));
 }
 
+const str = (v: unknown, max?: number): string =>
+  typeof v === 'string' ? (max ? v.trim().slice(0, max) : v.trim()) : '';
+
 export function normalizePlaybackStatus(raw: unknown): MediaPlaybackStatus {
-  if (typeof raw !== 'string') return 'unknown';
-  const cleaned = raw.trim().toLowerCase();
+  const cleaned = str(raw).toLowerCase();
   if (cleaned === 'playing' || cleaned === 'paused' || cleaned === 'stopped') {
     return cleaned;
   }
@@ -74,8 +85,7 @@ export function normalizeRemoteMediaState(raw: unknown): RemoteMediaState | null
   const players: string[] = [];
   if (Array.isArray(obj.players)) {
     for (const item of obj.players) {
-      if (typeof item !== 'string') continue;
-      const cleaned = item.trim().slice(0, 128);
+      const cleaned = str(item, 128);
       if (cleaned && !players.includes(cleaned)) {
         players.push(cleaned);
         if (players.length >= 20) break;
@@ -83,17 +93,35 @@ export function normalizeRemoteMediaState(raw: unknown): RemoteMediaState | null
     }
   }
 
-  const rawHash = typeof obj.artworkHash === 'string' ? obj.artworkHash.trim().toLowerCase() : '';
+  const audioOutputs: AudioOutputDevice[] = [];
+  let activeAudioOutputId = str(obj.activeAudioOutputId, 256);
+  if (Array.isArray(obj.audioOutputs)) {
+    for (const item of obj.audioOutputs) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const id = str(rec.id, 256);
+      if (!id || audioOutputs.some((o) => o.id === id)) continue;
+      const isDefault = activeAudioOutputId ? id === activeAudioOutputId : Boolean(rec.isDefault);
+      if (isDefault) activeAudioOutputId = id;
+      audioOutputs.push({ id, name: str(rec.name, 128) || id.slice(0, 128), isDefault });
+      if (audioOutputs.length >= 20) break;
+    }
+  }
+  if (activeAudioOutputId && !audioOutputs.some((o) => o.id === activeAudioOutputId)) {
+    activeAudioOutputId = '';
+  }
+
+  const rawHash = str(obj.artworkHash).toLowerCase();
 
   return {
     enabled: Boolean(obj.enabled),
-    title: typeof obj.title === 'string' ? obj.title.trim() : '',
-    artist: typeof obj.artist === 'string' ? obj.artist.trim() : '',
+    title: str(obj.title),
+    artist: str(obj.artist),
     status: normalizePlaybackStatus(obj.status),
     positionMs: numOrNull(obj.positionMs, 0),
     durationMs: numOrNull(obj.durationMs, 1),
     canSeek: Boolean(obj.canSeek),
-    activePlayer: typeof obj.activePlayer === 'string' ? obj.activePlayer.trim().slice(0, 128) : '',
+    activePlayer: str(obj.activePlayer, 128),
     players,
     artworkHash: ARTWORK_HASH_RE.test(rawHash) ? rawHash : null,
     volume:
@@ -101,9 +129,12 @@ export function normalizeRemoteMediaState(raw: unknown): RemoteMediaState | null
         ? clampVolumePercent(obj.volume)
         : null,
     muted: typeof obj.muted === 'boolean' ? obj.muted : null,
+    audioOutputs,
+    activeAudioOutputId,
     capabilities: {
       media: Boolean(rawCaps.media),
       volume: Boolean(rawCaps.volume),
+      outputSwitch: Boolean(rawCaps.outputSwitch),
       ...(typeof rawCaps.platform === 'string' ? { platform: rawCaps.platform } : {}),
       ...(typeof rawCaps.nowPlaying === 'boolean' ? { nowPlaying: rawCaps.nowPlaying } : {}),
     },
@@ -115,8 +146,8 @@ export function normalizeRemoteMediaState(raw: unknown): RemoteMediaState | null
 }
 
 export function resolveMediaErrorTranslationKey(err: MediaErrorPayload): TranslationKey {
-  const code = typeof err.code === 'string' ? err.code.trim().toUpperCase() : '';
-  const reason = typeof err.reason === 'string' ? err.reason.trim().toLowerCase() : '';
+  const code = str(err.code).toUpperCase();
+  const reason = str(err.reason).toLowerCase();
 
   if (code === 'PERMISSION_DENIED' || reason === 'disabled_by_host') {
     return 'ws.mediaErrorDisabled';
