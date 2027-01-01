@@ -97,6 +97,7 @@ import { usePeerPreferences } from './hooks/usePeerPreferences';
 import { getOfflineFavorites, resolvePeerLabel } from './utils/peerPreferences';
 import {
   ROOM_BROADCAST_CHANNEL,
+  clearUnreadChannel,
   getMessageChannelId,
   getOfflineDmActivityIds,
   parsePeerQueryParam,
@@ -995,12 +996,7 @@ const RoomDashboardContent: React.FC = () => {
   const handleSelectChatChannel = useCallback((channelId: string) => {
     setActiveChatChannelId(channelId);
     activeChatChannelIdRef.current = channelId;
-    setUnreadByChannel((prev) => {
-      if (!prev[channelId]) return prev;
-      const next = { ...prev };
-      delete next[channelId];
-      return next;
-    });
+    setUnreadByChannel((prev) => clearUnreadChannel(prev, channelId));
   }, []);
 
   const handleTabChange = useCallback((tab: TabType) => {
@@ -1009,12 +1005,7 @@ const RoomDashboardContent: React.FC = () => {
     if (tab === 'chat') {
       setHasVisitedChat(true);
       const ch = activeChatChannelIdRef.current;
-      setUnreadByChannel((prev) => {
-        if (!prev[ch]) return prev;
-        const next = { ...prev };
-        delete next[ch];
-        return next;
-      });
+      setUnreadByChannel((prev) => clearUnreadChannel(prev, ch));
     }
     try {
       localStorage.setItem('airbridge_active_tab', tab);

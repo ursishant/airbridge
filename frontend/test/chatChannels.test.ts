@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   ROOM_BROADCAST_CHANNEL,
+  clearUnreadChannel,
   parsePeerQueryParam,
   isPrivateChatMessage,
   isOwnChatMessage,
@@ -527,7 +528,23 @@ describe('chatChannels & historyStore target metadata', () => {
     assert.equal(parsePeerQueryParam('?foo=1&peer=dev%2Fstudio%20mac'), 'dev/studio mac');
     assert.equal(parsePeerQueryParam('?peer=   '), null);
     assert.equal(parsePeerQueryParam(`?peer=${ROOM_BROADCAST_CHANNEL}`), null);
+    assert.equal(parsePeerQueryParam('?peer=__proto__'), null);
+    assert.equal(parsePeerQueryParam('?peer=constructor'), null);
+    assert.equal(parsePeerQueryParam('?peer=prototype'), null);
     assert.equal(parsePeerQueryParam(''), null);
     assert.equal(parsePeerQueryParam('?other=123'), null);
+  });
+
+  it('clears unread counts without mutating prototype or unrelated keys', () => {
+    const initial = { dev_mac: 2, dev_pixel: 1 };
+    const afterMac = clearUnreadChannel(initial, 'dev_mac');
+    assert.deepEqual(afterMac, { dev_pixel: 1 });
+    assert.deepEqual(initial, { dev_mac: 2, dev_pixel: 1 });
+
+    // Missing or inherited keys return the original reference unchanged.
+    assert.equal(clearUnreadChannel(initial, 'unknown_peer'), initial);
+    assert.equal(clearUnreadChannel(initial, 'toString'), initial);
+    assert.equal(clearUnreadChannel(initial, 'constructor'), initial);
+    assert.equal(clearUnreadChannel(initial, '__proto__'), initial);
   });
 });

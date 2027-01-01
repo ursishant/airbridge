@@ -9,17 +9,29 @@ import {
 
 export const ROOM_BROADCAST_CHANNEL = 'broadcast';
 
+const FORBIDDEN_PEER_QUERY_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function parsePeerQueryParam(search: string): string | null {
   if (typeof search !== 'string' || !search) return null;
   try {
     const peer = new URLSearchParams(search).get('peer')?.trim() || '';
-    if (!peer || peer === ROOM_BROADCAST_CHANNEL) {
+    if (!peer || peer === ROOM_BROADCAST_CHANNEL || FORBIDDEN_PEER_QUERY_KEYS.has(peer)) {
       return null;
     }
     return peer;
   } catch {
     return null;
   }
+}
+
+export function clearUnreadChannel(
+  prev: Record<string, number>,
+  channelId: string
+): Record<string, number> {
+  if (!Object.prototype.hasOwnProperty.call(prev, channelId) || !prev[channelId]) {
+    return prev;
+  }
+  return Object.fromEntries(Object.entries(prev).filter(([key]) => key !== channelId));
 }
 
 export type OutboxMessageStatus = 'queued' | 'sending' | 'rejected';
