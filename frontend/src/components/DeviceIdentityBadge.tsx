@@ -113,6 +113,9 @@ export const DeviceIdentityBadge: React.FC<DeviceIdentityBadgeProps> = ({
     );
   };
 
+  const NameTag = iconVariant === 'inline' ? 'span' : 'p';
+  const SubtitleTag = iconVariant === 'inline' ? 'span' : 'p';
+
   return (
     <div
       className={`flex items-center ${
@@ -122,7 +125,7 @@ export const DeviceIdentityBadge: React.FC<DeviceIdentityBadgeProps> = ({
       {renderIcon()}
       <div className="min-w-0 flex-1 text-start">
         <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-          <span
+          <NameTag
             className={
               nameClassName ||
               'text-xs font-semibold truncate'
@@ -132,7 +135,7 @@ export const DeviceIdentityBadge: React.FC<DeviceIdentityBadgeProps> = ({
             }}
           >
             {name}
-          </span>
+          </NameTag>
           {collisionTag && (
             <span
               data-testid={collisionTagTestId}
@@ -150,12 +153,12 @@ export const DeviceIdentityBadge: React.FC<DeviceIdentityBadgeProps> = ({
           {badges}
         </div>
         {subtitle && (
-          <div
+          <SubtitleTag
             className={`text-[11px] truncate mt-0.5 ${subtitleMono ? 'font-mono' : ''}`}
             style={{ color: 'var(--text-secondary)' }}
           >
             {subtitle}
-          </div>
+          </SubtitleTag>
         )}
       </div>
     </div>
