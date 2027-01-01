@@ -15,6 +15,7 @@ export interface VaultExplorerChromeProps {
   newFolderName: string;
   isCreatingFolder: boolean;
   onNavigateDir: (dir: string) => void;
+  onBreadcrumbReady?: () => void;
   onDragTargetChange: (dir: string | null) => void;
   onDropMove: (sourceRelPath: string, targetDirRelPath: string) => void;
   onNewFolderNameChange: (name: string) => void;
@@ -30,6 +31,7 @@ export const VaultExplorerChrome: React.FC<VaultExplorerChromeProps> = ({
   newFolderName,
   isCreatingFolder,
   onNavigateDir,
+  onBreadcrumbReady,
   onDragTargetChange,
   onDropMove,
   onNewFolderNameChange,
@@ -44,6 +46,12 @@ export const VaultExplorerChrome: React.FC<VaultExplorerChromeProps> = ({
       newFolderInputRef.current?.focus();
     }
   }, [showNewFolderForm]);
+
+  useEffect(() => {
+    if (currentDir) {
+      onBreadcrumbReady?.();
+    }
+  }, [currentDir, onBreadcrumbReady]);
 
   const breadcrumbs = currentDir
     ? getVaultBreadcrumbs(currentDir, t('fileTransfer.sharedVault'))
@@ -128,6 +136,7 @@ export const VaultExplorerChrome: React.FC<VaultExplorerChromeProps> = ({
 
       {showNewFolderForm && canMutateVault && (
         <form
+          id="vault-new-folder-form"
           onSubmit={onCreateFolderSubmit}
           data-testid="vault-new-folder-form"
           className="flex flex-wrap items-center gap-2 px-3 py-2.5 rounded-xl"
@@ -148,11 +157,15 @@ export const VaultExplorerChrome: React.FC<VaultExplorerChromeProps> = ({
             <button
               type="submit"
               disabled={!newFolderName.trim() || isCreatingFolder}
+              aria-busy={isCreatingFolder}
               data-testid="vault-create-folder-submit"
               className="apple-press h-8 px-3 rounded-lg text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] disabled:opacity-50"
             >
               {isCreatingFolder ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  <span className="sr-only">{t('fileTransfer.createFolder')}</span>
+                </>
               ) : (
                 t('fileTransfer.createFolder')
               )}

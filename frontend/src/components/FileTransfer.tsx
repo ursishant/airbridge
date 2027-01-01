@@ -25,6 +25,7 @@ import { useTabList } from '../hooks/useTabList';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import type { VaultAsyncStatus, VaultFileItem } from '../hooks/useVaultFiles';
 import { AsyncStateNotice } from './AsyncStateNotice';
+import { LiveStatusRegion } from './LiveStatusRegion';
 import { requestHostAction } from '../utils/hostActions';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { M3FolderIcon, M3DocumentIcon } from './M3Icons';
@@ -565,7 +566,32 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const [isVaultMenuOpen, setIsVaultMenuOpen] = useState(false);
   const vaultMenuRef = useRef<HTMLDivElement | null>(null);
   const vaultMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const vaultContainerRef = useRef<HTMLDivElement | null>(null);
+  const vaultHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const newFolderBtnRef = useRef<HTMLButtonElement | null>(null);
+  const pendingSubfolderFocusRef = useRef(false);
   const { scheduleFocus } = useFocusTransition();
+
+  const focusBreadcrumbUp = useCallback(() => {
+    scheduleFocus(
+      () => {
+        const upBtn = vaultContainerRef.current?.querySelector<HTMLElement>(
+          '[data-testid="vault-breadcrumb-up"]'
+        );
+        if (upBtn) {
+          pendingSubfolderFocusRef.current = false;
+          return upBtn;
+        }
+        return null;
+      },
+      { fallback: () => vaultHeadingRef.current }
+    );
+  }, [scheduleFocus]);
+
+  const handleBreadcrumbReady = useCallback(() => {
+    if (!pendingSubfolderFocusRef.current) return;
+    focusBreadcrumbUp();
+  }, [focusBreadcrumbUp]);
   const canMutateVault = Boolean(serverInfo?.isHost) || roomSettings?.allowUploads !== false;
   const canCreateSnippet = canMutateVault;
 
@@ -733,8 +759,15 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       } else {
         setLocalCurrentDir(normalized);
       }
+      if (normalized) {
+        pendingSubfolderFocusRef.current = true;
+        focusBreadcrumbUp();
+      } else {
+        pendingSubfolderFocusRef.current = false;
+        scheduleFocus(() => vaultHeadingRef.current);
+      }
     },
-    [onCurrentDirChange]
+    [focusBreadcrumbUp, onCurrentDirChange, scheduleFocus]
   );
 
   const fetchDirListing = useCallback(
@@ -933,6 +966,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showToast(t('fileTransfer.folderCreated', { name: trimmed }), 'success');
         setNewFolderName('');
         setShowNewFolderForm(false);
+        scheduleFocus(() => newFolderBtnRef.current, {
+          fallback: () => vaultHeadingRef.current,
+        });
         refreshActiveDir();
       } else {
         showToast(
@@ -1519,8 +1555,27 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
 
   const activeFolderLabel = currentDir ? currentDir.split('/').pop() || currentDir : '';
 
+  const [vaultStatusAnnouncement, setVaultStatusAnnouncement] = useState('');
+  const [prevAnnouncedDir, setPrevAnnouncedDir] = useState(currentDir);
+  const [prevAnnouncedSelectedCount, setPrevAnnouncedSelectedCount] = useState(
+    visibleSelectedFiles.size
+  );
+  if (prevAnnouncedDir !== currentDir) {
+    setPrevAnnouncedDir(currentDir);
+    setPrevAnnouncedSelectedCount(visibleSelectedFiles.size);
+    setVaultStatusAnnouncement(
+      currentDir ? activeFolderLabel : t('fileTransfer.sharedVault')
+    );
+  } else if (prevAnnouncedSelectedCount !== visibleSelectedFiles.size) {
+    setPrevAnnouncedSelectedCount(visibleSelectedFiles.size);
+    setVaultStatusAnnouncement(
+      t('fileTransfer.selectedCount', { count: visibleSelectedFiles.size })
+    );
+  }
+
   return (
     <div
+      ref={vaultContainerRef}
       className={`w-full space-y-3.5 rounded-2xl transition-colors ${
         isExternalDragOver ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg)]' : ''
       }`}
@@ -1528,6 +1583,13 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       onDragLeave={handleExplorerDragLeave}
       onDrop={handleExplorerDrop}
     >
+      <LiveStatusRegion
+        politeness="polite"
+        visuallyHidden
+        data-testid="vault-explorer-status"
+      >
+        {vaultStatusAnnouncement}
+      </LiveStatusRegion>
       {/* Hidden file input for "Upload here" targeting currentDir */}
       {onUploadFiles && (
         <input
@@ -1547,7 +1609,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       {/* Row 1: Calm unified header (left identity, right primary actions + options popover) */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0">
-          <h2 className="font-display text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+          <h2
+            ref={vaultHeadingRef}
+            tabIndex={-1}
+            className="font-display text-sm font-bold tracking-tight focus:outline-none"
+            style={{ color: 'var(--text-primary)' }}
+          >
             {t('fileTransfer.sharedVault')}
           </h2>
           <span className="text-xs font-mono tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
@@ -1597,9 +1664,12 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         <div className="flex items-center gap-1.5 flex-wrap">
           {canMutateVault && (
             <button
+              ref={newFolderBtnRef}
               type="button"
               onClick={() => setShowNewFolderForm((prev) => !prev)}
               {...createPrefetchHandlers(LazyVaultExplorerChrome.preload)}
+              aria-expanded={showNewFolderForm}
+              aria-controls="vault-new-folder-form"
               data-testid="vault-new-folder-btn"
               className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
               title={t('fileTransfer.newFolder')}
@@ -1789,6 +1859,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             newFolderName={newFolderName}
             isCreatingFolder={isCreatingFolder}
             onNavigateDir={setCurrentDir}
+            onBreadcrumbReady={handleBreadcrumbReady}
             onDragTargetChange={setDragTargetDir}
             onDropMove={(sourceRel, targetDir) => void handleDropMove(sourceRel, targetDir)}
             onNewFolderNameChange={setNewFolderName}
@@ -1796,6 +1867,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             onCancelNewFolder={() => {
               setShowNewFolderForm(false);
               setNewFolderName('');
+              scheduleFocus(() => newFolderBtnRef.current, {
+                fallback: () => vaultHeadingRef.current,
+              });
             }}
           />
         </Suspense>
@@ -1949,7 +2023,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             isBulkDownloading={isBulkDownloading}
             isBulkDeleting={isBulkDeleting}
             onToggleSelectAll={toggleSelectAll}
-            onClearSelection={() => setSelectedFiles(new Set())}
+            onClearSelection={() => {
+              setSelectedFiles(new Set());
+              scheduleFocus(() => vaultHeadingRef.current);
+            }}
             onBulkDownloadZip={() => void executeBulkDownloadZip()}
             onBulkMove={openBulkMoveModal}
             onBulkShare={openBulkShareModal}
