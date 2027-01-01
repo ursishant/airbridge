@@ -1824,5 +1824,17 @@
   "tools.inputHostBannerActive": "{name} يتحكم في هذا الحاسوب",
   "tools.inputHostBannerShortcut": "اضغط Ctrl+Shift+Esc في أي وقت للإلغاء",
   "tools.inputHostBannerDisable": "تعطيل",
-  "tools.inputUnknownPeer": "جهاز متصل"
+  "tools.inputUnknownPeer": "جهاز متصل",
+  "tools.inputTouchpadKeyboardHint": "الأسهم للتحريك · Shift+سهم سريع · PgUp/PgDn للتمرير · Enter للنقر",
+  "tools.inputCursorStepControlsAria": "أزرار توجيه المؤشر",
+  "tools.inputMoveCursorLeft": "تحريك المؤشر لليسار",
+  "tools.inputMoveCursorUp": "تحريك المؤشر للأعلى",
+  "tools.inputMoveCursorDown": "تحريك المؤشر للأسفل",
+  "tools.inputMoveCursorRight": "تحريك المؤشر لليمين",
+  "tools.inputScrollControlsAria": "أزرار التمرير العمودي",
+  "tools.inputScrollUp": "تمرير للأعلى",
+  "tools.inputScrollDown": "تمرير للأسفل",
+  "tools.inputStepSizeToggleAria": "تبديل حجم خطوة المؤشر بين دقيق وكبير",
+  "tools.inputStepFine": "دقيق",
+  "tools.inputStepCoarse": "كبير"
 }

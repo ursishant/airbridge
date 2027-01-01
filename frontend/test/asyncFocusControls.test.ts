@@ -185,4 +185,28 @@ describe('ARIA menu & aria-busy focus-preservation contracts', () => {
     assert.equal(src.includes('bg-emerald-500'), false, 'RemoteMediaCard must not hardcode bg-emerald-500');
     assert.equal(src.includes('bg-zinc-500/70'), false, 'RemoteMediaCard must not hardcode bg-zinc-500/70');
   });
+
+  it('RemoteInputCard adopts AccessibleModal, useTabList, SwitchTrack, getAsyncActionControlState, and accent-on contrast', () => {
+    const src = readSrc('components/RemoteInputCard.tsx');
+    assert.match(src, /import\s*\{\s*AccessibleModal\s*\}\s*from\s*'\.\/AccessibleModal'/);
+    assert.match(src, /import\s*\{\s*useTabList/);
+    assert.match(src, /import\s*\{\s*getAsyncActionControlState\s*\}\s*from\s*'\.\.\/utils\/aria'/);
+    assert.match(src, /import\s*\{\s*INTERACTIVE_FOCUS_RING_CLASS,\s*SwitchTrack\s*\}\s*from\s*'\.\/InteractiveSurface'/);
+    assert.match(src, /<AccessibleModal[\s\S]*?isOpen=\{effectiveExpanded\}/);
+    assert.match(src, /<SwitchTrack checked=\{allowRemoteInput\} \/>/);
+    assert.equal(src.includes('disabled={togglingSetting}'), false, 'RemoteInputCard host toggle must not bind native disabled to togglingSetting');
+    assert.equal(src.includes('role="application"'), false, 'RemoteInputCard pointer surface should use role="group" instead of role="application"');
+    assert.equal(src.includes('bg-[var(--accent)] text-white'), false, 'RemoteInputCard must use text-[var(--accent-on)] on --accent surfaces');
+  });
+
+  it('RemoteInputHostBanner mounts LiveStatusRegion persistently and preserves focus with getAsyncActionControlState', () => {
+    const src = readSrc('components/RemoteInputHostBanner.tsx');
+    assert.match(src, /import\s*\{\s*LiveStatusRegion\s*\}\s*from\s*'\.\/LiveStatusRegion'/);
+    assert.match(src, /import\s*\{\s*getAsyncActionControlState\s*\}\s*from\s*'\.\.\/utils\/aria'/);
+    assert.match(src, /<LiveStatusRegion[\s\S]*?politeness="polite"/);
+    assert.match(src, /disabled=\{disableButtonState\.disabled\}/);
+    assert.match(src, /aria-disabled=\{disableButtonState\['aria-disabled'\]\}/);
+    assert.match(src, /aria-busy=\{disableButtonState\['aria-busy'\]\}/);
+    assert.equal(src.includes('disabled={disabling}'), false, 'RemoteInputHostBanner emergency disable must not bind native disabled to disabling');
+  });
 });

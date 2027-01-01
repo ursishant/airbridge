@@ -1824,5 +1824,17 @@
   "tools.inputHostBannerActive": "{name} is controlling this computer",
   "tools.inputHostBannerShortcut": "Ctrl+Shift+Esc to revoke",
   "tools.inputHostBannerDisable": "Disable",
-  "tools.inputUnknownPeer": "A connected device"
+  "tools.inputUnknownPeer": "A connected device",
+  "tools.inputTouchpadKeyboardHint": "Arrow keys move · Shift+Arrow fast · PgUp/PgDn scroll · Enter click",
+  "tools.inputCursorStepControlsAria": "Directional cursor controls",
+  "tools.inputMoveCursorLeft": "Move cursor left",
+  "tools.inputMoveCursorUp": "Move cursor up",
+  "tools.inputMoveCursorDown": "Move cursor down",
+  "tools.inputMoveCursorRight": "Move cursor right",
+  "tools.inputScrollControlsAria": "Vertical scroll controls",
+  "tools.inputScrollUp": "Scroll Up",
+  "tools.inputScrollDown": "Scroll Down",
+  "tools.inputStepSizeToggleAria": "Toggle fine or coarse pointer step size",
+  "tools.inputStepFine": "Fine",
+  "tools.inputStepCoarse": "Coarse"
 }

@@ -1824,5 +1824,17 @@
   "tools.inputHostBannerActive": "{name} इस कंप्यूटर को नियंत्रित कर रहा है",
   "tools.inputHostBannerShortcut": "रद्द करने के लिए कभी भी Ctrl+Shift+Esc दबाएँ",
   "tools.inputHostBannerDisable": "बंद करें",
-  "tools.inputUnknownPeer": "एक जुड़ा हुआ उपकरण"
+  "tools.inputUnknownPeer": "एक जुड़ा हुआ उपकरण",
+  "tools.inputTouchpadKeyboardHint": "तीर कुंजियों से चलाएँ · Shift+तीर तेज़ · PgUp/PgDn स्क्रॉल · Enter क्लिक",
+  "tools.inputCursorStepControlsAria": "कर्सर दिशा नियंत्रण",
+  "tools.inputMoveCursorLeft": "कर्सर बाएँ ले जाएँ",
+  "tools.inputMoveCursorUp": "कर्सर ऊपर ले जाएँ",
+  "tools.inputMoveCursorDown": "कर्सर नीचे ले जाएँ",
+  "tools.inputMoveCursorRight": "कर्सर दाएँ ले जाएँ",
+  "tools.inputScrollControlsAria": "लंबवत स्क्रॉल नियंत्रण",
+  "tools.inputScrollUp": "ऊपर स्क्रॉल करें",
+  "tools.inputScrollDown": "नीचे स्क्रॉल करें",
+  "tools.inputStepSizeToggleAria": "पॉइंटर का सूक्ष्म या बड़ा कदम बदलें",
+  "tools.inputStepFine": "सूक्ष्म",
+  "tools.inputStepCoarse": "बड़ा"
 }

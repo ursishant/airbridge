@@ -1824,5 +1824,17 @@
   "tools.inputHostBannerActive": "{name} がこのコンピューターを操作中",
   "tools.inputHostBannerShortcut": "Ctrl+Shift+Esc でいつでも無効化できます",
   "tools.inputHostBannerDisable": "無効化",
-  "tools.inputUnknownPeer": "接続中のデバイス"
+  "tools.inputUnknownPeer": "接続中のデバイス",
+  "tools.inputTouchpadKeyboardHint": "矢印キーで移動 · Shift+矢印で大きく移動 · PgUp/PgDnでスクロール · Enterでクリック",
+  "tools.inputCursorStepControlsAria": "カーソル方向コントロール",
+  "tools.inputMoveCursorLeft": "カーソルを左へ移動",
+  "tools.inputMoveCursorUp": "カーソルを上へ移動",
+  "tools.inputMoveCursorDown": "カーソルを下へ移動",
+  "tools.inputMoveCursorRight": "カーソルを右へ移動",
+  "tools.inputScrollControlsAria": "縦スクロールコントロール",
+  "tools.inputScrollUp": "上へスクロール",
+  "tools.inputScrollDown": "下へスクロール",
+  "tools.inputStepSizeToggleAria": "ポインター移動量の細かい・粗いを切り替え",
+  "tools.inputStepFine": "細かい",
+  "tools.inputStepCoarse": "粗い"
 }

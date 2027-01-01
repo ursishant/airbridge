@@ -7,7 +7,9 @@ import {
   X,
 } from 'lucide-react';
 import type { RoomSettings } from '../hooks/useWebSocket';
+import { useTabList, type UseTabListResult } from '../hooks/useTabList';
 import type { RemoteInputCapability } from '../utils/serverCapabilities';
+import { getAsyncActionControlState } from '../utils/aria';
 import {
   PointerDeltaCoalescer,
   clampPointerDelta,
@@ -21,6 +23,8 @@ import {
   type SpecialKey,
 } from '../utils/remoteInput';
 import { useTranslation } from '../i18n';
+import { AccessibleModal } from './AccessibleModal';
+import { INTERACTIVE_FOCUS_RING_CLASS, SwitchTrack } from './InteractiveSurface';
 
 const Glyph: React.FC<{ d: string; className?: string; style?: React.CSSProperties }> = ({ d, className, style }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={className} style={style} aria-hidden="true">
@@ -33,6 +37,8 @@ const Presentation: React.FC<{ className?: string; style?: React.CSSProperties }
 const Minimize2: React.FC<{ className?: string; style?: React.CSSProperties }> = (p) => <Glyph {...p} d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" />;
 const ChevronLeft: React.FC<{ className?: string; style?: React.CSSProperties }> = (p) => <Glyph {...p} d="m15 18-6-6 6-6" />;
 const ChevronRight: React.FC<{ className?: string; style?: React.CSSProperties }> = (p) => <Glyph {...p} d="m9 18 6-6-6-6" />;
+const ChevronUp: React.FC<{ className?: string; style?: React.CSSProperties }> = (p) => <Glyph {...p} d="m18 15-6-6-6 6" />;
+const ChevronDown: React.FC<{ className?: string; style?: React.CSSProperties }> = (p) => <Glyph {...p} d="m6 9 6 6 6-6" />;
 const Play: React.FC<{ className?: string; style?: React.CSSProperties }> = (p) => <Glyph {...p} d="m6 4 14 8-14 8z" />;
 const Square: React.FC<{ className?: string; style?: React.CSSProperties }> = (p) => <Glyph {...p} d="M5 5h14v14H5z" />;
 const SquareSlash: React.FC<{ className?: string; style?: React.CSSProperties }> = (p) => <Glyph {...p} d="M4 4h16v16H4zM9 15l6-6" />;
@@ -58,6 +64,15 @@ const TAP_MAX_DURATION_MS = 220;
 const TAP_MAX_DISTANCE_PX = 8;
 const POINTER_GAIN = 1.35;
 const SCROLL_SCALE = 0.25;
+const POINTER_STEP_FINE = 12;
+const POINTER_STEP_COARSE = 48;
+const SCROLL_STEP_FINE = 6;
+const SCROLL_STEP_COARSE = 18;
+const REMOTE_INPUT_MODES: readonly RemoteInputMode[] = [
+  'touchpad',
+  'keyboard',
+  'presenter',
+];
 
 interface ActivePointer {
   x: number;
@@ -79,17 +94,38 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
 }) => {
   const { t } = useTranslation();
   const keyboardInputId = useId();
+  const expandedTitleId = useId();
+  const touchpadHintBaseId = useId();
   const [mode, setMode] = useState<RemoteInputMode>('touchpad');
   const [isExpanded, setIsExpanded] = useState(false);
   const [togglingSetting, setTogglingSetting] = useState(false);
   const [typedText, setTypedText] = useState('');
   const [activeModifiers, setActiveModifiers] = useState<KeyboardModifier[]>([]);
   const [isPointerActive, setIsPointerActive] = useState(false);
+  const [coarseStep, setCoarseStep] = useState(false);
 
+  const expandBtnRef = useRef<HTMLButtonElement | null>(null);
+  const expandedCloseBtnRef = useRef<HTMLButtonElement | null>(null);
   const pointersRef = useRef<Map<number, ActivePointer>>(new Map());
   const gestureMaxPointersRef = useRef(0);
   const gestureMovedRef = useRef(false);
   const sendRemoteInputRef = useRef(onSendRemoteInput);
+
+  const inlineTabList = useTabList<RemoteInputMode>({
+    tabs: REMOTE_INPUT_MODES,
+    activeTab: mode,
+    onChange: setMode,
+    labelKey: 'tools.inputModeTabsAria',
+    panelMode: 'per-tab',
+  });
+
+  const expandedTabList = useTabList<RemoteInputMode>({
+    tabs: REMOTE_INPUT_MODES,
+    activeTab: mode,
+    onChange: setMode,
+    labelKey: 'tools.inputModeTabsAria',
+    panelMode: 'per-tab',
+  });
 
   useEffect(() => {
     sendRemoteInputRef.current = onSendRemoteInput;
@@ -158,8 +194,16 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
   const effectiveExpanded =
     isExpanded && allowRemoteInput && !permissionRequired && !noneAvailable;
 
+  const hostToggleState = getAsyncActionControlState(false, togglingSetting);
+
   const handleToggleHostOptIn = async () => {
-    if (!onUpdateRoomSettings || !canUpdateRoomSettings || togglingSetting) return;
+    if (
+      !onUpdateRoomSettings ||
+      !canUpdateRoomSettings ||
+      !hostToggleState.isInteractive
+    ) {
+      return;
+    }
     setTogglingSetting(true);
     try {
       await onUpdateRoomSettings({
@@ -167,6 +211,65 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
       });
     } finally {
       setTogglingSetting(false);
+    }
+  };
+
+  const emitPointerStep = (dx: number, dy: number, useCoarse = coarseStep) => {
+    if (!isConnected || !allowRemoteInput || !canPointer) return;
+    const magnitude = useCoarse ? POINTER_STEP_COARSE : POINTER_STEP_FINE;
+    coalescerRef.current?.enqueue({
+      dx: dx * magnitude,
+      dy: dy * magnitude,
+    });
+    coalescerRef.current?.flush();
+  };
+
+  const emitScrollStep = (direction: -1 | 1, useCoarse = coarseStep) => {
+    if (!isConnected || !allowRemoteInput || !canPointer) return;
+    const magnitude = useCoarse ? SCROLL_STEP_COARSE : SCROLL_STEP_FINE;
+    coalescerRef.current?.enqueue({
+      dx: 0,
+      dy: 0,
+      scrollY: direction * magnitude,
+    });
+    coalescerRef.current?.flush();
+  };
+
+  const handleTouchpadKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!isConnected || !allowRemoteInput || !canPointer) return;
+    const useCoarse = coarseStep || e.shiftKey;
+    switch (e.key) {
+      case 'ArrowUp':
+        e.preventDefault();
+        emitPointerStep(0, -1, useCoarse);
+        break;
+      case 'ArrowDown':
+        e.preventDefault();
+        emitPointerStep(0, 1, useCoarse);
+        break;
+      case 'ArrowLeft':
+        e.preventDefault();
+        emitPointerStep(-1, 0, useCoarse);
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        emitPointerStep(1, 0, useCoarse);
+        break;
+      case 'PageUp':
+        e.preventDefault();
+        emitScrollStep(-1, useCoarse);
+        break;
+      case 'PageDown':
+        e.preventDefault();
+        emitScrollStep(1, useCoarse);
+        break;
+      case 'Enter':
+      case ' ':
+        e.preventDefault();
+        sendMouseAction('click', 'left');
+        break;
+      default:
+        break;
     }
   };
 
@@ -284,25 +387,21 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
     onSendRemoteInput?.({ type: 'input_session_end' });
   };
 
-  const renderModeTabs = () => (
+  const renderModeTabs = (tabList: UseTabListResult<RemoteInputMode>) => (
     <div
+      {...tabList.getTabListProps()}
       className="grid grid-cols-3 gap-1 p-1 rounded-xl"
       style={{
         background: 'var(--surface-alt)',
         border: '1px solid var(--border)',
       }}
-      role="tablist"
-      aria-label={t('tools.inputModeTabsAria')}
     >
       <button
-        type="button"
-        role="tab"
-        aria-selected={mode === 'touchpad'}
+        {...tabList.getTabProps('touchpad')}
         data-testid="remote-input-tab-touchpad"
-        onClick={() => setMode('touchpad')}
-        className={`h-8 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+        className={`h-8 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS} ${
           mode === 'touchpad'
-            ? 'bg-[var(--accent)] text-white shadow-sm'
+            ? 'bg-[var(--accent)] text-[var(--accent-on)] font-semibold shadow-sm'
             : 'hover:bg-[var(--surface)]'
         }`}
         style={mode === 'touchpad' ? undefined : { color: 'var(--text-secondary)' }}
@@ -311,14 +410,11 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
         <span className="truncate">{t('tools.inputModeTouchpad')}</span>
       </button>
       <button
-        type="button"
-        role="tab"
-        aria-selected={mode === 'keyboard'}
+        {...tabList.getTabProps('keyboard')}
         data-testid="remote-input-tab-keyboard"
-        onClick={() => setMode('keyboard')}
-        className={`h-8 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+        className={`h-8 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS} ${
           mode === 'keyboard'
-            ? 'bg-[var(--accent)] text-white shadow-sm'
+            ? 'bg-[var(--accent)] text-[var(--accent-on)] font-semibold shadow-sm'
             : 'hover:bg-[var(--surface)]'
         }`}
         style={mode === 'keyboard' ? undefined : { color: 'var(--text-secondary)' }}
@@ -327,14 +423,11 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
         <span className="truncate">{t('tools.inputModeKeyboard')}</span>
       </button>
       <button
-        type="button"
-        role="tab"
-        aria-selected={mode === 'presenter'}
+        {...tabList.getTabProps('presenter')}
         data-testid="remote-input-tab-presenter"
-        onClick={() => setMode('presenter')}
-        className={`h-8 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+        className={`h-8 px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS} ${
           mode === 'presenter'
-            ? 'bg-[var(--accent)] text-white shadow-sm'
+            ? 'bg-[var(--accent)] text-[var(--accent-on)] font-semibold shadow-sm'
             : 'hover:bg-[var(--surface)]'
         }`}
         style={mode === 'presenter' ? undefined : { color: 'var(--text-secondary)' }}
@@ -345,63 +438,190 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
     </div>
   );
 
-  const renderTouchpadSurface = (expanded: boolean, presenterPointer = false) => (
-    <div className="space-y-2.5">
-      <div
-        role="application"
-        aria-label={
-          presenterPointer
-            ? t('tools.inputPresenterPointerAria')
-            : t('tools.inputTouchpadSurfaceAria')
-        }
-        data-testid={
-          presenterPointer ? 'remote-input-presenter-pad' : 'remote-input-touchpad'
-        }
-        onPointerDown={handleTouchpadPointerDown}
-        onPointerMove={handleTouchpadPointerMove}
-        onPointerUp={(e) => handleTouchpadPointerUpOrCancel(e, false)}
-        onPointerCancel={(e) => handleTouchpadPointerUpOrCancel(e, true)}
-        style={{
-          touchAction: 'none',
-          background: isPointerActive
-            ? 'color-mix(in srgb, var(--accent) 8%, var(--surface-alt))'
-            : 'var(--surface-alt)',
-          border: isPointerActive
-            ? '1px solid var(--accent)'
-            : '1px solid var(--border)',
-        }}
-        className={`w-full rounded-2xl select-none cursor-crosshair flex flex-col items-center justify-center text-center px-4 transition-colors ${
-          presenterPointer
-            ? expanded
-              ? 'h-48'
-              : 'h-32'
-            : expanded
-            ? 'h-[48vh] min-h-[16rem]'
-            : 'h-44'
-        }`}
-      >
-        <MousePointer2
-          className="w-6 h-6 mb-1.5"
-          style={{
-            color: isPointerActive ? 'var(--accent)' : 'var(--text-tertiary)',
-          }}
-          aria-hidden="true"
-        />
-        <p
-          className="text-xs font-medium"
-          style={{ color: 'var(--text-secondary)' }}
-        >
-          {presenterPointer
-            ? t('tools.inputPresenterPointerHint')
-            : t('tools.inputTouchpadHint')}
-        </p>
-      </div>
+  const renderTouchpadSurface = (expanded: boolean, presenterPointer = false) => {
+    const surfaceHintId = `${touchpadHintBaseId}-${expanded ? 'expanded' : 'inline'}-${presenterPointer ? 'presenter' : 'touchpad'}`;
+    const pointerDisabled = !isConnected || !canPointer;
 
-      {!presenterPointer && (
+    return (
+      <div className="space-y-2.5">
+        <div
+          role="group"
+          tabIndex={0}
+          aria-label={
+            presenterPointer
+              ? t('tools.inputPresenterPointerAria')
+              : t('tools.inputTouchpadSurfaceAria')
+          }
+          aria-describedby={surfaceHintId}
+          data-testid={
+            presenterPointer ? 'remote-input-presenter-pad' : 'remote-input-touchpad'
+          }
+          onKeyDown={handleTouchpadKeyDown}
+          onPointerDown={handleTouchpadPointerDown}
+          onPointerMove={handleTouchpadPointerMove}
+          onPointerUp={(e) => handleTouchpadPointerUpOrCancel(e, false)}
+          onPointerCancel={(e) => handleTouchpadPointerUpOrCancel(e, true)}
+          style={{
+            touchAction: 'none',
+            background: isPointerActive
+              ? 'color-mix(in srgb, var(--accent) 8%, var(--surface-alt))'
+              : 'var(--surface-alt)',
+            border: isPointerActive
+              ? '1px solid var(--accent)'
+              : '1px solid var(--border)',
+          }}
+          className={`w-full rounded-2xl select-none cursor-crosshair flex flex-col items-center justify-center text-center px-4 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS} ${
+            presenterPointer
+              ? expanded
+                ? 'h-48'
+                : 'h-32'
+              : expanded
+              ? 'h-[40vh] min-h-[14rem]'
+              : 'h-44'
+          }`}
+        >
+          <MousePointer2
+            className="w-6 h-6 mb-1.5"
+            style={{
+              color: isPointerActive ? 'var(--accent)' : 'var(--text-tertiary)',
+            }}
+            aria-hidden="true"
+          />
+          <p
+            className="text-xs font-medium"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {presenterPointer
+              ? t('tools.inputPresenterPointerHint')
+              : t('tools.inputTouchpadHint')}
+          </p>
+          <p
+            id={surfaceHintId}
+            className="text-[11px] mt-1"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
+            {t('tools.inputTouchpadKeyboardHint')}
+          </p>
+        </div>
+
+        <div
+          className="rounded-xl p-2 flex flex-wrap items-center justify-between gap-2"
+          style={{
+            background: 'var(--surface-alt)',
+            border: '1px solid var(--border)',
+          }}
+          data-testid="remote-input-step-bar"
+        >
+          <div
+            role="group"
+            aria-label={t('tools.inputCursorStepControlsAria')}
+            className="flex items-center gap-1"
+          >
+            <button
+              type="button"
+              disabled={pointerDisabled}
+              onClick={() => emitPointerStep(-1, 0)}
+              aria-label={t('tools.inputMoveCursorLeft')}
+              data-testid="remote-input-step-left"
+              className={`ab-btn ab-btn-ghost h-8 w-8 p-0 justify-center ${INTERACTIVE_FOCUS_RING_CLASS}`}
+            >
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={pointerDisabled}
+              onClick={() => emitPointerStep(0, -1)}
+              aria-label={t('tools.inputMoveCursorUp')}
+              data-testid="remote-input-step-up"
+              className={`ab-btn ab-btn-ghost h-8 w-8 p-0 justify-center ${INTERACTIVE_FOCUS_RING_CLASS}`}
+            >
+              <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={pointerDisabled}
+              onClick={() => emitPointerStep(0, 1)}
+              aria-label={t('tools.inputMoveCursorDown')}
+              data-testid="remote-input-step-down"
+              className={`ab-btn ab-btn-ghost h-8 w-8 p-0 justify-center ${INTERACTIVE_FOCUS_RING_CLASS}`}
+            >
+              <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={pointerDisabled}
+              onClick={() => emitPointerStep(1, 0)}
+              aria-label={t('tools.inputMoveCursorRight')}
+              data-testid="remote-input-step-right"
+              className={`ab-btn ab-btn-ghost h-8 w-8 p-0 justify-center ${INTERACTIVE_FOCUS_RING_CLASS}`}
+            >
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div
+            role="group"
+            aria-label={t('tools.inputScrollControlsAria')}
+            className="flex items-center gap-1"
+          >
+            <button
+              type="button"
+              disabled={pointerDisabled}
+              onClick={() => emitScrollStep(-1)}
+              data-testid="remote-input-scroll-up"
+              className={`ab-btn ab-btn-ghost h-8 px-2 text-xs gap-1 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+            >
+              <ChevronUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('tools.inputScrollUp')}</span>
+            </button>
+            <button
+              type="button"
+              disabled={pointerDisabled}
+              onClick={() => emitScrollStep(1)}
+              data-testid="remote-input-scroll-down"
+              className={`ab-btn ab-btn-ghost h-8 px-2 text-xs gap-1 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+            >
+              <ChevronDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('tools.inputScrollDown')}</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            aria-pressed={coarseStep}
+            title={t('tools.inputStepSizeToggleAria')}
+            onClick={() => setCoarseStep((prev) => !prev)}
+            data-testid="remote-input-step-size-toggle"
+            className={`ab-btn ab-btn-ghost h-8 px-2 text-xs gap-1 ${INTERACTIVE_FOCUS_RING_CLASS}`}
+          >
+            <span
+              className={`px-1.5 py-0.5 rounded ${
+                !coarseStep
+                  ? 'bg-[var(--accent)] text-[var(--accent-on)] font-semibold'
+                  : ''
+              }`}
+              style={coarseStep ? { color: 'var(--text-secondary)' } : undefined}
+            >
+              {t('tools.inputStepFine')}
+            </span>
+            <span style={{ color: 'var(--text-tertiary)' }} aria-hidden="true">/</span>
+            <span
+              className={`px-1.5 py-0.5 rounded ${
+                coarseStep
+                  ? 'bg-[var(--accent)] text-[var(--accent-on)] font-semibold'
+                  : ''
+              }`}
+              style={!coarseStep ? { color: 'var(--text-secondary)' } : undefined}
+            >
+              {t('tools.inputStepCoarse')}
+            </span>
+          </button>
+        </div>
+
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            disabled={!isConnected || !canPointer}
+            disabled={pointerDisabled}
             onClick={() => sendMouseAction('click', 'left')}
             data-testid="remote-input-left-click"
             className="ab-btn ab-btn-ghost h-10 text-xs justify-center"
@@ -410,7 +630,7 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
           </button>
           <button
             type="button"
-            disabled={!isConnected || !canPointer}
+            disabled={pointerDisabled}
             onClick={() => sendMouseAction('right_click', 'right')}
             data-testid="remote-input-right-click"
             className="ab-btn ab-btn-ghost h-10 text-xs justify-center"
@@ -418,9 +638,9 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
             {t('tools.inputRightClick')}
           </button>
         </div>
-      )}
-    </div>
-  );
+      </div>
+    );
+  };
 
   const renderKeyboardPanel = () => (
     <div className="space-y-3" data-testid="remote-input-keyboard-panel">
@@ -466,9 +686,9 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
               type="button"
               aria-pressed={active}
               onClick={() => toggleModifier(mod)}
-              className={`h-8 px-2.5 rounded-lg text-xs font-mono border transition-colors ${
+              className={`h-8 px-2.5 rounded-lg text-xs font-mono border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS} ${
                 active
-                  ? 'bg-[var(--accent)] text-white border-transparent'
+                  ? 'bg-[var(--accent)] text-[var(--accent-on)] font-semibold border-transparent'
                   : 'ab-btn-ghost'
               }`}
             >
@@ -616,14 +836,29 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
     </div>
   );
 
-  const renderActiveControls = (expanded: boolean) => (
-    <div className="space-y-3">
-      {renderModeTabs()}
-      {mode === 'touchpad' && renderTouchpadSurface(expanded, false)}
-      {mode === 'keyboard' && renderKeyboardPanel()}
-      {mode === 'presenter' && renderPresenterPanel(expanded)}
-    </div>
-  );
+  const renderActiveControls = (expanded: boolean) => {
+    const tabList = expanded ? expandedTabList : inlineTabList;
+    return (
+      <div className="space-y-3">
+        {renderModeTabs(tabList)}
+        {mode === 'touchpad' && (
+          <div {...tabList.getTabPanelProps('touchpad')}>
+            {renderTouchpadSurface(expanded, false)}
+          </div>
+        )}
+        {mode === 'keyboard' && (
+          <div {...tabList.getTabPanelProps('keyboard')}>
+            {renderKeyboardPanel()}
+          </div>
+        )}
+        {mode === 'presenter' && (
+          <div {...tabList.getTabPanelProps('presenter')}>
+            {renderPresenterPanel(expanded)}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -662,6 +897,7 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           {allowRemoteInput && !permissionRequired && !noneAvailable && (
             <button
+              ref={expandBtnRef}
               type="button"
               onClick={() => setIsExpanded((prev) => !prev)}
               aria-label={
@@ -692,25 +928,18 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
               aria-checked={allowRemoteInput}
               aria-label={t('tools.inputHostToggleAria')}
               data-testid="remote-input-host-toggle"
-              disabled={togglingSetting}
+              disabled={hostToggleState.disabled}
+              aria-disabled={hostToggleState['aria-disabled']}
+              aria-busy={hostToggleState['aria-busy']}
               onClick={() => void handleToggleHostOptIn()}
-              className="ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2"
+              className={`ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2 ${
+                hostToggleState.isBusyOnly ? 'opacity-60 cursor-wait' : ''
+              }`}
             >
               <span>
                 {allowRemoteInput ? t('common.enabled') : t('common.disabled')}
               </span>
-              <span
-                aria-hidden="true"
-                className={`w-7 h-4 rounded-full p-0.5 flex items-center transition-colors duration-150 ${
-                  allowRemoteInput ? 'bg-emerald-500' : 'bg-zinc-500/70'
-                }`}
-              >
-                <span
-                  className={`w-3 h-3 rounded-full bg-white shadow-sm transition-transform duration-150 ${
-                    allowRemoteInput ? 'translate-x-3' : 'translate-x-0'
-                  }`}
-                />
-              </span>
+              <SwitchTrack checked={allowRemoteInput} />
             </button>
           )}
         </div>
@@ -777,28 +1006,39 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
         renderActiveControls(false)
       )}
 
-      {effectiveExpanded && (
+      <AccessibleModal
+        isOpen={effectiveExpanded}
+        onClose={handleCloseExpanded}
+        ariaLabelledBy={expandedTitleId}
+        initialFocusRef={expandedCloseBtnRef}
+        fallbackReturnFocusTarget={() => expandBtnRef.current}
+        className="max-w-xl max-h-[90vh] flex flex-col p-5 sm:p-6 overflow-hidden"
+      >
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('tools.inputTitle')}
           data-testid="remote-input-expanded-modal"
-          className="fixed inset-0 z-50 flex flex-col p-4 sm:p-6"
-          style={{ background: 'var(--surface)' }}
+          className="flex flex-col min-h-0 flex-1"
         >
-          <div className="flex items-center justify-between gap-3 pb-3 border-b" style={{ borderColor: 'var(--border)' }}>
+          <div
+            className="flex items-start justify-between gap-3 pb-3 border-b shrink-0"
+            style={{ borderColor: 'var(--border)' }}
+          >
             <div className="min-w-0">
-              <p
-                className="font-display text-sm font-bold truncate"
+              <h2
+                id={expandedTitleId}
+                className="font-display text-base font-bold truncate"
                 style={{ color: 'var(--text-primary)' }}
               >
                 {t('tools.inputTitle')}
-              </p>
-              <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
+              </h2>
+              <p
+                className="text-xs truncate mt-0.5"
+                style={{ color: 'var(--text-tertiary)' }}
+              >
                 {t('tools.inputDesc', { host: hostLabel })}
               </p>
             </div>
             <button
+              ref={expandedCloseBtnRef}
               type="button"
               onClick={handleCloseExpanded}
               aria-label={t('common.close')}
@@ -808,11 +1048,11 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
-          <div className="flex-1 overflow-y-auto pt-4 max-w-xl w-full mx-auto">
+          <div className="flex-1 overflow-y-auto pt-4">
             {renderActiveControls(true)}
           </div>
         </div>
-      )}
+      </AccessibleModal>
     </div>
   );
 };

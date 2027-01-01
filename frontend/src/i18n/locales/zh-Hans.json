@@ -1824,5 +1824,17 @@
   "tools.inputHostBannerActive": "{name} 正在控制此电脑",
   "tools.inputHostBannerShortcut": "随时按 Ctrl+Shift+Esc 立即撤销",
   "tools.inputHostBannerDisable": "禁用",
-  "tools.inputUnknownPeer": "已连接的设备"
+  "tools.inputUnknownPeer": "已连接的设备",
+  "tools.inputTouchpadKeyboardHint": "方向键移动 · Shift+方向键快速移动 · PgUp/PgDn 滚动 · Enter 点击",
+  "tools.inputCursorStepControlsAria": "光标方向控制",
+  "tools.inputMoveCursorLeft": "向左移动光标",
+  "tools.inputMoveCursorUp": "向上移动光标",
+  "tools.inputMoveCursorDown": "向下移动光标",
+  "tools.inputMoveCursorRight": "向右移动光标",
+  "tools.inputScrollControlsAria": "垂直滚动控制",
+  "tools.inputScrollUp": "向上滚动",
+  "tools.inputScrollDown": "向下滚动",
+  "tools.inputStepSizeToggleAria": "切换精细或粗略指针步长",
+  "tools.inputStepFine": "精细",
+  "tools.inputStepCoarse": "粗略"
 }

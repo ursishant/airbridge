@@ -1824,5 +1824,17 @@
   "tools.inputHostBannerActive": "{name} contrôle cet ordinateur",
   "tools.inputHostBannerShortcut": "Appuyez sur Ctrl+Shift+Échap à tout moment pour révoquer",
   "tools.inputHostBannerDisable": "Désactiver",
-  "tools.inputUnknownPeer": "Un appareil connecté"
+  "tools.inputUnknownPeer": "Un appareil connecté",
+  "tools.inputTouchpadKeyboardHint": "Flèches déplacer · Maj+Flèche rapide · PgPréc/PgSuiv défiler · Entrée cliquer",
+  "tools.inputCursorStepControlsAria": "Contrôles directionnels du curseur",
+  "tools.inputMoveCursorLeft": "Déplacer le curseur à gauche",
+  "tools.inputMoveCursorUp": "Déplacer le curseur vers le haut",
+  "tools.inputMoveCursorDown": "Déplacer le curseur vers le bas",
+  "tools.inputMoveCursorRight": "Déplacer le curseur à droite",
+  "tools.inputScrollControlsAria": "Contrôles de défilement vertical",
+  "tools.inputScrollUp": "Haut",
+  "tools.inputScrollDown": "Bas",
+  "tools.inputStepSizeToggleAria": "Basculer la taille de pas fine ou large du pointeur",
+  "tools.inputStepFine": "Fin",
+  "tools.inputStepCoarse": "Large"
 }

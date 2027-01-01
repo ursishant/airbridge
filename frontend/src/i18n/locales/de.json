@@ -1824,5 +1824,17 @@
   "tools.inputHostBannerActive": "{name} steuert diesen Computer",
   "tools.inputHostBannerShortcut": "Drücke jederzeit Strg+Umschalt+Esc zum Sperren",
   "tools.inputHostBannerDisable": "Deaktivieren",
-  "tools.inputUnknownPeer": "Ein verbundenes Gerät"
+  "tools.inputUnknownPeer": "Ein verbundenes Gerät",
+  "tools.inputTouchpadKeyboardHint": "Pfeiltasten bewegen · Umschalt+Pfeil schnell · Bild↑/Bild↓ scrollen · Eingabe Klick",
+  "tools.inputCursorStepControlsAria": "Richtungstasten für den Zeiger",
+  "tools.inputMoveCursorLeft": "Zeiger nach links bewegen",
+  "tools.inputMoveCursorUp": "Zeiger nach oben bewegen",
+  "tools.inputMoveCursorDown": "Zeiger nach unten bewegen",
+  "tools.inputMoveCursorRight": "Zeiger nach rechts bewegen",
+  "tools.inputScrollControlsAria": "Vertikale Scroll-Steuerung",
+  "tools.inputScrollUp": "Hochscrollen",
+  "tools.inputScrollDown": "Runterscrollen",
+  "tools.inputStepSizeToggleAria": "Zwischen feiner und grober Zeigerschrittweite umschalten",
+  "tools.inputStepFine": "Fein",
+  "tools.inputStepCoarse": "Grob"
 }

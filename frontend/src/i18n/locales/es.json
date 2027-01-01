@@ -1824,5 +1824,17 @@
   "tools.inputHostBannerActive": "{name} está controlando este equipo",
   "tools.inputHostBannerShortcut": "Pulsa Ctrl+Shift+Esc en cualquier momento para revocar",
   "tools.inputHostBannerDisable": "Desactivar",
-  "tools.inputUnknownPeer": "Un dispositivo conectado"
+  "tools.inputUnknownPeer": "Un dispositivo conectado",
+  "tools.inputTouchpadKeyboardHint": "Flechas mueven · Mayús+Flecha rápido · RePág/AvPág desplazar · Intro clic",
+  "tools.inputCursorStepControlsAria": "Controles direccionales del cursor",
+  "tools.inputMoveCursorLeft": "Mover cursor a la izquierda",
+  "tools.inputMoveCursorUp": "Mover cursor hacia arriba",
+  "tools.inputMoveCursorDown": "Mover cursor hacia abajo",
+  "tools.inputMoveCursorRight": "Mover cursor a la derecha",
+  "tools.inputScrollControlsAria": "Controles de desplazamiento vertical",
+  "tools.inputScrollUp": "Subir",
+  "tools.inputScrollDown": "Bajar",
+  "tools.inputStepSizeToggleAria": "Alternar paso fino o amplio del puntero",
+  "tools.inputStepFine": "Fino",
+  "tools.inputStepCoarse": "Amplio"
 }
