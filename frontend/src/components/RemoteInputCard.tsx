@@ -189,6 +189,14 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
   const canPointer = capabilities ? capabilities.pointer : true;
   const canKeyboard = capabilities ? capabilities.keyboard : true;
   const canPresenter = capabilities ? capabilities.presenter : true;
+  const canUseKeyboard = isConnected && canKeyboard;
+  const [prevCanUseKeyboard, setPrevCanUseKeyboard] = useState(canUseKeyboard);
+  if (canUseKeyboard !== prevCanUseKeyboard) {
+    setPrevCanUseKeyboard(canUseKeyboard);
+    if (!canUseKeyboard) {
+      setActiveModifiers([]);
+    }
+  }
   const noneAvailable =
     Boolean(capabilities) &&
     !permissionRequired &&
@@ -356,6 +364,7 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
   };
 
   const toggleModifier = (mod: KeyboardModifier) => {
+    if (!isConnected || !canKeyboard) return;
     setActiveModifiers((prev) =>
       prev.includes(mod) ? prev.filter((item) => item !== mod) : [...prev, mod]
     );
@@ -363,7 +372,7 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
 
   const handleKeyboardSubmit = (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!isConnected || !allowRemoteInput || !typedText) return;
+    if (!isConnected || !allowRemoteInput || !canKeyboard || !typedText) return;
     const chunks = splitKeyboardTextChunks(typedText);
     for (const chunk of chunks) {
       sendKeyboard({
@@ -372,18 +381,25 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
       });
     }
     setTypedText('');
+    if (activeModifiers.length > 0) {
+      setActiveModifiers([]);
+    }
   };
 
   const handleSpecialKey = (key: SpecialKey) => {
-    if (!isConnected || !allowRemoteInput) return;
+    if (!isConnected || !allowRemoteInput || !canKeyboard) return;
     sendKeyboard({
       key,
       modifiers: activeModifiers.length > 0 ? activeModifiers : undefined,
     });
+    if (activeModifiers.length > 0) {
+      setActiveModifiers([]);
+    }
   };
 
   const handleCloseExpanded = () => {
     coalescerRef.current?.reset();
+    setActiveModifiers([]);
     setIsExpanded(false);
     onSendRemoteInput?.({ type: 'input_session_end' });
   };
@@ -673,21 +689,31 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
       </form>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {(['ctrl', 'alt', 'shift'] as const).map((mod) => {
+        {(['ctrl', 'alt', 'shift', 'meta'] as const).map((mod) => {
           const active = activeModifiers.includes(mod);
+          const metaLabel =
+            capabilities?.platform === 'darwin'
+              ? t('tools.inputKeyCmd')
+              : capabilities?.platform === 'win32'
+              ? t('tools.inputKeyWin')
+              : t('tools.inputKeySuper');
           const label =
             mod === 'ctrl'
               ? t('tools.inputKeyCtrl')
               : mod === 'alt'
               ? t('tools.inputKeyAlt')
-              : t('tools.inputKeyShift');
+              : mod === 'shift'
+              ? t('tools.inputKeyShift')
+              : metaLabel;
           return (
             <button
               key={mod}
               type="button"
+              disabled={!isConnected || !canKeyboard}
               aria-pressed={active}
+              data-testid={`remote-input-mod-${mod}`}
               onClick={() => toggleModifier(mod)}
-              className={`h-8 px-2.5 rounded-lg text-xs font-mono border transition-colors ${INTERACTIVE_FOCUS_RING_CLASS} ${
+              className={`h-8 px-2.5 rounded-lg text-xs font-mono border transition-colors disabled:opacity-50 disabled:pointer-events-none ${INTERACTIVE_FOCUS_RING_CLASS} ${
                 active
                   ? 'bg-[var(--accent)] text-[var(--accent-on)] font-semibold border-transparent'
                   : 'ab-btn-ghost'
@@ -902,7 +928,13 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
             <button
               ref={expandBtnRef}
               type="button"
-              onClick={() => setIsExpanded((prev) => !prev)}
+              onClick={() => {
+                if (effectiveExpanded) {
+                  handleCloseExpanded();
+                } else {
+                  setIsExpanded(true);
+                }
+              }}
               aria-label={
                 effectiveExpanded
                   ? t('tools.inputCollapsePanel')
