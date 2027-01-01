@@ -769,8 +769,6 @@
   "roomDirectory.lastSeenDaysAgo": "{count}天前",
   "roomDirectory.offlineBannerTitle": "主机离线 · 显示缓存的设备目录",
   "roomDirectory.offlineBannerDesc": "重新连接以编辑别名、置顶设备或查看实时状态。",
-  "roomDirectory.emptyOfflineTitle": "离线时无法访问设备",
-  "roomDirectory.emptyOfflineDesc": "重新连接到 AirBridge 主机以查看在线设备。",
   "roomDirectory.aliasSaveFailed": "无法保存别名。请检查连接后重试。",
   "roomDirectory.toastAliasUpdated": "已更新房间别名",
   "roomDirectory.toastAliasCleared": "已清除房间别名",
@@ -1824,5 +1822,13 @@
   "tools.inputHostBannerActive": "{name} 正在控制此电脑",
   "tools.inputHostBannerShortcut": "随时按 Ctrl+Shift+Esc 立即撤销",
   "tools.inputHostBannerDisable": "禁用",
-  "tools.inputUnknownPeer": "已连接的设备"
+  "tools.inputUnknownPeer": "已连接的设备",
+  "header.perm.remoteHostCommands": "主机命令",
+  "tools.lockedHostControlsTitle": "已锁定的主机控制",
+  "tools.lockedHostControlsDesc": "为保障房间安全默认关闭",
+  "tools.allPermissionsInSecuritySettings": "在安全设置中查看全部权限",
+  "tools.lockedHostControlsPeerSummary": "在 {host} 上已关闭：{controls}。请让主机在房间设置中开启。",
+  "officeSecurity.remoteHostControlsTitle": "远程主机控制",
+  "officeSecurity.remoteHostControlsDesc": "控制已配对设备是否可以在 {host} 上发送输入、控制媒体或运行主机命令。",
+  "officeSecurity.remoteHostControlSaveFailed": "更新远程主机控制设置失败"
 }

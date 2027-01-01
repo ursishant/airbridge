@@ -769,8 +769,6 @@
   "roomDirectory.lastSeenDaysAgo": "hace {count} d",
   "roomDirectory.offlineBannerTitle": "Host sin conexión · Mostrando directorio en caché",
   "roomDirectory.offlineBannerDesc": "Vuelve a conectarte para editar alias, fijar dispositivos o ver el estado en vivo.",
-  "roomDirectory.emptyOfflineTitle": "No hay dispositivos accesibles sin conexión",
-  "roomDirectory.emptyOfflineDesc": "Vuelve a conectarte al host de AirBridge para ver los dispositivos en línea.",
   "roomDirectory.aliasSaveFailed": "No se pudo guardar el alias. Comprueba la conexión e inténtalo de nuevo.",
   "roomDirectory.toastAliasUpdated": "Alias de sala actualizado",
   "roomDirectory.toastAliasCleared": "Alias de sala borrado",
@@ -1824,5 +1822,13 @@
   "tools.inputHostBannerActive": "{name} está controlando este equipo",
   "tools.inputHostBannerShortcut": "Pulsa Ctrl+Shift+Esc en cualquier momento para revocar",
   "tools.inputHostBannerDisable": "Desactivar",
-  "tools.inputUnknownPeer": "Un dispositivo conectado"
+  "tools.inputUnknownPeer": "Un dispositivo conectado",
+  "header.perm.remoteHostCommands": "Comandos del host",
+  "tools.lockedHostControlsTitle": "Controles del host bloqueados",
+  "tools.lockedHostControlsDesc": "Desactivados por defecto para la seguridad de la sala",
+  "tools.allPermissionsInSecuritySettings": "Todos los permisos en Ajustes de seguridad",
+  "tools.lockedHostControlsPeerSummary": "Desactivados en {host}: {controls}. Pide al host que los active en Ajustes de la sala.",
+  "officeSecurity.remoteHostControlsTitle": "Controles remotos del host",
+  "officeSecurity.remoteHostControlsDesc": "Controla si los dispositivos vinculados pueden enviar entrada, controlar multimedia o ejecutar comandos del host en {host}.",
+  "officeSecurity.remoteHostControlSaveFailed": "No se pudo actualizar el ajuste de control remoto del host"
 }

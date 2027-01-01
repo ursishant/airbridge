@@ -16,8 +16,10 @@ import {
   ChevronUp,
   Clipboard,
   ShieldCheck,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { RoomSettings } from '../hooks/useWebSocket';
+import { getHostLabel } from '../utils/deviceOs';
 import { getPairingApprovalCode } from '../utils/verificationCode';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import type { TabPanelProps } from '../hooks/useTabList';
@@ -66,6 +68,15 @@ export interface SecurityTabPanelProps {
   hasPickVaultFolder?: boolean;
   hasUpdateRoomSettings: boolean;
   hasApproveDevice: boolean;
+  updatingRemoteHostControlKey?:
+    | 'allowRemoteInput'
+    | 'allowRemoteMediaControl'
+    | 'allowRemoteHostCommands'
+    | null;
+  onToggleRemoteHostControl?: (
+    key: 'allowRemoteInput' | 'allowRemoteMediaControl' | 'allowRemoteHostCommands',
+    nextValue: boolean,
+  ) => void;
   hostClipboardPolicy?: HostClipboardSyncState;
   isUpdatingHostClipboardPolicy?: boolean;
   onUpdateHostClipboardPolicy?: (
@@ -119,6 +130,8 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   hasPickVaultFolder = false,
   hasUpdateRoomSettings,
   hasApproveDevice,
+  updatingRemoteHostControlKey = null,
+  onToggleRemoteHostControl,
   hostClipboardPolicy = DEFAULT_HOST_CLIPBOARD_SYNC_POLICY,
   isUpdatingHostClipboardPolicy = false,
   onUpdateHostClipboardPolicy,
@@ -142,6 +155,9 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
 }) => {
   const { t, locale } = useTranslation();
   const defaultFolderErrorId = useId();
+  const remoteHostControlsHeadingId = useId();
+  const hostLabel = getHostLabel(serverInfo);
+  const effectiveRoomSettings = roomSettings ?? serverInfo?.roomSettings;
   const pendingRequests = serverInfo?.pendingApprovalRequests || [];
   const approvedDevices = serverInfo?.approvedDevices || [];
   const hostClipboard: HostClipboardStatus | null = serverInfo?.hostClipboard ?? null;
@@ -431,6 +447,96 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
           </div>
         </section>
       )}
+
+      {/* Remote Host Controls Section (switches for hosts, read-only status for peers) */}
+      <section
+        data-testid="remote-host-controls-section"
+        aria-labelledby={remoteHostControlsHeadingId}
+        className="ab-card rounded-2xl p-4 mb-3 border border-black/[0.06] dark:border-white/[0.08] space-y-3"
+      >
+        <div className="flex items-start gap-2 min-w-0">
+          <SlidersHorizontal
+            aria-hidden="true"
+            className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8] shrink-0 mt-0.5"
+          />
+          <div className="min-w-0">
+            <h4
+              id={remoteHostControlsHeadingId}
+              className="font-display text-sm font-bold text-[#0F1115] dark:text-white"
+            >
+              {t('officeSecurity.remoteHostControlsTitle')}
+            </h4>
+            <p className="text-xs text-[var(--text-tertiary)] dark:text-[#94A3B8]">
+              {t('officeSecurity.remoteHostControlsDesc', { host: hostLabel })}
+            </p>
+          </div>
+        </div>
+
+        <div className="space-y-2.5">
+          {(
+            [
+              {
+                key: 'allowRemoteInput' as const,
+                title: t('tools.inputTitle'),
+                description: t('tools.inputDesc', { host: hostLabel }),
+                checked: Boolean(effectiveRoomSettings?.allowRemoteInput),
+              },
+              {
+                key: 'allowRemoteMediaControl' as const,
+                title: t('tools.mediaTitle'),
+                description: t('tools.mediaDesc', { host: hostLabel }),
+                checked: Boolean(effectiveRoomSettings?.allowRemoteMediaControl),
+              },
+              {
+                key: 'allowRemoteHostCommands' as const,
+                title: t('tools.hostCmdTitle'),
+                description: t('tools.hostCmdDesc', { host: hostLabel }),
+                checked: Boolean(effectiveRoomSettings?.allowRemoteHostCommands),
+              },
+            ] as const
+          ).map((control) =>
+            isHost ? (
+              <ToggleCard
+                key={control.key}
+                title={control.title}
+                description={control.description}
+                checked={control.checked}
+                disabled={!hasUpdateRoomSettings || !onToggleRemoteHostControl}
+                busy={updatingRemoteHostControlKey === control.key}
+                onChange={() => {
+                  if (!onToggleRemoteHostControl || updatingRemoteHostControlKey !== null) return;
+                  onToggleRemoteHostControl(control.key, !control.checked);
+                }}
+                tone="accent"
+              />
+            ) : (
+              <div
+                key={control.key}
+                data-testid={`remote-host-control-status-${control.key}`}
+                className="px-3.5 py-2.5 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="font-display text-xs font-bold text-[#0F1115] dark:text-white">
+                    {control.title}
+                  </p>
+                  <p className="text-[11px] text-[var(--text-tertiary)] dark:text-[#94A3B8]">
+                    {control.description}
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold border shrink-0 ${
+                    control.checked
+                      ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-black/[0.04] dark:bg-white/[0.06] border-black/[0.08] dark:border-white/[0.1] text-[#475569] dark:text-[#94A3B8]'
+                  }`}
+                >
+                  {control.checked ? t('common.enabled') : t('common.disabled')}
+                </span>
+              </div>
+            )
+          )}
+        </div>
+      </section>
 
       {/* Room Member Limit Selector */}
       {hasUpdateRoomSettings && (

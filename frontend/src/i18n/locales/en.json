@@ -769,8 +769,6 @@
   "roomDirectory.lastSeenDaysAgo": "{count}d ago",
   "roomDirectory.offlineBannerTitle": "Host offline · Showing cached directory",
   "roomDirectory.offlineBannerDesc": "Reconnect to edit aliases, pin devices, or see live status.",
-  "roomDirectory.emptyOfflineTitle": "No devices reachable while offline",
-  "roomDirectory.emptyOfflineDesc": "Reconnect to the AirBridge host to view online peers.",
   "roomDirectory.aliasSaveFailed": "Could not save alias. Check connection and try again.",
   "roomDirectory.toastAliasUpdated": "Room alias updated",
   "roomDirectory.toastAliasCleared": "Room alias cleared",
@@ -1824,5 +1822,13 @@
   "tools.inputHostBannerActive": "{name} is controlling this computer",
   "tools.inputHostBannerShortcut": "Ctrl+Shift+Esc to revoke",
   "tools.inputHostBannerDisable": "Disable",
-  "tools.inputUnknownPeer": "A connected device"
+  "tools.inputUnknownPeer": "A connected device",
+  "header.perm.remoteHostCommands": "Host Commands",
+  "tools.lockedHostControlsTitle": "Locked Host Controls",
+  "tools.lockedHostControlsDesc": "Off by default for room security",
+  "tools.allPermissionsInSecuritySettings": "All permissions in Security Settings",
+  "tools.lockedHostControlsPeerSummary": "Disabled on {host}: {controls}. Ask the host to enable them in Room Settings.",
+  "officeSecurity.remoteHostControlsTitle": "Remote Host Controls",
+  "officeSecurity.remoteHostControlsDesc": "Control whether paired devices can send input, control media, or run host commands on {host}.",
+  "officeSecurity.remoteHostControlSaveFailed": "Failed to update remote host control setting"
 }

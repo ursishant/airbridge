@@ -2773,15 +2773,9 @@ const RoomDashboardContent: React.FC = () => {
                 onRingDevice={ringDevice}
                 onPingMac={pingMac}
                 onSendUrlToDevice={sendUrlToDevice}
-                onUpdateRoomDirectoryEntry={updateRoomDirectoryEntry}
-                onRemoveRoomDirectoryEntry={removeRoomDirectoryEntry}
-                pendingRoomDirectoryRemovals={pendingRoomDirectoryRemovals}
                 peerPreferences={peerPreferences}
-                onToggleFavoritePeer={toggleFavoritePeer}
-                onRestorePeerPreference={restorePeerPreference}
-                onSetPeerNickname={setPeerNickname}
                 onOpenPairing={handleReopenPairingStage}
-                onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
+                onOpenSecuritySettings={() => openOfficeSecuritySettings('security')}
                 showToast={showToast}
               />
             </Suspense>

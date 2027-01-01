@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { ExternalLink, Globe, QrCode, Send, WifiOff } from 'lucide-react';
+import { ExternalLink, Globe, Lock, QrCode, Send } from 'lucide-react';
 import { getAsyncActionControlState } from '../utils/aria';
 import type { ConnectedDevice, RingTarget, RoomDirectoryEntry, RoomSettings, ServerInfo, ShowToastOptions } from '../hooks/useWebSocket';
 import type { MediaAction, RemoteMediaState } from '../utils/remoteMedia';
@@ -15,15 +15,19 @@ import { requestHostAction } from '../utils/hostActions';
 import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { getRemoteInputCapabilities } from '../utils/remoteInput';
 import { normalizeHandoffUrl } from '../utils/urlLinks';
+import { INTERACTIVE_FOCUS_RING_CLASS, SwitchTrack } from './InteractiveSurface';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
 import { RemoteHostCommandsCard } from './RemoteHostCommandsCard';
 import { RemoteInputCard } from './RemoteInputCard';
 import { RemoteMediaCard } from './RemoteMediaCard';
-import { RoomDirectoryCard } from './RoomDirectoryCard';
 import { getHostLabel } from '../utils/deviceOs';
 import { getFallbackLang, useTranslation } from '../i18n';
 import type { PeerPreference } from '../utils/peerPreferences';
-import type { PeerIdentityInput } from '../hooks/usePeerPreferences';
+
+type RemoteHostControlSettingKey =
+  | 'allowRemoteInput'
+  | 'allowRemoteMediaControl'
+  | 'allowRemoteHostCommands';
 
 interface DeviceRemoteToolsProps {
   isConnected: boolean;
@@ -52,23 +56,14 @@ interface DeviceRemoteToolsProps {
   onRingDevice: (target: RingTarget, targetDeviceId?: string, targetLabel?: string) => void;
   onPingMac: () => void;
   onSendUrlToDevice?: (targetDeviceId: string, url: string, targetLabel?: string) => boolean;
-  onUpdateRoomDirectoryEntry?: (
-    deviceId: string,
-    updates: { roomAlias?: string | null; isPinned?: boolean }
-  ) => Promise<boolean>;
-  onRemoveRoomDirectoryEntry?: (deviceId: string) => Promise<boolean>;
-  pendingRoomDirectoryRemovals?: RoomDirectoryEntry[];
   peerPreferences?: Record<string, PeerPreference>;
-  onToggleFavoritePeer?: (peer: PeerIdentityInput) => Promise<boolean> | void;
-  onRestorePeerPreference?: (snapshot: PeerPreference) => Promise<void> | void;
-  onSetPeerNickname?: (peer: PeerIdentityInput, nickname: string | null) => Promise<string | null> | void;
   showToast: (
     msg: string,
     type?: 'info' | 'success' | 'error' | 'warning',
     options?: ShowToastOptions
   ) => void;
   onOpenPairing?: () => void;
-  onOpenDiagnostics?: () => void;
+  onOpenSecuritySettings?: () => void;
 }
 
 export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
@@ -91,25 +86,21 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   onRingDevice,
   onPingMac,
   onSendUrlToDevice,
-  onUpdateRoomDirectoryEntry,
-  onRemoveRoomDirectoryEntry,
-  pendingRoomDirectoryRemovals = [],
   peerPreferences = {},
-  onToggleFavoritePeer,
-  onRestorePeerPreference,
-  onSetPeerNickname,
   showToast,
   onOpenPairing,
-  onOpenDiagnostics,
+  onOpenSecuritySettings,
 }) => {
   const { t, locale } = useTranslation();
   const ringTargetSelectId = useId();
+  const lockedHostControlsHeadingId = useId();
   const [remoteUrl, setRemoteUrl] = useState('');
   const [selectedUrlTargetId, setSelectedUrlTargetId] = useState<string>('');
   const [selectedRingTargetId, setSelectedRingTargetId] = useState<string>('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
+  const [enablingHostControlKey, setEnablingHostControlKey] =
+    useState<RemoteHostControlSettingKey | null>(null);
   const ringCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [fallbackConnectedAt] = useState(() => Date.now());
 
   useEffect(() => {
     return () => {
@@ -281,39 +272,47 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
       setIsRingingLocal(false);
     }, 5000);
   };
-  const displayDevices: ConnectedDevice[] =
-    cleanDevices.length > 0
-      ? cleanDevices
-      : isConnected
-      ? [
-          {
-            id: 'local_host',
-            name: `${hostLabel} Host`,
-            os: hostLabel as any,
-            ip: serverInfo?.primaryIp || '127.0.0.1',
-            connectedAt: fallbackConnectedAt,
-            battery: null,
-          },
-        ]
-      : [];
+  const lockedHostControls: Array<{
+    key: RemoteHostControlSettingKey;
+    label: string;
+  }> = [
+    ...(supportsRemoteInput && !allowRemoteInput
+      ? [{ key: 'allowRemoteInput' as const, label: t('tools.inputTitle') }]
+      : []),
+    ...(supportsRemoteMedia && !allowRemoteMediaControl
+      ? [{ key: 'allowRemoteMediaControl' as const, label: t('tools.mediaTitle') }]
+      : []),
+    ...(supportsRemoteHostCommands && !allowRemoteHostCommands
+      ? [{ key: 'allowRemoteHostCommands' as const, label: t('tools.hostCmdTitle') }]
+      : []),
+  ];
 
-  const effectiveDirectory: RoomDirectoryEntry[] =
-    roomDirectory.length > 0 || pendingRoomDirectoryRemovals.length > 0
-      ? roomDirectory
-      : displayDevices.map((dev) => ({
-          deviceId: dev.id,
-          roomAlias: dev.roomAlias ?? null,
-          isPinned: Boolean(dev.isPinned),
-          lastKnownName: dev.name,
-          os: dev.os,
-          lastSeenAt: dev.connectedAt,
-          isOnline: isConnected,
-          battery: dev.battery ?? null,
-          ip: dev.ip,
-        }));
+  const handleEnableHostControl = async (key: RemoteHostControlSettingKey) => {
+    if (!isHost || !canUpdateRoomSettings || !onUpdateRoomSettings || enablingHostControlKey !== null) {
+      return;
+    }
+    setEnablingHostControlKey(key);
+    try {
+      const ok = await onUpdateRoomSettings({ [key]: true });
+      if (!ok) {
+        showToast(t('officeSecurity.remoteHostControlSaveFailed'), 'error');
+      }
+    } catch {
+      showToast(t('officeSecurity.remoteHostControlSaveFailed'), 'error');
+    } finally {
+      setEnablingHostControlKey(null);
+    }
+  };
+
+  const lockedControlsGridClass =
+    lockedHostControls.length === 1
+      ? 'grid grid-cols-1 gap-2.5 mt-3.5'
+      : lockedHostControls.length === 2
+      ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3.5'
+      : 'grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-3.5';
 
   return (
-    <div className="max-w-3xl mx-auto w-full space-y-6">
+    <div className="max-w-3xl mx-auto w-full space-y-5">
       {!hasRemotePeers && onOpenPairing && (
         <div
           className="ab-card-flush px-4 py-3 flex flex-wrap items-center justify-between gap-3"
@@ -334,51 +333,6 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         </div>
       )}
 
-      {/* Room Directory */}
-      {effectiveDirectory.length > 0 ||
-      pendingRoomDirectoryRemovals.length > 0 ||
-      Object.values(peerPreferences).some((p) => p.isFavorite) ? (
-        <RoomDirectoryCard
-          entries={effectiveDirectory}
-          isHost={isHost}
-          myDeviceId={myDeviceId}
-          isConnected={isConnected}
-          onUpdateEntry={onUpdateRoomDirectoryEntry}
-          onRemoveEntry={onRemoveRoomDirectoryEntry}
-          pendingRemovals={pendingRoomDirectoryRemovals}
-          onOpenDiagnostics={onOpenDiagnostics}
-          peerPreferences={peerPreferences}
-          onToggleFavoritePeer={onToggleFavoritePeer}
-          onRestorePeerPreference={onRestorePeerPreference}
-          onSetPeerNickname={onSetPeerNickname}
-          showToast={showToast}
-        />
-      ) : (
-        <div className="ab-card-flush p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div
-              className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-              style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)', color: 'var(--text-tertiary)' }}
-            >
-              <WifiOff className="w-4 h-4" aria-hidden="true" />
-            </div>
-            <div className="min-w-0">
-              <p className="font-display text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                {t('roomDirectory.emptyOfflineTitle')}
-              </p>
-              <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                {t('roomDirectory.emptyOfflineDesc')}
-              </p>
-            </div>
-          </div>
-          {onOpenDiagnostics && (
-            <button type="button" onClick={onOpenDiagnostics} className="ab-btn ab-btn-ghost h-8 px-3 text-xs shrink-0">
-              {t('header.diagnostics')}
-            </button>
-          )}
-        </div>
-      )}
-
       {/* Remote Actions */}
       <div className="space-y-2.5">
         <div className="flex items-baseline justify-between px-1">
@@ -393,51 +347,6 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
         </div>
 
         <div className="ab-card divide-y" style={{ borderColor: 'var(--border)' }}>
-          {supportsRemoteInput && (
-            <RemoteInputCard
-              isConnected={isConnected}
-              isHost={isHost}
-              hostLabel={hostLabel}
-              allowRemoteInput={allowRemoteInput}
-              canUpdateRoomSettings={canUpdateRoomSettings}
-              capabilities={remoteInputCapabilities}
-              onSendRemoteInput={onSendRemoteInput}
-              onUpdateRoomSettings={onUpdateRoomSettings}
-            />
-          )}
-
-          {supportsRemoteMedia && (
-            <RemoteMediaCard
-              isConnected={isConnected}
-              isHost={isHost}
-              hostLabel={hostLabel}
-              allowRemoteMediaControl={allowRemoteMediaControl}
-              canUpdateRoomSettings={canUpdateRoomSettings}
-              mediaState={mediaState}
-              onRequestMediaState={onRequestMediaState ?? mediaControls?.requestState}
-              onSendMediaCommand={onSendMediaCommand ?? mediaControls?.sendCommand}
-              onSeekMedia={onSeekMedia ?? mediaControls?.seek}
-              onSelectMediaPlayer={onSelectMediaPlayer ?? mediaControls?.selectPlayer}
-              onSetHostVolume={onSetHostVolume ?? mediaControls?.setVolume}
-              onSetHostMute={onSetHostMute ?? mediaControls?.setMute}
-              onUpdateRoomSettings={onUpdateRoomSettings}
-            />
-          )}
-
-          {supportsRemoteHostCommands && (
-            <RemoteHostCommandsCard
-              isConnected={isConnected}
-              isHost={isHost}
-              hostLabel={hostLabel}
-              allowRemoteHostCommands={allowRemoteHostCommands}
-              presetFlags={remoteHostCommandPresetFlags}
-              supportedPresets={supportedHostCommandPresets}
-              canUpdateRoomSettings={canUpdateRoomSettings}
-              onUpdateRoomSettings={onUpdateRoomSettings}
-              showToast={showToast}
-            />
-          )}
-
           <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
             <div className="flex items-center gap-3 min-w-0">
               <M3VibrateIcon className="w-5 h-5 shrink-0" style={{ color: isConnected ? 'var(--success)' : 'var(--text-tertiary)' }} />
@@ -595,8 +504,158 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               </p>
             )}
           </div>
+
+          {supportsRemoteInput && allowRemoteInput && (
+            <RemoteInputCard
+              isConnected={isConnected}
+              isHost={isHost}
+              hostLabel={hostLabel}
+              allowRemoteInput={allowRemoteInput}
+              canUpdateRoomSettings={canUpdateRoomSettings}
+              capabilities={remoteInputCapabilities}
+              onSendRemoteInput={onSendRemoteInput}
+              onUpdateRoomSettings={onUpdateRoomSettings}
+            />
+          )}
+
+          {supportsRemoteMedia && allowRemoteMediaControl && (
+            <RemoteMediaCard
+              isConnected={isConnected}
+              isHost={isHost}
+              hostLabel={hostLabel}
+              allowRemoteMediaControl={allowRemoteMediaControl}
+              canUpdateRoomSettings={canUpdateRoomSettings}
+              mediaState={mediaState}
+              onRequestMediaState={onRequestMediaState ?? mediaControls?.requestState}
+              onSendMediaCommand={onSendMediaCommand ?? mediaControls?.sendCommand}
+              onSeekMedia={onSeekMedia ?? mediaControls?.seek}
+              onSelectMediaPlayer={onSelectMediaPlayer ?? mediaControls?.selectPlayer}
+              onSetHostVolume={onSetHostVolume ?? mediaControls?.setVolume}
+              onSetHostMute={onSetHostMute ?? mediaControls?.setMute}
+              onUpdateRoomSettings={onUpdateRoomSettings}
+            />
+          )}
+
+          {supportsRemoteHostCommands && allowRemoteHostCommands && (
+            <RemoteHostCommandsCard
+              isConnected={isConnected}
+              isHost={isHost}
+              hostLabel={hostLabel}
+              allowRemoteHostCommands={allowRemoteHostCommands}
+              presetFlags={remoteHostCommandPresetFlags}
+              supportedPresets={supportedHostCommandPresets}
+              canUpdateRoomSettings={canUpdateRoomSettings}
+              onUpdateRoomSettings={onUpdateRoomSettings}
+              showToast={showToast}
+            />
+          )}
         </div>
       </div>
+
+      {lockedHostControls.length > 0 && (
+        <section
+          aria-labelledby={lockedHostControlsHeadingId}
+          data-testid="locked-host-controls-card"
+          className="ab-card p-4 sm:p-5"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+                style={{
+                  background: 'var(--surface-alt)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h3
+                  id={lockedHostControlsHeadingId}
+                  className="font-display text-xs font-semibold"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {t('tools.lockedHostControlsTitle')}
+                </h3>
+                <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  {t('tools.lockedHostControlsDesc')}
+                </p>
+              </div>
+            </div>
+            {onOpenSecuritySettings && (
+              <button
+                type="button"
+                onClick={onOpenSecuritySettings}
+                data-testid="locked-host-controls-security-link"
+                className={`ab-target-min self-start sm:self-center px-2 py-1 rounded-lg text-[11px] font-medium transition-colors hover:underline cursor-pointer ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {t('tools.allPermissionsInSecuritySettings')}
+              </button>
+            )}
+          </div>
+
+          {isHost ? (
+            <div
+              className={lockedControlsGridClass}
+              data-testid="locked-host-controls-toggles"
+            >
+              {lockedHostControls.map((control) => {
+                const controlState = getAsyncActionControlState(
+                  !canUpdateRoomSettings || !onUpdateRoomSettings,
+                  enablingHostControlKey !== null
+                );
+                return (
+                  <button
+                    key={control.key}
+                    type="button"
+                    role="switch"
+                    aria-checked={false}
+                    disabled={controlState.disabled}
+                    aria-disabled={controlState['aria-disabled']}
+                    aria-busy={enablingHostControlKey === control.key || undefined}
+                    data-testid={`locked-host-control-toggle-${control.key}`}
+                    onClick={() => {
+                      if (controlState.isInteractive) {
+                        void handleEnableHostControl(control.key);
+                      }
+                    }}
+                    className={`apple-press min-h-[38px] px-3 py-2 rounded-xl border text-start flex items-center justify-between gap-2 transition-colors ${INTERACTIVE_FOCUS_RING_CLASS} ${
+                      controlState.isInteractive
+                        ? 'cursor-pointer hover:border-black/20 dark:hover:border-white/20'
+                        : 'opacity-60 cursor-not-allowed'
+                    }`}
+                    style={{
+                      background: 'var(--surface-alt)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <span className="text-xs font-medium truncate">{control.label}</span>
+                    <SwitchTrack checked={false} />
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p
+              data-testid="locked-host-controls-peer-summary"
+              className="mt-3 px-3 py-2 rounded-xl text-xs"
+              style={{
+                background: 'var(--surface-alt)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              {t('tools.lockedHostControlsPeerSummary', {
+                host: hostLabel,
+                controls: lockedHostControls.map((c) => c.label).join(', '),
+              })}
+            </p>
+          )}
+        </section>
+      )}
     </div>
   );
 };

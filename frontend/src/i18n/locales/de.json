@@ -769,8 +769,6 @@
   "roomDirectory.lastSeenDaysAgo": "vor {count} T.",
   "roomDirectory.offlineBannerTitle": "Host offline · Zwischengespeichertes Verzeichnis",
   "roomDirectory.offlineBannerDesc": "Verbinde dich erneut, um Aliase zu bearbeiten, Geräte anzuheften oder den Live-Status zu sehen.",
-  "roomDirectory.emptyOfflineTitle": "Keine Geräte im Offline-Modus erreichbar",
-  "roomDirectory.emptyOfflineDesc": "Verbinde dich erneut mit dem AirBridge-Host, um Online-Geräte anzuzeigen.",
   "roomDirectory.aliasSaveFailed": "Alias konnte nicht gespeichert werden. Prüfe die Verbindung und versuche es erneut.",
   "roomDirectory.toastAliasUpdated": "Raum-Alias aktualisiert",
   "roomDirectory.toastAliasCleared": "Raum-Alias gelöscht",
@@ -1824,5 +1822,13 @@
   "tools.inputHostBannerActive": "{name} steuert diesen Computer",
   "tools.inputHostBannerShortcut": "Drücke jederzeit Strg+Umschalt+Esc zum Sperren",
   "tools.inputHostBannerDisable": "Deaktivieren",
-  "tools.inputUnknownPeer": "Ein verbundenes Gerät"
+  "tools.inputUnknownPeer": "Ein verbundenes Gerät",
+  "header.perm.remoteHostCommands": "Host-Befehle",
+  "tools.lockedHostControlsTitle": "Gesperrte Host-Steuerungen",
+  "tools.lockedHostControlsDesc": "Aus Sicherheitsgründen standardmäßig deaktiviert",
+  "tools.allPermissionsInSecuritySettings": "Alle Berechtigungen in den Sicherheitseinstellungen",
+  "tools.lockedHostControlsPeerSummary": "Auf {host} deaktiviert: {controls}. Bitte den Host, sie in den Raumeinstellungen zu aktivieren.",
+  "officeSecurity.remoteHostControlsTitle": "Remote-Host-Steuerungen",
+  "officeSecurity.remoteHostControlsDesc": "Lege fest, ob gekoppelte Geräte Eingaben senden, Medien steuern oder Host-Befehle auf {host} ausführen dürfen.",
+  "officeSecurity.remoteHostControlSaveFailed": "Remote-Host-Steuerungseinstellung konnte nicht aktualisiert werden"
 }

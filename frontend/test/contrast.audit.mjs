@@ -1490,15 +1490,15 @@ async function auditTheme(browser, baseUrl, theme, failures) {
     await page.waitForTimeout(200);
     await runContrastCheck(page, `${theme}: Tools tab`, failures);
     for (const surfaceStyle of ['default', 'soft', 'crisp']) {
-      await setSurfaceStyleAndFlush(page, surfaceStyle, '[data-testid="remote-media-host-toggle"]');
+      await setSurfaceStyleAndFlush(page, surfaceStyle, '[data-testid="locked-host-controls-toggles"] [role="switch"]');
       await runSwitchTrackContrastCheck(
         page,
-        `${theme}/${surfaceStyle}: RemoteMediaCard switch track contrast`,
+        `${theme}/${surfaceStyle}: Locked Host Controls switch track contrast`,
         failures,
-        { selector: '[data-testid="remote-media-host-toggle"]', minCount: 1 }
+        { selector: '[data-testid="locked-host-controls-toggles"] [role="switch"]', minCount: 1 }
       );
     }
-    await setSurfaceStyleAndFlush(page, 'default', '[data-testid="remote-media-host-toggle"]');
+    await setSurfaceStyleAndFlush(page, 'default', '[data-testid="locked-host-controls-toggles"] [role="switch"]');
 
     // Open DevicePairingQR modal (wait for lazy modal content, not ModalLoadingShell)
     await page.locator('button[title="Pair Device via QR"]').first().click();

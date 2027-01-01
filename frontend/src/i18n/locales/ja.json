@@ -769,8 +769,6 @@
   "roomDirectory.lastSeenDaysAgo": "{count}日前",
   "roomDirectory.offlineBannerTitle": "ホストがオフライン · キャッシュ済みディレクトリを表示中",
   "roomDirectory.offlineBannerDesc": "再接続すると、エイリアスの編集、ピン留め、リアルタイムの状態確認ができます。",
-  "roomDirectory.emptyOfflineTitle": "オフライン中はデバイスに接続できません",
-  "roomDirectory.emptyOfflineDesc": "AirBridge ホストに再接続してオンラインのデバイスを表示してください。",
   "roomDirectory.aliasSaveFailed": "エイリアスを保存できませんでした。接続を確認して再試行してください。",
   "roomDirectory.toastAliasUpdated": "ルームエイリアスを更新しました",
   "roomDirectory.toastAliasCleared": "ルームエイリアスをクリアしました",
@@ -1824,5 +1822,13 @@
   "tools.inputHostBannerActive": "{name} がこのコンピューターを操作中",
   "tools.inputHostBannerShortcut": "Ctrl+Shift+Esc でいつでも無効化できます",
   "tools.inputHostBannerDisable": "無効化",
-  "tools.inputUnknownPeer": "接続中のデバイス"
+  "tools.inputUnknownPeer": "接続中のデバイス",
+  "header.perm.remoteHostCommands": "ホストコマンド",
+  "tools.lockedHostControlsTitle": "ロックされたホスト操作",
+  "tools.lockedHostControlsDesc": "ルームのセキュリティのため既定でオフ",
+  "tools.allPermissionsInSecuritySettings": "セキュリティ設定ですべての権限を表示",
+  "tools.lockedHostControlsPeerSummary": "{host} で無効: {controls}。ホストにルーム設定で有効化してもらってください。",
+  "officeSecurity.remoteHostControlsTitle": "リモートホスト操作",
+  "officeSecurity.remoteHostControlsDesc": "ペアリング済みデバイスが {host} で入力送信、メディア操作、ホストコマンド実行を行えるかを制御します。",
+  "officeSecurity.remoteHostControlSaveFailed": "リモートホスト操作設定の更新に失敗しました"
 }

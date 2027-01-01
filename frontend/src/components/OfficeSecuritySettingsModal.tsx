@@ -134,6 +134,9 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
   const [isSavingDefaultFolder, setIsSavingDefaultFolder] = useState(false);
   const [isPickingDefaultFolder, setIsPickingDefaultFolder] = useState(false);
   const [defaultFolderError, setDefaultFolderError] = useState('');
+  const [updatingRemoteHostControlKey, setUpdatingRemoteHostControlKey] = useState<
+    'allowRemoteInput' | 'allowRemoteMediaControl' | 'allowRemoteHostCommands' | null
+  >(null);
   const [auditState, dispatchAudit] = useReducer(
     securityAuditReducer,
     Boolean(isOpen && serverInfo?.isHost),
@@ -1386,6 +1389,26 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   };
 
+  const handleToggleRemoteHostControl = async (
+    key: 'allowRemoteInput' | 'allowRemoteMediaControl' | 'allowRemoteHostCommands',
+    nextValue: boolean
+  ) => {
+    if (!isHost || !onUpdateRoomSettings || !canUpdateRoomSettings || updatingRemoteHostControlKey !== null) {
+      return;
+    }
+    setUpdatingRemoteHostControlKey(key);
+    try {
+      const ok = await onUpdateRoomSettings({ [key]: nextValue });
+      if (!ok) {
+        showToast(t('officeSecurity.remoteHostControlSaveFailed'));
+      }
+    } catch {
+      showToast(t('officeSecurity.remoteHostControlSaveFailed'));
+    } finally {
+      setUpdatingRemoteHostControlKey(null);
+    }
+  };
+
   const saveDefaultFolderPath = async (rawPath: string) => {
     if (!onUpdateVaultDestination || isSavingDefaultFolder) return;
     const trimmed = rawPath.trim();
@@ -1738,6 +1761,10 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               hasPickVaultFolder={Boolean(onPickVaultFolder) && canPickVaultFolder}
               hasUpdateRoomSettings={Boolean(onUpdateRoomSettings) && canUpdateRoomSettings}
               hasApproveDevice={Boolean(onApproveDevice)}
+              updatingRemoteHostControlKey={updatingRemoteHostControlKey}
+              onToggleRemoteHostControl={(key, nextValue) =>
+                void handleToggleRemoteHostControl(key, nextValue)
+              }
               hostClipboardPolicy={
                 hostClipboardPolicy ??
                 serverInfo?.hostClipboardSync ??
