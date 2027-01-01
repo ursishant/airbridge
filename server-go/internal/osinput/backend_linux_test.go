@@ -26,3 +26,11 @@ func TestFormatXdotoolTextLines(t *testing.T) {
 		t.Fatalf("unexpected single-quote lines:\ngot:  %#v\nwant: %#v", onlyQuote, wantQuote)
 	}
 }
+
+func TestXdotoolKeyMapCoversAllValidSpecialKeys(t *testing.T) {
+	for k := range validSpecialKeys {
+		if _, ok := xdotoolKeyMap[k]; !ok {
+			t.Errorf("validSpecialKeys entry %q is missing from xdotoolKeyMap", k)
+		}
+	}
+}

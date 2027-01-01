@@ -13,6 +13,10 @@ import {
   normalizeRemoteInputActivity,
   resolveInputErrorTranslationKey,
   getRemoteInputCapabilities,
+  getKeyboardShortcutPresets,
+  toggleKeyboardModifier,
+  buildKeyboardTextPayloads,
+  buildSpecialKeyPayload,
 } from '../src/utils/remoteInput.ts';
 import { isCapabilitySupported } from '../src/utils/serverCapabilities.ts';
 
@@ -139,6 +143,74 @@ describe('remoteInput utilities and 16ms gesture coalescing', () => {
       deviceName: 'Pixel 9',
       kind: 'input_pointer_delta',
       timestamp: 12345,
+    });
+  });
+
+  it('builds platform-aware keyboard shortcut presets for macOS vs Windows/Linux', () => {
+    const macPresets = getKeyboardShortcutPresets('darwin');
+    const byIdMac = Object.fromEntries(macPresets.map((p) => [p.id, p]));
+    assert.deepEqual(byIdMac.copy.modifiers, ['meta']);
+    assert.equal(byIdMac.copy.key, 'c');
+    assert.equal(byIdMac.copy.shortcutHint, 'Cmd+C');
+    assert.deepEqual(byIdMac.paste.modifiers, ['meta']);
+    assert.equal(byIdMac.paste.key, 'v');
+    assert.deepEqual(byIdMac.undo.modifiers, ['meta']);
+    assert.equal(byIdMac.undo.key, 'z');
+    assert.deepEqual(byIdMac.redo.modifiers, ['meta', 'shift']);
+    assert.equal(byIdMac.redo.key, 'z');
+    assert.equal(byIdMac.redo.shortcutHint, 'Cmd+Shift+Z');
+    assert.deepEqual(byIdMac.select_all.modifiers, ['meta']);
+    assert.equal(byIdMac.select_all.key, 'a');
+    assert.deepEqual(byIdMac.save.modifiers, ['meta']);
+    assert.equal(byIdMac.save.key, 's');
+    assert.deepEqual(byIdMac.switch_app.modifiers, ['meta']);
+    assert.equal(byIdMac.switch_app.key, 'tab');
+    assert.equal(byIdMac.switch_app.shortcutHint, 'Cmd+Tab');
+
+    for (const platform of ['win32', 'linux', undefined]) {
+      const presets = getKeyboardShortcutPresets(platform);
+      const byId = Object.fromEntries(presets.map((p) => [p.id, p]));
+      assert.deepEqual(byId.copy.modifiers, ['ctrl']);
+      assert.equal(byId.copy.key, 'c');
+      assert.equal(byId.copy.shortcutHint, 'Ctrl+C');
+      assert.deepEqual(byId.paste.modifiers, ['ctrl']);
+      assert.equal(byId.paste.key, 'v');
+      assert.deepEqual(byId.undo.modifiers, ['ctrl']);
+      assert.equal(byId.undo.key, 'z');
+      assert.deepEqual(byId.redo.modifiers, ['ctrl']);
+      assert.equal(byId.redo.key, 'y');
+      assert.equal(byId.redo.shortcutHint, 'Ctrl+Y');
+      assert.deepEqual(byId.select_all.modifiers, ['ctrl']);
+      assert.equal(byId.select_all.key, 'a');
+      assert.deepEqual(byId.save.modifiers, ['ctrl']);
+      assert.equal(byId.save.key, 's');
+      assert.deepEqual(byId.switch_app.modifiers, ['alt']);
+      assert.equal(byId.switch_app.key, 'tab');
+      assert.equal(byId.switch_app.shortcutHint, 'Alt+Tab');
+    }
+  });
+
+  it('builds plain text payloads without modifiers and special key payloads with active modifiers', () => {
+    const textPayloads = buildKeyboardTextPayloads('hello world');
+    assert.deepEqual(textPayloads, [
+      { type: 'input_keyboard', text: 'hello world' },
+    ]);
+    assert.equal('modifiers' in textPayloads[0], false);
+
+    let mods = toggleKeyboardModifier([], 'meta');
+    assert.deepEqual(mods, ['meta']);
+    mods = toggleKeyboardModifier(mods, 'shift');
+    assert.deepEqual(mods, ['meta', 'shift']);
+    assert.deepEqual(buildSpecialKeyPayload('tab', mods), {
+      type: 'input_keyboard',
+      key: 'tab',
+      modifiers: ['meta', 'shift'],
+    });
+    mods = toggleKeyboardModifier(mods, 'meta');
+    assert.deepEqual(mods, ['shift']);
+    assert.deepEqual(buildSpecialKeyPayload('escape', []), {
+      type: 'input_keyboard',
+      key: 'escape',
     });
   });
 });

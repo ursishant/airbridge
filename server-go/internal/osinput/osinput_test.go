@@ -122,3 +122,47 @@ func TestControllerDispatchAndPermissions(t *testing.T) {
 		t.Fatalf("expected PERMISSION_REQUIRED, got %+v", err)
 	}
 }
+
+func TestKeyboardRejectsModifiedTextAndAllowsShortcutKeys(t *testing.T) {
+	rec := &recordingBackend{}
+	ctrl := New(Config{
+		CapabilitiesOverride: &Capabilities{
+			Pointer:   true,
+			Keyboard:  true,
+			Presenter: true,
+			Platform:  "darwin",
+			Backend:   "quartz",
+		},
+		Backend: rec,
+	})
+
+	// Text payloads carrying modifiers must be rejected without typing anything.
+	err := ctrl.KeyboardInput("c", "", []string{"meta"})
+	if err == nil || err.Code != "INVALID_ARGUMENT" || err.Reason != "modifiers_not_supported_for_text" {
+		t.Fatalf("expected INVALID_ARGUMENT/modifiers_not_supported_for_text, got %+v", err)
+	}
+	if len(rec.keys) != 0 {
+		t.Fatalf("expected no key events dispatched for modified text, got %+v", rec.keys)
+	}
+
+	// All allowlisted shortcut letter keys must dispatch with modifiers.
+	shortcutKeys := []string{"a", "c", "v", "x", "z", "y", "s", "w", "t", "f"}
+	for _, k := range shortcutKeys {
+		if err := ctrl.KeyboardInput("", strings.ToUpper(k), []string{"meta"}); err != nil {
+			t.Fatalf("expected shortcut key %q to succeed, got %+v", k, err)
+		}
+	}
+	if len(rec.keys) != len(shortcutKeys) {
+		t.Fatalf("expected %d shortcut key events, got %d", len(shortcutKeys), len(rec.keys))
+	}
+	for i, k := range shortcutKeys {
+		if rec.keys[i].Key != k || len(rec.keys[i].Modifiers) != 1 || rec.keys[i].Modifiers[0] != "meta" {
+			t.Fatalf("unexpected key event[%d]: %+v", i, rec.keys[i])
+		}
+	}
+
+	// Disallowed letter keys outside the fixed allowlist must still be rejected.
+	if err := ctrl.KeyboardInput("", "q", []string{"meta"}); err == nil || err.Code != "INVALID_ARGUMENT" || err.Reason != "invalid_key" {
+		t.Fatalf("expected INVALID_ARGUMENT/invalid_key for unallowlisted key, got %+v", err)
+	}
+}

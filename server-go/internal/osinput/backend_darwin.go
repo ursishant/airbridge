@@ -17,7 +17,8 @@ ObjC.import('Foundation');
 var KEY_CODES = {
   enter: 36, backspace: 51, tab: 48, escape: 53, space: 49, delete: 117,
   left: 123, right: 124, down: 125, up: 126,
-  home: 115, end: 119, pageup: 116, pagedown: 121, f5: 96, b: 11
+  home: 115, end: 119, pageup: 116, pagedown: 121, f5: 96,
+  a: 0, b: 11, c: 8, f: 3, s: 1, t: 17, v: 9, w: 13, x: 7, y: 16, z: 6
 };
 function currentLoc() {
   var ev = $.CGEventCreate(null);

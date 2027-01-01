@@ -10,10 +10,14 @@ import type { RoomSettings } from '../hooks/useWebSocket';
 import type { RemoteInputCapability } from '../utils/serverCapabilities';
 import {
   PointerDeltaCoalescer,
+  buildKeyboardTextPayloads,
+  buildSpecialKeyPayload,
   clampPointerDelta,
   clampScrollDelta,
-  splitKeyboardTextChunks,
+  getKeyboardShortcutPresets,
+  toggleKeyboardModifier,
   type KeyboardModifier,
+  type KeyboardShortcutPreset,
   type MouseActionType,
   type MouseButtonType,
   type PresenterAction,
@@ -126,21 +130,6 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
     });
   };
 
-  const sendKeyboard = (payload: {
-    text?: string;
-    key?: SpecialKey;
-    modifiers?: KeyboardModifier[];
-  }) => {
-    onSendRemoteInput?.({
-      type: 'input_keyboard',
-      ...(payload.text !== undefined ? { text: payload.text } : {}),
-      ...(payload.key !== undefined ? { key: payload.key } : {}),
-      ...(payload.modifiers && payload.modifiers.length > 0
-        ? { modifiers: payload.modifiers }
-        : {}),
-    });
-  };
-
   const sendPresenter = (action: PresenterAction) => {
     onSendRemoteInput?.({ type: 'presenter_command', action });
   };
@@ -149,6 +138,14 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
   const canPointer = capabilities ? capabilities.pointer : true;
   const canKeyboard = capabilities ? capabilities.keyboard : true;
   const canPresenter = capabilities ? capabilities.presenter : true;
+  const canDispatchKeyboard = isConnected && allowRemoteInput && canKeyboard;
+  const [prevCanDispatchKeyboard, setPrevCanDispatchKeyboard] = useState(canDispatchKeyboard);
+  if (prevCanDispatchKeyboard !== canDispatchKeyboard) {
+    setPrevCanDispatchKeyboard(canDispatchKeyboard);
+    if (!canDispatchKeyboard && activeModifiers.length > 0) {
+      setActiveModifiers([]);
+    }
+  }
   const noneAvailable =
     Boolean(capabilities) &&
     !permissionRequired &&
@@ -252,30 +249,33 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
   };
 
   const toggleModifier = (mod: KeyboardModifier) => {
-    setActiveModifiers((prev) =>
-      prev.includes(mod) ? prev.filter((item) => item !== mod) : [...prev, mod]
-    );
+    if (!isConnected || !allowRemoteInput || !canKeyboard) return;
+    setActiveModifiers((prev) => toggleKeyboardModifier(prev, mod));
   };
 
   const handleKeyboardSubmit = (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!isConnected || !allowRemoteInput || !typedText) return;
-    const chunks = splitKeyboardTextChunks(typedText);
-    for (const chunk of chunks) {
-      sendKeyboard({
-        text: chunk,
-        modifiers: activeModifiers.length > 0 ? activeModifiers : undefined,
-      });
+    if (!isConnected || !allowRemoteInput || !canKeyboard || !typedText) return;
+    for (const payload of buildKeyboardTextPayloads(typedText)) {
+      onSendRemoteInput?.(payload);
     }
     setTypedText('');
   };
 
   const handleSpecialKey = (key: SpecialKey) => {
-    if (!isConnected || !allowRemoteInput) return;
-    sendKeyboard({
-      key,
-      modifiers: activeModifiers.length > 0 ? activeModifiers : undefined,
-    });
+    if (!isConnected || !allowRemoteInput || !canKeyboard) return;
+    onSendRemoteInput?.(buildSpecialKeyPayload(key, activeModifiers));
+    if (activeModifiers.length > 0) {
+      setActiveModifiers([]);
+    }
+  };
+
+  const handleShortcutPreset = (preset: KeyboardShortcutPreset) => {
+    if (!isConnected || !allowRemoteInput || !canKeyboard) return;
+    onSendRemoteInput?.(buildSpecialKeyPayload(preset.key, preset.modifiers));
+    if (activeModifiers.length > 0) {
+      setActiveModifiers([]);
+    }
   };
 
   const handleCloseExpanded = () => {
@@ -422,137 +422,179 @@ export const RemoteInputCard: React.FC<RemoteInputCardProps> = ({
     </div>
   );
 
-  const renderKeyboardPanel = () => (
-    <div className="space-y-3" data-testid="remote-input-keyboard-panel">
-      <form onSubmit={handleKeyboardSubmit} className="flex gap-2">
-        <label htmlFor={keyboardInputId} className="sr-only">
-          {t('tools.inputKeyboardPlaceholder')}
-        </label>
-        <input
-          id={keyboardInputId}
-          type="text"
-          value={typedText}
-          onChange={(e) => setTypedText(e.target.value)}
-          disabled={!isConnected || !canKeyboard}
-          autoComplete="off"
-          placeholder={t('tools.inputKeyboardPlaceholder')}
-          data-testid="remote-input-keyboard-input"
-          className="ab-input flex-1 h-10 px-3.5 text-sm disabled:opacity-50"
-        />
-        <button
-          type="submit"
-          disabled={!isConnected || !canKeyboard || !typedText}
-          data-testid="remote-input-keyboard-send"
-          aria-label={t('chat.send')}
-          className="ab-btn ab-btn-primary h-10 px-4 text-xs shrink-0"
-        >
-          <Send className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>{t('chat.send')}</span>
-        </button>
-      </form>
+  const renderKeyboardPanel = () => {
+    const shortcutPresets = getKeyboardShortcutPresets(capabilities?.platform);
+    return (
+      <div className="space-y-3" data-testid="remote-input-keyboard-panel">
+        <form onSubmit={handleKeyboardSubmit} className="flex gap-2">
+          <label htmlFor={keyboardInputId} className="sr-only">
+            {t('tools.inputKeyboardPlaceholder')}
+          </label>
+          <input
+            id={keyboardInputId}
+            type="text"
+            value={typedText}
+            onChange={(e) => setTypedText(e.target.value)}
+            disabled={!isConnected || !canKeyboard}
+            autoComplete="off"
+            placeholder={t('tools.inputKeyboardPlaceholder')}
+            data-testid="remote-input-keyboard-input"
+            className="ab-input flex-1 h-10 px-3.5 text-sm disabled:opacity-50"
+          />
+          <button
+            type="submit"
+            disabled={!isConnected || !canKeyboard || !typedText}
+            data-testid="remote-input-keyboard-send"
+            aria-label={t('chat.send')}
+            className="ab-btn ab-btn-primary h-10 px-4 text-xs shrink-0"
+          >
+            <Send className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t('chat.send')}</span>
+          </button>
+        </form>
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        {(['ctrl', 'alt', 'shift'] as const).map((mod) => {
-          const active = activeModifiers.includes(mod);
-          const label =
-            mod === 'ctrl'
-              ? t('tools.inputKeyCtrl')
-              : mod === 'alt'
-              ? t('tools.inputKeyAlt')
-              : t('tools.inputKeyShift');
-          return (
-            <button
-              key={mod}
-              type="button"
-              aria-pressed={active}
-              onClick={() => toggleModifier(mod)}
-              className={`h-8 px-2.5 rounded-lg text-xs font-mono border transition-colors ${
-                active
-                  ? 'bg-[var(--accent)] text-white border-transparent'
-                  : 'ab-btn-ghost'
-              }`}
-            >
-              {label}
-            </button>
-          );
-        })}
-        <span className="w-px h-5 mx-1" style={{ background: 'var(--border)' }} aria-hidden="true" />
-        <button
-          type="button"
-          disabled={!isConnected || !canKeyboard}
-          onClick={() => handleSpecialKey('escape')}
-          className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs font-mono"
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label={t('tools.inputShortcutsAria')}
+          data-testid="remote-input-shortcut-presets"
         >
-          {t('tools.inputKeyEsc')}
-        </button>
-        <button
-          type="button"
-          disabled={!isConnected || !canKeyboard}
-          onClick={() => handleSpecialKey('tab')}
-          className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs font-mono"
-        >
-          {t('tools.inputKeyTab')}
-        </button>
-        <button
-          type="button"
-          disabled={!isConnected || !canKeyboard}
-          onClick={() => handleSpecialKey('backspace')}
-          aria-label={t('tools.inputKeyBackspace')}
-          className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-        >
-          <Delete className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          disabled={!isConnected || !canKeyboard}
-          onClick={() => handleSpecialKey('enter')}
-          aria-label={t('tools.inputKeyEnter')}
-          className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
-        >
-          <CornerDownLeft className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
-      </div>
+          {shortcutPresets.map((preset) => {
+            const label = t(preset.labelKey);
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={!isConnected || !canKeyboard}
+                onClick={() => handleShortcutPreset(preset)}
+                data-testid={`remote-input-preset-${preset.id}`}
+                title={`${label} (${preset.shortcutHint})`}
+                aria-label={`${label} (${preset.shortcutHint})`}
+                className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs gap-1.5"
+              >
+                <span>{label}</span>
+                <span
+                  className="font-mono text-[10px] opacity-70"
+                  aria-hidden="true"
+                >
+                  {preset.shortcutHint}
+                </span>
+              </button>
+            );
+          })}
+        </div>
 
-      <div className="flex items-center justify-center gap-1.5">
-        <button
-          type="button"
-          disabled={!isConnected || !canKeyboard}
-          onClick={() => handleSpecialKey('left')}
-          aria-label={t('tools.inputKeyLeft')}
-          className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
-        >
-          <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          disabled={!isConnected || !canKeyboard}
-          onClick={() => handleSpecialKey('up')}
-          aria-label={t('tools.inputKeyUp')}
-          className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
-        >
-          <ArrowUp className="w-4 h-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          disabled={!isConnected || !canKeyboard}
-          onClick={() => handleSpecialKey('down')}
-          aria-label={t('tools.inputKeyDown')}
-          className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
-        >
-          <ArrowDown className="w-4 h-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          disabled={!isConnected || !canKeyboard}
-          onClick={() => handleSpecialKey('right')}
-          aria-label={t('tools.inputKeyRight')}
-          className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
-        >
-          <ArrowRight className="w-4 h-4" aria-hidden="true" />
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(['ctrl', 'alt', 'shift', 'meta'] as const).map((mod) => {
+            const active = activeModifiers.includes(mod);
+            const label =
+              mod === 'ctrl'
+                ? t('tools.inputKeyCtrl')
+                : mod === 'alt'
+                ? t('tools.inputKeyAlt')
+                : mod === 'shift'
+                ? t('tools.inputKeyShift')
+                : t('tools.inputKeyCmd');
+            return (
+              <button
+                key={mod}
+                type="button"
+                disabled={!isConnected || !canKeyboard}
+                aria-pressed={active}
+                data-testid={`remote-input-mod-${mod}`}
+                onClick={() => toggleModifier(mod)}
+                className={`h-8 px-2.5 rounded-lg text-xs font-mono border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                  active
+                    ? 'bg-[var(--accent)] text-white border-transparent'
+                    : 'ab-btn-ghost'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+          <span className="w-px h-5 mx-1" style={{ background: 'var(--border)' }} aria-hidden="true" />
+          <button
+            type="button"
+            disabled={!isConnected || !canKeyboard}
+            onClick={() => handleSpecialKey('escape')}
+            data-testid="remote-input-key-escape"
+            className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs font-mono"
+          >
+            {t('tools.inputKeyEsc')}
+          </button>
+          <button
+            type="button"
+            disabled={!isConnected || !canKeyboard}
+            onClick={() => handleSpecialKey('tab')}
+            data-testid="remote-input-key-tab"
+            className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs font-mono"
+          >
+            {t('tools.inputKeyTab')}
+          </button>
+          <button
+            type="button"
+            disabled={!isConnected || !canKeyboard}
+            onClick={() => handleSpecialKey('backspace')}
+            data-testid="remote-input-key-backspace"
+            aria-label={t('tools.inputKeyBackspace')}
+            className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+          >
+            <Delete className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={!isConnected || !canKeyboard}
+            onClick={() => handleSpecialKey('enter')}
+            data-testid="remote-input-key-enter"
+            aria-label={t('tools.inputKeyEnter')}
+            className="ab-btn ab-btn-ghost h-8 px-2.5 text-xs"
+          >
+            <CornerDownLeft className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-center gap-1.5">
+          <button
+            type="button"
+            disabled={!isConnected || !canKeyboard}
+            onClick={() => handleSpecialKey('left')}
+            aria-label={t('tools.inputKeyLeft')}
+            className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
+          >
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={!isConnected || !canKeyboard}
+            onClick={() => handleSpecialKey('up')}
+            aria-label={t('tools.inputKeyUp')}
+            className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
+          >
+            <ArrowUp className="w-4 h-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={!isConnected || !canKeyboard}
+            onClick={() => handleSpecialKey('down')}
+            aria-label={t('tools.inputKeyDown')}
+            className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
+          >
+            <ArrowDown className="w-4 h-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={!isConnected || !canKeyboard}
+            onClick={() => handleSpecialKey('right')}
+            aria-label={t('tools.inputKeyRight')}
+            className="ab-btn ab-btn-ghost h-9 w-9 p-0 justify-center"
+          >
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderPresenterPanel = (expanded: boolean) => (
     <div className="space-y-3" data-testid="remote-input-presenter-panel">

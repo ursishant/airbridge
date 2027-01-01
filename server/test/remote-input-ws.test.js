@@ -229,6 +229,20 @@ describe('Node WebSocket remote input gating, rate limiting, and dispatch', () =
         key: 'right',
         modifiers: [],
       });
+
+      const modTextErrPromise = host.waitForNextMessage(
+        (m) => m.type === 'input_error' && m.code === 'INVALID_ARGUMENT',
+      );
+      host.ws.send(
+        JSON.stringify({
+          type: 'input_keyboard',
+          text: 'c',
+          modifiers: ['ctrl'],
+        }),
+      );
+      const modTextErr = await modTextErrPromise;
+      assert.equal(modTextErr.reason, 'modifiers_not_supported_for_text');
+      assert.equal(dispatched.length, 4);
     } finally {
       await closeSocket(host.ws);
     }

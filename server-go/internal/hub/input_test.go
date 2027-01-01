@@ -142,4 +142,24 @@ func TestHubRemoteInputGatingRateLimitingAndNoQueueEviction(t *testing.T) {
 		t.Fatalf("expected keyboard and presenter dispatched, got %+v", mock.keys)
 	}
 	mock.mu.Unlock()
+
+	// Modified text payload must return INVALID_ARGUMENT (modifiers_not_supported_for_text) and dispatch nothing.
+	h.handleMessage(peerClient, []byte(`{"type":"input_keyboard","text":"c","modifiers":["ctrl"]}`))
+	select {
+	case msg := <-peerClient.send:
+		var parsed map[string]any
+		if err := json.Unmarshal(msg.data, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		if parsed["type"] != "input_error" || parsed["code"] != "INVALID_ARGUMENT" || parsed["reason"] != "modifiers_not_supported_for_text" {
+			t.Fatalf("expected INVALID_ARGUMENT/modifiers_not_supported_for_text, got %#v", parsed)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for INVALID_ARGUMENT input_error")
+	}
+	mock.mu.Lock()
+	if len(mock.keys) != 2 {
+		t.Fatalf("expected no additional key dispatched for modified text, got %+v", mock.keys)
+	}
+	mock.mu.Unlock()
 }

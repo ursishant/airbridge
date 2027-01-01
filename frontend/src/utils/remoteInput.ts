@@ -55,9 +55,138 @@ export type SpecialKey =
   | 'pageup'
   | 'pagedown'
   | 'f5'
-  | 'b';
+  | 'a'
+  | 'b'
+  | 'c'
+  | 'f'
+  | 's'
+  | 't'
+  | 'v'
+  | 'w'
+  | 'x'
+  | 'y'
+  | 'z';
 
 export type KeyboardModifier = 'ctrl' | 'alt' | 'shift' | 'meta';
+
+export type KeyboardShortcutPresetId =
+  | 'copy'
+  | 'paste'
+  | 'cut'
+  | 'undo'
+  | 'redo'
+  | 'select_all'
+  | 'save'
+  | 'switch_app';
+
+export interface KeyboardShortcutPreset {
+  id: KeyboardShortcutPresetId;
+  labelKey: TranslationKey;
+  key: SpecialKey;
+  modifiers: KeyboardModifier[];
+  shortcutHint: string;
+}
+
+export function getKeyboardShortcutPresets(
+  platform?: string
+): KeyboardShortcutPreset[] {
+  const isMac = platform === 'darwin';
+  const primaryMod: KeyboardModifier = isMac ? 'meta' : 'ctrl';
+  const primaryLabel = isMac ? 'Cmd' : 'Ctrl';
+
+  return [
+    {
+      id: 'copy',
+      labelKey: 'tools.inputShortcutCopy',
+      key: 'c',
+      modifiers: [primaryMod],
+      shortcutHint: `${primaryLabel}+C`,
+    },
+    {
+      id: 'paste',
+      labelKey: 'tools.inputShortcutPaste',
+      key: 'v',
+      modifiers: [primaryMod],
+      shortcutHint: `${primaryLabel}+V`,
+    },
+    {
+      id: 'cut',
+      labelKey: 'tools.inputShortcutCut',
+      key: 'x',
+      modifiers: [primaryMod],
+      shortcutHint: `${primaryLabel}+X`,
+    },
+    {
+      id: 'undo',
+      labelKey: 'tools.inputShortcutUndo',
+      key: 'z',
+      modifiers: [primaryMod],
+      shortcutHint: `${primaryLabel}+Z`,
+    },
+    {
+      id: 'redo',
+      labelKey: 'tools.inputShortcutRedo',
+      key: isMac ? 'z' : 'y',
+      modifiers: isMac ? ['meta', 'shift'] : ['ctrl'],
+      shortcutHint: isMac ? 'Cmd+Shift+Z' : 'Ctrl+Y',
+    },
+    {
+      id: 'select_all',
+      labelKey: 'tools.inputShortcutSelectAll',
+      key: 'a',
+      modifiers: [primaryMod],
+      shortcutHint: `${primaryLabel}+A`,
+    },
+    {
+      id: 'save',
+      labelKey: 'tools.inputShortcutSave',
+      key: 's',
+      modifiers: [primaryMod],
+      shortcutHint: `${primaryLabel}+S`,
+    },
+    {
+      id: 'switch_app',
+      labelKey: 'tools.inputShortcutSwitchApp',
+      key: 'tab',
+      modifiers: [isMac ? 'meta' : 'alt'],
+      shortcutHint: isMac ? 'Cmd+Tab' : 'Alt+Tab',
+    },
+  ];
+}
+
+export function toggleKeyboardModifier(
+  active: readonly KeyboardModifier[],
+  mod: KeyboardModifier
+): KeyboardModifier[] {
+  return active.includes(mod)
+    ? active.filter((item) => item !== mod)
+    : [...active, mod];
+}
+
+export function buildKeyboardTextPayloads(
+  text: string,
+  maxBytes = MAX_KEYBOARD_TEXT_BYTES
+): Array<{ type: 'input_keyboard'; text: string }> {
+  return splitKeyboardTextChunks(text, maxBytes).map((chunk) => ({
+    type: 'input_keyboard',
+    text: chunk,
+  }));
+}
+
+export function buildSpecialKeyPayload(
+  key: SpecialKey,
+  modifiers?: readonly KeyboardModifier[]
+): {
+  type: 'input_keyboard';
+  key: SpecialKey;
+  modifiers?: KeyboardModifier[];
+} {
+  return {
+    type: 'input_keyboard',
+    key,
+    ...(modifiers && modifiers.length > 0 ? { modifiers: [...modifiers] } : {}),
+  };
+}
 
 export type PresenterAction = 'next' | 'previous' | 'start' | 'stop' | 'blank';
 

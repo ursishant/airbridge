@@ -36,7 +36,17 @@ const VALID_SPECIAL_KEYS = new Set([
   'pageup',
   'pagedown',
   'f5',
+  'a',
   'b',
+  'c',
+  'f',
+  's',
+  't',
+  'v',
+  'w',
+  'x',
+  'y',
+  'z',
 ]);
 
 const VALID_MODIFIERS = new Set(['ctrl', 'alt', 'shift', 'meta']);
@@ -356,7 +366,8 @@ var KEY_CODES = {
   enter: 36, backspace: 51, tab: 48, escape: 53, space: 49, delete: 117,
   left: 123, right: 124, down: 125, up: 126,
   home: 115, end: 119, pageup: 116, pagedown: 121,
-  f5: 96, b: 11
+  f5: 96,
+  a: 0, b: 11, c: 8, f: 3, s: 1, t: 17, v: 9, w: 13, x: 7, y: 16, z: 6
 };
 
 function currentMouseLoc() {
@@ -569,7 +580,8 @@ public class AbInput {
 $vkMap = @{
   enter = 0x0D; backspace = 0x08; tab = 0x09; escape = 0x1B; space = 0x20; delete = 0x2E;
   left = 0x25; up = 0x26; right = 0x27; down = 0x28;
-  home = 0x24; end = 0x23; pageup = 0x21; pagedown = 0x22; f5 = 0x74; b = 0x42
+  home = 0x24; end = 0x23; pageup = 0x21; pagedown = 0x22; f5 = 0x74;
+  a = 0x41; b = 0x42; c = 0x43; f = 0x46; s = 0x53; t = 0x54; v = 0x56; w = 0x57; x = 0x58; y = 0x59; z = 0x5A
 }
 $modMap = @{ ctrl = 0x11; alt = 0x12; shift = 0x10; meta = 0x5B }
 while ($null -ne ($line = [Console]::In.ReadLine())) {
@@ -611,7 +623,17 @@ const XDOTOOL_KEY_MAP = {
   pageup: 'Prior',
   pagedown: 'Next',
   f5: 'F5',
+  a: 'a',
   b: 'b',
+  c: 'c',
+  f: 'f',
+  s: 's',
+  t: 't',
+  v: 'v',
+  w: 'w',
+  x: 'x',
+  y: 'y',
+  z: 'z',
 };
 
 const XDOTOOL_MOD_MAP = {
@@ -1020,10 +1042,19 @@ function createOsInputController({
         message: 'Keyboard input contains no printable characters',
       };
     }
+    if (normMods.length > 0) {
+      return {
+        ok: false,
+        code: 'INVALID_ARGUMENT',
+        reason: 'modifiers_not_supported_for_text',
+        message:
+          'Modifiers are not supported for text input; use allowlisted key shortcuts instead',
+      };
+    }
     const sent = activeBackend.send({
       op: 'key',
       text: safeText,
-      modifiers: normMods,
+      modifiers: [],
     });
     if (!sent) {
       return {
@@ -1033,7 +1064,7 @@ function createOsInputController({
         message: 'Failed to type text on host',
       };
     }
-    return { ok: true, applied: { text: safeText, modifiers: normMods } };
+    return { ok: true, applied: { text: safeText, modifiers: [] } };
   }
 
   function presenterCommand({ action } = {}) {

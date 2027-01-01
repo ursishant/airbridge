@@ -203,4 +203,53 @@ describe('osInput validation, clamping, and capability probing', () => {
     ctrl.shutdown();
     assert.equal(closed, true);
   });
+
+  it('rejects text payloads with modifiers and allows fixed shortcut letter keys', () => {
+    const sent = [];
+    const ctrl = createOsInputController({
+      capabilitiesOverride: {
+        pointer: true,
+        keyboard: true,
+        presenter: true,
+        permissionRequired: false,
+        platform: 'darwin',
+        backend: 'quartz',
+      },
+      backend: {
+        send: (cmd) => {
+          sent.push(cmd);
+          return true;
+        },
+        close: () => {},
+      },
+    });
+
+    const rejected = ctrl.keyboardInput({ text: 'c', modifiers: ['meta'] });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.code, 'INVALID_ARGUMENT');
+    assert.equal(rejected.reason, 'modifiers_not_supported_for_text');
+    assert.equal(sent.length, 0);
+
+    const shortcutKeys = ['a', 'c', 'v', 'x', 'z', 'y', 's', 'w', 't', 'f'];
+    for (const key of shortcutKeys) {
+      assert.equal(normalizeSpecialKey(key.toUpperCase()), key);
+      const res = ctrl.keyboardInput({ key, modifiers: ['meta'] });
+      assert.equal(res.ok, true);
+    }
+    assert.equal(sent.length, shortcutKeys.length);
+    assert.deepEqual(sent[0], { op: 'key', key: 'a', modifiers: ['meta'] });
+    assert.equal(
+      formatXdotoolCommand({ op: 'key', key: 'c', modifiers: ['ctrl'] }),
+      'key --clearmodifiers ctrl+c',
+    );
+    assert.equal(
+      formatXdotoolCommand({ op: 'key', key: 'tab', modifiers: ['meta'] }),
+      'key --clearmodifiers super+Tab',
+    );
+
+    const invalidKey = ctrl.keyboardInput({ key: 'q', modifiers: ['ctrl'] });
+    assert.equal(invalidKey.ok, false);
+    assert.equal(invalidKey.code, 'INVALID_ARGUMENT');
+    assert.equal(invalidKey.reason, 'invalid_key');
+  });
 });

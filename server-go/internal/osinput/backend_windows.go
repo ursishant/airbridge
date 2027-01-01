@@ -72,7 +72,17 @@ var winVKMap = map[string]uint16{
 	"pageup":    0x21,
 	"pagedown":  0x22,
 	"f5":        0x74,
+	"a":         0x41,
 	"b":         0x42,
+	"c":         0x43,
+	"f":         0x46,
+	"s":         0x53,
+	"t":         0x54,
+	"v":         0x56,
+	"w":         0x57,
+	"x":         0x58,
+	"y":         0x59,
+	"z":         0x5A,
 }
 
 var winModMap = map[string]uint16{

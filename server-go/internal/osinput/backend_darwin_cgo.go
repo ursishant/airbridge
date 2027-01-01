@@ -87,7 +87,17 @@ var darwinKeyCodes = map[string]int{
 	"pageup":    116,
 	"pagedown":  121,
 	"f5":        96,
+	"a":         0,
 	"b":         11,
+	"c":         8,
+	"f":         3,
+	"s":         1,
+	"t":         17,
+	"v":         9,
+	"w":         13,
+	"x":         7,
+	"y":         16,
+	"z":         6,
 }
 
 type darwinCgoBackend struct{}

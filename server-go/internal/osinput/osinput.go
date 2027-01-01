@@ -98,7 +98,17 @@ var validSpecialKeys = map[string]bool{
 	"pageup":    true,
 	"pagedown":  true,
 	"f5":        true,
+	"a":         true,
 	"b":         true,
+	"c":         true,
+	"f":         true,
+	"s":         true,
+	"t":         true,
+	"v":         true,
+	"w":         true,
+	"x":         true,
+	"y":         true,
+	"z":         true,
 }
 
 var validModifiers = map[string]bool{
@@ -429,7 +439,14 @@ func (c *Controller) KeyboardInput(text, rawKey string, rawModifiers []string) *
 			Message: "Keyboard input requires non-empty text or a valid key",
 		}
 	}
-	if err := c.backend.SendKey(KeyEvent{Text: safeText, Modifiers: mods}); err != nil {
+	if len(mods) > 0 {
+		return &CommandError{
+			Code:    "INVALID_ARGUMENT",
+			Reason:  "modifiers_not_supported_for_text",
+			Message: "Modifiers are not supported for text input; use allowlisted key shortcuts instead",
+		}
+	}
+	if err := c.backend.SendKey(KeyEvent{Text: safeText}); err != nil {
 		return &CommandError{
 			Code:    "EXECUTION_FAILED",
 			Reason:  "execution_failed",

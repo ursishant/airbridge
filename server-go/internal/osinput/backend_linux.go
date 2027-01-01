@@ -28,7 +28,17 @@ var xdotoolKeyMap = map[string]string{
 	"pageup":    "Prior",
 	"pagedown":  "Next",
 	"f5":        "F5",
+	"a":         "a",
 	"b":         "b",
+	"c":         "c",
+	"f":         "f",
+	"s":         "s",
+	"t":         "t",
+	"v":         "v",
+	"w":         "w",
+	"x":         "x",
+	"y":         "y",
+	"z":         "z",
 }
 
 var xdotoolModMap = map[string]string{
