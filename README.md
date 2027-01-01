@@ -177,12 +177,12 @@ Try the preview rewrite of the AirBridge backend written in pure Go (`server-go/
 
 ---
 
-### Option 2: Run from Source (Node.js >= 20)
+### Option 2: Run from Source (Node.js >= 24)
 
 #### System Requirements
 - **Host Operating System**: Windows 10/11 (64-bit), macOS 12+ (Apple Silicon or Intel), or Linux (Ubuntu, Debian, Fedora, Arch).
 - **Linux Host Clipboard Tools (Optional)**: Install `wl-clipboard` (Wayland) or `xclip` (X11) for full Linux host text and image clipboard sync (`xsel` supports text only).
-- **Node.js**: v20.0 or newer (tested in CI on Node.js 20 and 22).
+- **Node.js**: v24.0 or newer (tested in CI on Node.js 24 LTS).
 - **Network**: All devices connected to the same local Wi-Fi router, office LAN switch, or mobile hotspot.
 
 ---
@@ -325,7 +325,7 @@ environment:
 AirBridge separates the standalone host server binary from the terminal transfer CLI so both can live on your `PATH` without conflict:
 
 - **Standalone host server (`airbridge-server`):** Installed to `~/.local/bin/airbridge-server` by `install.sh` (or `server-go/install.sh`). Run `airbridge-server`, `airbridge-server --hidden`, or `airbridge-server --no-tray` to start the local server (`airbridge-server --help` lists supported server options).
-- **Terminal transfer CLI (`airbridge`):** Provided by `bin/airbridge.js` (requires Node.js >= 20 from a cloned repository) for bidirectional transfers, live clipboard sync, and peer discovery against local or remote AirBridge hosts.
+- **Terminal transfer CLI (`airbridge`):** Provided by `bin/airbridge.js` (requires Node.js >= 24 from a cloned repository) for bidirectional transfers, live clipboard sync, and peer discovery against local or remote AirBridge hosts.
 
 #### Installing the `airbridge` CLI
 
@@ -411,7 +411,7 @@ AirBridge can generate static tab-completion scripts offline for Bash, Zsh, and 
   airbridge completions fish > ~/.config/fish/completions/airbridge.fish
   ```
 
-> **Note on `airbridge peers`:** Peer discovery opens a short-lived WebSocket connection to read the server `init` device list, filters out the CLI's own temporary `clientId`, and closes the socket immediately. Because it uses an ephemeral WebSocket handshake, it briefly appears as a room join and requires Node.js 22+ (global `WebSocket`) or installed `server/node_modules/ws` on Node.js 20.
+> **Note on `airbridge peers`:** Peer discovery opens a short-lived WebSocket connection to read the server `init` device list, filters out the CLI's own temporary `clientId`, and closes the socket immediately. Because it uses an ephemeral WebSocket handshake, it briefly appears as a room join and uses the built-in global `WebSocket` on Node.js 24+ (or `server/node_modules/ws` as a fallback).
 >
 > **Note on streaming folder uploads:** When `airbridge send` uploads folders over HTTP (remote hosts or local-staging fallback), it streams discovered small files in bounded `POST /api/upload` batches while directory traversal continues. Splitting a folder across multiple batches emits one server upload notification per batch, shows live transferred bytes/speed/file count without an upfront percentage bar or ETA until directory discovery finishes, and means a late directory-walk error (for example, a permission error on a deep subdirectory) leaves earlier completed batches on the server.
 
