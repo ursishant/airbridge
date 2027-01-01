@@ -117,8 +117,8 @@ describe('CLI_SPEC-driven help rendering', () => {
       {
         alias: 'receive',
         canonical: 'watch',
-        includeFlag: '--keep-encrypted',
-        excludeFlag: '--qr',
+        includeFlag: '--qr',
+        excludeFlag: '--wait',
       },
       {
         alias: 'devices',

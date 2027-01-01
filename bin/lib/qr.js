@@ -122,59 +122,18 @@ function deriveShareTargets(uploadedFiles) {
   return targets;
 }
 
-async function createShareLinkForUpload(options = {}) {
+async function finalizeShareLinkResponse(payload, options = {}) {
   const {
     baseUrl,
-    uploadedFiles = [],
     pin = null,
-    qrPin = null,
     qrExpire = '1h',
     qrMaxDownloads = null,
     qrSingleUse = false,
-    ephemeral = false,
     fetchImpl = fetch,
     qrModule,
     requireFn,
     qrModulePath,
   } = options;
-
-  const paths = deriveShareTargets(uploadedFiles);
-  if (paths.length === 0) {
-    throw new Error('Cannot create QR share link: no uploaded files found.');
-  }
-
-  const body = {
-    mode: 'send',
-    paths,
-    expiresIn: qrExpire || '1h',
-    requirePin: Boolean(qrPin),
-  };
-  if (qrPin) {
-    body.pin = qrPin;
-  }
-  if (qrMaxDownloads !== null && qrMaxDownloads !== undefined) {
-    body.maxDownloads = qrMaxDownloads;
-  }
-  if (qrSingleUse) {
-    body.singleUse = true;
-  }
-  if (ephemeral) {
-    body.ephemeral = true;
-  }
-
-  const response = await fetchImpl(`${baseUrl}/api/share-links`, {
-    method: 'POST',
-    headers: buildAuthHeaders(pin, {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    }),
-    body: JSON.stringify(body),
-  });
-
-  const payload = await parseJsonResponse(
-    response,
-    'Failed to create share link',
-  );
 
   const sharePath =
     payload && typeof payload.sharePath === 'string'
@@ -220,15 +179,142 @@ async function createShareLinkForUpload(options = {}) {
     shareUrl,
     expiresIn: payload.expiresIn || qrExpire || '1h',
     expiresAt: payload.expiresAt || null,
-    requirePin: Boolean(payload.requirePin),
+    requirePin: Boolean(payload.requirePin ?? payload.requiresPin),
     pin: payload.pin || null,
     maxDownloads: resolvedMaxDownloads,
     singleUse: resolvedSingleUse,
+    qrText,
+  };
+}
+
+async function createShareLinkForUpload(options = {}) {
+  const {
+    baseUrl,
+    uploadedFiles = [],
+    pin = null,
+    qrPin = null,
+    qrExpire = '1h',
+    qrMaxDownloads = null,
+    qrSingleUse = false,
+    ephemeral = false,
+    fetchImpl = fetch,
+  } = options;
+
+  const paths = deriveShareTargets(uploadedFiles);
+  if (paths.length === 0) {
+    throw new Error('Cannot create QR share link: no uploaded files found.');
+  }
+
+  const body = {
+    mode: 'send',
+    paths,
+    expiresIn: qrExpire || '1h',
+    requirePin: Boolean(qrPin),
+  };
+  if (qrPin) {
+    body.pin = qrPin;
+  }
+  if (qrMaxDownloads !== null && qrMaxDownloads !== undefined) {
+    body.maxDownloads = qrMaxDownloads;
+  }
+  if (qrSingleUse) {
+    body.singleUse = true;
+  }
+  if (ephemeral) {
+    body.ephemeral = true;
+  }
+
+  const response = await fetchImpl(`${baseUrl}/api/share-links`, {
+    method: 'POST',
+    headers: buildAuthHeaders(pin, {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    }),
+    body: JSON.stringify(body),
+  });
+
+  const payload = await parseJsonResponse(
+    response,
+    'Failed to create share link',
+  );
+
+  const baseResult = await finalizeShareLinkResponse(payload, options);
+
+  return {
+    ...baseResult,
     ephemeral:
       typeof payload.ephemeral === 'boolean'
         ? payload.ephemeral
         : Boolean(ephemeral),
-    qrText,
+  };
+}
+
+async function createReceiveShareLink(options = {}) {
+  const {
+    baseUrl,
+    pin = null,
+    name = null,
+    qrPin = null,
+    qrExpire = '1h',
+    qrMaxDownloads = null,
+    qrSingleUse = false,
+    autoAccept,
+    fetchImpl = fetch,
+  } = options;
+
+  const body = {
+    mode: 'receive',
+    expiresIn: qrExpire || '1h',
+    requirePin: Boolean(qrPin),
+  };
+  if (typeof name === 'string' && name.trim()) {
+    body.name = name.trim();
+  }
+  if (qrPin) {
+    body.pin = qrPin;
+  }
+  if (qrMaxDownloads !== null && qrMaxDownloads !== undefined) {
+    body.maxDownloads = qrMaxDownloads;
+  }
+  if (qrSingleUse) {
+    body.singleUse = true;
+  }
+  if (typeof autoAccept === 'boolean') {
+    body.autoAccept = autoAccept;
+  }
+
+  const response = await fetchImpl(`${baseUrl}/api/share-links`, {
+    method: 'POST',
+    headers: buildAuthHeaders(pin, {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    }),
+    body: JSON.stringify(body),
+  });
+
+  const payload = await parseJsonResponse(
+    response,
+    'Failed to create receive share link',
+  );
+
+  const dropFolder =
+    payload && typeof payload.dropFolder === 'string'
+      ? payload.dropFolder.trim()
+      : '';
+  if (!dropFolder) {
+    throw new Error(
+      'Server response did not include a dropFolder for receive share link.',
+    );
+  }
+
+  const baseResult = await finalizeShareLinkResponse(payload, options);
+
+  return {
+    ...baseResult,
+    mode: 'receive',
+    dropFolder,
+    autoAccept:
+      typeof payload.autoAccept === 'boolean' ? payload.autoAccept : true,
   };
 }
 
@@ -239,4 +325,5 @@ module.exports = {
   resolveLanOrigin,
   deriveShareTargets,
   createShareLinkForUpload,
+  createReceiveShareLink,
 };

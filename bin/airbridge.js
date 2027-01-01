@@ -1732,12 +1732,81 @@ async function runCli(argv, io = {}) {
         stdout.write(`Started local AirBridge server at ${target.baseUrl}\n`);
       }
 
+      let shareLink = null;
+      if (parsed.qr) {
+        const { createReceiveShareLink } = require('./lib/qr');
+        const qrOptions = {
+          baseUrl: target.baseUrl,
+          pin: target.pin,
+          qrPin: parsed.qrPin,
+          qrExpire: parsed.qrExpire,
+          qrMaxDownloads: parsed.qrMaxDownloads,
+          qrSingleUse: parsed.qrSingleUse,
+          fetchImpl: effectiveFetchImpl,
+        };
+        if (Object.hasOwn(io, 'qrModule')) {
+          qrOptions.qrModule = io.qrModule;
+        }
+        shareLink = await createReceiveShareLink(qrOptions);
+
+        if (parsed.json) {
+          stdout.write(
+            `${JSON.stringify({
+              type: 'share_link_created',
+              baseUrl: target.baseUrl,
+              outDir,
+              shareLink: {
+                id: shareLink.id,
+                token: shareLink.token,
+                mode: shareLink.mode,
+                url: shareLink.shareUrl,
+                sharePath: shareLink.sharePath,
+                dropFolder: shareLink.dropFolder,
+                expiresIn: shareLink.expiresIn,
+                expiresAt: shareLink.expiresAt,
+                requirePin: shareLink.requirePin,
+                pin: shareLink.pin,
+                maxDownloads: shareLink.maxDownloads,
+                singleUse: shareLink.singleUse,
+                autoAccept: shareLink.autoAccept,
+              },
+            })}\n`,
+          );
+        } else {
+          stdout.write(`Receive link: ${shareLink.shareUrl}\n`);
+          if (shareLink.expiresIn) {
+            stdout.write(`Expires in:   ${shareLink.expiresIn}\n`);
+          }
+          if (shareLink.singleUse || shareLink.maxDownloads === 1) {
+            stdout.write('Uploads:      1 (single-use)\n');
+          } else if (typeof shareLink.maxDownloads === 'number') {
+            stdout.write(`Uploads:      max ${shareLink.maxDownloads}\n`);
+          }
+          if (shareLink.requirePin && shareLink.pin) {
+            stdout.write(`Share PIN:    ${shareLink.pin}\n`);
+          }
+          if (shareLink.qrText) {
+            stdout.write(`\n${shareLink.qrText}\n`);
+          }
+        }
+      }
+
       const abortController = new AbortController();
+      const drainController = new AbortController();
+      let signalCount = 0;
+      const handleShutdownSignal = () => {
+        signalCount += 1;
+        if (shareLink && signalCount === 1) {
+          drainController.abort();
+        } else {
+          abortController.abort();
+        }
+      };
       const onSigInt = () => {
-        abortController.abort();
+        handleShutdownSignal();
       };
       const onSigTerm = () => {
-        abortController.abort();
+        handleShutdownSignal();
       };
       const onExternalAbort = () => {
         abortController.abort();
@@ -1752,9 +1821,18 @@ async function runCli(argv, io = {}) {
       process.on('SIGINT', onSigInt);
       process.on('SIGTERM', onSigTerm);
 
+      const shareLinkMaxUploads = shareLink
+        ? shareLink.singleUse
+          ? 1
+          : typeof shareLink.maxDownloads === 'number'
+            ? shareLink.maxDownloads
+            : null
+        : null;
+
       let hasRemembered = false;
+      let watchResult = null;
       try {
-        await watchFiles({
+        watchResult = await watchFiles({
           baseUrl: target.baseUrl,
           outDir,
           overwrite: parsed.overwrite,
@@ -1777,6 +1855,11 @@ async function runCli(argv, io = {}) {
           WebSocketImpl: io.WebSocketImpl || undefined,
           tlsOptions: wsTlsOptions,
           signal: abortController.signal,
+          drainSignal: shareLink ? drainController.signal : null,
+          dropFolder: shareLink ? shareLink.dropFolder : null,
+          shareLinkId: shareLink ? shareLink.id : null,
+          shareLinkMaxUploads,
+          shareLinkExpiresAt: shareLink ? shareLink.expiresAt : null,
           initialReconnectDelayMs: io.initialReconnectDelayMs,
           maxReconnectDelayMs: io.maxReconnectDelayMs,
           onConnected: ({ clientId, reconnected }) => {
@@ -1805,9 +1888,15 @@ async function runCli(argv, io = {}) {
             } else if (reconnected) {
               stderr.write(`Reconnected to ${target.baseUrl}\n`);
             } else {
-              stdout.write(
-                `Watching ${target.baseUrl} -> ${outDir} (Ctrl+C to stop)\n`,
-              );
+              if (shareLink) {
+                stdout.write(
+                  `Waiting for uploads -> ${outDir} (Ctrl+C to stop)\n`,
+                );
+              } else {
+                stdout.write(
+                  `Watching ${target.baseUrl} -> ${outDir} (Ctrl+C to stop)\n`,
+                );
+              }
               if (rememberedHost) {
                 stdout.write(
                   `Saved host profile "${rememberedHost.alias}" (${rememberedHost.baseUrl}).\n`,
@@ -1817,6 +1906,7 @@ async function runCli(argv, io = {}) {
           },
           onFileReceived: ({
             remotePath,
+            localRelPath,
             localPath,
             size,
             renamed,
@@ -1827,6 +1917,9 @@ async function runCli(argv, io = {}) {
             const relLocal = path
               .relative(outDir, localPath)
               .replace(/\\/g, '/');
+            const displaySource = shareLink
+              ? localRelPath || relLocal
+              : remotePath;
             if (parsed.json) {
               stdout.write(
                 `${JSON.stringify({
@@ -1842,9 +1935,9 @@ async function runCli(argv, io = {}) {
               );
             } else {
               const namePart =
-                renamed || (decrypted && relLocal !== remotePath)
-                  ? `${remotePath} -> ${relLocal}`
-                  : remotePath;
+                renamed || (decrypted && relLocal !== displaySource)
+                  ? `${displaySource} -> ${relLocal}`
+                  : displaySource;
               const statusSuffix = decrypted ? ', decrypted' : '';
               const fromPart = sender ? ` from ${sender}` : '';
               stdout.write(
@@ -1855,7 +1948,7 @@ async function runCli(argv, io = {}) {
               const { sendDesktopNotification } = require('./lib/notify');
               sendDesktopNotification(
                 'AirBridge',
-                `Received ${renamed || decrypted ? relLocal : remotePath} (${formatBytes(size)})`,
+                `Received ${renamed || decrypted ? relLocal : displaySource} (${formatBytes(size)})`,
               ).catch(() => {});
             }
           },
@@ -1897,6 +1990,19 @@ async function runCli(argv, io = {}) {
         process.off('SIGTERM', onSigTerm);
         if (io.signal) {
           io.signal.removeEventListener('abort', onExternalAbort);
+        }
+        if (
+          shareLink &&
+          shareLink.id &&
+          (!watchResult || watchResult.reason !== 'revoked')
+        ) {
+          const { revokeShareLinkBestEffort } = require('./lib/shareWait');
+          await revokeShareLinkBestEffort({
+            baseUrl: target.baseUrl,
+            shareLinkId: shareLink.id,
+            pin: target.pin,
+            fetchImpl: effectiveFetchImpl,
+          });
         }
       }
 

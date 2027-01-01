@@ -111,6 +111,7 @@ const CLI_SPEC = Object.freeze({
       usage: Object.freeze(['airbridge watch|receive [--out <dir>] [options]']),
       examples: Object.freeze([
         'airbridge watch --out ./incoming',
+        'airbridge receive --qr --out ./incoming',
         'airbridge receive --rename --notify',
       ]),
     }),
@@ -687,8 +688,9 @@ const CLI_SPEC = Object.freeze({
       valueType: 'boolean',
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send']),
-      description: 'Create a share link and print a LAN QR code after sending',
+      commands: Object.freeze(['send', 'watch']),
+      description:
+        'Create a share link and print a LAN QR code (for "send" or "receive"/"watch")',
     }),
     Object.freeze({
       flags: Object.freeze(['--qr-pin']),
@@ -696,7 +698,7 @@ const CLI_SPEC = Object.freeze({
       valueHint: '<4-digit-pin>',
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send']),
+      commands: Object.freeze(['send', 'watch']),
       description: 'Protect the --qr share link with a 4-digit PIN',
     }),
     Object.freeze({
@@ -706,7 +708,7 @@ const CLI_SPEC = Object.freeze({
       values: QR_EXPIRE_PRESETS,
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send']),
+      commands: Object.freeze(['send', 'watch']),
       description: 'Expiry preset for --qr share link (default: 1h)',
     }),
     Object.freeze({
@@ -715,16 +717,17 @@ const CLI_SPEC = Object.freeze({
       valueHint: `<1-${MAX_QR_DOWNLOADS}>`,
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send', 'wait']),
-      description: `Cap total downloads for the --qr share link or expected download count for "wait" (1-${MAX_QR_DOWNLOADS})`,
+      commands: Object.freeze(['send', 'watch', 'wait']),
+      description: `Cap total downloads (or uploads for "receive"/"watch") for the --qr share link, or expected download count for "wait" (1-${MAX_QR_DOWNLOADS})`,
     }),
     Object.freeze({
       flags: Object.freeze(['--qr-single-use']),
       valueType: 'boolean',
       repeatable: false,
       group: 'Upload & QR Share',
-      commands: Object.freeze(['send']),
-      description: 'Limit the --qr share link to a single download',
+      commands: Object.freeze(['send', 'watch']),
+      description:
+        'Limit the --qr share link to a single download (or single upload for "receive"/"watch")',
     }),
     Object.freeze({
       flags: Object.freeze(['--wait']),
@@ -1523,17 +1526,18 @@ function validateParsedCommand(parsed, { invokedCommand, explicitFlags }) {
     );
   }
 
-  if (parsed.command === 'send') {
-    if (
-      parsed.qrSingleUse &&
-      parsed.qrMaxDownloads !== null &&
-      parsed.qrMaxDownloads !== 1
-    ) {
-      throw new Error(
-        `Cannot combine --qr-single-use with --qr-max-downloads ${parsed.qrMaxDownloads} (use --qr-single-use alone or --qr-max-downloads 1).`,
-      );
-    }
+  if (
+    (parsed.command === 'send' || parsed.command === 'watch') &&
+    parsed.qrSingleUse &&
+    parsed.qrMaxDownloads !== null &&
+    parsed.qrMaxDownloads !== 1
+  ) {
+    throw new Error(
+      `Cannot combine --qr-single-use with --qr-max-downloads ${parsed.qrMaxDownloads} (use --qr-single-use alone or --qr-max-downloads 1).`,
+    );
+  }
 
+  if (parsed.command === 'send') {
     if (parsed.wait && !parsed.qr) {
       throw new Error('--wait requires --qr.');
     }

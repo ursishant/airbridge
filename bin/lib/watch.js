@@ -21,6 +21,7 @@ const { createCachedPassphraseResolver } = require('./e2ee');
 
 const DEFAULT_INITIAL_RECONNECT_DELAY_MS = 500;
 const DEFAULT_MAX_RECONNECT_DELAY_MS = 30000;
+const DEFAULT_EXHAUSTION_GRACE_MS = 500;
 
 function computeReconnectDelayMs(attempt, options = {}) {
   const {
@@ -109,6 +110,12 @@ function watchFiles(options) {
     WebSocketImpl = null,
     tlsOptions = null,
     signal = null,
+    drainSignal = null,
+    dropFolder = null,
+    shareLinkId = null,
+    shareLinkMaxUploads = null,
+    shareLinkExpiresAt = null,
+    exhaustionGraceMs = DEFAULT_EXHAUSTION_GRACE_MS,
     initialReconnectDelayMs = DEFAULT_INITIAL_RECONNECT_DELAY_MS,
     maxReconnectDelayMs = DEFAULT_MAX_RECONNECT_DELAY_MS,
     setTimeoutImpl = setTimeout,
@@ -117,6 +124,7 @@ function watchFiles(options) {
     onFileReceived = null,
     onFileError = null,
     onReconnecting = null,
+    onShareLinkEnded = null,
   } = options;
 
   if (rename && overwrite) {
@@ -152,6 +160,34 @@ function watchFiles(options) {
     return Promise.reject(err);
   }
 
+  let normalizedDropFolder = null;
+  let dropFolderPrefix = null;
+  if (typeof dropFolder === 'string' && dropFolder.trim()) {
+    try {
+      normalizedDropFolder = normalizeSafeRelativePath(dropFolder.trim());
+      dropFolderPrefix = `${normalizedDropFolder}/`;
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+
+  const normalizedShareLinkId =
+    typeof shareLinkId === 'string' && shareLinkId.trim()
+      ? shareLinkId.trim()
+      : null;
+  const normalizedShareLinkMaxUploads =
+    typeof shareLinkMaxUploads === 'number' &&
+    Number.isFinite(shareLinkMaxUploads) &&
+    shareLinkMaxUploads > 0
+      ? Math.floor(shareLinkMaxUploads)
+      : null;
+  const normalizedShareLinkExpiresAt =
+    typeof shareLinkExpiresAt === 'number' &&
+    Number.isFinite(shareLinkExpiresAt) &&
+    shareLinkExpiresAt > 0
+      ? shareLinkExpiresAt
+      : null;
+
   const resolvedOutDir = path.resolve(outDir);
   const createdDirs = new Set();
   const inFlightDirs = new Map();
@@ -172,12 +208,18 @@ function watchFiles(options) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let stopping = false;
+    let draining = false;
     let activeWs = null;
     let activeUnsubscribers = [];
     let reconnectTimer = null;
+    let expiryTimer = null;
+    let exhaustionGraceTimer = null;
+    let pendingExhaustionTarget = null;
+    let matchingUploadBatchesSeen = 0;
     let reconnectAttempt = 0;
     let hasConnectedOnce = false;
     let downloadsCompleted = 0;
+    let messageQueue = Promise.resolve();
 
     const detachActiveSocket = (forceClose = false) => {
       for (const unsub of activeUnsubscribers.splice(0)) {
@@ -203,22 +245,72 @@ function watchFiles(options) {
       }
     };
 
-    const removeAbortListener = () => {
-      if (signal) {
-        signal.removeEventListener('abort', onAbort);
+    const clearExpiryTimer = () => {
+      if (expiryTimer !== null) {
+        clearTimeoutImpl(expiryTimer);
+        expiryTimer = null;
       }
     };
 
-    const finishResolve = () => {
+    const clearExhaustionGraceTimer = () => {
+      if (exhaustionGraceTimer !== null) {
+        clearTimeoutImpl(exhaustionGraceTimer);
+        exhaustionGraceTimer = null;
+      }
+    };
+
+    const removeAbortListeners = () => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      if (drainSignal) {
+        drainSignal.removeEventListener('abort', onDrainAbort);
+      }
+    };
+
+    const finishResolve = (reason = 'stopped') => {
       if (settled) return;
       settled = true;
       stopping = true;
-      removeAbortListener();
+      draining = true;
+      removeAbortListeners();
       clearReconnectTimer();
+      clearExpiryTimer();
+      clearExhaustionGraceTimer();
       detachActiveSocket(false);
       Promise.allSettled(inFlightBatches).then(() => {
         resolve({
           stopped: true,
+          reason,
+          outDir: resolvedOutDir,
+          downloadsCompleted,
+        });
+      });
+    };
+
+    const drainAndFinish = (reason = 'stopped') => {
+      if (settled || draining) return;
+      draining = true;
+      clearReconnectTimer();
+      clearExpiryTimer();
+      clearExhaustionGraceTimer();
+      detachActiveSocket(false);
+      Promise.allSettled(inFlightBatches).then(() => {
+        if (settled) return;
+        settled = true;
+        stopping = true;
+        removeAbortListeners();
+        if (
+          typeof onShareLinkEnded === 'function' &&
+          (reason === 'exhausted' ||
+            reason === 'expired' ||
+            reason === 'revoked')
+        ) {
+          onShareLinkEnded({ reason, downloadsCompleted });
+        }
+        resolve({
+          stopped: true,
+          reason,
           outDir: resolvedOutDir,
           downloadsCompleted,
         });
@@ -229,30 +321,75 @@ function watchFiles(options) {
       if (settled) return;
       settled = true;
       stopping = true;
-      removeAbortListener();
+      draining = true;
+      removeAbortListeners();
       clearReconnectTimer();
+      clearExpiryTimer();
+      clearExhaustionGraceTimer();
       detachActiveSocket(true);
       reject(err instanceof Error ? err : new Error(String(err)));
     };
 
     const onAbort = () => {
-      finishResolve();
+      finishResolve('aborted');
+    };
+
+    const onDrainAbort = () => {
+      drainAndFinish('signal');
     };
 
     if (signal) {
       if (signal.aborted) {
-        finishResolve();
+        finishResolve('aborted');
         return;
       }
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
+    if (drainSignal) {
+      if (drainSignal.aborted) {
+        drainAndFinish('signal');
+        return;
+      }
+      drainSignal.addEventListener('abort', onDrainAbort, { once: true });
+    }
+
+    if (normalizedShareLinkExpiresAt !== null) {
+      const remainingMs = Math.max(
+        0,
+        normalizedShareLinkExpiresAt - Date.now(),
+      );
+      const boundedDelayMs = Math.min(remainingMs, 2147483647);
+      expiryTimer = setTimeoutImpl(() => {
+        expiryTimer = null;
+        drainAndFinish('expired');
+      }, boundedDelayMs);
+    }
+
     const handleFilesUploaded = (msg) => {
-      if (stopping || settled) return;
+      if (stopping || draining || settled) return;
       if (msg.isSelfUpload === true) return;
 
       const rawPaths = extractUploadedFilePaths(msg.files);
       if (rawPaths.length === 0) return;
+
+      let batchMatchesDropFolder = !dropFolderPrefix;
+      if (dropFolderPrefix) {
+        for (const rawPath of rawPaths) {
+          try {
+            const safeRel = normalizeSafeRelativePath(rawPath);
+            if (safeRel.startsWith(dropFolderPrefix)) {
+              batchMatchesDropFolder = true;
+              break;
+            }
+          } catch {
+            // Traversal errors are still handled inside the worker below
+          }
+        }
+      }
+      if (batchMatchesDropFolder) {
+        matchingUploadBatchesSeen += 1;
+      }
 
       const sender =
         typeof msg.sender === 'string' && msg.sender.trim()
@@ -272,12 +409,26 @@ function watchFiles(options) {
           }
           try {
             const safeRel = normalizeSafeRelativePath(rawPath);
-            const { destPath } = resolveSafeOutputPath(resolvedOutDir, safeRel);
+            let localRel = safeRel;
+            if (dropFolderPrefix) {
+              if (!safeRel.startsWith(dropFolderPrefix)) {
+                return;
+              }
+              const stripped = safeRel.slice(dropFolderPrefix.length);
+              if (!stripped) {
+                return;
+              }
+              localRel = normalizeSafeRelativePath(stripped);
+            }
+            const { destPath } = resolveSafeOutputPath(
+              resolvedOutDir,
+              localRel,
+            );
             const fileUrl = `${baseUrl}/api/files/${encodeRemotePath(safeRel)}`;
             const res = await downloadAndMaybeDecryptFile({
               url: fileUrl,
               destPath,
-              remotePath: safeRel,
+              remotePath: localRel,
               outDir: resolvedOutDir,
               overwrite,
               rename,
@@ -296,6 +447,7 @@ function watchFiles(options) {
             if (typeof onFileReceived === 'function') {
               onFileReceived({
                 remotePath: safeRel,
+                localRelPath: localRel,
                 localPath: res.localPath,
                 size: res.size,
                 renamed: res.decrypted
@@ -326,10 +478,19 @@ function watchFiles(options) {
       batchPromise.finally(() => {
         inFlightBatches.delete(batchPromise);
       });
+
+      if (
+        batchMatchesDropFolder &&
+        pendingExhaustionTarget !== null &&
+        matchingUploadBatchesSeen >= pendingExhaustionTarget
+      ) {
+        pendingExhaustionTarget = null;
+        drainAndFinish('exhausted');
+      }
     };
 
     const scheduleReconnect = (reason) => {
-      if (stopping || settled) return;
+      if (stopping || draining || settled) return;
       clearReconnectTimer();
       const delayMs = computeReconnectDelayMs(reconnectAttempt, {
         initialDelayMs: initialReconnectDelayMs,
@@ -345,14 +506,14 @@ function watchFiles(options) {
       }
       reconnectTimer = setTimeoutImpl(() => {
         reconnectTimer = null;
-        if (!stopping && !settled) {
+        if (!stopping && !draining && !settled) {
           connect();
         }
       }, delayMs);
     };
 
     const connect = () => {
-      if (stopping || settled) return;
+      if (stopping || draining || settled) return;
 
       let ws;
       try {
@@ -372,10 +533,13 @@ function watchFiles(options) {
       let lastErrorMessage = null;
 
       const onMessage = (eventOrRaw) => {
-        if (stopping || settled || activeWs !== ws) return;
-        decodeMessageData(eventOrRaw)
+        if (stopping || draining || settled || activeWs !== ws) return;
+        messageQueue = messageQueue
+          .then(() => decodeMessageData(eventOrRaw))
           .then((text) => {
-            if (stopping || settled || activeWs !== ws || !text) return;
+            if (stopping || draining || settled || activeWs !== ws || !text) {
+              return;
+            }
             let msg;
             try {
               msg = JSON.parse(text);
@@ -404,6 +568,46 @@ function watchFiles(options) {
             if (msg.type === 'files_uploaded') {
               handleFilesUploaded(msg);
               return;
+            }
+
+            if (
+              msg.type === 'share_links_updated' &&
+              normalizedShareLinkId &&
+              msg.id === normalizedShareLinkId
+            ) {
+              if (
+                msg.action === 'consumed' &&
+                normalizedShareLinkMaxUploads !== null &&
+                typeof msg.uploadCount === 'number' &&
+                msg.uploadCount >= normalizedShareLinkMaxUploads
+              ) {
+                if (matchingUploadBatchesSeen >= msg.uploadCount) {
+                  drainAndFinish('exhausted');
+                } else {
+                  pendingExhaustionTarget = msg.uploadCount;
+                  clearExhaustionGraceTimer();
+                  const safeGraceMs =
+                    typeof exhaustionGraceMs === 'number' &&
+                    Number.isFinite(exhaustionGraceMs) &&
+                    exhaustionGraceMs >= 0
+                      ? exhaustionGraceMs
+                      : DEFAULT_EXHAUSTION_GRACE_MS;
+                  exhaustionGraceTimer = setTimeoutImpl(() => {
+                    exhaustionGraceTimer = null;
+                    pendingExhaustionTarget = null;
+                    drainAndFinish('exhausted');
+                  }, safeGraceMs);
+                }
+                return;
+              }
+              if (msg.action === 'revoked') {
+                drainAndFinish('revoked');
+                return;
+              }
+              if (msg.action === 'expired') {
+                drainAndFinish('expired');
+                return;
+              }
             }
 
             if (msg.type === 'room_full') {
