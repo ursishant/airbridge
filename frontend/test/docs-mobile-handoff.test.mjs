@@ -298,7 +298,14 @@ async function verifyPhoneHeroDrawerAndSingleNav(browser, url) {
         const el = document.getElementById(id);
         if (el) window.scrollTo(0, Math.max(0, el.offsetTop - 80));
       }, sectionId);
-      await page.waitForTimeout(60);
+      await page.waitForFunction(
+        (id) => {
+          const active = Array.from(document.querySelectorAll('#mobile-dock .dock-link.is-active'));
+          return active.length === 1 && active[0].getAttribute('href') === `#${id}`;
+        },
+        sectionId,
+        { timeout: 5000 },
+      );
 
       const dockState = await page.evaluate(() =>
         Array.from(document.querySelectorAll('#mobile-dock .dock-link')).map((a) => ({
