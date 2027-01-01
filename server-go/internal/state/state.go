@@ -16,12 +16,20 @@ import (
 )
 
 const (
-	MaxPinnedClips     = 20
-	MaxUnpinnedClips   = 50
-	MaxChatHistory     = 200
-	MaxChatTextBytes   = 16384
-	MaxChatAttachments = 20
-	MaxClipboardBytes  = 256 * 1024
+	MaxPinnedClips                = 20
+	MaxUnpinnedClips              = 50
+	MaxChatHistory                = 200
+	MaxChatTextBytes              = 16384
+	MaxChatAttachments            = 20
+	MaxClipboardBytes             = 256 * 1024
+	MaxCustomHostCommands         = 32
+	MaxCustomCommandNameLen       = 64
+	MaxCustomCommandExecutableLen = 512
+	MaxCustomCommandArgs          = 64
+	MaxCustomCommandArgLen        = 1024
+	DefaultCustomCommandTimeoutMs = 10000
+	MinCustomCommandTimeoutMs     = 1000
+	MaxCustomCommandTimeoutMs     = 60000
 )
 
 var (
@@ -94,6 +102,24 @@ type RemoteHostCommandPresets struct {
 	DisplayOff bool `json:"displayOff"`
 }
 
+type CustomHostCommand struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Executable     string   `json:"executable"`
+	Args           []string `json:"args"`
+	Enabled        bool     `json:"enabled"`
+	RequireConfirm bool     `json:"requireConfirm"`
+	TimeoutMs      int      `json:"timeoutMs"`
+	CreatedAt      int64    `json:"createdAt"`
+}
+
+type SanitizedCustomHostCommand struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Enabled        bool   `json:"enabled"`
+	RequireConfirm bool   `json:"requireConfirm"`
+}
+
 type RoomSettings struct {
 	RoomName                 string                   `json:"roomName"`
 	MaxParticipants          int                      `json:"maxParticipants"`
@@ -105,7 +131,23 @@ type RoomSettings struct {
 	AllowRemoteMediaControl  bool                     `json:"allowRemoteMediaControl"`
 	AllowRemoteHostCommands  bool                     `json:"allowRemoteHostCommands"`
 	RemoteHostCommandPresets RemoteHostCommandPresets `json:"remoteHostCommandPresets"`
+	RemoteHostCustomCommands []CustomHostCommand      `json:"remoteHostCustomCommands"`
 	AllowRemoteInput         bool                     `json:"allowRemoteInput"`
+}
+
+type SanitizedRoomSettings struct {
+	RoomName                 string                       `json:"roomName"`
+	MaxParticipants          int                          `json:"maxParticipants"`
+	AllowUploads             bool                         `json:"allowUploads"`
+	AllowChat                bool                         `json:"allowChat"`
+	AllowClipboard           bool                         `json:"allowClipboard"`
+	CollisionPolicy          string                       `json:"collisionPolicy"`
+	RequireReceiveReview     bool                         `json:"requireReceiveReview"`
+	AllowRemoteMediaControl  bool                         `json:"allowRemoteMediaControl"`
+	AllowRemoteHostCommands  bool                         `json:"allowRemoteHostCommands"`
+	RemoteHostCommandPresets RemoteHostCommandPresets     `json:"remoteHostCommandPresets"`
+	RemoteHostCustomCommands []SanitizedCustomHostCommand `json:"remoteHostCustomCommands"`
+	AllowRemoteInput         bool                         `json:"allowRemoteInput"`
 }
 
 type HostClipboardSyncPolicy struct {
@@ -125,6 +167,7 @@ func DefaultRoomSettings() RoomSettings {
 		AllowRemoteMediaControl:  false,
 		AllowRemoteHostCommands:  false,
 		RemoteHostCommandPresets: RemoteHostCommandPresets{},
+		RemoteHostCustomCommands: []CustomHostCommand{},
 		AllowRemoteInput:         false,
 	}
 }
@@ -149,6 +192,132 @@ func NormalizeCollisionPolicy(policy string) string {
 	}
 }
 
+var reCustomCommandID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+func ClampCustomCommandTimeoutMs(ms int) int {
+	if ms <= 0 {
+		return DefaultCustomCommandTimeoutMs
+	}
+	if ms < MinCustomCommandTimeoutMs {
+		return MinCustomCommandTimeoutMs
+	}
+	if ms > MaxCustomCommandTimeoutMs {
+		return MaxCustomCommandTimeoutMs
+	}
+	return ms
+}
+
+func cloneCustomHostCommands(in []CustomHostCommand) []CustomHostCommand {
+	if len(in) == 0 {
+		return []CustomHostCommand{}
+	}
+	out := make([]CustomHostCommand, len(in))
+	for i, c := range in {
+		cp := c
+		if len(c.Args) > 0 {
+			cp.Args = append([]string{}, c.Args...)
+		} else {
+			cp.Args = []string{}
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func NormalizeCustomHostCommands(in []CustomHostCommand) []CustomHostCommand {
+	if len(in) == 0 {
+		return []CustomHostCommand{}
+	}
+	out := make([]CustomHostCommand, 0, min(len(in), MaxCustomHostCommands))
+	seen := make(map[string]struct{}, len(in))
+	nowMs := time.Now().UnixMilli()
+	for _, raw := range in {
+		if len(out) >= MaxCustomHostCommands {
+			break
+		}
+		name := strings.TrimSpace(raw.Name)
+		execPath := strings.TrimSpace(raw.Executable)
+		if name == "" || len([]rune(name)) > MaxCustomCommandNameLen || strings.ContainsRune(name, '\x00') {
+			continue
+		}
+		if execPath == "" || len([]rune(execPath)) > MaxCustomCommandExecutableLen || strings.ContainsRune(execPath, '\x00') {
+			continue
+		}
+		if len(raw.Args) > MaxCustomCommandArgs {
+			continue
+		}
+		args := make([]string, 0, len(raw.Args))
+		validArgs := true
+		for _, a := range raw.Args {
+			if len([]rune(a)) > MaxCustomCommandArgLen || strings.ContainsRune(a, '\x00') {
+				validArgs = false
+				break
+			}
+			args = append(args, a)
+		}
+		if !validArgs {
+			continue
+		}
+		id := strings.TrimSpace(raw.ID)
+		if !reCustomCommandID.MatchString(id) {
+			id = GenerateID("cmd")
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		createdAt := raw.CreatedAt
+		if createdAt <= 0 {
+			createdAt = nowMs
+		}
+		out = append(out, CustomHostCommand{
+			ID:             id,
+			Name:           name,
+			Executable:     execPath,
+			Args:           args,
+			Enabled:        raw.Enabled,
+			RequireConfirm: raw.RequireConfirm,
+			TimeoutMs:      ClampCustomCommandTimeoutMs(raw.TimeoutMs),
+			CreatedAt:      createdAt,
+		})
+	}
+	return out
+}
+
+func SanitizeCustomHostCommandsForPeer(in []CustomHostCommand, enabledOnly bool) []SanitizedCustomHostCommand {
+	norm := NormalizeCustomHostCommands(in)
+	out := make([]SanitizedCustomHostCommand, 0, len(norm))
+	for _, c := range norm {
+		if enabledOnly && !c.Enabled {
+			continue
+		}
+		out = append(out, SanitizedCustomHostCommand{
+			ID:             c.ID,
+			Name:           c.Name,
+			Enabled:        c.Enabled,
+			RequireConfirm: c.RequireConfirm,
+		})
+	}
+	return out
+}
+
+func SanitizeRoomSettingsForPeer(rs RoomSettings) SanitizedRoomSettings {
+	return SanitizedRoomSettings{
+		RoomName:                 rs.RoomName,
+		MaxParticipants:          rs.MaxParticipants,
+		AllowUploads:             rs.AllowUploads,
+		AllowChat:                rs.AllowChat,
+		AllowClipboard:           rs.AllowClipboard,
+		CollisionPolicy:          rs.CollisionPolicy,
+		RequireReceiveReview:     rs.RequireReceiveReview,
+		AllowRemoteMediaControl:  rs.AllowRemoteMediaControl,
+		AllowRemoteHostCommands:  rs.AllowRemoteHostCommands,
+		RemoteHostCommandPresets: rs.RemoteHostCommandPresets,
+		RemoteHostCustomCommands: SanitizeCustomHostCommandsForPeer(rs.RemoteHostCustomCommands, false),
+		AllowRemoteInput:         rs.AllowRemoteInput,
+	}
+}
+
 func NormalizeRoomSettings(in RoomSettings) RoomSettings {
 	out := in
 	name := truncateRunes(strings.TrimSpace(out.RoomName), 40)
@@ -160,6 +329,7 @@ func NormalizeRoomSettings(in RoomSettings) RoomSettings {
 		out.MaxParticipants = 0
 	}
 	out.CollisionPolicy = NormalizeCollisionPolicy(out.CollisionPolicy)
+	out.RemoteHostCustomCommands = NormalizeCustomHostCommands(out.RemoteHostCustomCommands)
 	return out
 }
 
@@ -194,7 +364,9 @@ func New() *Store {
 func (s *Store) RoomSettings() RoomSettings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.roomSettings
+	out := s.roomSettings
+	out.RemoteHostCustomCommands = cloneCustomHostCommands(s.roomSettings.RemoteHostCustomCommands)
+	return out
 }
 
 func (s *Store) HostClipboardSync() HostClipboardSyncPolicy {
@@ -229,7 +401,9 @@ func (s *Store) SetRoomSettings(rs RoomSettings) RoomSettings {
 	s.mu.Lock()
 	s.roomSettings = norm
 	s.mu.Unlock()
-	return norm
+	out := norm
+	out.RemoteHostCustomCommands = cloneCustomHostCommands(norm.RemoteHostCustomCommands)
+	return out
 }
 
 func (s *Store) NetworkSettings() netinfo.NetworkSettings {

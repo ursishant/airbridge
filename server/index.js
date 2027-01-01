@@ -145,6 +145,7 @@ const { createFilesRouter } = require('./routes/files');
 const { createDirectPipeRouter } = require('./routes/directPipe');
 const { createHostStageRouter } = require('./routes/hostStage');
 const { createRemoteCommandsRouter } = require('./routes/remoteCommands');
+const { sanitizeRoomSettingsForPeer } = require('./lib/osHostCommands');
 const { createDirectPipeManager } = require('./lib/directPipe');
 const {
   writeHostRuntimeToken,
@@ -1279,6 +1280,22 @@ function broadcast(message, excludeWs = null) {
         clientWs.send(data);
       }
     }
+    return;
+  }
+
+  if (message.type === 'room_settings_updated' && message.roomSettings) {
+    const hostData = JSON.stringify(message);
+    const peerData = JSON.stringify({
+      ...message,
+      roomSettings: sanitizeRoomSettingsForPeer(message.roomSettings),
+    });
+    wss.clients.forEach((client) => {
+      if (client === excludeWs || client.readyState !== WebSocket.OPEN) return;
+      if (isSecEnabled && !client.isAuthenticated && !client.isHost) {
+        return;
+      }
+      client.send(client.isHost ? hostData : peerData);
+    });
     return;
   }
 
@@ -3800,6 +3817,7 @@ app.use(
   requireOfficeAuth,
   createRemoteCommandsRouter({
     stateStore,
+    broadcast,
   }),
 );
 

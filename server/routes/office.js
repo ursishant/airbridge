@@ -1225,6 +1225,7 @@ function createOfficeRouter(options) {
         allowRemoteMediaControl: false,
         allowRemoteHostCommands: false,
         remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
+        remoteHostCustomCommands: [],
         allowRemoteInput: false,
       };
     }

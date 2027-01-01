@@ -163,6 +163,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const remoteHostCommandPresetFlags =
     roomSettings?.remoteHostCommandPresets ??
     serverInfo?.roomSettings?.remoteHostCommandPresets;
+  const remoteHostCustomCommands =
+    roomSettings?.remoteHostCustomCommands ??
+    serverInfo?.roomSettings?.remoteHostCustomCommands;
   const supportedHostCommandPresets =
     serverInfo?.capabilities?.remoteHostCommandPresets;
   const allowRemoteInput = Boolean(
@@ -448,9 +451,11 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
               isConnected={isConnected}
               isHost={isHost}
               hostLabel={hostLabel}
+              hostPlatform={serverInfo?.platform}
               allowRemoteHostCommands={allowRemoteHostCommands}
               presetFlags={remoteHostCommandPresetFlags}
               supportedPresets={supportedHostCommandPresets}
+              customCommands={remoteHostCustomCommands}
               canUpdateRoomSettings={canUpdateRoomSettings}
               onUpdateRoomSettings={onUpdateRoomSettings}
               showToast={showToast}

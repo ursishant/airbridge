@@ -279,6 +279,7 @@ export interface RoomSettings {
   allowRemoteMediaControl?: boolean;
   allowRemoteHostCommands?: boolean;
   remoteHostCommandPresets?: RemoteHostCommandPresetFlags;
+  remoteHostCustomCommands?: import('../utils/remoteHostCommands').RemoteHostCustomCommand[];
   allowRemoteInput?: boolean;
 }
 

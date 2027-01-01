@@ -13,6 +13,7 @@ const {
 const {
   DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
   normalizeRemoteHostCommandPresets,
+  normalizeRemoteHostCustomCommands,
 } = require('./osHostCommands');
 
 const MAX_PERSISTED_KNOWN_DEVICE_IPS = 1000;
@@ -395,6 +396,7 @@ class StateStore {
         allowRemoteMediaControl: false,
         allowRemoteHostCommands: false,
         remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
+        remoteHostCustomCommands: [],
         allowRemoteInput: false,
       },
       networkSettings: {
@@ -1095,6 +1097,12 @@ class StateStore {
               parsed.roomSettings.remoteHostCommandPresets,
             );
         }
+        if (Array.isArray(parsed.roomSettings.remoteHostCustomCommands)) {
+          this.state.roomSettings.remoteHostCustomCommands =
+            normalizeRemoteHostCustomCommands(
+              parsed.roomSettings.remoteHostCustomCommands,
+            );
+        }
         if (typeof parsed.roomSettings.allowRemoteInput === 'boolean') {
           this.state.roomSettings.allowRemoteInput =
             parsed.roomSettings.allowRemoteInput;
@@ -1519,6 +1527,9 @@ class StateStore {
         ),
         remoteHostCommandPresets: normalizeRemoteHostCommandPresets(
           this.state.roomSettings?.remoteHostCommandPresets,
+        ),
+        remoteHostCustomCommands: normalizeRemoteHostCustomCommands(
+          this.state.roomSettings?.remoteHostCustomCommands,
         ),
         allowRemoteInput: Boolean(this.state.roomSettings?.allowRemoteInput),
       },

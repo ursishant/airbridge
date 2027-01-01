@@ -445,3 +445,392 @@ describe('POST /api/remote-commands/preset and host-only room-settings', () => {
     }
   });
 });
+
+describe('custom host commands: CRUD, peer sanitization, execution, timeout, cancellation, and truncation', () => {
+  beforeEach(() => {
+    clearSecurityEvents();
+  });
+
+  it('persists remoteHostCustomCommands in StateStore and sanitizes serverInfo for peers', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-customcmd-'));
+    try {
+      const store = new StateStore({ appDataDir: tmpDir });
+      assert.deepEqual(
+        store.getState().roomSettings.remoteHostCustomCommands,
+        [],
+      );
+
+      store.getState().roomSettings.remoteHostCustomCommands = [
+        {
+          id: 'cmd_test1',
+          name: 'List Files',
+          executable: process.execPath,
+          args: ['-e', 'console.log("ok")'],
+          enabled: true,
+          requireConfirm: false,
+          timeoutMs: 12000,
+          createdAt: 1700000000000,
+        },
+      ];
+      await store.save();
+
+      const reloaded = new StateStore({ appDataDir: tmpDir });
+      const saved = reloaded.getState().roomSettings.remoteHostCustomCommands;
+      assert.equal(saved.length, 1);
+      assert.equal(saved[0].id, 'cmd_test1');
+      assert.equal(saved[0].executable, process.execPath);
+      assert.deepEqual(saved[0].args, ['-e', 'console.log("ok")']);
+
+      const buildInfo = createServerInfoBuilder({
+        getNetworkIps: () => ({ primaryIp: '192.168.1.10', allIps: [] }),
+        PORT: 5050,
+        getSanitizedHostname: () => 'TestHost',
+        isWindows: false,
+        isMac: false,
+        isLinux: true,
+        getSanitizedDownloadsDir: () => '~/Downloads',
+        getUniqueDevices: () => [],
+        getHostClipboardStatus: () => ({ available: false }),
+      });
+
+      const hostInfo = buildInfo({
+        req: null,
+        state: reloaded.getState(),
+        isHost: true,
+      });
+      assert.equal(
+        hostInfo.roomSettings.remoteHostCustomCommands[0].executable,
+        process.execPath,
+      );
+
+      const peerInfo = buildInfo({
+        req: null,
+        state: reloaded.getState(),
+        isHost: false,
+      });
+      assert.deepEqual(peerInfo.roomSettings.remoteHostCustomCommands, [
+        {
+          id: 'cmd_test1',
+          name: 'List Files',
+          enabled: true,
+          requireConfirm: false,
+        },
+      ]);
+      assert.equal(
+        'executable' in peerInfo.roomSettings.remoteHostCustomCommands[0],
+        false,
+      );
+      assert.equal(
+        'args' in peerInfo.roomSettings.remoteHostCustomCommands[0],
+        false,
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces host-only CRUD, 32-command cap, shell-free argv execution, truncation, timeout, cancellation, and audit logging', async () => {
+    const state = {
+      roomSettings: {
+        roomName: 'Test Room',
+        maxParticipants: 0,
+        allowUploads: true,
+        allowChat: true,
+        allowClipboard: true,
+        collisionPolicy: 'auto_suffix',
+        requireReceiveReview: false,
+        allowRemoteMediaControl: false,
+        allowRemoteHostCommands: true,
+        remoteHostCommandPresets: {
+          lock: false,
+          sleep: false,
+          displayOff: false,
+        },
+        remoteHostCustomCommands: [],
+      },
+      officeSecurity: { enabled: false, pin: '1234', requireApproval: false },
+      approvedDevices: [],
+      pendingApprovalRequests: [],
+    };
+    const stateStore = {
+      getState: () => state,
+      save: async () => {},
+    };
+    const broadcasts = [];
+    let currentTime = 2_000_000;
+    const executor = createRemoteHostCommandExecutor({
+      now: () => currentTime,
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/remote-commands',
+      createRemoteCommandsRouter({
+        stateStore,
+        executor,
+        broadcast: (msg) => broadcasts.push(msg),
+        cooldownMs: 5000,
+        rateLimitWindowMs: 60000,
+        rateLimitMaxRequests: 20,
+        now: () => currentTime,
+      }),
+    );
+
+    const { server, baseUrl } = await startTestServer(app);
+    const hostHeaders = {
+      'Content-Type': 'application/json',
+      'x-airbridge-host-token': BOOT_HOST_SECRET,
+    };
+    try {
+      // 1. Non-host POST /custom rejected with 403 + audit event
+      const unauthCreate = await fetch(
+        `${baseUrl}/api/remote-commands/custom`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: 'Sneaky',
+            executable: process.execPath,
+            args: ['-e', 'console.log(1)'],
+          }),
+        },
+      );
+      assert.equal(unauthCreate.status, 403);
+      assert.equal((await unauthCreate.json()).code, 'HOST_ONLY');
+
+      // 2. Host creates a shell-free argv command (metacharacters passed literally, never interpreted by shell)
+      const createRes = await fetch(`${baseUrl}/api/remote-commands/custom`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: JSON.stringify({
+          name: 'Echo Args',
+          executable: process.execPath,
+          args: [
+            '-e',
+            'process.stdout.write(process.argv[1]); process.stderr.write("err-line");',
+            'hello; echo INJECTED',
+          ],
+          enabled: true,
+          requireConfirm: true,
+          timeoutMs: 10000,
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      const cmdId = created.command.id;
+      assert.ok(cmdId.startsWith('cmd_'));
+      assert.ok(broadcasts.some((b) => b.type === 'room_settings_updated'));
+
+      // 3. Peer GET /custom returns sanitized enabled commands without executable/args
+      const peerListRes = await fetch(`${baseUrl}/api/remote-commands/custom`);
+      assert.equal(peerListRes.status, 200);
+      const peerList = await peerListRes.json();
+      assert.deepEqual(peerList.commands, [
+        {
+          id: cmdId,
+          name: 'Echo Args',
+          enabled: true,
+          requireConfirm: true,
+        },
+      ]);
+
+      // 4. Host GET /custom returns full definitions
+      const hostListRes = await fetch(`${baseUrl}/api/remote-commands/custom`, {
+        headers: { 'x-airbridge-host-token': BOOT_HOST_SECRET },
+      });
+      const hostList = await hostListRes.json();
+      assert.equal(hostList.commands[0].executable, process.execPath);
+
+      // 5. Run custom command: verifies literal argv (no shell), stdout, stderr, exitCode 0
+      const runRes = await fetch(
+        `${baseUrl}/api/remote-commands/custom/${cmdId}/run`,
+        { method: 'POST' },
+      );
+      assert.equal(runRes.status, 200);
+      const runBody = await runRes.json();
+      assert.equal(runBody.success, true);
+      assert.equal(runBody.exitCode, 0);
+      assert.equal(runBody.stdout, 'hello; echo INJECTED');
+      assert.equal(runBody.stderr, 'err-line');
+      assert.equal(runBody.timedOut, false);
+      assert.equal(runBody.cancelled, false);
+      assert.equal(runBody.truncated, false);
+      assert.equal(typeof runBody.durationMs, 'number');
+
+      // 6. Immediate repeat hits per-command 5s cooldown
+      currentTime += 1000;
+      const coolRes = await fetch(
+        `${baseUrl}/api/remote-commands/custom/${cmdId}/run`,
+        { method: 'POST' },
+      );
+      assert.equal(coolRes.status, 429);
+      assert.equal((await coolRes.json()).code, 'COMMAND_COOLDOWN');
+
+      // 7. Output > 64 KiB is capped and sets truncated: true
+      currentTime += 6000;
+      const bigCreate = await fetch(`${baseUrl}/api/remote-commands/custom`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: JSON.stringify({
+          name: 'Big Output',
+          executable: process.execPath,
+          args: ['-e', 'process.stdout.write("A".repeat(70000));'],
+          enabled: true,
+          requireConfirm: false,
+          timeoutMs: 10000,
+        }),
+      });
+      const bigId = (await bigCreate.json()).command.id;
+      const bigRunRes = await fetch(
+        `${baseUrl}/api/remote-commands/custom/${bigId}/run`,
+        { method: 'POST' },
+      );
+      const bigRun = await bigRunRes.json();
+      assert.equal(bigRun.exitCode, 0);
+      assert.equal(bigRun.truncated, true);
+      assert.equal(Buffer.byteLength(bigRun.stdout, 'utf8'), 64 * 1024);
+
+      // 8. Timeout handling
+      const timeoutCreate = await fetch(
+        `${baseUrl}/api/remote-commands/custom`,
+        {
+          method: 'POST',
+          headers: hostHeaders,
+          body: JSON.stringify({
+            name: 'Slow Command',
+            executable: process.execPath,
+            args: ['-e', 'setTimeout(() => {}, 10000);'],
+            enabled: true,
+            requireConfirm: false,
+            timeoutMs: 1000,
+          }),
+        },
+      );
+      const timeoutId = (await timeoutCreate.json()).command.id;
+      const timeoutRunRes = await fetch(
+        `${baseUrl}/api/remote-commands/custom/${timeoutId}/run`,
+        { method: 'POST' },
+      );
+      const timeoutRun = await timeoutRunRes.json();
+      assert.equal(timeoutRun.success, false);
+      assert.equal(timeoutRun.timedOut, true);
+
+      // 9. Process cancellation via POST /custom/:id/stop
+      const cancelCreate = await fetch(
+        `${baseUrl}/api/remote-commands/custom`,
+        {
+          method: 'POST',
+          headers: hostHeaders,
+          body: JSON.stringify({
+            name: 'Long Runner',
+            executable: process.execPath,
+            args: ['-e', 'setTimeout(() => {}, 15000);'],
+            enabled: true,
+            requireConfirm: false,
+            timeoutMs: 15000,
+          }),
+        },
+      );
+      const cancelId = (await cancelCreate.json()).command.id;
+      const runPromise = fetch(
+        `${baseUrl}/api/remote-commands/custom/${cancelId}/run`,
+        { method: 'POST' },
+      );
+      // Wait briefly for process to register
+      await new Promise((r) => setTimeout(r, 120));
+      const stopRes = await fetch(
+        `${baseUrl}/api/remote-commands/custom/${cancelId}/stop`,
+        { method: 'POST' },
+      );
+      assert.equal(stopRes.status, 200);
+      const stopBody = await stopRes.json();
+      assert.equal(stopBody.stopped, true);
+      const cancelledRun = await (await runPromise).json();
+      assert.equal(cancelledRun.cancelled, true);
+      assert.equal(cancelledRun.success, false);
+
+      // 10. Host disables command -> peer execution immediately blocked (403)
+      const disableRes = await fetch(
+        `${baseUrl}/api/remote-commands/custom/${cmdId}`,
+        {
+          method: 'PUT',
+          headers: hostHeaders,
+          body: JSON.stringify({ enabled: false }),
+        },
+      );
+      assert.equal(disableRes.status, 200);
+      currentTime += 6000;
+      const blockedRun = await fetch(
+        `${baseUrl}/api/remote-commands/custom/${cmdId}/run`,
+        { method: 'POST' },
+      );
+      assert.equal(blockedRun.status, 403);
+      assert.equal((await blockedRun.json()).code, 'COMMAND_DISABLED');
+
+      // 11. Non-host PUT / DELETE rejected with 403
+      const unauthPut = await fetch(
+        `${baseUrl}/api/remote-commands/custom/${cmdId}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: true }),
+        },
+      );
+      assert.equal(unauthPut.status, 403);
+      const unauthDel = await fetch(
+        `${baseUrl}/api/remote-commands/custom/${cmdId}`,
+        { method: 'DELETE' },
+      );
+      assert.equal(unauthDel.status, 403);
+
+      // 12. Host deletes command -> 404 on subsequent run
+      const delRes = await fetch(
+        `${baseUrl}/api/remote-commands/custom/${cmdId}`,
+        { method: 'DELETE', headers: hostHeaders },
+      );
+      assert.equal(delRes.status, 200);
+      const deletedRun = await fetch(
+        `${baseUrl}/api/remote-commands/custom/${cmdId}/run`,
+        { method: 'POST' },
+      );
+      assert.equal(deletedRun.status, 404);
+
+      // 13. Enforce maximum of 32 saved custom commands
+      while (state.roomSettings.remoteHostCustomCommands.length < 32) {
+        state.roomSettings.remoteHostCustomCommands.push({
+          id: `cmd_fill_${state.roomSettings.remoteHostCustomCommands.length}`,
+          name: 'Filler',
+          executable: process.execPath,
+          args: [],
+          enabled: false,
+          requireConfirm: true,
+          timeoutMs: 10000,
+          createdAt: currentTime,
+        });
+      }
+      const capRes = await fetch(`${baseUrl}/api/remote-commands/custom`, {
+        method: 'POST',
+        headers: hostHeaders,
+        body: JSON.stringify({
+          name: 'Over Cap',
+          executable: process.execPath,
+        }),
+      });
+      assert.equal(capRes.status, 400);
+      assert.equal((await capRes.json()).code, 'MAX_CUSTOM_COMMANDS_REACHED');
+
+      // 14. Verify audit events recorded for execution, cancellation, rejection, rate limits, failures
+      const events = getSecurityEvents(100);
+      assert.ok(events.some((e) => e.type === 'remote_host_command_executed'));
+      assert.ok(events.some((e) => e.type === 'remote_host_command_cancelled'));
+      assert.ok(events.some((e) => e.type === 'remote_host_command_rejected'));
+      assert.ok(
+        events.some((e) => e.type === 'remote_host_command_rate_limited'),
+      );
+      assert.ok(events.some((e) => e.type === 'remote_host_command_failed'));
+    } finally {
+      await closeServer(server);
+    }
+  });
+});

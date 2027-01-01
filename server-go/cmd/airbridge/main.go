@@ -583,10 +583,7 @@ func main() {
 							rs.AllowClipboard = !rs.AllowClipboard
 							updated := st.SetRoomSettings(rs)
 							configWriter.MarkDirty()
-							hb.Broadcast(map[string]any{
-								"type":         "room_settings_updated",
-								"roomSettings": updated,
-							})
+							hb.BroadcastRoomSettings(updated, state.SanitizeRoomSettingsForPeer(updated))
 							clipWatcher.NotifyStateChanged()
 						},
 						revokeRemoteInput: func() {
@@ -599,10 +596,7 @@ func main() {
 							updated := st.SetRoomSettings(rs)
 							configWriter.MarkDirty()
 							hb.NotifyInputSettingsChanged(false)
-							hb.Broadcast(map[string]any{
-								"type":         "room_settings_updated",
-								"roomSettings": updated,
-							})
+							hb.BroadcastRoomSettings(updated, state.SanitizeRoomSettingsForPeer(updated))
 						},
 						toggleAutostart: func() error {
 							var status autostart.Status

@@ -647,6 +647,11 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 	tlsFingerprint := s.tlsFingerprint
 	s.runtimeMu.RUnlock()
 
+	rs := s.state.RoomSettings()
+	var roomSettingsOut any = rs
+	if !isHost {
+		roomSettingsOut = state.SanitizeRoomSettingsForPeer(rs)
+	}
 	storeDir := s.activeStoreDir()
 	baseURL := fmt.Sprintf("http://%s:%d", info.PrimaryIP, httpPort)
 	out := map[string]any{
@@ -667,7 +672,7 @@ func (s *Server) serverInfoMap(isHost bool, emitHostToken bool) map[string]any {
 		"downloadsDir":         vault.SanitizeDisplayPath(storeDir),
 		"connectedCount":       s.hub.ConnectedCount(),
 		"directDropSupported":  s.direct != nil,
-		"roomSettings":         s.state.RoomSettings(),
+		"roomSettings":         roomSettingsOut,
 		"hostClipboardSync":    s.state.HostClipboardSync(),
 		"officeSecurity":       officeOut,
 		"skipClientUploadHash": true,

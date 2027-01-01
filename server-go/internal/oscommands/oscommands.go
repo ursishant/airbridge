@@ -1,6 +1,7 @@
 package oscommands
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -16,13 +19,19 @@ const (
 	PresetSleep      = "sleep"
 	PresetDisplayOff = "display_off"
 
-	DefaultCommandTimeout = 5 * time.Second
+	DefaultCommandTimeout       = 5 * time.Second
+	DefaultCustomCommandTimeout = 10 * time.Second
+	MinCustomCommandTimeout     = 1 * time.Second
+	MaxCustomCommandTimeout     = 60 * time.Second
+	MaxCustomCommandOutputBytes = 64 * 1024
 )
 
 var (
-	ErrInvalidPreset     = errors.New("invalid host command preset")
-	ErrPresetUnsupported = errors.New("host command preset is not supported on this OS")
-	ErrExecutionFailed   = errors.New("failed to execute host command preset")
+	ErrInvalidPreset         = errors.New("invalid host command preset")
+	ErrPresetUnsupported     = errors.New("host command preset is not supported on this OS")
+	ErrExecutionFailed       = errors.New("failed to execute host command preset")
+	ErrInvalidCustomCommand  = errors.New("invalid custom host command")
+	ErrCommandAlreadyRunning = errors.New("custom host command is already running")
 )
 
 var validPresets = []string{PresetLock, PresetSleep, PresetDisplayOff}
@@ -45,12 +54,44 @@ type LookPathFunc func(file string) (string, error)
 // Runner executes a hardcoded binary with arguments and context timeout.
 type Runner func(ctx context.Context, file string, args ...string) error
 
-// Executor probes and runs built-in host command presets.
+// CustomCommandSpec defines a host-configured custom command executed without a shell.
+type CustomCommandSpec struct {
+	ID         string
+	Name       string
+	Executable string
+	Args       []string
+	Timeout    time.Duration
+}
+
+// CustomCommandResult holds bounded output and execution metadata for a custom command run.
+type CustomCommandResult struct {
+	ID         string
+	Name       string
+	ExitCode   *int
+	Stdout     string
+	Stderr     string
+	TimedOut   bool
+	Cancelled  bool
+	Truncated  bool
+	DurationMs int64
+	ExecutedAt int64
+}
+
+type activeCustomRun struct {
+	cancel    context.CancelFunc
+	cancelled atomic.Bool
+}
+
+// Executor probes and runs built-in host command presets and host-managed custom commands.
 type Executor struct {
-	GOOS     string
-	LookPath LookPathFunc
-	Runner   Runner
-	Timeout  time.Duration
+	GOOS           string
+	LookPath       LookPathFunc
+	Runner         Runner
+	Timeout        time.Duration
+	MaxOutputBytes int
+
+	activeMu     sync.Mutex
+	activeCustom map[string]*activeCustomRun
 }
 
 // New creates a default Executor for the current host OS.
@@ -255,4 +296,150 @@ func (e *Executor) ExecutePreset(ctx context.Context, rawPreset string) error {
 		return ErrExecutionFailed
 	}
 	return nil
+}
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	total := len(p)
+	if total == 0 {
+		return 0, nil
+	}
+	rem := b.limit - b.buf.Len()
+	if rem <= 0 {
+		b.truncated = true
+		return total, nil
+	}
+	if len(p) > rem {
+		_, _ = b.buf.Write(p[:rem])
+		b.truncated = true
+		return total, nil
+	}
+	_, _ = b.buf.Write(p)
+	return total, nil
+}
+
+// IsCustomRunning reports whether a custom command with the given ID is currently executing.
+func (e *Executor) IsCustomRunning(id string) bool {
+	if e == nil || id == "" {
+		return false
+	}
+	e.activeMu.Lock()
+	defer e.activeMu.Unlock()
+	_, ok := e.activeCustom[id]
+	return ok
+}
+
+// StopCustom cancels an actively running custom command by ID.
+func (e *Executor) StopCustom(id string) bool {
+	if e == nil || id == "" {
+		return false
+	}
+	e.activeMu.Lock()
+	active, ok := e.activeCustom[id]
+	e.activeMu.Unlock()
+	if !ok || active == nil {
+		return false
+	}
+	active.cancelled.Store(true)
+	active.cancel()
+	return true
+}
+
+// ExecuteCustom runs a host-configured custom command directly via exec.CommandContext (no shell)
+// and captures bounded stdout and stderr (up to 64 KiB each).
+func (e *Executor) ExecuteCustom(ctx context.Context, spec CustomCommandSpec) (CustomCommandResult, error) {
+	if strings.TrimSpace(spec.Executable) == "" || strings.TrimSpace(spec.ID) == "" {
+		return CustomCommandResult{}, ErrInvalidCustomCommand
+	}
+
+	timeout := spec.Timeout
+	if timeout <= 0 {
+		timeout = DefaultCustomCommandTimeout
+	}
+	if timeout < MinCustomCommandTimeout {
+		timeout = MinCustomCommandTimeout
+	}
+	if timeout > MaxCustomCommandTimeout {
+		timeout = MaxCustomCommandTimeout
+	}
+
+	maxBytes := MaxCustomCommandOutputBytes
+	if e != nil && e.MaxOutputBytes > 0 {
+		maxBytes = e.MaxOutputBytes
+	}
+
+	cancelCtx, manualCancel := context.WithCancel(ctx)
+	runCtx, timeoutCancel := context.WithTimeout(cancelCtx, timeout)
+	defer timeoutCancel()
+	defer manualCancel()
+
+	active := &activeCustomRun{cancel: manualCancel}
+	e.activeMu.Lock()
+	if e.activeCustom == nil {
+		e.activeCustom = make(map[string]*activeCustomRun)
+	}
+	if _, exists := e.activeCustom[spec.ID]; exists {
+		e.activeMu.Unlock()
+		return CustomCommandResult{}, ErrCommandAlreadyRunning
+	}
+	e.activeCustom[spec.ID] = active
+	e.activeMu.Unlock()
+
+	defer func() {
+		e.activeMu.Lock()
+		if e.activeCustom[spec.ID] == active {
+			delete(e.activeCustom, spec.ID)
+		}
+		e.activeMu.Unlock()
+	}()
+
+	startedAt := time.Now()
+	cmd := exec.CommandContext(runCtx, spec.Executable, spec.Args...)
+	stdoutBuf := &limitedBuffer{limit: maxBytes}
+	stderrBuf := &limitedBuffer{limit: maxBytes}
+	cmd.Stdout = stdoutBuf
+	cmd.Stderr = stderrBuf
+
+	err := cmd.Run()
+	durationMs := time.Since(startedAt).Milliseconds()
+	if durationMs < 0 {
+		durationMs = 0
+	}
+
+	res := CustomCommandResult{
+		ID:         spec.ID,
+		Name:       spec.Name,
+		Stdout:     stdoutBuf.buf.String(),
+		Stderr:     stderrBuf.buf.String(),
+		Truncated:  stdoutBuf.truncated || stderrBuf.truncated,
+		DurationMs: durationMs,
+		ExecutedAt: startedAt.UnixMilli(),
+	}
+
+	if active.cancelled.Load() {
+		res.Cancelled = true
+		return res, nil
+	}
+	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		res.TimedOut = true
+		return res, nil
+	}
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code := exitErr.ExitCode()
+			res.ExitCode = &code
+			return res, nil
+		}
+		return res, ErrExecutionFailed
+	}
+
+	zero := 0
+	res.ExitCode = &zero
+	return res, nil
 }

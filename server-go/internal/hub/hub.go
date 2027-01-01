@@ -713,6 +713,47 @@ func (h *Hub) BroadcastOfficeSecurity(hostCfg, peerCfg any) {
 	}
 }
 
+// BroadcastRoomSettings sends full roomSettings to host sockets and sanitized
+// roomSettings (without raw custom command executables/args) to peer sockets.
+func (h *Hub) BroadcastRoomSettings(hostSettings, peerSettings any) {
+	h.BroadcastRoomSettingsWithFields(hostSettings, peerSettings, nil)
+}
+
+// BroadcastRoomSettingsWithFields sends room_settings_updated with optional extra
+// top-level fields while sanitizing roomSettings for non-host peer sockets.
+func (h *Hub) BroadcastRoomSettingsWithFields(hostSettings, peerSettings any, extra map[string]any) {
+	hostPayload := map[string]any{
+		"type":         "room_settings_updated",
+		"roomSettings": hostSettings,
+	}
+	peerPayload := map[string]any{
+		"type":         "room_settings_updated",
+		"roomSettings": peerSettings,
+	}
+	for k, v := range extra {
+		hostPayload[k] = v
+		peerPayload[k] = v
+	}
+	hostRaw, err1 := json.Marshal(hostPayload)
+	peerRaw, err2 := json.Marshal(peerPayload)
+	if err1 != nil || err2 != nil {
+		return
+	}
+	h.mu.RLock()
+	targets := make([]*client, 0, len(h.clients))
+	for c := range h.clients {
+		targets = append(targets, c)
+	}
+	h.mu.RUnlock()
+	for _, c := range targets {
+		if c.isHost {
+			h.sendText(c, hostRaw)
+		} else {
+			h.sendText(c, peerRaw)
+		}
+	}
+}
+
 // KickDevice notifies only sockets belonging to devID and closes them cleanly.
 func (h *Hub) KickDevice(devID string) {
 	raw, err := json.Marshal(map[string]any{"type": "device_kicked", "deviceId": devID})

@@ -28,6 +28,8 @@ const {
 const {
   DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
   probeRemoteHostCommandCapabilities,
+  normalizeRemoteHostCustomCommands,
+  sanitizeRoomSettingsForPeer,
 } = require('../lib/osHostCommands');
 const { probeOsInputCapabilities } = require('../lib/osInput');
 
@@ -214,6 +216,7 @@ const DEFAULT_ROOM_SETTINGS = {
   allowRemoteMediaControl: false,
   allowRemoteHostCommands: false,
   remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
+  remoteHostCustomCommands: [],
   allowRemoteInput: false,
 };
 
@@ -429,10 +432,30 @@ function createServerInfoBuilder(options) {
         iosShortcutShare: true,
       },
       hostClipboard: resolveHostClipboardStatus(),
-      roomSettings: safeState.roomSettings || {
-        ...DEFAULT_ROOM_SETTINGS,
-        remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
-      },
+      roomSettings: (() => {
+        const baseSettings = safeState.roomSettings
+          ? {
+              ...DEFAULT_ROOM_SETTINGS,
+              ...safeState.roomSettings,
+              remoteHostCommandPresets: {
+                ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
+                ...safeState.roomSettings.remoteHostCommandPresets,
+              },
+              remoteHostCustomCommands: normalizeRemoteHostCustomCommands(
+                safeState.roomSettings.remoteHostCustomCommands,
+              ),
+            }
+          : {
+              ...DEFAULT_ROOM_SETTINGS,
+              remoteHostCommandPresets: {
+                ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
+              },
+              remoteHostCustomCommands: [],
+            };
+        return isHost
+          ? baseSettings
+          : sanitizeRoomSettingsForPeer(baseSettings);
+      })(),
       hostClipboardSync: (() => {
         const raw =
           typeof getHostClipboardSyncPolicy === 'function'

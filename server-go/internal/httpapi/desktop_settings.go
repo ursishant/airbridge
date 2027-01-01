@@ -212,10 +212,7 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 	s.hub.NotifyMediaSettingsChanged()
 	s.hub.NotifyInputSettingsChanged(updated.AllowRemoteInput)
 
-	s.hub.Broadcast(map[string]any{
-		"type":         "room_settings_updated",
-		"roomSettings": updated,
-	})
+	s.broadcastSanitizedRoomSettings(updated)
 	s.notifyTrayRefresh()
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -273,9 +270,8 @@ func (s *Server) handleVaultDestination(w http.ResponseWriter, r *http.Request) 
 		"fullRefresh":     true,
 		"downloadsDir":    displayDir,
 	})
-	s.hub.Broadcast(map[string]any{
-		"type":         "room_settings_updated",
-		"roomSettings": s.state.RoomSettings(),
+	rs := s.state.RoomSettings()
+	s.hub.BroadcastRoomSettingsWithFields(rs, state.SanitizeRoomSettingsForPeer(rs), map[string]any{
 		"downloadsDir": displayDir,
 	})
 
