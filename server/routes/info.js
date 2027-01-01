@@ -211,6 +211,8 @@ const DEFAULT_ROOM_SETTINGS = {
   allowClipboard: true,
   collisionPolicy: 'auto_suffix',
   requireReceiveReview: false,
+  quickSavePolicy: 'favorites',
+  favoriteDeviceIds: [],
   allowRemoteMediaControl: false,
   allowRemoteHostCommands: false,
   remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },

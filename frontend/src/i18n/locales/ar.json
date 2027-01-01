@@ -405,8 +405,6 @@
   "officeSecurity.saveFolderDesc": "المجلد الافتراضي على هذا الكمبيوتر لحفظ الملفات الواردة.",
   "officeSecurity.saveFolderRequired": "يرجى إدخال مسار المجلد",
   "officeSecurity.saveFolderUpdateFailed": "تعذر تحديث مجلد الحفظ",
-  "officeSecurity.receiveReviewTitle": "مراجعة الاستلام لكل عملية نقل",
-  "officeSecurity.receiveReviewDesc": "اطلب التأكيد دائماً قبل حفظ الملفات الواردة لاختيار المجلد أو إعادة التسمية أو حل التكرارات.",
   "officeSecurity.receiveReviewSaveFailed": "فشل تحديث إعداد مراجعة الاستلام",
   "officeSecurity.tlsFingerprintLabel": "بصمة SHA-256 لاتصال HTTPS المحلي",
   "officeSecurity.auditLogTitle": "سجل تدقيق الأمان",
@@ -1853,5 +1851,14 @@
   "app.iosShortcutUrlCopied": "تم نسخ رابط الرفع إلى الحافظة",
   "app.iosShortcutCopyToken": "نسخ الرمز",
   "app.iosShortcutTokenCopied": "تم نسخ رمز الاختصار إلى الحافظة",
-  "app.iosShortcutTokenReady": "رمز الاختصار جاهز"
+  "app.iosShortcutTokenReady": "رمز الاختصار جاهز",
+  "quickSave.off": "إيقاف",
+  "quickSave.favorites": "المفضلة",
+  "quickSave.all": "الكل",
+  "officeSecurity.quickSaveTitle": "الحفظ السريع لـ Vault",
+  "officeSecurity.quickSaveDesc": "اختر الأجهزة التي يمكنها حفظ رفع Vault تلقائيًا عند عدم وجود تعارض في الأسماء. تتوقف الملفات المتعارضة دائمًا للمراجعة.",
+  "officeSecurity.quickSaveHintOff": "تتوقف جميع عمليات رفع Vault الواردة من الأجهزة الأخرى للمراجعة اليدوية.",
+  "officeSecurity.quickSaveHintFavorites": "تحفظ الأجهزة المفضلة الملفات غير المتعارضة تلقائيًا؛ وتتوقف الأجهزة الأخرى للمراجعة.",
+  "officeSecurity.quickSaveHintAll": "يمكن لأي جهاز متصل في الغرفة حفظ ملفات Vault غير المتعارضة تلقائيًا.",
+  "roomDirectory.quickSaveLabel": "الحفظ السريع لـ Direct Drop"
 }

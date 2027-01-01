@@ -28,7 +28,20 @@ import {
 import {
   createPeerPreferenceSyncController,
 } from '../src/utils/peerPreferencesSync.ts';
-import { buildPeerPreferenceRecord } from '../src/hooks/usePeerPreferences.ts';
+import {
+  buildPeerPreferenceRecord,
+  extractFavoriteDeviceIds,
+} from '../src/hooks/usePeerPreferences.ts';
+import {
+  DEFAULT_QUICK_SAVE_POLICY,
+  DIRECT_PREFS_CHANGED_EVENT,
+  QUICK_SAVE_POLICY_STORAGE_KEY,
+  loadDirectQuickSavePolicy,
+  normalizeQuickSavePolicy,
+  resolveRoomQuickSavePolicy,
+  saveDirectQuickSavePolicy,
+  shouldAutoAcceptDirectDrop,
+} from '../src/utils/directPrefs.ts';
 
 function createMockIndexedDB() {
   let openedVersion = 0;
@@ -726,8 +739,7 @@ describe('peerPreferencesSync debounced batching & conflict resolution', () => {
       'useWebSocket must expose peerPreferences from its mount hydrateHistory() call'
     );
     assert.ok(
-      appSrc.includes('usePeerPreferences(\n    cleanDevices,\n    { hydratedPeerPreferences }') ||
-        appSrc.includes('usePeerPreferences(cleanDevices, { hydratedPeerPreferences })'),
+      /usePeerPreferences\(\s*cleanDevices,\s*\{[\s\S]*?hydratedPeerPreferences/.test(appSrc),
       'RoomDashboardApp must pass hydratedPeerPreferences from useWebSocket into usePeerPreferences'
     );
     assert.ok(
@@ -858,5 +870,138 @@ describe('buildPeerPreferenceRecord helper', () => {
         lastSeenAt: 9000,
       }
     );
+  });
+
+  it('extractFavoriteDeviceIds extracts sorted favorite IDs and excludes nickname-only peers', () => {
+    const prefs: Record<string, PeerPreference> = {
+      dev_b: {
+        deviceId: 'dev_b',
+        isFavorite: true,
+        nickname: null,
+        lastKnownName: 'Phone B',
+        lastKnownOs: 'iOS',
+        pinnedAt: 100,
+        lastSeenAt: 200,
+      },
+      dev_nick_only: {
+        deviceId: 'dev_nick_only',
+        isFavorite: false,
+        nickname: 'Guest Tablet',
+        lastKnownName: 'iPad',
+        lastKnownOs: 'iPadOS',
+        pinnedAt: null,
+        lastSeenAt: 200,
+      },
+      dev_a: {
+        deviceId: 'dev_a',
+        isFavorite: true,
+        nickname: 'Work Phone',
+        lastKnownName: 'Pixel',
+        lastKnownOs: 'Android',
+        pinnedAt: 50,
+        lastSeenAt: 300,
+      },
+    };
+    assert.deepEqual(extractFavoriteDeviceIds(prefs), ['dev_a', 'dev_b']);
+  });
+
+  it('evaluates 3-way Quick Save policy across Direct Drop and Vault roomSettings fallback', () => {
+    assert.equal(DEFAULT_QUICK_SAVE_POLICY, 'favorites');
+    assert.equal(normalizeQuickSavePolicy('OFF'), 'off');
+    assert.equal(normalizeQuickSavePolicy('favorites'), 'favorites');
+    assert.equal(normalizeQuickSavePolicy('All'), 'all');
+    assert.equal(normalizeQuickSavePolicy('unknown'), 'favorites');
+
+    // Legacy roomSettings fallback
+    assert.equal(resolveRoomQuickSavePolicy(undefined), 'favorites');
+    assert.equal(resolveRoomQuickSavePolicy({ requireReceiveReview: true }), 'off');
+    assert.equal(resolveRoomQuickSavePolicy({ requireReceiveReview: false }), 'all');
+    assert.equal(
+      resolveRoomQuickSavePolicy({ quickSavePolicy: 'favorites', requireReceiveReview: false }),
+      'favorites'
+    );
+
+    // Direct Drop evaluation: off blocks everyone including favorites and per-peer overrides
+    assert.equal(
+      shouldAutoAcceptDirectDrop({
+        peerId: 'dev_fav',
+        policy: 'off',
+        isFavorite: true,
+        isPerPeerAutoAccept: true,
+      }),
+      false
+    );
+
+    // Direct Drop evaluation: favorites allows favorites or per-peer overrides, blocks strangers
+    assert.equal(
+      shouldAutoAcceptDirectDrop({
+        peerId: 'dev_fav',
+        policy: 'favorites',
+        isFavorite: true,
+        isPerPeerAutoAccept: false,
+      }),
+      true
+    );
+    assert.equal(
+      shouldAutoAcceptDirectDrop({
+        peerId: 'dev_override',
+        policy: 'favorites',
+        isFavorite: false,
+        isPerPeerAutoAccept: true,
+      }),
+      true
+    );
+    assert.equal(
+      shouldAutoAcceptDirectDrop({
+        peerId: 'dev_stranger',
+        policy: 'favorites',
+        isFavorite: false,
+        isPerPeerAutoAccept: false,
+      }),
+      false
+    );
+
+    // Direct Drop evaluation: all allows any peer
+    assert.equal(
+      shouldAutoAcceptDirectDrop({
+        peerId: 'dev_stranger',
+        policy: 'all',
+        isFavorite: false,
+        isPerPeerAutoAccept: false,
+      }),
+      true
+    );
+
+    // localStorage persistence & event dispatch
+    const storage = new Map<string, string>();
+    const events: string[] = [];
+    const origWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value);
+        },
+      },
+      dispatchEvent: (evt: Event) => {
+        events.push(evt.type);
+        return true;
+      },
+    };
+    try {
+      assert.equal(loadDirectQuickSavePolicy(), 'favorites');
+      saveDirectQuickSavePolicy('off');
+      assert.equal(storage.get(QUICK_SAVE_POLICY_STORAGE_KEY), 'off');
+      assert.equal(loadDirectQuickSavePolicy(), 'off');
+      saveDirectQuickSavePolicy('all');
+      assert.equal(loadDirectQuickSavePolicy(), 'all');
+      assert.deepEqual(events, [DIRECT_PREFS_CHANGED_EVENT, DIRECT_PREFS_CHANGED_EVENT]);
+    } finally {
+      if (origWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = origWindow;
+      }
+    }
   });
 });

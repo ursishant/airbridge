@@ -803,3 +803,103 @@ func TestPreflightConcurrentUploadSingleSlotHTTP(t *testing.T) {
 		t.Fatalf("expected exactly 1 saved file in destDir, got %d", len(entries))
 	}
 }
+
+func TestQuickSavePolicyEndToEnd(t *testing.T) {
+	ts, srv, sec, upDir := newReceiveReviewTestEnv(t, preflight.Options{
+		PendingTimeout: 10 * time.Second,
+		ApprovedTTL:    5 * time.Minute,
+	})
+	hostTok := sec.HostSecret()
+	favTok := sec.SignDeviceToken("dev-fav-phone")
+	strangerTok := sec.SignDeviceToken("dev-stranger")
+
+	// Default policy is favorites.
+	if got := srv.state.RoomSettings().QuickSavePolicy; got != "favorites" {
+		t.Fatalf("expected default quickSavePolicy=favorites, got %q", got)
+	}
+
+	// Seed an existing colliding file.
+	if err := os.WriteFile(filepath.Join(upDir, "collide.txt"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-host peer cannot modify quickSavePolicy or favoriteDeviceIds.
+	badReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/office/room-settings", strings.NewReader(`{"quickSavePolicy":"all","favoriteDeviceIds":["dev-fav-phone"]}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+	badReq.Header.Set("x-airbridge-device-token", favTok)
+	badRes, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badRes.Body.Close()
+	if badRes.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for peer updating quickSavePolicy, got %d", badRes.StatusCode)
+	}
+
+	// Host sets favorites list.
+	setFavRes := doHostJSON(t, http.MethodPost, ts.URL+"/api/office/room-settings", hostTok, `{"quickSavePolicy":"favorites","favoriteDeviceIds":["dev-fav-phone","dev-fav-phone"]}`)
+	if setFavRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 setting favoriteDeviceIds, got %d", setFavRes.StatusCode)
+	}
+	setFavRes.Body.Close()
+
+	runPreflight := func(tok string, sender string, rel string) (string, int) {
+		t.Helper()
+		payload := fmt.Sprintf(`{"sender":%q,"files":[{"relativePath":%q,"name":%q,"size":8}]}`, sender, rel, rel)
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/upload-preflight", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		req.Header.Set("x-airbridge-device-token", tok)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var out struct {
+			Status         string `json:"status"`
+			CollisionCount int    `json:"collisionCount"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Status, out.CollisionCount
+	}
+
+	// 1. Favorited phone non-colliding -> approved
+	if status, _ := runPreflight(favTok, "My Phone", "fresh.jpg"); status != "approved" {
+		t.Fatalf("expected approved for favorite non-colliding upload, got %q", status)
+	}
+	// 2. Favorited phone colliding -> pending
+	if status, col := runPreflight(favTok, "My Phone", "collide.txt"); status != "pending" || col != 1 {
+		t.Fatalf("expected pending with collisionCount=1 for favorite colliding upload, got %q col=%d", status, col)
+	}
+	// 3. Unfavorited stranger spoofing favorite display name -> pending
+	if status, _ := runPreflight(strangerTok, "My Phone", "stranger.txt"); status != "pending" {
+		t.Fatalf("expected pending for unfavorited stranger, got %q", status)
+	}
+
+	// 4. Setting quickSavePolicy=off blocks favorites.
+	offRes := doHostJSON(t, http.MethodPost, ts.URL+"/api/office/room-settings", hostTok, `{"quickSavePolicy":"off"}`)
+	offRes.Body.Close()
+	if status, _ := runPreflight(favTok, "My Phone", "fresh2.jpg"); status != "pending" {
+		t.Fatalf("expected pending under off policy, got %q", status)
+	}
+
+	// 5. Backward-compat requireReceiveReview=false maps to quickSavePolicy=all.
+	compatRes := doHostJSON(t, http.MethodPost, ts.URL+"/api/office/room-settings", hostTok, `{"requireReceiveReview":false}`)
+	compatRes.Body.Close()
+	if got := srv.state.RoomSettings().QuickSavePolicy; got != "all" {
+		t.Fatalf("expected requireReceiveReview=false to map to quickSavePolicy=all, got %q", got)
+	}
+	if status, _ := runPreflight(strangerTok, "Guest", "guest_all.txt"); status != "approved" {
+		t.Fatalf("expected approved for stranger under all policy, got %q", status)
+	}
+
+	// 6. Unfavoriting phone under favorites policy re-enables review prompts.
+	unfavRes := doHostJSON(t, http.MethodPost, ts.URL+"/api/office/room-settings", hostTok, `{"quickSavePolicy":"favorites","favoriteDeviceIds":[]}`)
+	unfavRes.Body.Close()
+	if status, _ := runPreflight(favTok, "My Phone", "after_unfav.jpg"); status != "pending" {
+		t.Fatalf("expected pending after removing device from favorites, got %q", status)
+	}
+}

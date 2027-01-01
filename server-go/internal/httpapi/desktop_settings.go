@@ -144,11 +144,36 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 			cur.AllowClipboard = b
 		}
 	}
-	if v, ok := raw["requireReceiveReview"]; ok {
+	if v, ok := raw["quickSavePolicy"]; ok {
+		var qp string
+		if err := json.Unmarshal(v, &qp); err != nil || !state.IsValidQuickSavePolicy(qp) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "quickSavePolicy must be off, favorites, or all",
+			})
+			return
+		}
+		cur.QuickSavePolicy = state.NormalizeQuickSavePolicy(qp)
+		cur.RequireReceiveReview = cur.QuickSavePolicy == "off"
+	} else if v, ok := raw["requireReceiveReview"]; ok {
 		var b bool
 		if err := json.Unmarshal(v, &b); err == nil {
 			cur.RequireReceiveReview = b
+			if b {
+				cur.QuickSavePolicy = "off"
+			} else {
+				cur.QuickSavePolicy = "all"
+			}
 		}
+	}
+	if v, ok := raw["favoriteDeviceIds"]; ok {
+		var favs []string
+		if err := json.Unmarshal(v, &favs); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "favoriteDeviceIds must be an array of device IDs",
+			})
+			return
+		}
+		cur.FavoriteDeviceIDs = state.NormalizeFavoriteDeviceIDs(favs)
 	}
 	if v, ok := raw["allowRemoteMediaControl"]; ok {
 		var b bool

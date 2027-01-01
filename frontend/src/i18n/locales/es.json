@@ -405,8 +405,6 @@
   "officeSecurity.saveFolderDesc": "Carpeta predeterminada en este equipo donde se guardan los archivos entrantes.",
   "officeSecurity.saveFolderRequired": "Introduce una ruta de directorio",
   "officeSecurity.saveFolderUpdateFailed": "No se pudo actualizar la carpeta de guardado",
-  "officeSecurity.receiveReviewTitle": "Revisión por transferencia",
-  "officeSecurity.receiveReviewDesc": "Preguntar siempre antes de guardar transferencias entrantes para elegir carpeta, renombrar archivos o resolver duplicados.",
   "officeSecurity.receiveReviewSaveFailed": "No se pudo actualizar la revisión de recepción",
   "officeSecurity.tlsFingerprintLabel": "Huella SHA-256 de HTTPS local",
   "officeSecurity.auditLogTitle": "Registro de auditoría de seguridad",
@@ -1853,5 +1851,14 @@
   "app.iosShortcutUrlCopied": "URL de subida copiada al portapapeles",
   "app.iosShortcutCopyToken": "Copiar token",
   "app.iosShortcutTokenCopied": "Token del atajo copiado al portapapeles",
-  "app.iosShortcutTokenReady": "Token del atajo listo"
+  "app.iosShortcutTokenReady": "Token del atajo listo",
+  "quickSave.off": "Desactivado",
+  "quickSave.favorites": "Favoritos",
+  "quickSave.all": "Todos",
+  "officeSecurity.quickSaveTitle": "Guardado rápido de Vault",
+  "officeSecurity.quickSaveDesc": "Elige qué dispositivos de la sala pueden guardar automáticamente cargas sin conflictos en Vault. Los nombres duplicados siempre pausan para revisión.",
+  "officeSecurity.quickSaveHintOff": "Todas las cargas entrantes de Vault desde otros dispositivos pausan para revisión manual.",
+  "officeSecurity.quickSaveHintFavorites": "Los dispositivos favoritos guardan cargas sin conflictos automáticamente; los demás pausan para revisión.",
+  "officeSecurity.quickSaveHintAll": "Cualquier dispositivo conectado en la sala puede guardar cargas sin conflictos automáticamente.",
+  "roomDirectory.quickSaveLabel": "Guardado rápido de Direct Drop"
 }

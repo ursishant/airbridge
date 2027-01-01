@@ -1654,13 +1654,22 @@ const RoomDashboardContent: React.FC = () => {
   });
 
   const cleanDevices = deduplicateDevices(devices);
+  const handleSyncHostFavorites = useCallback(
+    (favoriteDeviceIds: string[]) => updateRoomSettings({ favoriteDeviceIds }),
+    [updateRoomSettings]
+  );
   const {
     peerPreferences,
     toggleFavoritePeer,
     setPeerNickname,
     clearFavoritePeer,
     restorePeerPreference,
-  } = usePeerPreferences(cleanDevices, { hydratedPeerPreferences });
+  } = usePeerPreferences(cleanDevices, {
+    hydratedPeerPreferences,
+    isHost: Boolean(serverInfo?.isHost),
+    syncedHostFavoriteDeviceIds: roomSettings.favoriteDeviceIds,
+    onSyncHostFavorites: handleSyncHostFavorites,
+  });
   useEffect(() => {
     clearFavoritePeerRef.current = clearFavoritePeer;
   }, [clearFavoritePeer]);
@@ -3035,6 +3044,7 @@ const RoomDashboardContent: React.FC = () => {
           <DirectDropManager
             myDeviceName={deviceName}
             myDeviceId={myDeviceId}
+            peerPreferences={peerPreferences}
             sendDirectSignal={sendDirectSignal}
             pendingSend={pendingDirectSend}
             onClearPendingSend={handleClearPendingDirectSend}

@@ -405,8 +405,6 @@
   "officeSecurity.saveFolderDesc": "受信したファイルをこのコンピューターに保存するデフォルトのフォルダーです。",
   "officeSecurity.saveFolderRequired": "フォルダーパスを入力してください",
   "officeSecurity.saveFolderUpdateFailed": "保存フォルダーを更新できませんでした",
-  "officeSecurity.receiveReviewTitle": "転送ごとの受信確認",
-  "officeSecurity.receiveReviewDesc": "受信ファイルを保存する前に毎回確認し、フォルダー選択・名前変更・重複解決を行えます。",
   "officeSecurity.receiveReviewSaveFailed": "受信確認設定を更新できませんでした",
   "officeSecurity.tlsFingerprintLabel": "ローカル HTTPS SHA-256 フィンガープリント",
   "officeSecurity.auditLogTitle": "セキュリティ監査ログ",
@@ -1853,5 +1851,14 @@
   "app.iosShortcutUrlCopied": "アップロードURLをクリップボードにコピーしました",
   "app.iosShortcutCopyToken": "トークンをコピー",
   "app.iosShortcutTokenCopied": "ショートカットトークンをクリップボードにコピーしました",
-  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました"
+  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました",
+  "quickSave.off": "オフ",
+  "quickSave.favorites": "お気に入り",
+  "quickSave.all": "すべて",
+  "officeSecurity.quickSaveTitle": "Vault クイック保存",
+  "officeSecurity.quickSaveDesc": "ファイル名の重複がない Vault アップロードを自動保存できるルーム内デバイスを選択します。重複ファイルは常に確認のため一時停止します。",
+  "officeSecurity.quickSaveHintOff": "他のデバイスからの Vault アップロードはすべて手動確認のため一時停止します。",
+  "officeSecurity.quickSaveHintFavorites": "お気に入りデバイスからの重複のないアップロードを自動保存し、その他のデバイスは確認を求めます。",
+  "officeSecurity.quickSaveHintAll": "ルーム内のすべての接続デバイスからの重複のない Vault アップロードを自動保存します。",
+  "roomDirectory.quickSaveLabel": "Direct Drop クイック保存"
 }

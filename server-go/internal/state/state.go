@@ -102,6 +102,8 @@ type RoomSettings struct {
 	AllowClipboard           bool                     `json:"allowClipboard"`
 	CollisionPolicy          string                   `json:"collisionPolicy"`
 	RequireReceiveReview     bool                     `json:"requireReceiveReview"`
+	QuickSavePolicy          string                   `json:"quickSavePolicy"`
+	FavoriteDeviceIDs        []string                 `json:"favoriteDeviceIds"`
 	AllowRemoteMediaControl  bool                     `json:"allowRemoteMediaControl"`
 	AllowRemoteHostCommands  bool                     `json:"allowRemoteHostCommands"`
 	RemoteHostCommandPresets RemoteHostCommandPresets `json:"remoteHostCommandPresets"`
@@ -122,10 +124,86 @@ func DefaultRoomSettings() RoomSettings {
 		AllowClipboard:           true,
 		CollisionPolicy:          "auto_suffix",
 		RequireReceiveReview:     false,
+		QuickSavePolicy:          "favorites",
+		FavoriteDeviceIDs:        []string{},
 		AllowRemoteMediaControl:  false,
 		AllowRemoteHostCommands:  false,
 		RemoteHostCommandPresets: RemoteHostCommandPresets{},
 		AllowRemoteInput:         false,
+	}
+}
+
+const MaxFavoriteDeviceIDs = 200
+
+func IsValidQuickSavePolicy(policy string) bool {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "off", "favorites", "all":
+		return true
+	default:
+		return false
+	}
+}
+
+func NormalizeQuickSavePolicy(policy string) string {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "off":
+		return "off"
+	case "all":
+		return "all"
+	default:
+		return "favorites"
+	}
+}
+
+func NormalizeFavoriteDeviceIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		clean := strings.TrimSpace(raw)
+		if clean == "" || len(clean) > 128 {
+			continue
+		}
+		if clean == "__proto__" || clean == "constructor" || clean == "prototype" {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+		if len(out) >= MaxFavoriteDeviceIDs {
+			break
+		}
+	}
+	return out
+}
+
+func IsReceiveReviewRequiredForDevice(rs RoomSettings, deviceID string, isHost bool) bool {
+	if isHost {
+		return false
+	}
+	policy := NormalizeQuickSavePolicy(rs.QuickSavePolicy)
+	if !IsValidQuickSavePolicy(rs.QuickSavePolicy) {
+		if rs.RequireReceiveReview {
+			policy = "off"
+		} else {
+			policy = "favorites"
+		}
+	}
+	switch policy {
+	case "all":
+		return false
+	case "off":
+		return true
+	default:
+		cleanID := strings.TrimSpace(deviceID)
+		if cleanID == "" {
+			return true
+		}
+		return !slices.Contains(rs.FavoriteDeviceIDs, cleanID)
 	}
 }
 
@@ -160,6 +238,15 @@ func NormalizeRoomSettings(in RoomSettings) RoomSettings {
 		out.MaxParticipants = 0
 	}
 	out.CollisionPolicy = NormalizeCollisionPolicy(out.CollisionPolicy)
+	if out.RequireReceiveReview && strings.ToLower(strings.TrimSpace(out.QuickSavePolicy)) != "off" {
+		out.QuickSavePolicy = "off"
+	} else if IsValidQuickSavePolicy(out.QuickSavePolicy) {
+		out.QuickSavePolicy = NormalizeQuickSavePolicy(out.QuickSavePolicy)
+		out.RequireReceiveReview = out.QuickSavePolicy == "off"
+	} else {
+		out.QuickSavePolicy = "favorites"
+	}
+	out.FavoriteDeviceIDs = NormalizeFavoriteDeviceIDs(out.FavoriteDeviceIDs)
 	return out
 }
 
@@ -194,7 +281,9 @@ func New() *Store {
 func (s *Store) RoomSettings() RoomSettings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.roomSettings
+	out := s.roomSettings
+	out.FavoriteDeviceIDs = append([]string{}, s.roomSettings.FavoriteDeviceIDs...)
+	return out
 }
 
 func (s *Store) HostClipboardSync() HostClipboardSyncPolicy {
@@ -229,7 +318,9 @@ func (s *Store) SetRoomSettings(rs RoomSettings) RoomSettings {
 	s.mu.Lock()
 	s.roomSettings = norm
 	s.mu.Unlock()
-	return norm
+	out := norm
+	out.FavoriteDeviceIDs = append([]string{}, norm.FavoriteDeviceIDs...)
+	return out
 }
 
 func (s *Store) NetworkSettings() netinfo.NetworkSettings {

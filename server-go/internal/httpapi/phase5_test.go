@@ -407,6 +407,7 @@ func TestUploadPreflightNestedPathsSnapAndUnmatchedAPI404(t *testing.T) {
 
 	// 2. Upload preflight returns approved + collisionCount.
 	pfReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5050/api/upload-preflight", strings.NewReader(`{"sender":"Mac","files":[{"relativePath":"100 Days challenge/Day 89/notes.txt","name":"notes.txt","size":12}]}`))
+	pfReq.RemoteAddr = "127.0.0.1:5050"
 	pfReq.Header.Set("Content-Type", "application/json")
 	pfRec := httptest.NewRecorder()
 	api.Handler().ServeHTTP(pfRec, pfReq)

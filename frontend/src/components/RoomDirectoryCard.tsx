@@ -45,7 +45,11 @@ import { getFocusableElements } from '../utils/focusManagement';
 import {
   DIRECT_PREFS_CHANGED_EVENT,
   loadAutoAcceptPeers,
+  loadDirectQuickSavePolicy,
+  saveDirectQuickSavePolicy,
   setAutoAcceptPeer,
+  shouldAutoAcceptDirectDrop,
+  type QuickSavePolicy,
 } from '../utils/directPrefs';
 
 const PeerRenamePopover = LazyPeerRenamePopover.Component;
@@ -194,10 +198,14 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
   const [trustedDirectIds, setTrustedDirectIds] = useState<Set<string>>(
     () => new Set(Object.keys(loadAutoAcceptPeers()))
   );
+  const [directQuickSavePolicy, setDirectQuickSavePolicy] = useState<QuickSavePolicy>(() =>
+    loadDirectQuickSavePolicy()
+  );
 
   useEffect(() => {
     const syncTrusted = () => {
       setTrustedDirectIds(new Set(Object.keys(loadAutoAcceptPeers())));
+      setDirectQuickSavePolicy(loadDirectQuickSavePolicy());
     };
     window.addEventListener(DIRECT_PREFS_CHANGED_EVENT, syncTrusted);
     return () => window.removeEventListener(DIRECT_PREFS_CHANGED_EVENT, syncTrusted);
@@ -506,6 +514,14 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
     const canEditLocalNickname = Boolean(isRemotePeer && onSetPeerNickname);
     const canRemoveLocalFavorite = Boolean(isRemotePeer && isFavorite && onToggleFavoritePeer);
     const isDirectTrusted = isRemotePeer && trustedDirectIds.has(entry.deviceId);
+    const isEffectiveDirectAutoAccept =
+      isRemotePeer &&
+      shouldAutoAcceptDirectDrop({
+        peerId: entry.deviceId,
+        policy: directQuickSavePolicy,
+        isFavorite,
+        isPerPeerAutoAccept: isDirectTrusted,
+      });
     const canToggleDirectTrust = Boolean(isRemotePeer && onDirectDrop);
     const hasLocalMenuGroup = canEditLocalNickname || canRemoveLocalFavorite || canToggleDirectTrust;
 
@@ -612,7 +628,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                 <Pin className="w-3.5 h-3.5" fill="currentColor" aria-hidden="true" />
               </span>
             )}
-            {isDirectTrusted && (
+            {isEffectiveDirectAutoAccept && (
               <span
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
                 style={{
@@ -1074,7 +1090,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {selectedTargetIds.length > 0 && onClearTargetDevices && (
             <CompactButton
               variant="text"
@@ -1086,6 +1102,46 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
               {t('roomDirectory.clearTarget')}
             </CompactButton>
           )}
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+              {t('roomDirectory.quickSaveLabel')}
+            </span>
+            <div
+              role="radiogroup"
+              aria-label={t('roomDirectory.quickSaveLabel')}
+              className="inline-flex items-center rounded-lg p-0.5 border border-[var(--border)] bg-[var(--surface-alt)]"
+            >
+              {(['off', 'favorites', 'all'] as const).map((value) => {
+                const active = directQuickSavePolicy === value;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => {
+                      saveDirectQuickSavePolicy(value);
+                      setDirectQuickSavePolicy(value);
+                    }}
+                    className={`px-2 py-1 min-h-[26px] rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${INTERACTIVE_FOCUS_RING_CLASS}`}
+                    style={
+                      active
+                        ? { background: 'var(--accent)', color: '#FFFFFF' }
+                        : { color: 'var(--text-secondary)' }
+                    }
+                  >
+                    {t(
+                      value === 'off'
+                        ? 'quickSave.off'
+                        : value === 'favorites'
+                          ? 'quickSave.favorites'
+                          : 'quickSave.all'
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
             {t('roomDirectory.subtitle')}
           </p>

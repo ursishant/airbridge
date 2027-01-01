@@ -405,8 +405,6 @@
   "officeSecurity.saveFolderDesc": "Standardordner auf diesem Computer, in dem eingehende Dateien gespeichert werden.",
   "officeSecurity.saveFolderRequired": "Bitte einen Ordnerpfad eingeben",
   "officeSecurity.saveFolderUpdateFailed": "Speicherordner konnte nicht aktualisiert werden",
-  "officeSecurity.receiveReviewTitle": "Empfangsprüfung pro Übertragung",
-  "officeSecurity.receiveReviewDesc": "Vor dem Speichern eingehender Übertragungen immer fragen, um einen Ordner zu wählen, Dateien umzubenennen oder Duplikate zu lösen.",
   "officeSecurity.receiveReviewSaveFailed": "Einstellung für die Empfangsprüfung konnte nicht aktualisiert werden",
   "officeSecurity.tlsFingerprintLabel": "Lokaler HTTPS-SHA-256-Fingerabdruck",
   "officeSecurity.auditLogTitle": "Sicherheits-Audit-Protokoll",
@@ -1853,5 +1851,14 @@
   "app.iosShortcutUrlCopied": "Upload-URL in die Zwischenablage kopiert",
   "app.iosShortcutCopyToken": "Token kopieren",
   "app.iosShortcutTokenCopied": "Shortcut-Token in die Zwischenablage kopiert",
-  "app.iosShortcutTokenReady": "Shortcut-Token bereit"
+  "app.iosShortcutTokenReady": "Shortcut-Token bereit",
+  "quickSave.off": "Aus",
+  "quickSave.favorites": "Favoriten",
+  "quickSave.all": "Alle",
+  "officeSecurity.quickSaveTitle": "Vault-Schnellspeicherung",
+  "officeSecurity.quickSaveDesc": "Wähle aus, welche Raumgeräte konfliktfreie Vault-Uploads automatisch speichern dürfen. Doppelte Dateinamen werden immer zur Prüfung pausiert.",
+  "officeSecurity.quickSaveHintOff": "Alle eingehenden Vault-Uploads anderer Geräte werden zur manuellen Prüfung pausiert.",
+  "officeSecurity.quickSaveHintFavorites": "Favorisierte Geräte speichern konfliktfreie Uploads automatisch; andere Geräte werden zur Prüfung pausiert.",
+  "officeSecurity.quickSaveHintAll": "Jedes verbundene Raumgerät kann konfliktfreie Vault-Uploads automatisch speichern.",
+  "roomDirectory.quickSaveLabel": "Direct-Drop-Schnellspeicherung"
 }

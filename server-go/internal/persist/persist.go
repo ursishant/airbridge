@@ -143,6 +143,18 @@ func normalizeSettingsFromRawMap(
 	if rsRaw, ok := rawMap["roomSettings"]; ok && string(rsRaw) != "null" {
 		rs := state.DefaultRoomSettings()
 		if err := json.Unmarshal(rsRaw, &rs); err == nil {
+			var rsKeys map[string]json.RawMessage
+			if json.Unmarshal(rsRaw, &rsKeys) == nil {
+				_, hasQuickSave := rsKeys["quickSavePolicy"]
+				_, hasLegacyReview := rsKeys["requireReceiveReview"]
+				if !hasQuickSave && hasLegacyReview {
+					if rs.RequireReceiveReview {
+						rs.QuickSavePolicy = "off"
+					} else {
+						rs.QuickSavePolicy = "all"
+					}
+				}
+			}
 			norm := state.NormalizeRoomSettings(rs)
 			*roomOut = &norm
 		}

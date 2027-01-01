@@ -405,8 +405,6 @@
   "officeSecurity.saveFolderDesc": "Dossier par défaut sur cet ordinateur où les fichiers entrants sont enregistrés.",
   "officeSecurity.saveFolderRequired": "Veuillez saisir un chemin de dossier",
   "officeSecurity.saveFolderUpdateFailed": "Impossible de mettre à jour le dossier d'enregistrement",
-  "officeSecurity.receiveReviewTitle": "Validation par transfert",
-  "officeSecurity.receiveReviewDesc": "Toujours demander avant d'enregistrer les transferts entrants afin de choisir un dossier, renommer des fichiers ou résoudre les doublons.",
   "officeSecurity.receiveReviewSaveFailed": "Échec de la mise à jour de la validation de réception",
   "officeSecurity.tlsFingerprintLabel": "Empreinte SHA-256 HTTPS locale",
   "officeSecurity.auditLogTitle": "Journal d'audit de sécurité",
@@ -1853,5 +1851,14 @@
   "app.iosShortcutUrlCopied": "URL d’envoi copiée dans le presse-papiers",
   "app.iosShortcutCopyToken": "Copier le jeton",
   "app.iosShortcutTokenCopied": "Jeton du raccourci copié dans le presse-papiers",
-  "app.iosShortcutTokenReady": "Jeton du raccourci prêt"
+  "app.iosShortcutTokenReady": "Jeton du raccourci prêt",
+  "quickSave.off": "Désactivé",
+  "quickSave.favorites": "Favoris",
+  "quickSave.all": "Tous",
+  "officeSecurity.quickSaveTitle": "Enregistrement rapide Vault",
+  "officeSecurity.quickSaveDesc": "Choisissez quels appareils de la salle peuvent enregistrer automatiquement les envois Vault sans conflit. Les noms en double attendent toujours une validation.",
+  "officeSecurity.quickSaveHintOff": "Tous les envois Vault entrants depuis d’autres appareils attendent une approbation manuelle.",
+  "officeSecurity.quickSaveHintFavorites": "Les appareils favoris enregistrent automatiquement les envois sans conflit ; les autres attendent une validation.",
+  "officeSecurity.quickSaveHintAll": "Tout appareil connecté dans la salle peut enregistrer automatiquement les envois sans conflit.",
+  "roomDirectory.quickSaveLabel": "Enregistrement rapide Direct Drop"
 }

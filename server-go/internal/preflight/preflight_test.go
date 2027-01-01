@@ -621,3 +621,90 @@ func TestReservationHelperEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestQuickSavePolicyPreflightRules(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "existing.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := New(Options{})
+	favPeer := Requester{DeviceID: "dev-fav-1", ClientIP: "192.168.1.30", IsHost: false}
+	guestPeer := Requester{DeviceID: "dev-guest-1", ClientIP: "192.168.1.31", IsHost: false}
+
+	// 1. favorites policy: favorited device + no collision -> approved immediately
+	favRes, pfErr := mgr.CreateSession(CreateParams{
+		Files:             []ManifestFile{{RelativePath: "photo.jpg", Name: "photo.jpg", Size: 64}},
+		Sender:            "My Phone",
+		Requester:         favPeer,
+		DestinationDir:    dir,
+		QuickSavePolicy:   "favorites",
+		FavoriteDeviceIDs: []string{"dev-fav-1"},
+	})
+	if pfErr != nil || favRes.Status != "approved" || favRes.TransferToken == "" {
+		t.Fatalf("expected approved for favorite non-colliding upload, got err=%v res=%+v", pfErr, favRes)
+	}
+
+	// 2. favorites policy: favorited device + collision -> pauses in pending
+	favCollide, pfErr := mgr.CreateSession(CreateParams{
+		Files:             []ManifestFile{{RelativePath: "existing.txt", Name: "existing.txt", Size: 5}},
+		Sender:            "My Phone",
+		Requester:         favPeer,
+		DestinationDir:    dir,
+		QuickSavePolicy:   "favorites",
+		FavoriteDeviceIDs: []string{"dev-fav-1"},
+	})
+	if pfErr != nil || favCollide.Status != "pending" || favCollide.CollisionCount != 1 {
+		t.Fatalf("expected pending for favorite colliding upload, got err=%v res=%+v", pfErr, favCollide)
+	}
+
+	// 3. favorites policy: unfavorited peer spoofing favorite name -> pauses in pending
+	guestRes, pfErr := mgr.CreateSession(CreateParams{
+		Files:             []ManifestFile{{RelativePath: "guest.txt", Name: "guest.txt", Size: 10}},
+		Sender:            "My Phone",
+		Requester:         guestPeer,
+		DestinationDir:    dir,
+		QuickSavePolicy:   "favorites",
+		FavoriteDeviceIDs: []string{"dev-fav-1"},
+	})
+	if pfErr != nil || guestRes.Status != "pending" {
+		t.Fatalf("expected pending for unfavorited peer under favorites policy, got err=%v res=%+v", pfErr, guestRes)
+	}
+
+	// 4. off policy: even favorited peer pauses in pending
+	offRes, pfErr := mgr.CreateSession(CreateParams{
+		Files:             []ManifestFile{{RelativePath: "photo2.jpg", Name: "photo2.jpg", Size: 64}},
+		Sender:            "My Phone",
+		Requester:         favPeer,
+		DestinationDir:    dir,
+		QuickSavePolicy:   "off",
+		FavoriteDeviceIDs: []string{"dev-fav-1"},
+	})
+	if pfErr != nil || offRes.Status != "pending" {
+		t.Fatalf("expected pending for favorite under off policy, got err=%v res=%+v", pfErr, offRes)
+	}
+
+	// 5. all policy: unfavorited peer + no collision -> approved immediately; collision -> pending
+	allRes, pfErr := mgr.CreateSession(CreateParams{
+		Files:             []ManifestFile{{RelativePath: "guest2.txt", Name: "guest2.txt", Size: 10}},
+		Sender:            "Guest",
+		Requester:         guestPeer,
+		DestinationDir:    dir,
+		QuickSavePolicy:   "all",
+		FavoriteDeviceIDs: []string{},
+	})
+	if pfErr != nil || allRes.Status != "approved" {
+		t.Fatalf("expected approved for unfavorited peer under all policy, got err=%v res=%+v", pfErr, allRes)
+	}
+	allCollide, pfErr := mgr.CreateSession(CreateParams{
+		Files:             []ManifestFile{{RelativePath: "existing.txt", Name: "existing.txt", Size: 5}},
+		Sender:            "Guest",
+		Requester:         guestPeer,
+		DestinationDir:    dir,
+		QuickSavePolicy:   "all",
+		FavoriteDeviceIDs: []string{},
+	})
+	if pfErr != nil || allCollide.Status != "pending" || allCollide.CollisionCount != 1 {
+		t.Fatalf("expected pending for colliding upload under all policy, got err=%v res=%+v", pfErr, allCollide)
+	}
+}

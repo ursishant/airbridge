@@ -61,9 +61,10 @@ import {
   verifyTransferIntegrity,
 } from '../utils/directDropStaging';
 import {
-  isAutoAcceptPeer,
   setAutoAcceptPeer,
+  shouldAutoAcceptDirectDrop,
 } from '../utils/directPrefs';
+import type { PeerPreference } from '../utils/peerPreferences';
 import { isMobileDevice } from '../utils/downloadCapabilities';
 import { formatByteCount } from '../utils/formatDuration';
 import {
@@ -263,6 +264,7 @@ function getStatusMeta(
 export interface DirectDropManagerProps {
   myDeviceName: string;
   myDeviceId?: string;
+  peerPreferences?: Record<string, PeerPreference>;
   sendDirectSignal: (targetId: string, signal: Record<string, unknown>) => boolean;
   pendingSend: { peerId: string; peerName: string; files: File[]; nonce: number } | null;
   onClearPendingSend: () => void;
@@ -280,6 +282,7 @@ export interface DirectDropManagerProps {
 const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   myDeviceName,
   myDeviceId,
+  peerPreferences,
   sendDirectSignal,
   pendingSend,
   onClearPendingSend,
@@ -308,6 +311,10 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   const composerRemoveBtnRefs = useRef<Map<DirectBatchComposerItem, HTMLButtonElement>>(new Map());
   const batchAcceptButtonRef = useRef<HTMLButtonElement | null>(null);
   const singleAcceptButtonRef = useRef<HTMLButtonElement | null>(null);
+  const peerPreferencesRef = useRef<Record<string, PeerPreference>>(peerPreferences ?? {});
+  useEffect(() => {
+    peerPreferencesRef.current = peerPreferences ?? {};
+  }, [peerPreferences]);
   const batchProgressTrackerRef = useRef<{
     key: string;
     tracker: ProgressAnnouncer;
@@ -1829,7 +1836,10 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         const downloadToken = typeof data.downloadToken === 'string' ? data.downloadToken : undefined;
         if (!offer?.pipeId) return;
         const batchMatches = Boolean(offer.batchId && offer.batchId === acceptedBatchIdRef.current);
-        const trusted = isAutoAcceptPeer(offer.senderId);
+        const trusted = shouldAutoAcceptDirectDrop({
+          peerId: offer.senderId,
+          isFavorite: Boolean(peerPreferencesRef.current[offer.senderId]?.isFavorite),
+        });
         const senderName = offer.senderName || t('directDrop.lanDevice');
         const localizedOffer: DirectPipeOffer = { ...offer, senderName };
 
@@ -2126,7 +2136,10 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
           typeof sig.folderName === 'string' && sig.folderName.trim()
             ? sig.folderName.trim()
             : built.folderName;
-        const trusted = isAutoAcceptPeer(fromId);
+        const trusted = shouldAutoAcceptDirectDrop({
+          peerId: fromId,
+          isFavorite: Boolean(peerPreferencesRef.current[fromId]?.isFavorite),
+        });
 
         clearQueueTimer();
         clearBatchAckTimer();
@@ -2283,7 +2296,10 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         const size = Number(sig.size) || 0;
         const mime = String(sig.mime || 'application/octet-stream');
         const thumbnailDataUrl = sanitizeThumbnailDataUrl(sig.thumbnailDataUrl);
-        const trusted = isAutoAcceptPeer(fromId);
+        const trusted = shouldAutoAcceptDirectDrop({
+          peerId: fromId,
+          isFavorite: Boolean(peerPreferencesRef.current[fromId]?.isFavorite),
+        });
         const batchMatches = Boolean(batchId && batchId === acceptedBatchIdRef.current);
 
         if (batchMatches && curBatch.phase === 'transferring' && fileId) {

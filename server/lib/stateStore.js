@@ -24,11 +24,78 @@ const MAX_UNPINNED_CLIPS = 100;
 const FORBIDDEN_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_COLLISION_POLICIES = new Set(['auto_suffix', 'overwrite', 'skip']);
 const DEFAULT_COLLISION_POLICY = 'auto_suffix';
+const VALID_QUICK_SAVE_POLICIES = new Set(['off', 'favorites', 'all']);
+const DEFAULT_QUICK_SAVE_POLICY = 'favorites';
+const MAX_FAVORITE_DEVICE_IDS = 200;
 const DEFAULT_HOST_CLIPBOARD_SYNC = Object.freeze({
   paused: false,
   excludePasswords: true,
 });
 const normalizedRoomDirectoryEntries = new WeakSet();
+
+function isValidQuickSavePolicy(value) {
+  return (
+    typeof value === 'string' &&
+    VALID_QUICK_SAVE_POLICIES.has(value.trim().toLowerCase())
+  );
+}
+
+function normalizeQuickSavePolicy(value, fallback = DEFAULT_QUICK_SAVE_POLICY) {
+  if (isValidQuickSavePolicy(value)) {
+    return value.trim().toLowerCase();
+  }
+  if (isValidQuickSavePolicy(fallback)) {
+    return fallback.trim().toLowerCase();
+  }
+  return DEFAULT_QUICK_SAVE_POLICY;
+}
+
+function normalizeFavoriteDeviceIds(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const clean = entry.trim();
+    if (!isSafeDeviceKey(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= MAX_FAVORITE_DEVICE_IDS) break;
+  }
+  return out;
+}
+
+function resolveRoomQuickSavePolicy(roomSettings) {
+  if (roomSettings && typeof roomSettings === 'object') {
+    if (isValidQuickSavePolicy(roomSettings.quickSavePolicy)) {
+      return roomSettings.quickSavePolicy.trim().toLowerCase();
+    }
+    if (typeof roomSettings.requireReceiveReview === 'boolean') {
+      return roomSettings.requireReceiveReview ? 'off' : 'all';
+    }
+  }
+  return DEFAULT_QUICK_SAVE_POLICY;
+}
+
+function isReceiveReviewRequiredForRequester(roomSettings, requester) {
+  if (requester && requester.isHost) {
+    return false;
+  }
+  const policy = resolveRoomQuickSavePolicy(roomSettings);
+  if (policy === 'all') {
+    return false;
+  }
+  if (policy === 'off') {
+    return true;
+  }
+  const deviceId =
+    typeof requester?.deviceId === 'string' ? requester.deviceId.trim() : '';
+  if (!deviceId) {
+    return true;
+  }
+  const favorites = normalizeFavoriteDeviceIds(roomSettings?.favoriteDeviceIds);
+  return !favorites.includes(deviceId);
+}
 
 function normalizeHostClipboardSync(
   raw,
@@ -392,6 +459,8 @@ class StateStore {
         allowClipboard: true,
         collisionPolicy: DEFAULT_COLLISION_POLICY,
         requireReceiveReview: false,
+        quickSavePolicy: DEFAULT_QUICK_SAVE_POLICY,
+        favoriteDeviceIds: [],
         allowRemoteMediaControl: false,
         allowRemoteHostCommands: false,
         remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
@@ -1074,9 +1143,26 @@ class StateStore {
           this.state.roomSettings.collisionPolicy =
             parsed.roomSettings.collisionPolicy.trim().toLowerCase();
         }
-        if (typeof parsed.roomSettings.requireReceiveReview === 'boolean') {
+        if (isValidQuickSavePolicy(parsed.roomSettings.quickSavePolicy)) {
+          const normalizedPolicy = normalizeQuickSavePolicy(
+            parsed.roomSettings.quickSavePolicy,
+          );
+          this.state.roomSettings.quickSavePolicy = normalizedPolicy;
+          this.state.roomSettings.requireReceiveReview =
+            normalizedPolicy === 'off';
+        } else if (
+          typeof parsed.roomSettings.requireReceiveReview === 'boolean'
+        ) {
           this.state.roomSettings.requireReceiveReview =
             parsed.roomSettings.requireReceiveReview;
+          this.state.roomSettings.quickSavePolicy = parsed.roomSettings
+            .requireReceiveReview
+            ? 'off'
+            : 'all';
+        }
+        if (Array.isArray(parsed.roomSettings.favoriteDeviceIds)) {
+          this.state.roomSettings.favoriteDeviceIds =
+            normalizeFavoriteDeviceIds(parsed.roomSettings.favoriteDeviceIds);
         }
         if (typeof parsed.roomSettings.allowRemoteMediaControl === 'boolean') {
           this.state.roomSettings.allowRemoteMediaControl =
@@ -1508,8 +1594,11 @@ class StateStore {
         )
           ? this.state.roomSettings.collisionPolicy
           : DEFAULT_COLLISION_POLICY,
-        requireReceiveReview: Boolean(
-          this.state.roomSettings?.requireReceiveReview,
+        requireReceiveReview:
+          resolveRoomQuickSavePolicy(this.state.roomSettings) === 'off',
+        quickSavePolicy: resolveRoomQuickSavePolicy(this.state.roomSettings),
+        favoriteDeviceIds: normalizeFavoriteDeviceIds(
+          this.state.roomSettings?.favoriteDeviceIds,
         ),
         allowRemoteMediaControl: Boolean(
           this.state.roomSettings?.allowRemoteMediaControl,
@@ -1735,6 +1824,13 @@ module.exports = {
   detectCaseInsensitiveFilesystem,
   normalizeTargetedFileKey,
   sanitizeRoomAlias,
+  isValidQuickSavePolicy,
+  normalizeQuickSavePolicy,
+  normalizeFavoriteDeviceIds,
+  resolveRoomQuickSavePolicy,
+  isReceiveReviewRequiredForRequester,
+  DEFAULT_QUICK_SAVE_POLICY,
+  MAX_FAVORITE_DEVICE_IDS,
   MAX_ROOM_DIRECTORY_ENTRIES,
   MAX_PINNED_CLIPS,
 };

@@ -7,6 +7,7 @@ import { getAuthHeaders } from '../utils/device';
 import { appendJoinTicket, mintJoinTicket } from '../utils/pairing';
 import { formatApiError, isCapabilitySupported } from '../utils/serverCapabilities';
 import type { PickVaultFolderResult, RoomSettings } from '../hooks/useWebSocket';
+import { resolveRoomQuickSavePolicy, type QuickSavePolicy } from '../utils/directPrefs';
 import {
   DEFAULT_HOST_CLIPBOARD_SYNC_POLICY,
   type HostClipboardSyncState,
@@ -342,12 +343,12 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     setDefaultFolderError('');
   }
 
-  const requireReceiveReview = Boolean(roomSettings?.requireReceiveReview);
-  const [localRequireReceiveReview, setLocalRequireReceiveReview] = useState(requireReceiveReview);
-  const [prevRequireReceiveReview, setPrevRequireReceiveReview] = useState(requireReceiveReview);
-  if (requireReceiveReview !== prevRequireReceiveReview) {
-    setPrevRequireReceiveReview(requireReceiveReview);
-    setLocalRequireReceiveReview(requireReceiveReview);
+  const quickSavePolicy = resolveRoomQuickSavePolicy(roomSettings);
+  const [localQuickSavePolicy, setLocalQuickSavePolicy] = useState<QuickSavePolicy>(quickSavePolicy);
+  const [prevQuickSavePolicy, setPrevQuickSavePolicy] = useState<QuickSavePolicy>(quickSavePolicy);
+  if (quickSavePolicy !== prevQuickSavePolicy) {
+    setPrevQuickSavePolicy(quickSavePolicy);
+    setLocalQuickSavePolicy(quickSavePolicy);
   }
 
   useEffect(() => {
@@ -1371,17 +1372,20 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
     }
   };
 
-  const handleToggleReceiveReview = async () => {
-    if (!onUpdateRoomSettings) return;
-    const next = !localRequireReceiveReview;
-    setLocalRequireReceiveReview(next);
+  const handleChangeQuickSavePolicy = async (next: QuickSavePolicy) => {
+    if (!onUpdateRoomSettings || next === localQuickSavePolicy) return;
+    const prev = localQuickSavePolicy;
+    setLocalQuickSavePolicy(next);
     try {
-      const ok = await onUpdateRoomSettings({ requireReceiveReview: next });
+      const ok = await onUpdateRoomSettings({
+        quickSavePolicy: next,
+        requireReceiveReview: next === 'off',
+      });
       if (!ok) {
-        setLocalRequireReceiveReview(!next);
+        setLocalQuickSavePolicy(prev);
       }
     } catch {
-      setLocalRequireReceiveReview(!next);
+      setLocalQuickSavePolicy(prev);
       showToast(t('officeSecurity.receiveReviewSaveFailed'));
     }
   };
@@ -1719,7 +1723,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               customPin={customPin}
               localEnabled={localEnabled}
               localRequireApproval={localRequireApproval}
-              localRequireReceiveReview={localRequireReceiveReview}
+              localQuickSavePolicy={localQuickSavePolicy}
               defaultFolderInput={defaultFolderInput}
               isSavingDefaultFolder={isSavingDefaultFolder}
               isPickingDefaultFolder={isPickingDefaultFolder}
@@ -1753,7 +1757,7 @@ export const OfficeSecuritySettingsModal: React.FC<OfficeSecuritySettingsModalPr
               onSaveDefaultFolder={(e) => void handleSaveDefaultFolder(e)}
               onBrowseDefaultFolder={() => void handleBrowseDefaultFolder()}
               onSelectFolderPreset={(presetPath) => void handleSelectFolderPreset(presetPath)}
-              onToggleReceiveReview={() => void handleToggleReceiveReview()}
+              onChangeQuickSavePolicy={(policy) => void handleChangeQuickSavePolicy(policy)}
               onCustomLimitChange={setCustomLimit}
               onCustomLimitBlur={() => {
                 if (!isHost || !onUpdateRoomSettings) return;

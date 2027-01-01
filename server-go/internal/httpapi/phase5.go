@@ -82,12 +82,15 @@ func (s *Server) handleUploadPreflight(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rs := s.state.RoomSettings()
 	res, pfErr := s.preflight.CreateSession(preflight.CreateParams{
 		Files:                body.Files,
 		Sender:               body.Sender,
 		Requester:            s.preflightRequester(r),
 		DestinationDir:       store.Dir(),
-		RequireReceiveReview: s.state.RoomSettings().RequireReceiveReview,
+		RequireReceiveReview: rs.RequireReceiveReview,
+		QuickSavePolicy:      rs.QuickSavePolicy,
+		FavoriteDeviceIDs:    rs.FavoriteDeviceIDs,
 	})
 	if pfErr != nil {
 		writePreflightErr(w, pfErr)

@@ -1150,9 +1150,12 @@ function createFilesRouter(options) {
         const body = req.body || {};
         const requester = getPreflightRequester(req);
         const state = stateStore.getState();
-        const requireReceiveReview = Boolean(
-          state?.roomSettings?.requireReceiveReview,
-        );
+        const roomSettings = state?.roomSettings || {};
+        const requireReceiveReview = Boolean(roomSettings.requireReceiveReview);
+        const quickSavePolicy = roomSettings.quickSavePolicy;
+        const favoriteDeviceIds = Array.isArray(roomSettings.favoriteDeviceIds)
+          ? roomSettings.favoriteDeviceIds
+          : [];
         const activeDir = path.resolve(resolveUploadsDir());
 
         const filesList = Array.isArray(body.files) ? body.files : null;
@@ -1190,6 +1193,8 @@ function createFilesRouter(options) {
           isHost: requester.isHost,
           destinationDir: activeDir,
           requireReceiveReview,
+          quickSavePolicy,
+          favoriteDeviceIds,
         });
 
         if (!result.ok) {

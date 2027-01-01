@@ -3451,6 +3451,8 @@ async function updateRoomClipboardSetting(allowClipboard) {
       allowClipboard: true,
       collisionPolicy: 'auto_suffix',
       requireReceiveReview: false,
+      quickSavePolicy: 'favorites',
+      favoriteDeviceIds: [],
       allowRemoteMediaControl: false,
     };
   }
@@ -3476,6 +3478,8 @@ async function revokeRemoteInputSetting() {
       allowClipboard: true,
       collisionPolicy: 'auto_suffix',
       requireReceiveReview: false,
+      quickSavePolicy: 'favorites',
+      favoriteDeviceIds: [],
       allowRemoteMediaControl: false,
       allowRemoteInput: false,
     };

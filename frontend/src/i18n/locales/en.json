@@ -405,8 +405,6 @@
   "officeSecurity.saveFolderDesc": "Default folder on this computer where incoming files are saved.",
   "officeSecurity.saveFolderRequired": "Please enter a directory path",
   "officeSecurity.saveFolderUpdateFailed": "Could not update save folder",
-  "officeSecurity.receiveReviewTitle": "Per-Transfer Receive Review",
-  "officeSecurity.receiveReviewDesc": "Always prompt before saving incoming transfers so you can pick a folder, rename files, or resolve duplicates.",
   "officeSecurity.receiveReviewSaveFailed": "Failed to update receive review setting",
   "officeSecurity.tlsFingerprintLabel": "Local HTTPS SHA-256 Fingerprint",
   "officeSecurity.auditLogTitle": "Security Audit Log",
@@ -1853,5 +1851,14 @@
   "app.iosShortcutUrlCopied": "Upload URL copied to clipboard",
   "app.iosShortcutCopyToken": "Copy Token",
   "app.iosShortcutTokenCopied": "Shortcut token copied to clipboard",
-  "app.iosShortcutTokenReady": "Shortcut token ready"
+  "app.iosShortcutTokenReady": "Shortcut token ready",
+  "quickSave.off": "Off",
+  "quickSave.favorites": "Favorites",
+  "quickSave.all": "All",
+  "officeSecurity.quickSaveTitle": "Vault Quick Save",
+  "officeSecurity.quickSaveDesc": "Auto-save non-colliding Vault uploads by peer. Duplicate names always require review.",
+  "officeSecurity.quickSaveHintOff": "All Vault uploads from other peers pause for review.",
+  "officeSecurity.quickSaveHintFavorites": "Favorited peers auto-save; others pause for review.",
+  "officeSecurity.quickSaveHintAll": "All connected peers auto-save non-colliding uploads.",
+  "roomDirectory.quickSaveLabel": "Quick Save"
 }

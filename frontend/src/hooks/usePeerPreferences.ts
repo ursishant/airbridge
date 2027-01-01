@@ -34,6 +34,21 @@ export interface UsePeerPreferencesOptions {
    */
   hydratedPeerPreferences?: PeerPreference[] | null;
   debounceMs?: number;
+  isHost?: boolean;
+  syncedHostFavoriteDeviceIds?: string[];
+  onSyncHostFavorites?: (favoriteDeviceIds: string[]) => Promise<boolean> | void;
+}
+
+export function extractFavoriteDeviceIds(
+  preferences: Record<string, PeerPreference>
+): string[] {
+  return Array.from(
+    new Set(
+      Object.values(preferences)
+        .filter((pref) => pref?.isFavorite && pref.deviceId?.trim())
+        .map((pref) => pref.deviceId.trim())
+    )
+  ).sort();
 }
 
 export interface BuildPeerPreferenceOptions {
@@ -78,6 +93,9 @@ export function usePeerPreferences(
   const hasSharedHydration = options?.hydratedPeerPreferences !== undefined;
   const sharedHydrated = options?.hydratedPeerPreferences ?? null;
   const debounceMs = options?.debounceMs ?? PEER_PREFERENCES_SYNC_DEBOUNCE_MS;
+  const isHost = Boolean(options?.isHost);
+  const syncedHostFavoriteDeviceIds = options?.syncedHostFavoriteDeviceIds;
+  const onSyncHostFavorites = options?.onSyncHostFavorites;
 
   const [standaloneHydrated, setStandaloneHydrated] = useState<PeerPreference[] | null>(null);
   const [overrides, setOverrides] = useState<Record<string, PeerPreference | null>>({});
@@ -99,10 +117,37 @@ export function usePeerPreferences(
 
   const prefsRef = useRef<Record<string, PeerPreference>>({});
   const controllerRef = useRef<PeerPreferenceSyncController | null>(null);
+  const hostSyncRef = useRef({ isHost, onSyncHostFavorites, hydrated: false });
 
   useEffect(() => {
     prefsRef.current = peerPreferences;
   }, [peerPreferences]);
+
+  useEffect(() => {
+    hostSyncRef.current.isHost = isHost;
+    hostSyncRef.current.onSyncHostFavorites = onSyncHostFavorites;
+  }, [isHost, onSyncHostFavorites]);
+
+  const syncHostFavoritesIfNeeded = useCallback(
+    (nextSnapshot: Record<string, PeerPreference>) => {
+      if (hostSyncRef.current.isHost && hostSyncRef.current.onSyncHostFavorites) {
+        void hostSyncRef.current.onSyncHostFavorites(extractFavoriteDeviceIds(nextSnapshot));
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!isHost || !isHydrated || !onSyncHostFavorites || hostSyncRef.current.hydrated) return;
+    hostSyncRef.current.hydrated = true;
+    const localIds = extractFavoriteDeviceIds(prefsRef.current);
+    const serverIds = Array.isArray(syncedHostFavoriteDeviceIds)
+      ? [...syncedHostFavoriteDeviceIds].sort()
+      : [];
+    if (localIds.length > 0 && localIds.join('\0') !== serverIds.join('\0')) {
+      void onSyncHostFavorites(localIds);
+    }
+  }, [isHost, isHydrated, onSyncHostFavorites, syncedHostFavoriteDeviceIds]);
 
   // Fallback mount hydration when used standalone without shared useWebSocket hydration
   useEffect(() => {
@@ -228,9 +273,10 @@ export function usePeerPreferences(
       });
 
       await commitPeerPreference(deviceId, nextPreference, controller);
+      syncHostFavoritesIfNeeded(prefsRef.current);
       return nextIsFavorite;
     },
-    [commitPeerPreference]
+    [commitPeerPreference, syncHostFavoritesIfNeeded]
   );
 
   const setPeerNickname = useCallback(
@@ -280,8 +326,9 @@ export function usePeerPreferences(
         : null;
 
       await commitPeerPreference(deviceId, nextPreference, controller);
+      syncHostFavoritesIfNeeded(prefsRef.current);
     },
-    [commitPeerPreference]
+    [commitPeerPreference, syncHostFavoritesIfNeeded]
   );
 
   const restorePeerPreference = useCallback(async (snapshot: PeerPreference): Promise<void> => {
@@ -310,7 +357,8 @@ export function usePeerPreferences(
     } else {
       await putPeerPreference(restored);
     }
-  }, []);
+    syncHostFavoritesIfNeeded(prefsRef.current);
+  }, [syncHostFavoritesIfNeeded]);
 
   return {
     peerPreferences,

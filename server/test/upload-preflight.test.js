@@ -113,6 +113,17 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
     const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
 
     try {
+      // Explicitly disable review via legacy requireReceiveReview=false (maps to quickSavePolicy='all')
+      const initAll = await fetch(`${baseUrl}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ requireReceiveReview: false }),
+      });
+      assert.equal(initAll.status, 200);
+      const initAllData = await initAll.json();
+      assert.equal(initAllData.roomSettings.quickSavePolicy, 'all');
+      assert.equal(initAllData.roomSettings.requireReceiveReview, false);
+
       // Non-colliding preflight returns immediate approved token
       const preRes = await fetch(`${baseUrl}/api/upload-preflight`, {
         method: 'POST',
@@ -168,12 +179,14 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
       assert.equal(hostToggle.status, 200);
       const toggleData = await hostToggle.json();
       assert.equal(toggleData.roomSettings.requireReceiveReview, true);
+      assert.equal(toggleData.roomSettings.quickSavePolicy, 'off');
 
       await stateStore.flush();
       const reloaded = new StateStore({
         appDataDir: process.env.AIRBRIDGE_DATA_DIR,
       });
       assert.equal(reloaded.getState().roomSettings.requireReceiveReview, true);
+      assert.equal(reloaded.getState().roomSettings.quickSavePolicy, 'off');
 
       // With requireReceiveReview on, even a non-colliding file returns pending
       const pendingRes = await fetch(`${baseUrl}/api/upload-preflight`, {
@@ -1516,6 +1529,254 @@ describe('Two-phase upload preflight, session folder override, and per-file conf
         method: 'POST',
         headers: hostHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ requireReceiveReview: false }),
+      });
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+
+  it('enforces 3-way quickSavePolicy (off, favorites, all), host favoriteDeviceIds sync, collision review, and legacy upgrade migration', async () => {
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${testServer.address().port}`;
+
+    try {
+      // Fresh StateStore defaults to quickSavePolicy='favorites'
+      const freshDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'airbridge-qs-fresh-'),
+      );
+      try {
+        const freshStore = new StateStore({ appDataDir: freshDir });
+        assert.equal(
+          freshStore.getState().roomSettings.quickSavePolicy,
+          'favorites',
+        );
+        assert.deepEqual(
+          freshStore.getState().roomSettings.favoriteDeviceIds,
+          [],
+        );
+
+        // Legacy upgrade migration: requireReceiveReview=true -> 'off', false -> 'all'
+        const legacyTrueDir = fs.mkdtempSync(
+          path.join(os.tmpdir(), 'airbridge-qs-legacy-true-'),
+        );
+        const legacyFalseDir = fs.mkdtempSync(
+          path.join(os.tmpdir(), 'airbridge-qs-legacy-false-'),
+        );
+        try {
+          fs.writeFileSync(
+            path.join(legacyTrueDir, '.airbridge_state.json'),
+            JSON.stringify({ roomSettings: { requireReceiveReview: true } }),
+          );
+          fs.writeFileSync(
+            path.join(legacyFalseDir, '.airbridge_state.json'),
+            JSON.stringify({ roomSettings: { requireReceiveReview: false } }),
+          );
+          const legacyTrue = new StateStore({ appDataDir: legacyTrueDir });
+          assert.equal(
+            legacyTrue.getState().roomSettings.quickSavePolicy,
+            'off',
+          );
+          assert.equal(
+            legacyTrue.getState().roomSettings.requireReceiveReview,
+            true,
+          );
+          const legacyFalse = new StateStore({ appDataDir: legacyFalseDir });
+          assert.equal(
+            legacyFalse.getState().roomSettings.quickSavePolicy,
+            'all',
+          );
+          assert.equal(
+            legacyFalse.getState().roomSettings.requireReceiveReview,
+            false,
+          );
+        } finally {
+          fs.rmSync(legacyTrueDir, { recursive: true, force: true });
+          fs.rmSync(legacyFalseDir, { recursive: true, force: true });
+        }
+      } finally {
+        fs.rmSync(freshDir, { recursive: true, force: true });
+      }
+
+      // Non-host peer cannot change quickSavePolicy or favoriteDeviceIds
+      const peerForbidden = await fetch(`${baseUrl}/api/office/room-settings`, {
+        method: 'POST',
+        headers: peerHeaders('dev_fav_phone', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          quickSavePolicy: 'all',
+          favoriteDeviceIds: ['dev_fav_phone'],
+        }),
+      });
+      assert.equal(peerForbidden.status, 403);
+
+      // Invalid policy rejected with 400
+      const invalidPolicy = await fetch(`${baseUrl}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ quickSavePolicy: 'invalid_mode' }),
+      });
+      assert.equal(invalidPolicy.status, 400);
+
+      // Host sets quickSavePolicy='favorites' and favorites dev_fav_phone
+      const setFavRes = await fetch(`${baseUrl}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          quickSavePolicy: 'favorites',
+          favoriteDeviceIds: ['dev_fav_phone', 'dev_fav_phone', '  '],
+        }),
+      });
+      assert.equal(setFavRes.status, 200);
+      const setFavData = await setFavRes.json();
+      assert.equal(setFavData.roomSettings.quickSavePolicy, 'favorites');
+      assert.deepEqual(setFavData.roomSettings.favoriteDeviceIds, [
+        'dev_fav_phone',
+      ]);
+
+      await stateStore.flush();
+      const reloaded = new StateStore({
+        appDataDir: process.env.AIRBRIDGE_DATA_DIR,
+      });
+      assert.equal(
+        reloaded.getState().roomSettings.quickSavePolicy,
+        'favorites',
+      );
+      assert.deepEqual(reloaded.getState().roomSettings.favoriteDeviceIds, [
+        'dev_fav_phone',
+      ]);
+
+      // Seed colliding file
+      fs.writeFileSync(
+        path.join(serverModule.UPLOADS_DIR, 'qs_existing.txt'),
+        'already-here',
+      );
+
+      // 1. Favorited phone non-colliding upload -> immediate 'approved'
+      const favOk = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_fav_phone', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          sender: 'My Phone',
+          files: [{ relativePath: 'qs_fresh_photo.jpg', size: 128 }],
+        }),
+      });
+      assert.equal(favOk.status, 200);
+      const favOkData = await favOk.json();
+      assert.equal(favOkData.status, 'approved');
+      assert.ok(favOkData.transferToken);
+
+      // 2. Favorited phone colliding upload -> pauses in 'pending'
+      const favCollide = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_fav_phone', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          sender: 'My Phone',
+          files: [{ relativePath: 'qs_existing.txt', size: 16 }],
+        }),
+      });
+      assert.equal(favCollide.status, 200);
+      const favCollideData = await favCollide.json();
+      assert.equal(favCollideData.status, 'pending');
+      assert.equal(favCollideData.collisionCount, 1);
+
+      // 3. Loopback host colliding upload -> still fast-paths to 'approved'
+      const hostCollide = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          sender: 'Host Mac',
+          files: [{ relativePath: 'qs_existing.txt', size: 16 }],
+        }),
+      });
+      assert.equal(hostCollide.status, 200);
+      const hostCollideData = await hostCollide.json();
+      assert.equal(hostCollideData.status, 'approved');
+      assert.equal(hostCollideData.collisionCount, 1);
+
+      // 4. Unfavorited stranger spoofing favorite display name -> pauses in 'pending'
+      const stranger = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_stranger', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          sender: 'My Phone',
+          files: [{ relativePath: 'qs_stranger.txt', size: 10 }],
+        }),
+      });
+      assert.equal(stranger.status, 200);
+      const strangerData = await stranger.json();
+      assert.equal(strangerData.status, 'pending');
+
+      // 5. Setting quickSavePolicy='off' requires approval even for favorited phone
+      await fetch(`${baseUrl}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ quickSavePolicy: 'off' }),
+      });
+      const favOff = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_fav_phone', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          sender: 'My Phone',
+          files: [{ relativePath: 'qs_off_check.txt', size: 10 }],
+        }),
+      });
+      assert.equal((await favOff.json()).status, 'pending');
+
+      // 6. Setting quickSavePolicy='all' auto-accepts non-colliding uploads from any peer
+      await fetch(`${baseUrl}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ quickSavePolicy: 'all' }),
+      });
+      const strangerAll = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_stranger', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          sender: 'Guest',
+          files: [{ relativePath: 'qs_guest_all.txt', size: 10 }],
+        }),
+      });
+      assert.equal((await strangerAll.json()).status, 'approved');
+
+      // 7. Unfavoriting dev_fav_phone under 'favorites' re-enables review prompts
+      await fetch(`${baseUrl}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          quickSavePolicy: 'favorites',
+          favoriteDeviceIds: [],
+        }),
+      });
+      const unfavRes = await fetch(`${baseUrl}/api/upload-preflight`, {
+        method: 'POST',
+        headers: peerHeaders('dev_fav_phone', {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          sender: 'My Phone',
+          files: [{ relativePath: 'qs_after_unfav.txt', size: 10 }],
+        }),
+      });
+      assert.equal((await unfavRes.json()).status, 'pending');
+    } finally {
+      await fetch(`${baseUrl}/api/office/room-settings`, {
+        method: 'POST',
+        headers: hostHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          quickSavePolicy: 'favorites',
+          favoriteDeviceIds: [],
+        }),
       });
       await new Promise((resolve) => testServer.close(resolve));
     }

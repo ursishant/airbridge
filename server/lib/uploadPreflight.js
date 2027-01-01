@@ -13,6 +13,10 @@ const {
   validateFilenameSegment,
 } = require('./uploadPaths');
 const { normalizeCollisionPolicy } = require('./collisionPolicy');
+const {
+  isValidQuickSavePolicy,
+  normalizeFavoriteDeviceIds,
+} = require('./stateStore');
 const { mapWithConcurrency } = require('./concurrency');
 const {
   getNormalizedRemoteAddress,
@@ -482,6 +486,8 @@ function createUploadPreflightManager(options = {}) {
     isHost = false,
     destinationDir,
     requireReceiveReview = false,
+    quickSavePolicy = null,
+    favoriteDeviceIds = null,
     timeoutMs = null,
   }) {
     pruneSessions();
@@ -565,7 +571,24 @@ function createUploadPreflightManager(options = {}) {
     const now = Date.now();
     const sessionId = crypto.randomUUID();
     const defaultDestinationDisplay = sanitizeDisplayPath(uploadsRoot);
-    const needsReview = Boolean(requireReceiveReview) || collisionCount > 0;
+    let policyRequiresReview;
+    if (isValidQuickSavePolicy(quickSavePolicy)) {
+      const normalizedPolicy = quickSavePolicy.trim().toLowerCase();
+      if (normalizedPolicy === 'all') {
+        policyRequiresReview = false;
+      } else if (normalizedPolicy === 'off') {
+        policyRequiresReview = true;
+      } else {
+        const cleanDeviceId =
+          typeof deviceId === 'string' ? deviceId.trim() : '';
+        const favorites = normalizeFavoriteDeviceIds(favoriteDeviceIds);
+        policyRequiresReview =
+          !cleanDeviceId || !favorites.includes(cleanDeviceId);
+      }
+    } else {
+      policyRequiresReview = Boolean(requireReceiveReview);
+    }
+    const needsReview = !isHost && (policyRequiresReview || collisionCount > 0);
     const effectivePendingTimeoutMs = resolvePositiveTimeout(
       timeoutMs,
       'AIRBRIDGE_PREFLIGHT_TIMEOUT_MS',
@@ -597,7 +620,7 @@ function createUploadPreflightManager(options = {}) {
         totalApprovedCount,
         completedApprovedCount: 0,
         totalBytes,
-        collisionCount: 0,
+        collisionCount,
         renames: new Map(),
         conflictActions: new Map(),
         createdAt: now,
@@ -613,7 +636,7 @@ function createUploadPreflightManager(options = {}) {
         transferToken,
         destinationDisplay: defaultDestinationDisplay,
         expiresAt: session.expiresAt,
-        collisionCount: 0,
+        collisionCount,
         files: normalizedFiles,
       };
     }
@@ -633,7 +656,7 @@ function createUploadPreflightManager(options = {}) {
       defaultDestinationDisplay,
       destinationDir: uploadsRoot,
       destinationDisplay: defaultDestinationDisplay,
-      requireReceiveReview: Boolean(requireReceiveReview),
+      requireReceiveReview: policyRequiresReview,
       files: normalizedFiles,
       totalBytes,
       collisionCount,
@@ -1199,10 +1222,11 @@ function verifyUploadPreflightRequest({
   const fallbackPolicy = normalizeCollisionPolicy(
     roomSettings?.collisionPolicy,
   );
+  const requester = getPreflightRequester(req);
   const requireReceiveReview = Boolean(roomSettings?.requireReceiveReview);
   const verified = uploadPreflightManager.verifyTransferToken(
     extractPreflightToken(req),
-    getPreflightRequester(req),
+    requester,
     { required: requireReceiveReview },
   );
   if (!verified.ok) {

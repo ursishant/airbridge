@@ -276,6 +276,8 @@ export interface RoomSettings {
   allowClipboard: boolean;
   collisionPolicy?: CollisionPolicy;
   requireReceiveReview?: boolean;
+  quickSavePolicy?: 'off' | 'favorites' | 'all';
+  favoriteDeviceIds?: string[];
   allowRemoteMediaControl?: boolean;
   allowRemoteHostCommands?: boolean;
   remoteHostCommandPresets?: RemoteHostCommandPresetFlags;
@@ -629,6 +631,8 @@ export function useWebSocket(options?: UseWebSocketOptions) {
     allowClipboard: true,
     collisionPolicy: 'auto_suffix',
     requireReceiveReview: false,
+    quickSavePolicy: 'favorites',
+    favoriteDeviceIds: [],
     allowRemoteMediaControl: false,
     allowRemoteInput: false,
   };

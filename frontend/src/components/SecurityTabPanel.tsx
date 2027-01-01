@@ -18,6 +18,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { RoomSettings } from '../hooks/useWebSocket';
+import type { QuickSavePolicy } from '../utils/directPrefs';
 import { getPairingApprovalCode } from '../utils/verificationCode';
 import type { HostClipboardStatus } from '../utils/networkDiagnostics';
 import type { TabPanelProps } from '../hooks/useTabList';
@@ -49,7 +50,7 @@ export interface SecurityTabPanelProps {
   customPin: string;
   localEnabled: boolean;
   localRequireApproval: boolean;
-  localRequireReceiveReview: boolean;
+  localQuickSavePolicy: QuickSavePolicy;
   defaultFolderInput: string;
   isSavingDefaultFolder: boolean;
   isPickingDefaultFolder?: boolean;
@@ -78,7 +79,7 @@ export interface SecurityTabPanelProps {
   onSaveDefaultFolder: (e: React.SubmitEvent<HTMLFormElement>) => void;
   onBrowseDefaultFolder?: () => void;
   onSelectFolderPreset?: (presetPath: string) => void;
-  onToggleReceiveReview: () => void;
+  onChangeQuickSavePolicy: (policy: QuickSavePolicy) => void;
   onCustomLimitChange: (value: string) => void;
   onCustomLimitBlur: () => void;
   onSelectRoomLimitPreset: (val: number) => void;
@@ -102,7 +103,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   customPin,
   localEnabled,
   localRequireApproval,
-  localRequireReceiveReview,
+  localQuickSavePolicy,
   defaultFolderInput,
   isSavingDefaultFolder,
   isPickingDefaultFolder = false,
@@ -129,7 +130,7 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
   onSaveDefaultFolder,
   onBrowseDefaultFolder,
   onSelectFolderPreset,
-  onToggleReceiveReview,
+  onChangeQuickSavePolicy,
   onCustomLimitChange,
   onCustomLimitBlur,
   onSelectRoomLimitPreset,
@@ -329,14 +330,67 @@ export const SecurityTabPanel: React.FC<SecurityTabPanelProps> = ({
           )}
 
           {hasUpdateRoomSettings && (
-            <ToggleCard
-              title={t('officeSecurity.receiveReviewTitle')}
-              description={t('officeSecurity.receiveReviewDesc')}
-              icon={<Inbox className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8]" />}
-              checked={localRequireReceiveReview}
-              onChange={onToggleReceiveReview}
-              tone="accent"
-            />
+            <div
+              data-testid="vault-quick-save-policy-section"
+              className="rounded-xl p-3 bg-black/[0.025] dark:bg-white/[0.03] border border-black/[0.06] dark:border-white/[0.08] space-y-2.5"
+            >
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5 shrink-0" aria-hidden="true">
+                  <Inbox className="w-4 h-4 text-[var(--accent)] dark:text-[#38BDF8]" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p
+                    id="vault-quick-save-policy-label"
+                    className="text-xs font-semibold text-[#0F1115] dark:text-white"
+                  >
+                    {t('officeSecurity.quickSaveTitle')}
+                  </p>
+                  <p className="text-[11px] text-[var(--text-tertiary)] dark:text-[#94A3B8] mt-0.5">
+                    {t('officeSecurity.quickSaveDesc')}
+                  </p>
+                </div>
+              </div>
+              <div
+                role="radiogroup"
+                aria-labelledby="vault-quick-save-policy-label"
+                data-testid="vault-quick-save-policy-group"
+                className="grid grid-cols-3 gap-1.5"
+              >
+                {(
+                  [
+                    { value: 'off', label: t('quickSave.off') },
+                    { value: 'favorites', label: t('quickSave.favorites') },
+                    { value: 'all', label: t('quickSave.all') },
+                  ] as const
+                ).map((option) => {
+                  const active = localQuickSavePolicy === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`vault-quick-save-option-${option.value}`}
+                      onClick={() => onChangeQuickSavePolicy(option.value)}
+                      className={`apple-press min-h-[36px] px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#111827] text-white dark:bg-[#FAFAFA] dark:text-[#111113] border-transparent'
+                          : 'bg-transparent border-ab-inputBorder text-[var(--text-secondary)] dark:text-[#CBD5E1] hover:text-[#0F1115] dark:hover:text-white'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-[var(--text-tertiary)] dark:text-[#94A3B8]">
+                {localQuickSavePolicy === 'off'
+                  ? t('officeSecurity.quickSaveHintOff')
+                  : localQuickSavePolicy === 'favorites'
+                    ? t('officeSecurity.quickSaveHintFavorites')
+                    : t('officeSecurity.quickSaveHintAll')}
+              </p>
+            </div>
           )}
         </div>
       )}

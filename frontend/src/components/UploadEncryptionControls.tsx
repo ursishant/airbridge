@@ -1,7 +1,11 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { Lock, Unlock } from 'lucide-react';
 import { useTranslation } from '../i18n';
-import { PassphraseInput } from './PassphraseInput';
+import { InlineLoadingShell } from './LoadingShells';
+
+const LazyPassphraseInput = React.lazy(() =>
+  import('./PassphraseInput').then((mod) => ({ default: mod.PassphraseInput }))
+);
 
 export interface UploadEncryptionToggleProps {
   encryptEnabled: boolean;
@@ -88,13 +92,15 @@ export const UploadEncryptionPanel: React.FC<UploadEncryptionPanelProps> = ({
         }
         data-testid="upload-encrypt-passphrase-panel"
       >
-        <PassphraseInput
-          size="sm"
-          value={encryptPassphrase}
-          onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
-          placeholder={t('stagingQueue.passphrasePlaceholder')}
-          aria-label={t('stagingQueue.passphrasePlaceholder')}
-        />
+        <Suspense fallback={<InlineLoadingShell title={t('stagingQueue.passphrasePlaceholder')} />}>
+          <LazyPassphraseInput
+            size="sm"
+            value={encryptPassphrase}
+            onChange={(e) => onChangeEncryptPassphrase?.(e.target.value)}
+            placeholder={t('stagingQueue.passphrasePlaceholder')}
+            aria-label={t('stagingQueue.passphrasePlaceholder')}
+          />
+        </Suspense>
         <p
           className={`text-[11px]${isStaging ? '' : ' text-center'}`}
           style={{ color: 'var(--text-tertiary)' }}

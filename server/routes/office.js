@@ -6,6 +6,12 @@ const {
   normalizeCollisionPolicy,
 } = require('../lib/collisionPolicy');
 const {
+  DEFAULT_QUICK_SAVE_POLICY,
+  isValidQuickSavePolicy,
+  normalizeQuickSavePolicy,
+  normalizeFavoriteDeviceIds,
+} = require('../lib/stateStore');
+const {
   DEFAULT_REMOTE_HOST_COMMAND_PRESETS,
   normalizeRemoteHostCommandPresets,
 } = require('../lib/osHostCommands');
@@ -1222,6 +1228,8 @@ function createOfficeRouter(options) {
         allowClipboard: true,
         collisionPolicy: 'auto_suffix',
         requireReceiveReview: false,
+        quickSavePolicy: DEFAULT_QUICK_SAVE_POLICY,
+        favoriteDeviceIds: [],
         allowRemoteMediaControl: false,
         allowRemoteHostCommands: false,
         remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
@@ -1237,6 +1245,8 @@ function createOfficeRouter(options) {
       allowClipboard,
       collisionPolicy,
       requireReceiveReview,
+      quickSavePolicy,
+      favoriteDeviceIds,
       allowRemoteMediaControl,
       allowRemoteHostCommands,
       remoteHostCommandPresets,
@@ -1264,8 +1274,30 @@ function createOfficeRouter(options) {
       state.roomSettings.allowChat = allowChat;
     if (typeof allowClipboard === 'boolean')
       state.roomSettings.allowClipboard = allowClipboard;
-    if (typeof requireReceiveReview === 'boolean')
+    if (quickSavePolicy !== undefined) {
+      if (!isValidQuickSavePolicy(quickSavePolicy)) {
+        return res.status(400).json({
+          error: 'quickSavePolicy must be off, favorites, or all',
+        });
+      }
+      const normalizedQuickSave = normalizeQuickSavePolicy(quickSavePolicy);
+      state.roomSettings.quickSavePolicy = normalizedQuickSave;
+      state.roomSettings.requireReceiveReview = normalizedQuickSave === 'off';
+    } else if (typeof requireReceiveReview === 'boolean') {
       state.roomSettings.requireReceiveReview = requireReceiveReview;
+      state.roomSettings.quickSavePolicy = requireReceiveReview ? 'off' : 'all';
+    }
+    if (favoriteDeviceIds !== undefined) {
+      if (!Array.isArray(favoriteDeviceIds)) {
+        return res.status(400).json({
+          error: 'favoriteDeviceIds must be an array of device IDs',
+        });
+      }
+      state.roomSettings.favoriteDeviceIds =
+        normalizeFavoriteDeviceIds(favoriteDeviceIds);
+    } else if (!Array.isArray(state.roomSettings.favoriteDeviceIds)) {
+      state.roomSettings.favoriteDeviceIds = [];
+    }
     if (typeof allowRemoteMediaControl === 'boolean')
       state.roomSettings.allowRemoteMediaControl = allowRemoteMediaControl;
     if (typeof allowRemoteHostCommands === 'boolean')

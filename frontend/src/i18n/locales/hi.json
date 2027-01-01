@@ -405,8 +405,6 @@
   "officeSecurity.saveFolderDesc": "इस कंप्यूटर का डिफ़ॉल्ट फ़ोल्डर जहाँ आने वाली फ़ाइलें सहेजी जाती हैं।",
   "officeSecurity.saveFolderRequired": "कृपया डायरेक्टरी पथ दर्ज करें",
   "officeSecurity.saveFolderUpdateFailed": "सेव फ़ोल्डर अपडेट नहीं किया जा सका",
-  "officeSecurity.receiveReviewTitle": "प्रति-ट्रांसफ़र रिसीव समीक्षा",
-  "officeSecurity.receiveReviewDesc": "आने वाले ट्रांसफ़र सहेजने से पहले हमेशा पूछें ताकि आप फ़ोल्डर चुन सकें, नाम बदल सकें या डुप्लिकेट हल कर सकें।",
   "officeSecurity.receiveReviewSaveFailed": "रिसीव समीक्षा सेटिंग अपडेट करने में विफल",
   "officeSecurity.tlsFingerprintLabel": "लोकल HTTPS SHA-256 फ़िंगरप्रिंट",
   "officeSecurity.auditLogTitle": "सुरक्षा ऑडिट लॉग",
@@ -1853,5 +1851,14 @@
   "app.iosShortcutUrlCopied": "अपलोड URL क्लिपबोर्ड पर कॉपी हो गया",
   "app.iosShortcutCopyToken": "टोकन कॉपी करें",
   "app.iosShortcutTokenCopied": "शॉर्टकट टोकन क्लिपबोर्ड पर कॉपी हो गया",
-  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है"
+  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है",
+  "quickSave.off": "बंद",
+  "quickSave.favorites": "पसंदीदा",
+  "quickSave.all": "सभी",
+  "officeSecurity.quickSaveTitle": "Vault क्विक सेव",
+  "officeSecurity.quickSaveDesc": "चुनें कि कौन से रूम डिवाइस बिना नाम टकराव वाले Vault अपलोड अपने आप सहेज सकते हैं। समान फ़ाइल नाम हमेशा समीक्षा के लिए रुकेंगे।",
+  "officeSecurity.quickSaveHintOff": "अन्य डिवाइस से आने वाले सभी Vault अपलोड मैन्युअल समीक्षा के लिए रुकेंगे।",
+  "officeSecurity.quickSaveHintFavorites": "पसंदीदा डिवाइस बिना टकराव वाले अपलोड अपने आप सहेजेंगे; अन्य डिवाइस समीक्षा के लिए रुकेंगे।",
+  "officeSecurity.quickSaveHintAll": "रूम में जुड़ा कोई भी डिवाइस बिना टकराव वाले Vault अपलोड अपने आप सहेज सकता है।",
+  "roomDirectory.quickSaveLabel": "Direct Drop क्विक सेव"
 }

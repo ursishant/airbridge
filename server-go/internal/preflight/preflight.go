@@ -129,6 +129,31 @@ type CreateParams struct {
 	Requester            Requester
 	DestinationDir       string
 	RequireReceiveReview bool
+	QuickSavePolicy      string
+	FavoriteDeviceIDs    []string
+}
+
+func requiresReviewByPolicy(params CreateParams) bool {
+	policy := strings.ToLower(strings.TrimSpace(params.QuickSavePolicy))
+	switch policy {
+	case "all":
+		return false
+	case "off":
+		return true
+	case "favorites":
+		cleanID := strings.TrimSpace(params.Requester.DeviceID)
+		if cleanID == "" {
+			return true
+		}
+		for _, fav := range params.FavoriteDeviceIDs {
+			if strings.TrimSpace(fav) == cleanID {
+				return false
+			}
+		}
+		return true
+	default:
+		return params.RequireReceiveReview
+	}
 }
 
 // CreateResult is returned by CreateSession.
@@ -723,7 +748,8 @@ func (m *Manager) CreateSession(params CreateParams) (CreateResult, *Error) {
 	sender := sanitizeSender(params.Sender)
 
 	// Loopback host uploads fast-path without blocking on self-approval.
-	needsReview := !params.Requester.IsHost && (params.RequireReceiveReview || collisionCount > 0)
+	policyRequiresReview := requiresReviewByPolicy(params)
+	needsReview := !params.Requester.IsHost && (policyRequiresReview || collisionCount > 0)
 
 	if !needsReview {
 		tok := randomHex(24)
@@ -778,7 +804,7 @@ func (m *Manager) CreateSession(params CreateParams) (CreateResult, *Error) {
 		defaultDestinationDisplay: defaultDisplay,
 		destinationDir:            uploadsRoot,
 		destinationDisplay:        defaultDisplay,
-		requireReceiveReview:      params.RequireReceiveReview,
+		requireReceiveReview:      policyRequiresReview,
 		files:                     evaluatedFiles,
 		totalBytes:                totalBytes,
 		collisionCount:            collisionCount,
