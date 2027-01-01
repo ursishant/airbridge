@@ -335,3 +335,107 @@ func TestShareFolderApprovalScopedToSubPath(t *testing.T) {
 		t.Fatalf("expected 200 alpha-file, got %d %q", okRes.StatusCode, string(okBody))
 	}
 }
+
+func TestShareTargetResolutionApprovalOrderAndRequestAccessErrors(t *testing.T) {
+	srv, upDir, _, sec := newPhase4TestServer(t)
+	hostTok := sec.HostSecret()
+
+	dirPath := filepath.Join(upDir, "TargetOrderFolder")
+	if err := os.MkdirAll(dirPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dirPath, "secret.txt"), []byte("targeted"), 0o644)
+	_ = os.WriteFile(filepath.Join(dirPath, "public.txt"), []byte("public"), 0o644)
+	_ = os.WriteFile(filepath.Join(upDir, "bundle-sibling.txt"), []byte("sibling"), 0o644)
+	sec.SetTargetedFile("TargetOrderFolder/secret.txt", security.TargetedMeta{RecipientIDs: []string{"dev_alice"}})
+
+	// Approval-required folder share: approval must run before targeted exclusion check.
+	cr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","path":"TargetOrderFolder","autoAccept":false}`)
+	var created map[string]any
+	_ = json.NewDecoder(cr.Body).Decode(&created)
+	cr.Body.Close()
+	if cr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", cr.StatusCode)
+	}
+	tok, _ := created["token"].(string)
+
+	dlRes, err := http.Get(srv.URL + "/api/share/" + tok + "/download?path=secret.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dlBody map[string]string
+	_ = json.NewDecoder(dlRes.Body).Decode(&dlBody)
+	dlRes.Body.Close()
+	if dlRes.StatusCode != http.StatusForbidden || dlBody["status"] != "approval_required" || dlBody["errorCode"] != "SHARE_APPROVAL_REQUIRED" {
+		t.Fatalf("expected 403 approval_required with SHARE_APPROVAL_REQUIRED before targeted 404, got %d %+v", dlRes.StatusCode, dlBody)
+	}
+
+	hdrRes, err := http.Get(srv.URL + "/api/share/" + tok + "/encrypted-header?path=secret.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hdrBody map[string]string
+	_ = json.NewDecoder(hdrRes.Body).Decode(&hdrBody)
+	hdrRes.Body.Close()
+	if hdrRes.StatusCode != http.StatusForbidden || hdrBody["status"] != "approval_required" || hdrBody["errorCode"] != "" {
+		t.Fatalf("expected 403 approval_required without errorCode before targeted 404, got %d %+v", hdrRes.StatusCode, hdrBody)
+	}
+
+	// Bundle share for request-access validation error shape checks (omits "status", includes SHARE_INVALID_ITEM_INDEX).
+	bCr := doHostJSON(t, http.MethodPost, srv.URL+"/api/share-links", hostTok, `{"mode":"send","paths":["TargetOrderFolder","bundle-sibling.txt"],"autoAccept":false}`)
+	var bundle map[string]any
+	_ = json.NewDecoder(bCr.Body).Decode(&bundle)
+	bCr.Body.Close()
+	if bCr.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 bundle, got %d", bCr.StatusCode)
+	}
+	bTok, _ := bundle["token"].(string)
+
+	postReqAccess := func(payload string) (int, map[string]any) {
+		t.Helper()
+		res, err := http.Post(srv.URL+"/api/share/"+bTok+"/request-access", "application/json", strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		res.Body.Close()
+		return res.StatusCode, out
+	}
+
+	// Out-of-range itemIndex -> 400 with SHARE_INVALID_ITEM_INDEX and no status field
+	code, body := postReqAccess(`{"action":"download","itemIndex":9}`)
+	if code != http.StatusBadRequest || body["errorCode"] != "SHARE_INVALID_ITEM_INDEX" {
+		t.Fatalf("expected 400 SHARE_INVALID_ITEM_INDEX, got %d %+v", code, body)
+	}
+	if _, hasStatus := body["status"]; hasStatus {
+		t.Fatalf("expected request-access invalid index error to omit status field, got %+v", body)
+	}
+
+	// Bundle subpath without itemIndex -> 400 with SHARE_INVALID_ITEM_INDEX and no status field
+	code, body = postReqAccess(`{"action":"download","path":"public.txt"}`)
+	if code != http.StatusBadRequest || body["errorCode"] != "SHARE_INVALID_ITEM_INDEX" {
+		t.Fatalf("expected 400 SHARE_INVALID_ITEM_INDEX for bundle subpath without itemIndex, got %d %+v", code, body)
+	}
+	if _, hasStatus := body["status"]; hasStatus {
+		t.Fatalf("expected request-access missing bundle index error to omit status field, got %+v", body)
+	}
+
+	// Dotfile subpath -> 403 without status field
+	code, body = postReqAccess(`{"action":"download","itemIndex":0,"path":".env"}`)
+	if code != http.StatusForbidden || body["error"] != "Forbidden path" {
+		t.Fatalf("expected 403 Forbidden path, got %d %+v", code, body)
+	}
+	if _, hasStatus := body["status"]; hasStatus {
+		t.Fatalf("expected request-access forbidden path error to omit status field, got %+v", body)
+	}
+
+	// Targeted file subpath -> 404 without status field
+	code, body = postReqAccess(`{"action":"download","itemIndex":0,"path":"secret.txt"}`)
+	if code != http.StatusNotFound || body["error"] != "The requested item was not found" {
+		t.Fatalf("expected 404 for targeted file, got %d %+v", code, body)
+	}
+	if _, hasStatus := body["status"]; hasStatus {
+		t.Fatalf("expected request-access targeted file error to omit status field, got %+v", body)
+	}
+}
