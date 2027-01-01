@@ -492,11 +492,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     },
     [onPreviewFileChange]
   );
-  const [localDownloadTimings] = useState<Record<string, TransferTimingRecord>>({});
-  const mergedDownloadTimings = useMemo(
-    () => ({ ...transferTimings, ...localDownloadTimings }),
-    [transferTimings, localDownloadTimings]
-  );
   const [viewMode, setViewMode] = useState<'table' | 'grid'>(defaultFileView);
   const [prevDefaultFileView, setPrevDefaultFileView] = useState<'table' | 'grid'>(defaultFileView);
   if (prevDefaultFileView !== defaultFileView) {
@@ -520,7 +515,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     error: null,
   });
   const [isRefreshingDir, setIsRefreshingDir] = useState(false);
-  const dirFilesPathRef = useRef<string>('');
   const dirFetchAbortRef = useRef<AbortController | null>(null);
   const dirRefreshTimerRef = useRef<number | null>(null);
   const [activeCategory, setActiveCategory] = useState<FilterCategory>('all');
@@ -578,13 +572,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     [scheduleFocus]
   );
 
-  const focusNewFolderBtn = useCallback(
-    () =>
-      scheduleFocus(() => newFolderBtnRef.current, {
-        fallback: () => vaultHeadingRef.current,
-      }),
-    [scheduleFocus]
-  );
+  const focusNewFolderBtn = () =>
+    scheduleFocus(() => newFolderBtnRef.current, { fallback: () => vaultHeadingRef.current });
 
   const focusBreadcrumbUp = useCallback(() => {
     scheduleFocus(
@@ -602,6 +591,17 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const handleBreadcrumbReady = useCallback(() => {
     if (pendingSubfolderFocusRef.current) focusBreadcrumbUp();
   }, [focusBreadcrumbUp]);
+
+  const showServerError = useCallback(
+    (serverError: string | undefined, fallback: string) => {
+      showToast(
+        serverError || fallback,
+        'error',
+        serverError ? { lang: getFallbackLang(locale, true) } : undefined
+      );
+    },
+    [locale, showToast]
+  );
   const canMutateVault = Boolean(serverInfo?.isHost) || roomSettings?.allowUploads !== false;
   const canCreateSnippet = canMutateVault;
 
@@ -642,25 +642,20 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     if (item.mode === 'receive') {
       setShareModalConfig({ mode: 'receive', linkId: item.id });
     } else {
-      const items =
+      const rawItems =
         Array.isArray(item.items) && item.items.length > 0
-          ? item.items.map((entry) => ({
-              relPath: entry.relPath,
-              name: entry.name,
-              size: entry.size,
-              isDirectory: entry.isDirectory,
-              fileCount: entry.fileCount ?? undefined,
-            }))
-          : [
-              {
-                relPath: item.path,
-                name: item.name,
-                size: item.size,
-                isDirectory: item.isDirectory,
-                fileCount: item.fileCount ?? undefined,
-              },
-            ];
-      setShareModalConfig({ mode: 'send', items });
+          ? item.items
+          : [{ ...item, relPath: item.path }];
+      setShareModalConfig({
+        mode: 'send',
+        items: rawItems.map((entry) => ({
+          relPath: entry.relPath,
+          name: entry.name,
+          size: entry.size,
+          isDirectory: entry.isDirectory,
+          fileCount: entry.fileCount ?? undefined,
+        })),
+      });
     }
   }, []);
   const {
@@ -788,6 +783,14 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       const controller = new AbortController();
       dirFetchAbortRef.current = controller;
 
+      const setDirError = (error: string) =>
+        setDirState((prev) => ({
+          path: normalized,
+          files: prev.path === normalized ? prev.files : [],
+          status: prev.path === normalized ? 'stale_error' : 'error',
+          error,
+        }));
+
       try {
         const { fetchVaultDirectoryListing } = await loadVaultExplorerActions();
         const result = await fetchVaultDirectoryListing(normalized, controller.signal);
@@ -798,15 +801,9 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
             onRefreshFiles();
             return;
           }
-          setDirState((prev) => ({
-            path: normalized,
-            files: prev.path === normalized ? prev.files : [],
-            status: prev.path === normalized ? 'stale_error' : 'error',
-            error: result.error || t('fileTransfer.openFolderFailed'),
-          }));
+          setDirError(result.error || t('fileTransfer.openFolderFailed'));
           return;
         }
-        dirFilesPathRef.current = normalized;
         setDirState({
           path: normalized,
           files: result.files,
@@ -815,12 +812,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         });
       } catch (err) {
         if (controller.signal.aborted || isAbortError(err)) return;
-        setDirState((prev) => ({
-          path: normalized,
-          files: prev.path === normalized ? prev.files : [],
-          status: prev.path === normalized ? 'stale_error' : 'error',
-          error: t('fileTransfer.loadFolderFailed'),
-        }));
+        setDirError(t('fileTransfer.loadFolderFailed'));
       } finally {
         if (!controller.signal.aborted) {
           setIsRefreshingDir(false);
@@ -839,7 +831,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   useEffect(() => {
     if (!currentDir) {
       dirFetchAbortRef.current?.abort();
-      dirFilesPathRef.current = '';
       return;
     }
     let cancelled = false;
@@ -867,13 +858,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         void fetchDirListing(currentDir);
       }, 250);
     };
-    window.addEventListener('airbridge_vault_changed', scheduleDirRefresh);
-    window.addEventListener('airbridge_file_deleted', scheduleDirRefresh);
-    window.addEventListener('airbridge_files_arrived', scheduleDirRefresh);
+    const events = ['airbridge_vault_changed', 'airbridge_file_deleted', 'airbridge_files_arrived'];
+    for (const ev of events) window.addEventListener(ev, scheduleDirRefresh);
     return () => {
-      window.removeEventListener('airbridge_vault_changed', scheduleDirRefresh);
-      window.removeEventListener('airbridge_file_deleted', scheduleDirRefresh);
-      window.removeEventListener('airbridge_files_arrived', scheduleDirRefresh);
+      for (const ev of events) window.removeEventListener(ev, scheduleDirRefresh);
       if (dirRefreshTimerRef.current !== null) {
         window.clearTimeout(dirRefreshTimerRef.current);
         dirRefreshTimerRef.current = null;
@@ -979,11 +967,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         focusNewFolderBtn();
         refreshActiveDir();
       } else {
-        showToast(
-          result.error || t('fileTransfer.createFolderFailed'),
-          'error',
-          result.error ? { lang: getFallbackLang(locale, true) } : undefined
-        );
+        showServerError(result.error, t('fileTransfer.createFolderFailed'));
       }
     } finally {
       setIsCreatingFolder(false);
@@ -1003,14 +987,10 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showToast(t('fileTransfer.movedOne', { name: leafName }), 'success');
         refreshActiveDir();
       } else {
-        showToast(
-          result.error || t('fileTransfer.moveFailed'),
-          'error',
-          result.error ? { lang: getFallbackLang(locale, true) } : undefined
-        );
+        showServerError(result.error, t('fileTransfer.moveFailed'));
       }
     },
-    [locale, refreshActiveDir, showToast, t]
+    [refreshActiveDir, showServerError, showToast, t]
   );
 
   const handleMoveModalComplete = useCallback(
@@ -1073,9 +1053,8 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         refreshActiveDir();
         return true;
       }
-      const serverError = result.error || '';
-      const errorMsg = serverError || fallbackError;
-      showToast(errorMsg, 'error', serverError ? { lang: getFallbackLang(locale, true) } : undefined);
+      const errorMsg = result.error || fallbackError;
+      showServerError(result.error, fallbackError);
       throw new Error(errorMsg);
     } catch (err) {
       if (err instanceof Error && err.message) {
@@ -1413,11 +1392,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         'AirBridge_Selected.zip'
       );
       if (!result.ok) {
-        showToast(
-          result.error || t('fileTransfer.bulkDownloadFailed'),
-          'error',
-          result.error ? { lang: getFallbackLang(locale, true) } : undefined
-        );
+        showServerError(result.error, t('fileTransfer.bulkDownloadFailed'));
       }
     } finally {
       setIsBulkDownloading(false);
@@ -1431,50 +1406,35 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   const executeBulkDelete = async (): Promise<boolean> => {
     const toDelete = getBulkDeleteFilenames(visibleSelectedFiles, filteredFiles);
     if (toDelete.length === 0) return true;
-    const fileByName = new Map(filteredFiles.map((f) => [f.name, f]));
-    const toDeleteRelPaths = toDelete.map((name) => {
-      const file = fileByName.get(name);
-      return file ? getVaultItemRelPath(file, currentDir) : currentDir ? `${currentDir}/${name}` : name;
-    });
     setIsBulkDeleting(true);
-    let totalDeleted = 0;
-    const deletedPaths: string[] = [];
     let failedError: string | null = null;
-    let failedErrorIsServer = false;
-    const pruneDeletedSelection = () => {
-      const deletedLeafNames = deletedPaths.map((p) => p.split('/').pop() || p);
-      if (currentDir) {
-        const deletedSet = new Set(deletedLeafNames);
-        setDirState((prev) =>
-          prev.path === currentDir
-            ? { ...prev, files: prev.files.filter((item) => !deletedSet.has(item.name)) }
-            : prev
-        );
-      } else {
-        onOptimisticRemove(deletedLeafNames);
-      }
-      setSelectedFiles((prev) => {
-        const next = new Set(prev);
-        for (const name of deletedLeafNames) next.delete(name);
-        return next;
-      });
-    };
-
     try {
-      const { bulkDeleteVaultItemsRequest } = await loadVaultExplorerActions();
-      const result = await bulkDeleteVaultItemsRequest(toDeleteRelPaths, MAX_BULK_DELETE_FILES);
-      deletedPaths.push(...result.deletedPaths);
-      totalDeleted = result.totalDeleted;
-      if (result.failed) {
-        failedErrorIsServer = Boolean(result.serverError);
-        failedError = result.serverError || t('fileTransfer.bulkDeleteFailed');
+      const { bulkDeleteVaultNamesRequest } = await loadVaultExplorerActions();
+      const { deletedLeafNames, totalDeleted, serverError, failed } =
+        await bulkDeleteVaultNamesRequest(toDelete, filteredFiles, currentDir, MAX_BULK_DELETE_FILES);
+      if (failed) {
+        failedError = serverError || t('fileTransfer.bulkDeleteFailed');
       }
 
-      if (deletedPaths.length > 0) {
-        pruneDeletedSelection();
+      if (deletedLeafNames.length > 0) {
+        if (currentDir) {
+          const deletedSet = new Set(deletedLeafNames);
+          setDirState((prev) =>
+            prev.path === currentDir
+              ? { ...prev, files: prev.files.filter((item) => !deletedSet.has(item.name)) }
+              : prev
+          );
+        } else {
+          onOptimisticRemove(deletedLeafNames);
+        }
+        setSelectedFiles((prev) => {
+          const next = new Set(prev);
+          for (const name of deletedLeafNames) next.delete(name);
+          return next;
+        });
       }
 
-      if (!failedError || deletedPaths.length > 0) {
+      if (!failedError || deletedLeafNames.length > 0) {
         refreshActiveDir();
       }
 
@@ -1486,7 +1446,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
         showToast(
           errorMessage,
           'error',
-          totalDeleted === 0 && failedErrorIsServer ? { lang: getFallbackLang(locale, true) } : undefined
+          totalDeleted === 0 && Boolean(serverError) ? { lang: getFallbackLang(locale, true) } : undefined
         );
         throw new Error(errorMessage);
       }
@@ -1501,10 +1461,6 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
       setSelectedFiles(new Set());
       return true;
     } catch (err) {
-      if (deletedPaths.length > 0 && !failedError) {
-        pruneDeletedSelection();
-        refreshActiveDir();
-      }
       if (failedError && err instanceof Error) {
         throw err;
       }
@@ -1580,17 +1536,16 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     count: visibleSelectedFiles.size,
     msg: '',
   }));
-  if (explorerStatus.dir !== currentDir) {
+  if (explorerStatus.dir !== currentDir || explorerStatus.count !== visibleSelectedFiles.size) {
     setExplorerStatus({
       dir: currentDir,
       count: visibleSelectedFiles.size,
-      msg: currentDir ? activeFolderLabel : t('fileTransfer.sharedVault'),
-    });
-  } else if (explorerStatus.count !== visibleSelectedFiles.size) {
-    setExplorerStatus({
-      dir: currentDir,
-      count: visibleSelectedFiles.size,
-      msg: t('fileTransfer.selectedCount', { count: visibleSelectedFiles.size }),
+      msg:
+        explorerStatus.dir !== currentDir
+          ? currentDir
+            ? activeFolderLabel
+            : t('fileTransfer.sharedVault')
+          : t('fileTransfer.selectedCount', { count: visibleSelectedFiles.size }),
     });
   }
 
@@ -2201,7 +2156,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                 isDecrypting={isThisDecrypting}
                 decryptStage={isThisDecrypting ? decryptStage : 'idle'}
                 decryptProgress={isThisDecrypting ? decryptProgress : null}
-                timing={mergedDownloadTimings[downloadKey] || mergedDownloadTimings[file.name]}
+                timing={transferTimings[downloadKey] || transferTimings[file.name]}
                 activeLinkPaths={activeLinkPaths}
                 encryptedMenuCloseSignal={encryptedMenuCloseSignal}
                 canRevealInFileManager={canRevealInFileManager}
@@ -2259,7 +2214,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                   useRawFallback={rawFallbackImages.has(gridImageKey)}
                   isBrokenImage={brokenImages.has(gridImageKey)}
                   getThumbnailSrc={resolveGridThumbnailSrc}
-                  timing={mergedDownloadTimings[downloadKey] || mergedDownloadTimings[file.name]}
+                  timing={transferTimings[downloadKey] || transferTimings[file.name]}
                   activeLinkPaths={activeLinkPaths}
                   encryptedMenuCloseSignal={encryptedMenuCloseSignal}
                   onToggleSelect={toggleSelectFile}

@@ -1,6 +1,11 @@
 import { ensureDownloadToken, getAuthHeaders } from './device.ts';
 import { serverUrl } from './serverUrl.ts';
-import { encodeVaultPathSegments, joinVaultPath, normalizeVaultDir } from './vaultExplorer.ts';
+import {
+  encodeVaultPathSegments,
+  getVaultItemRelPath,
+  joinVaultPath,
+  normalizeVaultDir,
+} from './vaultExplorer.ts';
 import type { VaultFileItem } from '../hooks/useVaultFiles.ts';
 
 export async function fetchEncryptedVaultFile(
@@ -109,6 +114,31 @@ export async function bulkDeleteVaultItemsRequest(
   }
 
   return { deletedPaths, totalDeleted, failed: false };
+}
+
+export async function bulkDeleteVaultNamesRequest(
+  names: string[],
+  files: VaultFileItem[],
+  currentDir: string,
+  chunkSize: number
+): Promise<{
+  deletedLeafNames: string[];
+  totalDeleted: number;
+  serverError?: string;
+  failed: boolean;
+}> {
+  const fileByName = new Map(files.map((f) => [f.name, f]));
+  const relPaths = names.map((name) => {
+    const file = fileByName.get(name);
+    return file ? getVaultItemRelPath(file, currentDir) : currentDir ? `${currentDir}/${name}` : name;
+  });
+  const result = await bulkDeleteVaultItemsRequest(relPaths, chunkSize);
+  return {
+    deletedLeafNames: result.deletedPaths.map((p) => p.split('/').pop() || p),
+    totalDeleted: result.totalDeleted,
+    serverError: result.serverError,
+    failed: result.failed,
+  };
 }
 
 export async function createVaultFolderRequest(
