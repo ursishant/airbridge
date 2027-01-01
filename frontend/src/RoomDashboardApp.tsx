@@ -254,6 +254,28 @@ const ConnectionStatusBanner: React.FC<ConnectionStatusBannerProps> = ({
   );
 };
 
+const getPeerFromLocation = (): string | null => {
+  try {
+    const peer = new URLSearchParams(window.location.search).get('peer')?.trim();
+    if (!peer || peer === '__proto__' || peer === 'constructor' || peer === 'prototype') {
+      return null;
+    }
+    return peer;
+  } catch {
+    return null;
+  }
+};
+
+const clearUnreadForChannel = (
+  prev: Record<string, number>,
+  channelId: string,
+): Record<string, number> => {
+  if (!Object.prototype.hasOwnProperty.call(prev, channelId) || !prev[channelId]) {
+    return prev;
+  }
+  return Object.fromEntries(Object.entries(prev).filter(([key]) => key !== channelId));
+};
+
 const RoomDashboardContent: React.FC = () => {
   const { theme, themeMode, toggleTheme, setThemeMode } = useTheme();
   const { t, locale, languagePreference, setLanguagePreference } = useTranslation();
@@ -345,15 +367,6 @@ const RoomDashboardContent: React.FC = () => {
   };
 
   type TabType = 'files' | 'clipboard' | 'chat' | 'tools';
-
-  const getPeerFromLocation = (): string | null => {
-    try {
-      const peer = new URLSearchParams(window.location.search).get('peer')?.trim();
-      return peer ? peer : null;
-    } catch {
-      return null;
-    }
-  };
 
   const getInitialTab = (): TabType => {
     try {
@@ -992,12 +1005,7 @@ const RoomDashboardContent: React.FC = () => {
   const handleSelectChatChannel = useCallback((channelId: string) => {
     setActiveChatChannelId(channelId);
     activeChatChannelIdRef.current = channelId;
-    setUnreadByChannel((prev) => {
-      if (!prev[channelId]) return prev;
-      const next = { ...prev };
-      delete next[channelId];
-      return next;
-    });
+    setUnreadByChannel((prev) => clearUnreadForChannel(prev, channelId));
   }, []);
 
   const handleTabChange = useCallback((tab: TabType) => {
@@ -1006,12 +1014,7 @@ const RoomDashboardContent: React.FC = () => {
     if (tab === 'chat') {
       setHasVisitedChat(true);
       const ch = activeChatChannelIdRef.current;
-      setUnreadByChannel((prev) => {
-        if (!prev[ch]) return prev;
-        const next = { ...prev };
-        delete next[ch];
-        return next;
-      });
+      setUnreadByChannel((prev) => clearUnreadForChannel(prev, ch));
     }
     try {
       localStorage.setItem('airbridge_active_tab', tab);
@@ -1701,7 +1704,7 @@ const RoomDashboardContent: React.FC = () => {
   useEffect(() => {
     const syncFromLocation = () => {
       try {
-        const peerId = new URLSearchParams(window.location.search).get('peer')?.trim();
+        const peerId = getPeerFromLocation();
         if (peerId) {
           handleMessagePeer(peerId);
           const url = new URL(window.location.href);
