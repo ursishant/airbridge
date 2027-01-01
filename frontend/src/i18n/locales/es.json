@@ -1853,5 +1853,17 @@
   "app.iosShortcutUrlCopied": "URL de subida copiada al portapapeles",
   "app.iosShortcutCopyToken": "Copiar token",
   "app.iosShortcutTokenCopied": "Token del atajo copiado al portapapeles",
-  "app.iosShortcutTokenReady": "Token del atajo listo"
+  "app.iosShortcutTokenReady": "Token del atajo listo",
+  "app.skippedExcludedOne": "Se excluyó {count} elemento según los filtros de carpeta",
+  "app.skippedExcludedMany": "Se excluyeron {count} elementos según los filtros de carpeta",
+  "app.allFilesExcluded": "Todos los {count} elementos fueron excluidos por los filtros de carpeta activos.",
+  "fileTransfer.folderExclusionsTitle": "Exclusiones de carpeta",
+  "fileTransfer.useGitignoreLabel": "Respetar .gitignore",
+  "fileTransfer.useGitignoreTitle": "Leer archivos .gitignore en carpetas soltadas y omitir coincidencias",
+  "fileTransfer.customExcludesLabel": "Patrones personalizados",
+  "fileTransfer.customExcludesPlaceholder": "*.log, coverage/, tmp/cache/**",
+  "fileTransfer.customExcludesAria": "Patrones glob personalizados para excluir carpetas (separados por coma o línea)",
+  "fileTransfer.customExcludesInvalidOne": "Patrón no válido ignorado: {error}",
+  "fileTransfer.customExcludesInvalidMany": "Se ignoraron {count} patrones no válidos ({error})",
+  "fileTransfer.customExcludesLimitExceeded": "Se alcanzó el máximo de {max} patrones; los adicionales se ignoran."
 }

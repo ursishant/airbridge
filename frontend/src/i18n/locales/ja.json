@@ -1853,5 +1853,17 @@
   "app.iosShortcutUrlCopied": "アップロードURLをクリップボードにコピーしました",
   "app.iosShortcutCopyToken": "トークンをコピー",
   "app.iosShortcutTokenCopied": "ショートカットトークンをクリップボードにコピーしました",
-  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました"
+  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました",
+  "app.skippedExcludedOne": "フォルダフィルターにより {count} 件を除外しました",
+  "app.skippedExcludedMany": "フォルダフィルターにより {count} 件を除外しました",
+  "app.allFilesExcluded": "全 {count} 件が有効なフォルダフィルターにより除外されました。",
+  "fileTransfer.folderExclusionsTitle": "フォルダ除外設定",
+  "fileTransfer.useGitignoreLabel": ".gitignore を適用",
+  "fileTransfer.useGitignoreTitle": "ドロップされたフォルダ内の .gitignore を読み込み一致項目を除外",
+  "fileTransfer.customExcludesLabel": "カスタムパターン",
+  "fileTransfer.customExcludesPlaceholder": "*.log, coverage/, tmp/cache/**",
+  "fileTransfer.customExcludesAria": "カスタム除外 glob パターン（カンマまたは改行区切り）",
+  "fileTransfer.customExcludesInvalidOne": "無効なパターンを無視しました: {error}",
+  "fileTransfer.customExcludesInvalidMany": "{count} 件の無効なパターンを無視しました ({error})",
+  "fileTransfer.customExcludesLimitExceeded": "最大 {max} 件の上限に達したため余分なパターンは無視されました。"
 }

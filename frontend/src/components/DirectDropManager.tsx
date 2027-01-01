@@ -74,7 +74,10 @@ import { serverUrl } from '../utils/serverUrl';
 import { withTransferGuard } from '../utils/transferGuard';
 import {
   extractFilesFromList,
+  partitionUploadFilesAsync,
   scanDataTransferItems,
+  type FolderExcludeOptions,
+  type TraversedFile,
 } from '../utils/folderUpload';
 import {
   buildBatchRowsFromComposerItems,
@@ -270,6 +273,7 @@ export interface DirectDropManagerProps {
   onClearComposerRequest?: () => void;
   onFallbackToVault?: (items: DirectBatchComposerItem[], targetPeerId: string) => void;
   consumeQueuedEvents?: () => Record<string, unknown>[];
+  folderExcludeOptions?: FolderExcludeOptions;
   showToast: (
     msg: string,
     type?: 'info' | 'success' | 'error' | 'warning',
@@ -287,6 +291,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
   onClearComposerRequest,
   onFallbackToVault,
   consumeQueuedEvents,
+  folderExcludeOptions,
   showToast,
 }) => {
   const { t, locale } = useTranslation();
@@ -3363,13 +3368,67 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
     t,
   ]);
 
-  const handleComposerAddFiles = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const extracted = extractFilesFromList(e.target.files);
-      setComposerItems((prev) => mergeComposerItems(prev, extracted));
-      e.target.value = '';
-    }
-  }, []);
+  const applyComposerExcludeFilters = useCallback(
+    async (incoming: TraversedFile[]) => {
+      if (incoming.length === 0) return;
+      const { shareable, skippedHidden, skippedExcluded } = await partitionUploadFilesAsync(
+        incoming,
+        folderExcludeOptions
+      );
+      if (shareable.length === 0) {
+        if (skippedExcluded.length > 0 && skippedHidden.length === 0) {
+          showToast(
+            t('app.allFilesExcluded', { count: skippedExcluded.length.toLocaleString() }),
+            'info'
+          );
+        } else {
+          if (skippedExcluded.length > 0) {
+            showToast(
+              t(skippedExcluded.length === 1 ? 'app.skippedExcludedOne' : 'app.skippedExcludedMany', {
+                count: skippedExcluded.length.toLocaleString(),
+              }),
+              'info'
+            );
+          }
+          if (skippedHidden.length > 0) {
+            showToast(t('app.hiddenFilesBlocked'), 'error');
+          }
+        }
+        return;
+      }
+
+      setComposerItems((prev) => mergeComposerItems(prev, shareable));
+
+      if (skippedExcluded.length > 0) {
+        showToast(
+          t(skippedExcluded.length === 1 ? 'app.skippedExcludedOne' : 'app.skippedExcludedMany', {
+            count: skippedExcluded.length.toLocaleString(),
+          }),
+          'info'
+        );
+      }
+      if (skippedHidden.length > 0) {
+        showToast(
+          t(skippedHidden.length === 1 ? 'app.skippedHiddenOne' : 'app.skippedHiddenMany', {
+            count: skippedHidden.length.toLocaleString(),
+          }),
+          'info'
+        );
+      }
+    },
+    [folderExcludeOptions, showToast, t]
+  );
+
+  const handleComposerAddFiles = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      if (e.target.files && e.target.files.length > 0) {
+        const extracted = extractFilesFromList(e.target.files);
+        e.target.value = '';
+        void applyComposerExcludeFilters(extracted);
+      }
+    },
+    [applyComposerExcludeFilters]
+  );
 
   const handleComposerPickFolder = useCallback(() => {
     const input = composerFolderInputRef.current;
@@ -3389,13 +3448,13 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
       e.stopPropagation();
       setIsComposerDragOver(false);
       try {
-        const scanned = await scanDataTransferItems(e.dataTransfer.items);
+        const scanned = await scanDataTransferItems(e.dataTransfer.items, folderExcludeOptions);
         if (scanned.length > 0) {
-          setComposerItems((prev) => mergeComposerItems(prev, scanned));
+          await applyComposerExcludeFilters(scanned);
           return;
         }
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          setComposerItems((prev) => mergeComposerItems(prev, extractFilesFromList(e.dataTransfer.files)));
+          await applyComposerExcludeFilters(extractFilesFromList(e.dataTransfer.files));
         }
       } catch (err) {
         const rawErr = err instanceof Error && err.message.trim() ? err.message : '';
@@ -3406,7 +3465,7 @@ const DirectDropManagerImpl: React.FC<DirectDropManagerProps> = ({
         );
       }
     },
-    [locale, showToast, t]
+    [applyComposerExcludeFilters, folderExcludeOptions, locale, showToast, t]
   );
 
   const handleSubmitComposer = useCallback(() => {

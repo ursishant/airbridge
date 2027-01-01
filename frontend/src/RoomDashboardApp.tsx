@@ -139,8 +139,10 @@ import {
   scanDataTransferItems,
   extractFilesFromList,
   partitionHiddenFiles,
+  partitionUploadFilesAsync,
   type TraversedFile,
 } from './utils/folderUpload';
+import { useFolderExcludePrefs } from './hooks/useFolderExcludePrefs';
 import type { DirectBatchComposerItem, DirectBatchComposerRequest } from './utils/directBatch';
 import { createDirectDropEventGate, DIRECT_DROP_EVENT_NAME } from './utils/directDropGate';
 import { TransferManagerProvider } from './contexts/TransferManagerContext';
@@ -496,21 +498,37 @@ const RoomDashboardContent: React.FC = () => {
     nonce: number;
   } | null>(null);
   const [directComposerRequest, setDirectComposerRequest] = useState<DirectBatchComposerRequest | null>(null);
+  const folderExcludeControl = useFolderExcludePrefs();
+  const folderExcludeOptions = folderExcludeControl.options;
+
+  const notifyPartitionToasts = useCallback(
+    (excluded: number, hidden: number, empty: boolean) => {
+      void import('./utils/folderUploadExclude').then((m) =>
+        m.emitPartitionToasts(excluded, hidden, empty, showToast, t),
+      );
+    },
+    [showToast, t],
+  );
+
   const handleDirectDropPick = useCallback((peerId: string, peerName: string) => {
     setDirectDropActivated(true);
     setDirectComposerRequest({ peerId, peerName, items: [], nonce: Date.now() });
   }, []);
   const handlePeerDropFiles = useCallback(
-    (peerId: string, peerName: string, items: TraversedFile[]) => {
-      setDirectDropActivated(true);
-      setDirectComposerRequest({
-        peerId,
-        peerName,
+    async (peerId: string, peerName: string, items: TraversedFile[]) => {
+      const { shareable, skippedHidden, skippedExcluded } = await partitionUploadFilesAsync(
         items,
-        nonce: Date.now(),
-      });
+        folderExcludeOptions
+      );
+      if (shareable.length === 0) {
+        notifyPartitionToasts(skippedExcluded.length, skippedHidden.length, true);
+        return;
+      }
+      setDirectDropActivated(true);
+      setDirectComposerRequest({ peerId, peerName, items: shareable, nonce: Date.now() });
+      notifyPartitionToasts(skippedExcluded.length, skippedHidden.length, false);
     },
-    []
+    [folderExcludeOptions, notifyPartitionToasts]
   );
   const handleClearPendingDirectSend = useCallback(() => {
     setPendingDirectSend(null);
@@ -1041,7 +1059,7 @@ const RoomDashboardContent: React.FC = () => {
 
   const [currentVaultDir, setCurrentVaultDir] = useState('');
 
-  const handleGlobalUpload = useCallback((
+  const handleGlobalUpload = useCallback(async (
     items: TraversedFile[] | FileList | File[],
     _isFromInput = false,
     explicitTargetIds?: string[],
@@ -1076,9 +1094,13 @@ const RoomDashboardContent: React.FC = () => {
 
     if (normalized.length === 0) return;
 
-    const { shareable: rawShareable, skippedHidden } = partitionHiddenFiles(normalized);
+    const {
+      shareable: rawShareable,
+      skippedHidden,
+      skippedExcluded,
+    } = await partitionUploadFilesAsync(normalized, folderExcludeOptions);
     if (rawShareable.length === 0) {
-      showToast(t('app.hiddenFilesBlocked'), 'error');
+      notifyPartitionToasts(skippedExcluded.length, skippedHidden.length, true);
       return;
     }
 
@@ -1108,14 +1130,7 @@ const RoomDashboardContent: React.FC = () => {
       if (activeTabRef.current !== 'files') {
         handleTabChange('files');
       }
-      if (skippedHidden.length > 0) {
-        showToast(
-          t(skippedHidden.length === 1 ? 'app.skippedHiddenOne' : 'app.skippedHiddenMany', {
-            count: skippedHidden.length.toLocaleString(),
-          }),
-          'info',
-        );
-      }
+      notifyPartitionToasts(skippedExcluded.length, skippedHidden.length, false);
       return;
     }
 
@@ -1124,6 +1139,10 @@ const RoomDashboardContent: React.FC = () => {
     const switchedFromOtherTab = activeTabRef.current !== 'files';
     if (switchedFromOtherTab) {
       handleTabChange('files');
+    }
+
+    if (skippedExcluded.length > 0) {
+      notifyPartitionToasts(skippedExcluded.length, 0, false);
     }
 
     if (duplicateCount > 0) {
@@ -1158,7 +1177,7 @@ const RoomDashboardContent: React.FC = () => {
         }),
         'info',
       );
-    } else if (switchedFromOtherTab && addedCount > 0) {
+    } else if (skippedExcluded.length === 0 && switchedFromOtherTab && addedCount > 0) {
       showToast(
         t(addedCount === 1 ? 'app.stagedInTransferOne' : 'app.stagedInTransferMany', {
           count: addedCount.toLocaleString(),
@@ -1166,11 +1185,11 @@ const RoomDashboardContent: React.FC = () => {
         'info',
       );
     }
-  }, [isOfficeLocked, serverInfo?.isHost, serverInfo?.availableUploadBytes, roomSettings.allowUploads, currentVaultDir, instantSend, encryptEnabled, stagedItems.length, selectedTargetIds, dispatchUpload, stageFiles, refreshInfo, handleTabChange, showToast, t]);
+  }, [isOfficeLocked, serverInfo?.isHost, serverInfo?.availableUploadBytes, roomSettings.allowUploads, folderExcludeOptions, notifyPartitionToasts, currentVaultDir, instantSend, encryptEnabled, stagedItems.length, selectedTargetIds, dispatchUpload, stageFiles, refreshInfo, handleTabChange, showToast, t]);
 
   const handleVaultUploadFiles = useCallback(
-    (files: FileList | File[], targetDir?: string) => {
-      handleGlobalUpload(files, true, undefined, targetDir);
+    (files: TraversedFile[] | FileList | File[], targetDir?: string) => {
+      void handleGlobalUpload(files, true, undefined, targetDir);
     },
     [handleGlobalUpload]
   );
@@ -1220,13 +1239,13 @@ const RoomDashboardContent: React.FC = () => {
       e.preventDefault();
       if (!e.dataTransfer) return;
       try {
-        const scanned = await scanDataTransferItems(e.dataTransfer.items);
+        const scanned = await scanDataTransferItems(e.dataTransfer.items, folderExcludeOptions);
         if (scanned.length > 0) {
-          handleGlobalUpload(scanned);
+          void handleGlobalUpload(scanned);
           return;
         }
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          handleGlobalUpload(extractFilesFromList(e.dataTransfer.files));
+          void handleGlobalUpload(extractFilesFromList(e.dataTransfer.files));
         }
       } catch (error) {
         if (error instanceof Error && error.message.trim()) {
@@ -1255,7 +1274,7 @@ const RoomDashboardContent: React.FC = () => {
         window.removeEventListener(eventName, handler, capture);
       }
     };
-  }, [handleGlobalUpload, locale, showToast, t]);
+  }, [folderExcludeOptions, handleGlobalUpload, locale, showToast, t]);
 
   const lastAnnouncedRoomFullRef = useRef<string | null>(null);
   const announcedApprovalIdsRef = useRef<Set<string>>(new Set());
@@ -2483,6 +2502,7 @@ const RoomDashboardContent: React.FC = () => {
                 onSendStaged={handleSendStaged}
                 isSendingStaged={isSendingStaged}
                 isGlobalDragging={isGlobalDragging}
+                folderExcludeOptions={folderExcludeOptions}
               />
             )}
 
@@ -2714,6 +2734,7 @@ const RoomDashboardContent: React.FC = () => {
               currentDir={currentVaultDir}
               onCurrentDirChange={setCurrentVaultDir}
               onUploadFiles={handleVaultUploadFiles}
+              folderExcludeControl={folderExcludeControl}
             />
           </m.div>
         )}
@@ -3042,6 +3063,7 @@ const RoomDashboardContent: React.FC = () => {
             onClearComposerRequest={handleClearDirectComposer}
             onFallbackToVault={handleDirectFallbackToVault}
             consumeQueuedEvents={consumeQueuedDirectEvents}
+            folderExcludeOptions={folderExcludeOptions}
             showToast={showToast}
           />
         </Suspense>

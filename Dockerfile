@@ -6,6 +6,7 @@ WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 
+COPY server/lib/excludePatternsCore.mjs server/lib/excludePatternsCore.d.mts /build/server/lib/
 COPY frontend/ ./
 RUN npm run build
 

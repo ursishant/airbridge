@@ -1853,5 +1853,17 @@
   "app.iosShortcutUrlCopied": "Upload-URL in die Zwischenablage kopiert",
   "app.iosShortcutCopyToken": "Token kopieren",
   "app.iosShortcutTokenCopied": "Shortcut-Token in die Zwischenablage kopiert",
-  "app.iosShortcutTokenReady": "Shortcut-Token bereit"
+  "app.iosShortcutTokenReady": "Shortcut-Token bereit",
+  "app.skippedExcludedOne": "{count} Element durch Ordnerfilter ausgeschlossen",
+  "app.skippedExcludedMany": "{count} Elemente durch Ordnerfilter ausgeschlossen",
+  "app.allFilesExcluded": "Alle {count} Elemente wurden durch aktive Ordnerfilter ausgeschlossen.",
+  "fileTransfer.folderExclusionsTitle": "Ordner-Ausschlüsse",
+  "fileTransfer.useGitignoreLabel": ".gitignore beachten",
+  "fileTransfer.useGitignoreTitle": ".gitignore-Dateien in abgelegten Ordnern lesen und Treffer überspringen",
+  "fileTransfer.customExcludesLabel": "Eigene Muster",
+  "fileTransfer.customExcludesPlaceholder": "*.log, coverage/, tmp/cache/**",
+  "fileTransfer.customExcludesAria": "Eigene Glob-Ausschlussmuster (durch Komma oder Zeilenumbruch getrennt)",
+  "fileTransfer.customExcludesInvalidOne": "Ungültiges Muster ignoriert: {error}",
+  "fileTransfer.customExcludesInvalidMany": "{count} ungültige Muster ignoriert ({error})",
+  "fileTransfer.customExcludesLimitExceeded": "Maximal {max} Ausschlussmuster erreicht; weitere Muster werden ignoriert."
 }

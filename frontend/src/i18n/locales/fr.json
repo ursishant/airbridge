@@ -1853,5 +1853,17 @@
   "app.iosShortcutUrlCopied": "URL d’envoi copiée dans le presse-papiers",
   "app.iosShortcutCopyToken": "Copier le jeton",
   "app.iosShortcutTokenCopied": "Jeton du raccourci copié dans le presse-papiers",
-  "app.iosShortcutTokenReady": "Jeton du raccourci prêt"
+  "app.iosShortcutTokenReady": "Jeton du raccourci prêt",
+  "app.skippedExcludedOne": "{count} élément exclu par les filtres de dossier",
+  "app.skippedExcludedMany": "{count} éléments exclus par les filtres de dossier",
+  "app.allFilesExcluded": "Tous les {count} éléments ont été exclus par les filtres de dossier actifs.",
+  "fileTransfer.folderExclusionsTitle": "Exclusions de dossier",
+  "fileTransfer.useGitignoreLabel": "Respecter .gitignore",
+  "fileTransfer.useGitignoreTitle": "Lire les fichiers .gitignore des dossiers déposés et ignorer les correspondances",
+  "fileTransfer.customExcludesLabel": "Motifs personnalisés",
+  "fileTransfer.customExcludesPlaceholder": "*.log, coverage/, tmp/cache/**",
+  "fileTransfer.customExcludesAria": "Motifs glob personnalisés à exclure (séparés par virgule ou saut de ligne)",
+  "fileTransfer.customExcludesInvalidOne": "Motif invalide ignoré : {error}",
+  "fileTransfer.customExcludesInvalidMany": "{count} motifs invalides ignorés ({error})",
+  "fileTransfer.customExcludesLimitExceeded": "Maximum de {max} motifs atteint ; les motifs supplémentaires sont ignorés."
 }

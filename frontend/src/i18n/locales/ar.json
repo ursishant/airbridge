@@ -1853,5 +1853,17 @@
   "app.iosShortcutUrlCopied": "تم نسخ رابط الرفع إلى الحافظة",
   "app.iosShortcutCopyToken": "نسخ الرمز",
   "app.iosShortcutTokenCopied": "تم نسخ رمز الاختصار إلى الحافظة",
-  "app.iosShortcutTokenReady": "رمز الاختصار جاهز"
+  "app.iosShortcutTokenReady": "رمز الاختصار جاهز",
+  "app.skippedExcludedOne": "تم استبعاد {count} عنصر مطابق لمرشحات المجلد",
+  "app.skippedExcludedMany": "تم استبعاد {count} عناصر مطابقة لمرشحات المجلد",
+  "app.allFilesExcluded": "تم استبعاد جميع العناصر ({count}) بواسطة مرشحات المجلد النشطة.",
+  "fileTransfer.folderExclusionsTitle": "استثناءات المجلد",
+  "fileTransfer.useGitignoreLabel": "تطبيق .gitignore",
+  "fileTransfer.useGitignoreTitle": "قراءة ملفات .gitignore داخل المجلدات المسحوبة وتخطي العناصر المطابقة",
+  "fileTransfer.customExcludesLabel": "أنماط مخصصة",
+  "fileTransfer.customExcludesPlaceholder": "*.log, coverage/, tmp/cache/**",
+  "fileTransfer.customExcludesAria": "أنماط glob مخصصة لاستبعاد المجلدات (مفصولة بفاصلة أو سطر جديد)",
+  "fileTransfer.customExcludesInvalidOne": "تم تجاهل نمط غير صالح: {error}",
+  "fileTransfer.customExcludesInvalidMany": "تم تجاهل {count} أنماط غير صالحة ({error})",
+  "fileTransfer.customExcludesLimitExceeded": "تم الوصول إلى الحد الأقصى ({max}) من الأنماط؛ تم تجاهل الأنماط الإضافية."
 }

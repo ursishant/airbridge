@@ -1853,5 +1853,17 @@
   "app.iosShortcutUrlCopied": "अपलोड URL क्लिपबोर्ड पर कॉपी हो गया",
   "app.iosShortcutCopyToken": "टोकन कॉपी करें",
   "app.iosShortcutTokenCopied": "शॉर्टकट टोकन क्लिपबोर्ड पर कॉपी हो गया",
-  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है"
+  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है",
+  "app.skippedExcludedOne": "फ़ोल्डर फ़िल्टर से {count} आइटम छोड़ा गया",
+  "app.skippedExcludedMany": "फ़ोल्डर फ़िल्टर से {count} आइटम छोड़े गए",
+  "app.allFilesExcluded": "सक्रिय फ़ोल्डर फ़िल्टर द्वारा सभी {count} आइटम छोड़ दिए गए।",
+  "fileTransfer.folderExclusionsTitle": "फ़ोल्डर अपवाद",
+  "fileTransfer.useGitignoreLabel": ".gitignore लागू करें",
+  "fileTransfer.useGitignoreTitle": "ड्रॉप किए गए फ़ोल्डर में .gitignore फ़ाइलें पढ़ें और मेल खाने वाले आइटम छोड़ें",
+  "fileTransfer.customExcludesLabel": "कस्टम पैटर्न",
+  "fileTransfer.customExcludesPlaceholder": "*.log, coverage/, tmp/cache/**",
+  "fileTransfer.customExcludesAria": "कस्टम फ़ोल्डर अपवाद glob पैटर्न (कॉमा या नई पंक्ति से अलग)",
+  "fileTransfer.customExcludesInvalidOne": "अमान्य पैटर्न अनदेखा किया गया: {error}",
+  "fileTransfer.customExcludesInvalidMany": "{count} अमान्य पैटर्न अनदेखे किए गए ({error})",
+  "fileTransfer.customExcludesLimitExceeded": "अधिकतम {max} पैटर्न सीमा पूरी हुई; अतिरिक्त पैटर्न अनदेखे किए गए।"
 }

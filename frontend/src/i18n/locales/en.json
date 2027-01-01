@@ -1853,5 +1853,17 @@
   "app.iosShortcutUrlCopied": "Upload URL copied to clipboard",
   "app.iosShortcutCopyToken": "Copy Token",
   "app.iosShortcutTokenCopied": "Shortcut token copied to clipboard",
-  "app.iosShortcutTokenReady": "Shortcut token ready"
+  "app.iosShortcutTokenReady": "Shortcut token ready",
+  "app.skippedExcludedOne": "Excluded {count} item matching folder filters",
+  "app.skippedExcludedMany": "Excluded {count} items matching folder filters",
+  "app.allFilesExcluded": "All {count} items were excluded by active folder filters.",
+  "fileTransfer.folderExclusionsTitle": "Folder exclusions",
+  "fileTransfer.useGitignoreLabel": "Respect .gitignore",
+  "fileTransfer.useGitignoreTitle": "Read .gitignore files inside dropped folders and skip matching entries",
+  "fileTransfer.customExcludesLabel": "Custom patterns",
+  "fileTransfer.customExcludesPlaceholder": "*.log, coverage/, tmp/cache/**",
+  "fileTransfer.customExcludesAria": "Custom folder exclude glob patterns (comma or newline separated)",
+  "fileTransfer.customExcludesInvalidOne": "Ignored invalid pattern: {error}",
+  "fileTransfer.customExcludesInvalidMany": "Ignored {count} invalid patterns ({error})",
+  "fileTransfer.customExcludesLimitExceeded": "Maximum {max} exclude patterns reached; extra patterns ignored."
 }

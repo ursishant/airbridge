@@ -26,7 +26,12 @@ import {
 
 const StagingQueueCard = LazyStagingQueueCard.Component;
 import { UploadEncryptionPanel, UploadEncryptionToggle } from './UploadEncryptionControls';
-import { scanDataTransferItems, extractFilesFromList, type TraversedFile } from '../utils/folderUpload';
+import {
+  scanDataTransferItems,
+  extractFilesFromList,
+  type FolderExcludeOptions,
+  type TraversedFile,
+} from '../utils/folderUpload';
 import { formatRecipientSummary, type StagedItem } from '../utils/stagingQueue';
 import { getDeferredEnglishLang, useTranslation } from '../i18n';
 
@@ -87,6 +92,7 @@ interface AirDropRadarProps {
   onSendStaged?: () => void;
   isSendingStaged?: boolean;
   isGlobalDragging?: boolean;
+  folderExcludeOptions?: FolderExcludeOptions;
 }
 
 export const AirDropRadar: React.FC<AirDropRadarProps> = ({
@@ -133,6 +139,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
   onSendStaged,
   isSendingStaged = false,
   isGlobalDragging = false,
+  folderExcludeOptions,
 }) => {
   const { t, locale } = useTranslation();
   const [isDraggingStage, setIsDraggingStage] = useState(false);
@@ -203,7 +210,7 @@ export const AirDropRadar: React.FC<AirDropRadarProps> = ({
       onDropFiles(items, false, targetIds);
     };
     try {
-      const scanned = await scanDataTransferItems(e.dataTransfer.items);
+      const scanned = await scanDataTransferItems(e.dataTransfer.items, folderExcludeOptions);
       if (scanned.length > 0) {
         dispatchDropped(scanned);
         return;

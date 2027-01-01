@@ -21,6 +21,11 @@ import {
   X,
 } from 'lucide-react';
 import type { CollisionPolicy, PickVaultFolderResult, RoomSettings, ServerInfo } from '../hooks/useWebSocket';
+import type { FolderExcludeControl } from '../hooks/useFolderExcludePrefs';
+import {
+  scanDataTransferItems,
+  type TraversedFile,
+} from '../utils/folderUpload';
 import { useTabList } from '../hooks/useTabList';
 import { useFocusTransition } from '../hooks/useFocusTransition';
 import type { VaultAsyncStatus, VaultFileItem } from '../hooks/useVaultFiles';
@@ -163,7 +168,8 @@ interface FileTransferProps {
   defaultFileView?: 'table' | 'grid';
   currentDir?: string;
   onCurrentDirChange?: (dir: string) => void;
-  onUploadFiles?: (files: FileList | File[], targetDir?: string) => void;
+  onUploadFiles?: (files: TraversedFile[] | FileList | File[], targetDir?: string) => void;
+  folderExcludeControl?: FolderExcludeControl;
 }
 
 type FilterCategory = VaultFilterCategory;
@@ -459,6 +465,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
   currentDir: controlledCurrentDir,
   onCurrentDirChange,
   onUploadFiles,
+  folderExcludeControl,
 }) => {
   const { t, locale } = useTranslation();
   const { enqueueDownload, recordCompletedDownload } = useTransferActions();
@@ -1529,14 +1536,36 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
     setIsExternalDragOver(false);
   };
 
-  const handleExplorerDrop = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleExplorerDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     setIsExternalDragOver(false);
     if (!onUploadFiles || !canMutateVault) return;
     if (e.dataTransfer.getData(VAULT_MOVE_MIME)) return;
-    if (!e.dataTransfer.files || e.dataTransfer.files.length === 0) return;
+    const hasItems = Boolean(e.dataTransfer.items && e.dataTransfer.items.length > 0);
+    const hasFiles = Boolean(e.dataTransfer.files && e.dataTransfer.files.length > 0);
+    if (!hasItems && !hasFiles) return;
     e.preventDefault();
     e.stopPropagation();
-    onUploadFiles(e.dataTransfer.files, currentDir);
+    try {
+      if (hasItems) {
+        const scanned = await scanDataTransferItems(
+          e.dataTransfer.items,
+          folderExcludeControl?.options,
+        );
+        if (scanned.length > 0) {
+          onUploadFiles(scanned, currentDir);
+          return;
+        }
+      }
+      if (hasFiles) {
+        onUploadFiles(e.dataTransfer.files, currentDir);
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.trim().length > 0) {
+        showToast(error.message, 'error');
+      } else {
+        showToast(t('app.droppedFilesReadError'), 'error');
+      }
+    }
   };
 
   const activeFolderLabel = currentDir ? currentDir.split('/').pop() || currentDir : '';
@@ -1767,6 +1796,7 @@ export const FileTransfer: React.FC<FileTransferProps> = ({
                     onToggleAutoReceiveDrops={onToggleAutoReceiveDrops}
                     onCollisionPolicyChange={handleCollisionPolicyChange}
                     onToggleMobileTurboParallel={onToggleMobileTurboParallel}
+                    folderExcludeControl={folderExcludeControl}
                   >
                     {idleHttpsSwitchUrl && (
                       <button
