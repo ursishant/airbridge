@@ -3,6 +3,7 @@ package tray
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -907,5 +908,131 @@ func TestManagerRefreshDoesNotEscapeHTMLCharacters(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for tray JSON payload")
+	}
+}
+
+func TestBuildMenuWithDragDropPopoverPeersBoundsAndPINRedaction(t *testing.T) {
+	peers := make([]Peer, 0, 15)
+	for i := 0; i < 15; i++ {
+		peers = append(peers, Peer{
+			ID:         fmt.Sprintf("dev_%02d", i+1),
+			Name:       fmt.Sprintf("Phone %02d (842910)", i+1),
+			OS:         "iOS",
+			DeviceType: "mobile",
+		})
+	}
+
+	withoutCap := BuildMenuWithCapabilities(Snapshot{
+		LANURL:         "http://192.168.1.10:5050",
+		ConnectedPeers: len(peers),
+		Peers:          peers,
+		OfficePIN:      "842910",
+	}, Capabilities{Submenu: true, DragDropPopover: false})
+	if len(withoutCap.Peers) != 0 {
+		t.Fatalf("expected no structured peers when dragDropPopover=false, got %d", len(withoutCap.Peers))
+	}
+
+	withCap := BuildMenuWithCapabilities(Snapshot{
+		LANURL:         "http://192.168.1.10:5050",
+		ConnectedPeers: len(peers),
+		Peers:          peers,
+		OfficePIN:      "842910",
+	}, Capabilities{Submenu: true, DragDropPopover: true})
+	if len(withCap.Peers) != MaxVisibleSubmenuPeers {
+		t.Fatalf("expected %d structured peers, got %d", MaxVisibleSubmenuPeers, len(withCap.Peers))
+	}
+	for _, p := range withCap.Peers {
+		if p.ID == "" {
+			t.Fatalf("expected non-empty peer id")
+		}
+		if strings.Contains(p.Name, "842910") {
+			t.Fatalf("room PIN leaked into structured peer name: %q", p.Name)
+		}
+		if p.OS != "iOS" || p.DeviceType != "mobile" {
+			t.Fatalf("unexpected peer metadata: %+v", p)
+		}
+	}
+}
+
+func TestManagerDropEventDispatchAndV4Capability(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	updates := make(chan UpdateCommand, 8)
+	gotDrop := make(chan DropEvent, 4)
+
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		scanner := bufio.NewScanner(inR)
+		for scanner.Scan() {
+			var cmd UpdateCommand
+			if err := json.Unmarshal(scanner.Bytes(), &cmd); err == nil {
+				updates <- cmd
+			}
+		}
+	}()
+
+	m := New(Config{
+		Snapshot: func() Snapshot {
+			return Snapshot{
+				LANURL:         "http://192.168.1.10:5050",
+				ConnectedPeers: 1,
+				Peers:          []Peer{{ID: "dev_iphone", Name: "My iPhone", OS: "iOS", DeviceType: "mobile"}},
+			}
+		},
+		OnDrop: func(evt DropEvent) {
+			gotDrop <- evt
+		},
+	})
+	m.mu.Lock()
+	m.stdin = inW
+	m.mu.Unlock()
+
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		m.readLoop(outR)
+	}()
+	defer func() {
+		_ = outW.Close()
+		<-loopDone
+		m.Stop()
+		_ = inR.Close()
+		<-readDone
+	}()
+
+	_, _ = io.WriteString(outW, "{\"type\":\"ready\",\"backend\":\"nsstatusbar\",\"protocolVersion\":4,\"capabilities\":{\"submenu\":true,\"globalRevokeHotkey\":true,\"statusBadge\":true,\"dragDropPopover\":true}}\n")
+
+	select {
+	case cmd := <-updates:
+		if len(cmd.Peers) != 1 || cmd.Peers[0].ID != "dev_iphone" || cmd.Peers[0].Name != "My iPhone" {
+			t.Fatalf("expected structured peer in v4 update, got %+v", cmd.Peers)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for v4 update with structured peers")
+	}
+
+	if !m.Capabilities().DragDropPopover {
+		t.Fatalf("expected DragDropPopover capability to be negotiated")
+	}
+
+	_, _ = io.WriteString(outW, "{\"type\":\"drop\",\"paths\":[\"/tmp/report.pdf\"],\"targetDeviceId\":\"dev_iphone\"}\n")
+	select {
+	case evt := <-gotDrop:
+		if evt.TargetDeviceID != "dev_iphone" || len(evt.Paths) != 1 || evt.Paths[0] != "/tmp/report.pdf" {
+			t.Fatalf("unexpected targeted drop event: %+v", evt)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for targeted drop event")
+	}
+
+	_, _ = io.WriteString(outW, "{\"type\":\"drop\",\"urls\":[\"https://example.com\"]}\n")
+	select {
+	case evt := <-gotDrop:
+		if evt.TargetDeviceID != "" || len(evt.URLs) != 1 || evt.URLs[0] != "https://example.com" {
+			t.Fatalf("unexpected room-wide URL drop event: %+v", evt)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for room-wide URL drop event")
 	}
 }

@@ -25,7 +25,7 @@ const (
 	defaultFeedbackDuration = 6 * time.Second
 
 	// ProtocolVersion is the current NDJSON tray helper protocol version.
-	ProtocolVersion = 3
+	ProtocolVersion = 4
 	// MaxVisiblePeers bounds how many connected peers are rendered as flat rows
 	// in the tray menu before collapsing the remainder into an overflow entry.
 	MaxVisiblePeers = 3
@@ -52,6 +52,7 @@ type Capabilities struct {
 	Submenu            bool `json:"submenu,omitempty"`
 	GlobalRevokeHotkey bool `json:"globalRevokeHotkey,omitempty"`
 	StatusBadge        bool `json:"statusBadge,omitempty"`
+	DragDropPopover    bool `json:"dragDropPopover,omitempty"`
 }
 
 // Peer represents a connected device shown as a flat row or per-device submenu in the tray menu.
@@ -60,6 +61,22 @@ type Peer struct {
 	Name       string
 	OS         string
 	DeviceType string
+}
+
+// PopoverPeer is the structured, PIN-redacted peer metadata pushed to dragDropPopover helpers.
+type PopoverPeer struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	OS         string `json:"os,omitempty"`
+	DeviceType string `json:"deviceType,omitempty"`
+}
+
+// DropEvent represents files, URLs, or text dropped onto the native tray icon or popover.
+type DropEvent struct {
+	Paths          []string `json:"paths,omitempty"`
+	URLs           []string `json:"urls,omitempty"`
+	Text           string   `json:"text,omitempty"`
+	TargetDeviceID string   `json:"targetDeviceId,omitempty"`
 }
 
 // MenuItem mirrors tools/tray-helper/common/tray_protocol.h.
@@ -74,10 +91,11 @@ type MenuItem struct {
 
 // UpdateCommand is sent as a single NDJSON line to the native tray helper stdin.
 type UpdateCommand struct {
-	Type              string     `json:"type"`
-	Tooltip           string     `json:"tooltip"`
-	RemoteInputActive bool       `json:"remoteInputActive,omitempty"`
-	Items             []MenuItem `json:"items"`
+	Type              string        `json:"type"`
+	Tooltip           string        `json:"tooltip"`
+	RemoteInputActive bool          `json:"remoteInputActive,omitempty"`
+	Peers             []PopoverPeer `json:"peers,omitempty"`
+	Items             []MenuItem    `json:"items"`
 }
 
 type helperEvent struct {
@@ -86,6 +104,10 @@ type helperEvent struct {
 	Reason          string        `json:"reason,omitempty"`
 	ProtocolVersion int           `json:"protocolVersion,omitempty"`
 	Capabilities    *Capabilities `json:"capabilities,omitempty"`
+	Paths           []string      `json:"paths,omitempty"`
+	URLs            []string      `json:"urls,omitempty"`
+	Text            string        `json:"text,omitempty"`
+	TargetDeviceID  string        `json:"targetDeviceId,omitempty"`
 }
 
 // Snapshot carries the live state rendered in the OS menu bar / tray menu.
@@ -112,6 +134,7 @@ type Config struct {
 	FeedbackDuration time.Duration
 	Snapshot         func() Snapshot
 	OnAction         func(actionID string)
+	OnDrop           func(evt DropEvent)
 }
 
 // Manager supervises the native airbridge-tray helper over NDJSON stdio.
@@ -257,6 +280,7 @@ func ParseHelperCapabilities(protocolVersion int, caps *Capabilities) Capabiliti
 			Submenu:            caps.Submenu,
 			GlobalRevokeHotkey: caps.GlobalRevokeHotkey,
 			StatusBadge:        caps.StatusBadge,
+			DragDropPopover:    caps.DragDropPopover,
 		}
 	}
 	if protocolVersion >= 2 {
@@ -532,10 +556,37 @@ func BuildMenuWithCapabilities(s Snapshot, caps Capabilities) UpdateCommand {
 		MenuItem{Type: "item", ID: "quit_airbridge", Label: "Quit AirBridge", Enabled: true},
 	)
 
+	var popoverPeers []PopoverPeer
+	if caps.DragDropPopover && len(s.Peers) > 0 {
+		limit := min(len(s.Peers), MaxVisibleSubmenuPeers)
+		popoverPeers = make([]PopoverPeer, 0, limit)
+		for _, p := range s.Peers[:limit] {
+			peerID := strings.TrimSpace(p.ID)
+			if peerID == "" {
+				continue
+			}
+			displayName := sanitizeMenuLabel(p.Name, 48)
+			if displayName == "" {
+				displayName = sanitizeMenuLabel(peerID, 32)
+			}
+			if displayName == "" {
+				displayName = "LAN Device"
+			}
+			displayName = redactPIN(displayName, s.OfficePIN)
+			popoverPeers = append(popoverPeers, PopoverPeer{
+				ID:         peerID,
+				Name:       displayName,
+				OS:         redactPIN(sanitizeMenuLabel(p.OS, 32), s.OfficePIN),
+				DeviceType: redactPIN(sanitizeMenuLabel(p.DeviceType, 32), s.OfficePIN),
+			})
+		}
+	}
+
 	return UpdateCommand{
 		Type:              "update",
 		Tooltip:           tooltip,
 		RemoteInputActive: s.AllowRemoteInput,
+		Peers:             popoverPeers,
 		Items:             items,
 	}
 }
@@ -647,6 +698,16 @@ func (m *Manager) readLoop(stdout io.ReadCloser) {
 			if evt.ID != "" && m.cfg.OnAction != nil {
 				actionID := evt.ID
 				go m.cfg.OnAction(actionID)
+			}
+		case "drop":
+			if m.cfg.OnDrop != nil {
+				dropEvt := DropEvent{
+					Paths:          evt.Paths,
+					URLs:           evt.URLs,
+					Text:           evt.Text,
+					TargetDeviceID: strings.TrimSpace(evt.TargetDeviceID),
+				}
+				go m.cfg.OnDrop(dropEvt)
 			}
 		}
 	}

@@ -630,6 +630,44 @@ func main() {
 						refresh:       tm.Refresh,
 					})
 				},
+				OnDrop: func(evt tray.DropEvent) {
+					tm := trayMgrPtr.Load()
+					handleTrayDrop(evt, trayDropDeps{
+						ctx:        cleanupCtx,
+						store:      store,
+						directPipe: dp,
+						signDirectPipeTok: func(pipeID, targetID string) string {
+							return sec.SignToken("dpipe:"+pipeID, targetID, 1)
+						},
+						devices:         hb.RemoteDevices,
+						hasActiveDevice: hb.HasActiveID,
+						sendToDevice:    hb.SendToDevice,
+						broadcast:       hb.Broadcast,
+						hostName:        info.Hostname,
+						collisionPolicy: func() string {
+							return st.RoomSettings().CollisionPolicy
+						},
+						roomAllowClipboard: func() bool {
+							return st.RoomSettings().AllowClipboard
+						},
+						shareClipboardText: func(text string) {
+							clipWatcher.SetLastText(text)
+							item := st.NewTextClip(text, info.Hostname, "", 0)
+							st.AddClipboard(item)
+							historyWriter.MarkDirty()
+							hb.Broadcast(map[string]any{
+								"type":    "clipboard_sync",
+								"payload": item,
+							})
+						},
+						addDirectChatMsg: func(msg state.ChatMessage) {
+							st.AddChatMessage(msg)
+							historyWriter.MarkDirty()
+						},
+						setFeedback: tm.SetFeedback,
+						refresh:     tm.Refresh,
+					})
+				},
 			})
 			trayMgrPtr.Store(trayMgr)
 			if trayMgr.Start(cleanupCtx) {

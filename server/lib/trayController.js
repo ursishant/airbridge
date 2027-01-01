@@ -23,12 +23,14 @@ const DEFAULT_FALLBACK_POLL_INTERVAL_MS = 60000;
 const DEFAULT_REFRESH_DEBOUNCE_MS = 50;
 const REQUEST_TIMEOUT_MS = 3000;
 const DEFAULT_FEEDBACK_DURATION_MS = 6000;
-const TRAY_PROTOCOL_VERSION = 3;
+const TRAY_PROTOCOL_VERSION = 4;
 const MAX_VISIBLE_PEERS = 3;
 const MAX_VISIBLE_PEERS_FLAT = MAX_VISIBLE_PEERS;
 const MAX_VISIBLE_PEERS_SUBMENU = 12;
 const MAX_ACTION_ID_BYTES = 63;
 const MAX_PEER_LABEL_RUNES = 48;
+const MAX_DROP_PATHS = 500;
+const MAX_DROP_URLS = 32;
 const PEER_RING_ACTION_PREFIX = 'peer:ring:';
 const PEER_MENU_ACTION_PREFIX = 'peer:menu:';
 const ACTION_REVOKE_REMOTE_INPUT = 'revoke_remote_input';
@@ -122,6 +124,7 @@ function parseHelperCapabilities(msg) {
     submenu: false,
     globalRevokeHotkey: false,
     statusBadge: false,
+    dragDropPopover: false,
   };
   if (msg && typeof msg === 'object') {
     if (msg.capabilities && typeof msg.capabilities === 'object') {
@@ -129,7 +132,14 @@ function parseHelperCapabilities(msg) {
       const hasGlobalHotkey =
         typeof msg.capabilities.globalRevokeHotkey === 'boolean';
       const hasStatusBadge = typeof msg.capabilities.statusBadge === 'boolean';
-      if (hasSubmenu || hasGlobalHotkey || hasStatusBadge) {
+      const hasDragDropPopover =
+        typeof msg.capabilities.dragDropPopover === 'boolean';
+      if (
+        hasSubmenu ||
+        hasGlobalHotkey ||
+        hasStatusBadge ||
+        hasDragDropPopover
+      ) {
         return {
           submenu: hasSubmenu
             ? msg.capabilities.submenu
@@ -138,6 +148,9 @@ function parseHelperCapabilities(msg) {
             ? msg.capabilities.globalRevokeHotkey
             : false,
           statusBadge: hasStatusBadge ? msg.capabilities.statusBadge : false,
+          dragDropPopover: hasDragDropPopover
+            ? msg.capabilities.dragDropPopover
+            : false,
         };
       }
     }
@@ -322,6 +335,9 @@ function buildTrayMenuModel({
 } = {}) {
   const submenuSupported = Boolean(
     capabilities && capabilities.submenu === true,
+  );
+  const dragDropPopoverSupported = Boolean(
+    capabilities && capabilities.dragDropPopover === true,
   );
   const safePort = normalizePort(info?.port) || normalizePort(port) || 5050;
   const lanUrl =
@@ -599,7 +615,46 @@ function buildTrayMenuModel({
     },
   );
 
-  return { tooltip, items, remoteInputActive: allowRemoteInput };
+  const model = { tooltip, items, remoteInputActive: allowRemoteInput };
+  if (dragDropPopoverSupported) {
+    const popoverPeers = [];
+    for (const peer of rawPeers.slice(0, MAX_VISIBLE_PEERS_SUBMENU)) {
+      const peerId = typeof peer.id === 'string' ? peer.id.trim() : '';
+      if (!peerId) continue;
+      let displayName = sanitizeMenuLabel(peer.name, MAX_PEER_LABEL_RUNES);
+      if (!displayName) {
+        displayName = sanitizeMenuLabel(peerId, 32);
+      }
+      if (!displayName) {
+        displayName = 'LAN Device';
+      }
+      if (roomPin) {
+        displayName = redactPin(displayName, roomPin);
+      }
+      const entry = {
+        id: peerId.slice(0, 128),
+        name: displayName,
+      };
+      let osLabel = sanitizeMenuLabel(peer.os, 32);
+      if (osLabel && roomPin) {
+        osLabel = redactPin(osLabel, roomPin);
+      }
+      if (osLabel) {
+        entry.os = osLabel;
+      }
+      let deviceTypeLabel = sanitizeMenuLabel(peer.deviceType, 32);
+      if (deviceTypeLabel && roomPin) {
+        deviceTypeLabel = redactPin(deviceTypeLabel, roomPin);
+      }
+      if (deviceTypeLabel) {
+        entry.deviceType = deviceTypeLabel;
+      }
+      popoverPeers.push(entry);
+    }
+    model.peers = popoverPeers;
+  }
+
+  return model;
 }
 
 function defaultOpenUrl(
@@ -761,6 +816,9 @@ function createTrayController(options = {}) {
     updateHostClipboardSync = null,
     updateRoomClipboard = null,
     revokeRemoteInput = null,
+    stageHostPaths = null,
+    sendDirectDropToPeer = null,
+    sendDirectTextToPeer = null,
     helperPath: explicitHelperPath = null,
     spawnImpl = defaultSpawn,
     execFileImpl = defaultExecFile,
@@ -804,6 +862,7 @@ function createTrayController(options = {}) {
     submenu: false,
     globalRevokeHotkey: false,
     statusBadge: false,
+    dragDropPopover: false,
   };
 
   function warnOnce(message) {
@@ -930,6 +989,9 @@ function createTrayController(options = {}) {
     };
     if (model.remoteInputActive) {
       cmd.remoteInputActive = true;
+    }
+    if (Array.isArray(model.peers) && model.peers.length > 0) {
+      cmd.peers = model.peers;
     }
     sendCommand(cmd);
   }
@@ -1697,6 +1759,271 @@ function createTrayController(options = {}) {
     }
   }
 
+  async function handleDrop(dropEvent) {
+    if (stopped || !dropEvent || typeof dropEvent !== 'object') return;
+    const port = getActivePort();
+    let token = null;
+
+    try {
+      if (hasInProcessSnapshot) {
+        await readInProcessSnapshot();
+      }
+
+      const rawPaths = Array.isArray(dropEvent.paths)
+        ? dropEvent.paths
+            .filter((p) => typeof p === 'string' && p.trim().length > 0)
+            .map((p) => p.trim())
+            .slice(0, MAX_DROP_PATHS)
+        : [];
+      const rawUrls = Array.isArray(dropEvent.urls)
+        ? dropEvent.urls
+            .filter((u) => typeof u === 'string' && u.trim().length > 0)
+            .map((u) => u.trim())
+            .slice(0, MAX_DROP_URLS)
+        : [];
+      const rawText =
+        typeof dropEvent.text === 'string' ? dropEvent.text.trim() : '';
+      const targetDeviceId =
+        typeof dropEvent.targetDeviceId === 'string'
+          ? dropEvent.targetDeviceId.trim().slice(0, 128)
+          : '';
+
+      const peers = Array.isArray(lastInfo?.peers) ? lastInfo.peers : [];
+      const targetPeer = targetDeviceId
+        ? peers.find(
+            (p) => p && typeof p.id === 'string' && p.id === targetDeviceId,
+          ) || null
+        : null;
+      const targetPeerName = targetPeer
+        ? sanitizeMenuLabel(targetPeer.name, MAX_PEER_LABEL_RUNES) ||
+          targetPeer.id
+        : '';
+
+      if (rawPaths.length > 0) {
+        if (targetDeviceId) {
+          if (typeof sendDirectDropToPeer === 'function') {
+            const res = await sendDirectDropToPeer({
+              targetDeviceId,
+              paths: rawPaths,
+              peer: targetPeer,
+            });
+            if (res && res.offline) {
+              const name = res.peerName || targetPeerName;
+              setFeedback(name ? `${name} is offline` : 'Peer is offline');
+              await refresh();
+              return;
+            }
+            if (!res || !res.ok) {
+              setFeedback((res && res.error) || 'Failed to send files to peer');
+              await refresh();
+              return;
+            }
+            const name = res.peerName || targetPeerName || targetDeviceId;
+            if (res.count === 1 && res.firstFileName) {
+              setFeedback(`Sent ${res.firstFileName} offer to ${name}`);
+            } else {
+              setFeedback(
+                `Sent ${res.count || rawPaths.length} file offers to ${name}`,
+              );
+            }
+            return;
+          }
+          setFeedback(
+            targetPeerName ? `${targetPeerName} is offline` : 'Peer is offline',
+          );
+          await refresh();
+          return;
+        }
+
+        if (typeof stageHostPaths === 'function') {
+          const stageRes = await stageHostPaths({ paths: rawPaths });
+          if (!stageRes || !stageRes.ok) {
+            setFeedback(
+              (stageRes && stageRes.error) || 'Failed to stage dropped files',
+            );
+            return;
+          }
+          const files = Array.isArray(stageRes.files) ? stageRes.files : [];
+          if (files.length === 0) {
+            setFeedback('Files already exist in Room');
+            return;
+          }
+          if (files.length === 1 && files[0]?.name) {
+            setFeedback(`Shared ${files[0].name} with Room`);
+          } else {
+            setFeedback(`Shared ${files.length} files with Room`);
+          }
+          return;
+        }
+
+        token = readTokenForPort(port);
+        if (!token) {
+          warnActionFailure('drop', 'missing_host_token');
+          setFeedback('Host auth token unavailable');
+          return;
+        }
+        const stageRes = await requestLocalApi({
+          port,
+          method: 'POST',
+          pathname: '/api/host/stage',
+          token,
+          body: { paths: rawPaths },
+        });
+        if (!stageRes || !stageRes.ok) {
+          warnActionFailure(
+            'drop',
+            'api_error',
+            `status=${stageRes?.status || 0}`,
+          );
+          setFeedback(
+            (typeof stageRes?.data?.error === 'string' &&
+              stageRes.data.error) ||
+              'Failed to stage dropped files',
+          );
+          return;
+        }
+        const stagedFiles = Array.isArray(stageRes.data?.files)
+          ? stageRes.data.files
+          : [];
+        if (stagedFiles.length === 0) {
+          setFeedback('Files already exist in Room');
+          return;
+        }
+        if (stagedFiles.length === 1 && stagedFiles[0]?.name) {
+          setFeedback(`Shared ${stagedFiles[0].name} with Room`);
+        } else {
+          setFeedback(`Shared ${stagedFiles.length} files with Room`);
+        }
+        return;
+      }
+
+      const isUrlDrop = rawUrls.length > 0;
+      const textPayload = isUrlDrop ? rawUrls.join('\n') : rawText;
+      if (!textPayload) return;
+
+      if (Buffer.byteLength(textPayload, 'utf8') > MAX_CLIPBOARD_TEXT_BYTES) {
+        setFeedback('Dropped text is too large');
+        return;
+      }
+
+      if (targetDeviceId) {
+        if (!targetPeer) {
+          setFeedback('Peer is offline');
+          await refresh();
+          return;
+        }
+        if (typeof sendDirectTextToPeer === 'function') {
+          const textRes = await sendDirectTextToPeer({
+            targetDeviceId: targetPeer.id,
+            peerName: targetPeerName,
+            text: textPayload,
+            isUrlDrop,
+          });
+          if (textRes && textRes.offline) {
+            setFeedback(`${targetPeerName} is offline`);
+            await refresh();
+            return;
+          }
+          if (!textRes || !textRes.ok) {
+            setFeedback(
+              (textRes && textRes.error) ||
+                `Failed to send to ${targetPeerName}`,
+            );
+            return;
+          }
+          setFeedback(
+            isUrlDrop
+              ? `Sent link to ${targetPeerName}`
+              : `Sent text to ${targetPeerName}`,
+          );
+          return;
+        }
+        if (typeof sendToDevice === 'function') {
+          const hostName =
+            typeof getHostName === 'function'
+              ? getHostName() || 'Host'
+              : 'Host';
+          const delivered = sendToDevice(targetPeer.id, {
+            type: 'chat_message',
+            payload: {
+              id: `msg_${crypto.randomBytes(8).toString('hex')}`,
+              text: textPayload,
+              from: hostName,
+              fromId: 'host',
+              targetId: targetPeer.id,
+              targetName: targetPeerName,
+              timestamp: Date.now(),
+            },
+          });
+          if (!delivered) {
+            setFeedback(`${targetPeerName} is offline`);
+            await refresh();
+            return;
+          }
+          setFeedback(
+            isUrlDrop
+              ? `Sent link to ${targetPeerName}`
+              : `Sent text to ${targetPeerName}`,
+          );
+          return;
+        }
+        setFeedback(`${targetPeerName} is offline`);
+        await refresh();
+        return;
+      }
+
+      if (lastInfo?.roomSettings?.allowClipboard === false) {
+        setFeedback('Room clipboard sync is disabled');
+        return;
+      }
+
+      if (typeof shareClipboardText === 'function') {
+        await shareClipboardText(textPayload);
+        setFeedback(
+          isUrlDrop
+            ? 'Shared link to Room clipboard'
+            : 'Shared text to Room clipboard',
+        );
+        return;
+      }
+
+      token = readTokenForPort(port);
+      if (!token) {
+        warnActionFailure('drop', 'missing_host_token');
+        setFeedback('Host auth token unavailable');
+        return;
+      }
+      const clipRes = await requestLocalApi({
+        port,
+        method: 'POST',
+        pathname: '/api/clipboard',
+        token,
+        body: { text: textPayload },
+      });
+      if (!clipRes || !clipRes.ok) {
+        warnActionFailure(
+          'drop',
+          'api_error',
+          `status=${clipRes?.status || 0}`,
+        );
+        setFeedback('Failed to share dropped text');
+        return;
+      }
+      setFeedback(
+        isUrlDrop
+          ? 'Shared link to Room clipboard'
+          : 'Shared text to Room clipboard',
+      );
+    } catch (err) {
+      warnActionFailure(
+        'drop',
+        'unexpected_error',
+        sanitizeLogDetail(err, [token, lastInfo?.officeSecurity?.pin]),
+      );
+      setFeedback('Failed to handle dropped items');
+    }
+  }
+
   function handleStdoutData(chunk) {
     stdoutBuffer += String(chunk || '');
     let newlineIdx = stdoutBuffer.indexOf('\n');
@@ -1730,6 +2057,8 @@ function createTrayController(options = {}) {
         stop();
       } else if (msg.type === 'action' && typeof msg.id === 'string') {
         void handleAction(msg.id);
+      } else if (msg.type === 'drop') {
+        void handleDrop(msg);
       }
     }
   }
@@ -1832,6 +2161,7 @@ function createTrayController(options = {}) {
       submenu: false,
       globalRevokeHotkey: false,
       statusBadge: false,
+      dragDropPopover: false,
     };
   }
 
@@ -1882,6 +2212,7 @@ function createTrayController(options = {}) {
     setAutostartEnabled,
     updatePort,
     handleAction,
+    handleDrop,
     isRunning: () => Boolean(child && !stopped),
     isReady: () => ready,
     getCapabilities: () => ({ ...helperCapabilities }),

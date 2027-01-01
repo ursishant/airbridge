@@ -78,6 +78,7 @@ const {
   createTrayController,
   parseServerCliFlags,
 } = require('./lib/trayController');
+const { createTrayDirectDropHandler } = require('./lib/trayDirectDrop');
 const { openBrowserUrl } = require('./lib/openBrowserUrl');
 const autostart = require('../bin/lib/autostart');
 const { migrateLegacyMacLaunchAgent } = autostart;
@@ -87,6 +88,7 @@ const {
   setDeviceIdentitySecret,
   generateDeviceId,
   issueDeviceToken,
+  issueDirectPipeToken,
   extractVerifiedDeviceToken,
   setDeviceIdentityCookie,
   isHostRequest,
@@ -3513,6 +3515,14 @@ const trayController = createTrayController({
   updateHostClipboardSync: updateHostClipboardSyncPolicy,
   updateRoomClipboard: updateRoomClipboardSetting,
   revokeRemoteInput: revokeRemoteInputSetting,
+  sendDirectDropToPeer: createTrayDirectDropHandler({
+    directPipeManager,
+    hasActiveDevice,
+    sendToDevice,
+    issueDirectPipeToken,
+    getUploadsDir,
+    getHostName: () => getSanitizedHostname(),
+  }),
 });
 
 const serverLifecycle = createServerLifecycleManager({

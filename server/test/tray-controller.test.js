@@ -428,13 +428,18 @@ describe('buildTrayMenuModel', () => {
     );
     assert.equal(MAX_VISIBLE_PEERS_FLAT, 3);
     assert.equal(MAX_VISIBLE_PEERS_SUBMENU, 12);
-    assert.equal(TRAY_PROTOCOL_VERSION, 3);
+    assert.equal(TRAY_PROTOCOL_VERSION, 4);
   });
 
   it('negotiates helper capabilities from ready payloads safely including v3 and v2 fallback', () => {
     assert.deepEqual(
       parseHelperCapabilities({ type: 'ready', backend: 'nsstatusbar' }),
-      { submenu: false, globalRevokeHotkey: false, statusBadge: false },
+      {
+        submenu: false,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        dragDropPopover: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -443,7 +448,12 @@ describe('buildTrayMenuModel', () => {
         protocolVersion: 2,
         capabilities: { submenu: true },
       }),
-      { submenu: true, globalRevokeHotkey: false, statusBadge: false },
+      {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        dragDropPopover: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -452,7 +462,12 @@ describe('buildTrayMenuModel', () => {
         protocolVersion: 2,
         capabilities: { submenu: false },
       }),
-      { submenu: false, globalRevokeHotkey: false, statusBadge: false },
+      {
+        submenu: false,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        dragDropPopover: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -460,7 +475,12 @@ describe('buildTrayMenuModel', () => {
         backend: 'shell_notify_icon',
         protocolVersion: 2,
       }),
-      { submenu: true, globalRevokeHotkey: false, statusBadge: false },
+      {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: false,
+        dragDropPopover: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -473,7 +493,12 @@ describe('buildTrayMenuModel', () => {
           statusBadge: true,
         },
       }),
-      { submenu: true, globalRevokeHotkey: true, statusBadge: true },
+      {
+        submenu: true,
+        globalRevokeHotkey: true,
+        statusBadge: true,
+        dragDropPopover: false,
+      },
     );
     assert.deepEqual(
       parseHelperCapabilities({
@@ -486,7 +511,12 @@ describe('buildTrayMenuModel', () => {
           statusBadge: true,
         },
       }),
-      { submenu: true, globalRevokeHotkey: false, statusBadge: true },
+      {
+        submenu: true,
+        globalRevokeHotkey: false,
+        statusBadge: true,
+        dragDropPopover: false,
+      },
     );
   });
 
@@ -585,6 +615,7 @@ describe('createTrayController v3 remote input revoke and runtime capability fal
         submenu: true,
         globalRevokeHotkey: true,
         statusBadge: true,
+        dragDropPopover: false,
       });
       const activeUpdate =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
@@ -608,6 +639,7 @@ describe('createTrayController v3 remote input revoke and runtime capability fal
         submenu: true,
         globalRevokeHotkey: false,
         statusBadge: true,
+        dragDropPopover: false,
       });
       assert.equal(controller.isReady(), true);
 
@@ -1851,6 +1883,7 @@ describe('createTrayController event-driven in-process updates and coalescing', 
         submenu: false,
         globalRevokeHotkey: false,
         statusBadge: false,
+        dragDropPopover: false,
       });
       const initialCmd =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
@@ -1866,6 +1899,7 @@ describe('createTrayController event-driven in-process updates and coalescing', 
         submenu: false,
         globalRevokeHotkey: false,
         statusBadge: false,
+        dragDropPopover: false,
       });
       const legacyCmd =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
@@ -1886,6 +1920,7 @@ describe('createTrayController event-driven in-process updates and coalescing', 
         submenu: true,
         globalRevokeHotkey: false,
         statusBadge: false,
+        dragDropPopover: false,
       });
       let latest =
         fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
@@ -2479,5 +2514,214 @@ describe('flat peer controls, 63-byte action IDs, PIN redaction, and clipboard s
       },
     });
     assert.deepEqual(linuxOk, { status: 'ok', text: 'copied snippet' });
+  });
+});
+
+describe('v4 dragDropPopover contract, structured peers, and drop event handling', () => {
+  it('matches protocolVersion 4 schema and emits bounded PIN-redacted peers when dragDropPopover is true', () => {
+    const schemaPath = path.resolve(
+      __dirname,
+      '../../tools/tray-helper/common/tray-contract.schema.json',
+    );
+    const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+    const contract = schema['x-airbridge-contract'];
+    assert.equal(contract.protocolVersion, 4);
+    assert.equal(typeof contract.capabilities.dragDropPopover, 'string');
+    assert.equal(contract.limits.maxDropPaths, 500);
+    assert.equal(contract.limits.maxDropUrls, 32);
+    assert.equal(contract.limits.maxDropEventBytes, 65536);
+    assert.ok(schema.$defs.dropEvent);
+    assert.ok(schema.$defs.popoverPeer);
+
+    const parsedCaps = parseHelperCapabilities({
+      type: 'ready',
+      protocolVersion: 4,
+      capabilities: {
+        submenu: true,
+        globalRevokeHotkey: true,
+        statusBadge: true,
+        dragDropPopover: true,
+      },
+    });
+    assert.deepEqual(parsedCaps, {
+      submenu: true,
+      globalRevokeHotkey: true,
+      statusBadge: true,
+      dragDropPopover: true,
+    });
+
+    const peers = Array.from({ length: 15 }, (_, idx) => ({
+      id: `dev_${idx + 1}`,
+      name: `Phone ${idx + 1} (774411)`,
+      os: 'iOS',
+      deviceType: 'mobile',
+    }));
+
+    const withoutCap = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.50:5050',
+        connectedCount: peers.length,
+        peers,
+        officeSecurity: { enabled: true, pin: '774411' },
+      },
+      capabilities: { submenu: true, dragDropPopover: false },
+    });
+    assert.equal(withoutCap.peers, undefined);
+
+    const withCap = buildTrayMenuModel({
+      info: {
+        port: 5050,
+        url: 'http://192.168.1.50:5050',
+        connectedCount: peers.length,
+        peers,
+        officeSecurity: { enabled: true, pin: '774411' },
+      },
+      capabilities: { submenu: true, dragDropPopover: true },
+    });
+    assert.ok(Array.isArray(withCap.peers));
+    assert.equal(withCap.peers.length, MAX_VISIBLE_PEERS_SUBMENU);
+    for (const p of withCap.peers) {
+      assert.equal(p.name.includes('774411'), false);
+      assert.equal(p.os, 'iOS');
+      assert.equal(p.deviceType, 'mobile');
+    }
+  });
+
+  it('routes room-wide drops to host staging or room clipboard and targeted drops to direct pipe or offline feedback', async () => {
+    const { createDirectPipeManager } = require('../lib/directPipe');
+    const { createTrayDirectDropHandler } = require('../lib/trayDirectDrop');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'airbridge-drop-'));
+    const uploadsDir = path.join(tmpDir, 'vault');
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    const srcFile = path.join(tmpDir, 'report.pdf');
+    fs.writeFileSync(srcFile, 'pdf-bytes-payload');
+
+    const directPipeManager = createDirectPipeManager();
+    const sentToDevice = [];
+    const stagedCalls = [];
+    const sharedClips = [];
+    const activeDevices = new Set(['dev_iphone']);
+
+    const fakeProc = createFakeTrayProcess();
+    const controller = createTrayController({
+      platform: 'darwin',
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      pollIntervalMs: 0,
+      refreshDebounceMs: 0,
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.50:5050',
+        connectedCount: activeDevices.size,
+        peers: activeDevices.has('dev_iphone')
+          ? [
+              {
+                id: 'dev_iphone',
+                name: 'Alice iPhone',
+                os: 'iOS',
+                deviceType: 'mobile',
+              },
+            ]
+          : [],
+        roomSettings: { allowClipboard: true },
+      }),
+      sendToDevice: (targetId, payload) => {
+        if (!activeDevices.has(targetId)) return false;
+        sentToDevice.push({ targetId, payload });
+        return true;
+      },
+      getHostName: () => 'Studio Mac',
+      shareClipboardText: async (text) => {
+        sharedClips.push(text);
+      },
+      stageHostPaths: async ({ paths }) => {
+        stagedCalls.push(paths);
+        return {
+          ok: true,
+          files: paths.map((p) => ({ name: path.basename(p) })),
+        };
+      },
+      sendDirectDropToPeer: createTrayDirectDropHandler({
+        directPipeManager,
+        hasActiveDevice: (id) => activeDevices.has(id),
+        sendToDevice: (targetId, payload) => {
+          if (!activeDevices.has(targetId)) return false;
+          sentToDevice.push({ targetId, payload });
+          return true;
+        },
+        issueDirectPipeToken: (pipeId, targetId) => `tok_${pipeId}_${targetId}`,
+        getUploadsDir: () => uploadsDir,
+        getHostName: () => 'Studio Mac',
+      }),
+      logger: { warn: () => {} },
+    });
+
+    try {
+      controller.start();
+      fakeProc.emitEvent({
+        type: 'ready',
+        backend: 'nsstatusbar',
+        protocolVersion: 4,
+        capabilities: {
+          submenu: true,
+          globalRevokeHotkey: true,
+          statusBadge: true,
+          dragDropPopover: true,
+        },
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(controller.getCapabilities().dragDropPopover, true);
+
+      // 1. Room-wide file drop
+      await controller.handleDrop({ paths: [srcFile] });
+      assert.deepEqual(stagedCalls, [[srcFile]]);
+
+      // 2. Targeted file drop to online peer -> direct_pipe_offer + stream bytes
+      await controller.handleDrop({
+        paths: [srcFile],
+        targetDeviceId: 'dev_iphone',
+      });
+      assert.equal(sentToDevice.length, 1);
+      assert.equal(sentToDevice[0].targetId, 'dev_iphone');
+      assert.equal(sentToDevice[0].payload.type, 'direct_pipe_offer');
+      const offer = sentToDevice[0].payload.offer;
+      assert.equal(offer.filename, 'report.pdf');
+      const dl = directPipeManager.beginDownload(offer.pipeId, 'dev_iphone');
+      const chunks = [];
+      for await (const chunk of dl.stream) {
+        chunks.push(chunk);
+      }
+      dl.cleanup(null);
+      assert.equal(Buffer.concat(chunks).toString('utf8'), 'pdf-bytes-payload');
+
+      // 3. Room-wide URL drop -> room clipboard
+      await controller.handleDrop({ urls: ['https://example.com/share'] });
+      assert.deepEqual(sharedClips, ['https://example.com/share']);
+
+      // 4. Targeted text drop to online peer -> 1:1 chat_message
+      await controller.handleDrop({
+        text: 'hello peer',
+        targetDeviceId: 'dev_iphone',
+      });
+      assert.equal(sentToDevice.length, 2);
+      assert.equal(sentToDevice[1].payload.type, 'chat_message');
+      assert.equal(sentToDevice[1].payload.payload.text, 'hello peer');
+
+      // 5. Targeted file drop to offline peer -> offline feedback
+      activeDevices.delete('dev_iphone');
+      await controller.handleDrop({
+        paths: [srcFile],
+        targetDeviceId: 'dev_iphone',
+      });
+      const lastCmd =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.match(lastCmd.tooltip, /offline/i);
+    } finally {
+      controller.stop();
+      directPipeManager.destroyAll();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

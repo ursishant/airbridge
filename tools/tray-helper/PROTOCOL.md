@@ -93,7 +93,25 @@ For peer IDs where `peer:ring:<id>` or `peer:menu:<id>` exceeds 63 UTF-8 bytes, 
   4. `Exclude Passwords` (`toggle_exclude_passwords`, `checkbox`)
   5. `Allow Room Clipboard` (`toggle_room_clipboard`, `checkbox`)
 
-## 6. Security & Privacy Guardrails
+## 6. Drag-and-Drop Popover (v4)
 
-- Room PIN values MUST NEVER appear in `tooltip`, top-level item labels, submenu titles, or submenu child labels.
+When a helper advertises `"dragDropPopover": true` in its `ready` or `capabilities` event (with `"protocolVersion": 4`):
+
+- `update` commands MAY include a structured `peers` array (bounded to `12` entries, with Room PIN values redacted from peer names) containing `{ "id", "name", "os"?, "deviceType"? }` for rendering peer drop targets in a menu bar popover.
+- When the user drops files, folders, URLs, or text onto the menu bar icon or a popover row, the helper emits a `drop` event (capped to fit within the 64 KiB NDJSON stdout scanner buffer):
+
+```json
+{
+  "type": "drop",
+  "paths": ["/Users/alice/Desktop/report.pdf"],
+  "targetDeviceId": "dev_iphone_1"
+}
+```
+
+- Omitting `targetDeviceId` routes the drop to the shared room (staging files/folders into the host vault or sharing URLs/text to the room clipboard).
+- Providing `targetDeviceId` routes the drop directly to that connected peer (initiating a direct-pipe transfer offer for files/folders or a direct message for URLs/text), or displays an offline feedback message if the peer disconnected.
+
+## 7. Security & Privacy Guardrails
+
+- Room PIN values MUST NEVER appear in `tooltip`, top-level item labels, submenu titles, submenu child labels, or structured `peers` names.
 - Both engines must redact the active Room PIN from transient feedback messages and peer display names before emitting menu updates.
