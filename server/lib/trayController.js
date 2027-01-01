@@ -10,6 +10,7 @@ const {
 } = require('node:child_process');
 const { readHostRuntimeToken } = require('../security/hostRuntimeToken');
 const { openBrowserUrl } = require('./openBrowserUrl');
+const { DEFAULT_NOTIFY_TITLE, sendOsNotification } = require('./osNotify');
 const {
   MAX_CLIPBOARD_TEXT_BYTES,
   readOsClipboardWithStatus,
@@ -30,6 +31,7 @@ const MAX_VISIBLE_PEERS_SUBMENU = 12;
 const MAX_ACTION_ID_BYTES = 63;
 const MAX_PEER_LABEL_RUNES = 48;
 const PEER_RING_ACTION_PREFIX = 'peer:ring:';
+const PEER_OPEN_ACTION_PREFIX = 'peer:open:';
 const PEER_MENU_ACTION_PREFIX = 'peer:menu:';
 const ACTION_SEND_CLIPBOARD_TO_PEERS = 'send_clipboard_to_peers';
 const ACTION_CLIPBOARD_SETTINGS_SUBMENU = 'clipboard_settings_submenu';
@@ -68,6 +70,10 @@ function peerRingActionId(deviceId) {
   return buildBoundedPeerActionId(PEER_RING_ACTION_PREFIX, deviceId);
 }
 
+function peerOpenActionId(deviceId) {
+  return buildBoundedPeerActionId(PEER_OPEN_ACTION_PREFIX, deviceId);
+}
+
 function peerMenuActionId(deviceId) {
   return buildBoundedPeerActionId(PEER_MENU_ACTION_PREFIX, deviceId);
 }
@@ -77,6 +83,14 @@ function isPeerRingAction(actionId) {
     typeof actionId === 'string' &&
     actionId.startsWith(PEER_RING_ACTION_PREFIX) &&
     actionId.length > PEER_RING_ACTION_PREFIX.length
+  );
+}
+
+function isPeerOpenAction(actionId) {
+  return (
+    typeof actionId === 'string' &&
+    actionId.startsWith(PEER_OPEN_ACTION_PREFIX) &&
+    actionId.length > PEER_OPEN_ACTION_PREFIX.length
   );
 }
 
@@ -400,6 +414,7 @@ function buildTrayMenuModel({
     }
 
     const ringActionId = isMobileOs(peer.os) ? peerRingActionId(peer.id) : '';
+    const openActionId = peerOpenActionId(peer.id) || 'open_dashboard';
     if (submenuSupported) {
       const childItems = [];
       if (ringActionId) {
@@ -412,21 +427,30 @@ function buildTrayMenuModel({
       }
       childItems.push({
         type: 'item',
-        id: 'open_dashboard',
+        id: openActionId,
         label: 'Open in AirBridge',
         enabled: true,
       });
-      const menuId = peerMenuActionId(peer.id);
-      const submenuItem = {
-        type: 'submenu',
-        label: displayName,
-        enabled: true,
-        items: childItems,
-      };
-      if (menuId) {
-        submenuItem.id = menuId;
+      if (childItems.length >= 2) {
+        const menuId = peerMenuActionId(peer.id);
+        const submenuItem = {
+          type: 'submenu',
+          label: displayName,
+          enabled: true,
+          items: childItems,
+        };
+        if (menuId) {
+          submenuItem.id = menuId;
+        }
+        items.push(submenuItem);
+      } else {
+        items.push({
+          type: 'item',
+          id: openActionId,
+          label: displayName,
+          enabled: true,
+        });
       }
-      items.push(submenuItem);
     } else if (ringActionId) {
       items.push({
         type: 'item',
@@ -437,7 +461,7 @@ function buildTrayMenuModel({
     } else {
       items.push({
         type: 'item',
-        id: 'open_dashboard',
+        id: openActionId,
         label: `${displayName} (Open Dashboard)`,
         enabled: true,
       });
@@ -729,6 +753,7 @@ function createTrayController(options = {}) {
     readClipboardWithStatusImpl = readOsClipboardWithStatus,
     writeClipboardImpl = defaultWriteClipboard,
     openUrlImpl = defaultOpenUrl,
+    notifyImpl = sendOsNotification,
     logger = console,
   } = options;
 
@@ -802,10 +827,34 @@ function createTrayController(options = {}) {
       clearTimeout(feedbackTimer);
       feedbackTimer = null;
     }
-    feedbackMessage =
+    const rawMessage =
       typeof message === 'string' && message.trim() ? message.trim() : null;
+    const roomPin =
+      typeof lastInfo?.officeSecurity?.pin === 'string' &&
+      lastInfo.officeSecurity.pin.length > 0
+        ? lastInfo.officeSecurity.pin
+        : null;
+    const redactedTitle = roomPin
+      ? redactPin(DEFAULT_NOTIFY_TITLE, roomPin)
+      : DEFAULT_NOTIFY_TITLE;
+    const redactedBody =
+      rawMessage && roomPin ? redactPin(rawMessage, roomPin) : rawMessage;
+    feedbackMessage = redactedBody;
     if (!stopped) {
       pushMenuUpdate();
+      if (redactedBody && typeof notifyImpl === 'function') {
+        try {
+          void Promise.resolve(
+            notifyImpl({
+              title: redactedTitle,
+              body: redactedBody,
+              platform,
+              env,
+              execFile: execFileImpl,
+            }),
+          ).catch(() => {});
+        } catch {}
+      }
     }
     if (
       feedbackMessage &&
@@ -1032,6 +1081,45 @@ function createTrayController(options = {}) {
         return;
       }
 
+      if (isPeerOpenAction(actionId)) {
+        if (hasInProcessSnapshot) {
+          await readInProcessSnapshot();
+        } else if (!Array.isArray(lastInfo?.peers)) {
+          token = readTokenForPort(port);
+          try {
+            const infoRes = await requestLocalApi({
+              port,
+              method: 'GET',
+              pathname: '/api/info',
+              token,
+            });
+            if (infoRes && infoRes.ok && infoRes.data) {
+              lastInfo = infoRes.data;
+            }
+          } catch {}
+        }
+        const peers = Array.isArray(lastInfo?.peers)
+          ? lastInfo.peers.filter((peer) => peer && typeof peer === 'object')
+          : [];
+        const target = peers.find(
+          (peer) => peerOpenActionId(peer.id) === actionId,
+        );
+        if (!target) {
+          setFeedback('Peer is offline');
+          void refresh();
+          return;
+        }
+        openUrlImpl(
+          `http://localhost:${port}/?peer=${encodeURIComponent(target.id)}#chat`,
+          {
+            platform,
+            execFile: execFileImpl,
+          },
+        );
+        clearFeedback({ push: true });
+        return;
+      }
+
       if (actionId === 'copy_lan_url') {
         if (hasInProcessSnapshot) {
           const snapshot = await readInProcessSnapshot();
@@ -1052,7 +1140,7 @@ function createTrayController(options = {}) {
             setFeedback(ACTION_FAILURE_MESSAGES.copy_lan_url);
             return;
           }
-          clearFeedback({ push: true });
+          setFeedback('Copied LAN URL');
           return;
         }
         token = readTokenForPort(port);
@@ -1086,7 +1174,7 @@ function createTrayController(options = {}) {
           setFeedback(ACTION_FAILURE_MESSAGES.copy_lan_url);
           return;
         }
-        clearFeedback({ push: true });
+        setFeedback('Copied LAN URL');
         return;
       }
 
@@ -1114,7 +1202,7 @@ function createTrayController(options = {}) {
             setFeedback(ACTION_FAILURE_MESSAGES.copy_room_pin);
             return;
           }
-          clearFeedback({ push: true });
+          setFeedback('Copied Room PIN');
           return;
         }
         token = readTokenForPort(port);
@@ -1162,7 +1250,7 @@ function createTrayController(options = {}) {
           setFeedback(ACTION_FAILURE_MESSAGES.copy_room_pin);
           return;
         }
-        clearFeedback({ push: true });
+        setFeedback('Copied Room PIN');
         return;
       }
 
@@ -1742,6 +1830,7 @@ function createTrayController(options = {}) {
       currentPort = safePort;
     }
     restarting = false;
+    clearFeedback();
     lastSentPayload = '';
     if (!stopped && child) {
       void refresh();
@@ -1797,13 +1886,16 @@ module.exports = {
   MAX_ACTION_ID_BYTES,
   MAX_PEER_LABEL_RUNES,
   PEER_RING_ACTION_PREFIX,
+  PEER_OPEN_ACTION_PREFIX,
   PEER_MENU_ACTION_PREFIX,
   ACTION_SEND_CLIPBOARD_TO_PEERS,
   ACTION_CLIPBOARD_SETTINGS_SUBMENU,
   isMobileOs,
   peerRingActionId,
+  peerOpenActionId,
   peerMenuActionId,
   isPeerRingAction,
+  isPeerOpenAction,
   sanitizeMenuLabel,
   redactPin,
   parseHelperCapabilities,

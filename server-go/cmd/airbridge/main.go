@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"runtime"
@@ -875,8 +876,7 @@ func handleTrayAction(actionID string, deps trayActionDeps) {
 			setFeedback("Failed to copy LAN URL")
 			return
 		}
-		clearFeedback()
-		refresh()
+		setFeedback("Copied LAN URL")
 	case "copy_room_pin":
 		enabled, pin := deps.officeStatus()
 		if !enabled || strings.TrimSpace(pin) == "" {
@@ -889,7 +889,7 @@ func handleTrayAction(actionID string, deps trayActionDeps) {
 			setFeedback("Failed to copy Room PIN")
 			return
 		}
-		clearFeedback()
+		setFeedback("Copied Room PIN")
 	case tray.ActionSendClipboardToPeers:
 		if deps.roomAllowClipboard != nil && !deps.roomAllowClipboard() {
 			setFeedback("Room clipboard sync is disabled")
@@ -978,8 +978,39 @@ func handleTrayAction(actionID string, deps trayActionDeps) {
 	default:
 		if tray.IsPeerRingAction(actionID) {
 			handleTrayRingPeer(actionID, deps, setFeedback, refresh)
+		} else if tray.IsPeerOpenAction(actionID) {
+			handleTrayOpenPeer(actionID, port, deps, setFeedback, clearFeedback, refresh)
 		}
 	}
+}
+
+func handleTrayOpenPeer(actionID string, port int, deps trayActionDeps, setFeedback func(string), clearFeedback func(), refresh func()) {
+	if deps.devices == nil {
+		setFeedback("Peer is offline")
+		refresh()
+		return
+	}
+	var target *state.DeviceInfo
+	for _, dev := range deps.devices() {
+		if tray.PeerOpenActionID(dev.ID) == actionID {
+			d := dev
+			target = &d
+			break
+		}
+	}
+	if target == nil {
+		setFeedback("Peer is offline")
+		refresh()
+		return
+	}
+
+	peerURL := fmt.Sprintf("http://localhost:%d/?peer=%s#chat", port, url.QueryEscape(target.ID))
+	if err := deps.openBrowser(peerURL); err != nil {
+		log.Printf("warning: failed to open peer in dashboard: %v", err)
+		setFeedback("Failed to open AirBridge")
+		return
+	}
+	clearFeedback()
 }
 
 func handleTrayRingPeer(actionID string, deps trayActionDeps, setFeedback func(string), refresh func()) {

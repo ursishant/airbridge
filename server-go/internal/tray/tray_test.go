@@ -278,6 +278,7 @@ func TestManagerFeedbackSetClearAndAutoExpiry(t *testing.T) {
 				OfficePIN:        "9021",
 			}
 		},
+		Notify: func(string, string) {},
 	})
 	m.mu.Lock()
 	m.stdin = pw
@@ -390,7 +391,7 @@ func TestBuildMenuPeersListOrderingOverflowAndBounds(t *testing.T) {
 	if gotRows[0].ID != "peer:ring:dev_android" || gotRows[0].Label != "Ring Pixel 9" || !gotRows[0].Enabled {
 		t.Fatalf("unexpected row 0: %+v", gotRows[0])
 	}
-	if gotRows[1].ID != "open_dashboard" || gotRows[1].Label != "Studio Mac (Open Dashboard)" || !gotRows[1].Enabled {
+	if gotRows[1].ID != "peer:open:dev_mac" || gotRows[1].Label != "Studio Mac (Open Dashboard)" || !gotRows[1].Enabled {
 		t.Fatalf("unexpected row 1: %+v", gotRows[1])
 	}
 	if gotRows[2].ID != "peer:ring:dev_ios" || gotRows[2].Label != "Ring iPhone 16" || !gotRows[2].Enabled {
@@ -576,7 +577,7 @@ func TestBuildMenuWithCapabilitiesSubmenuMatchesSharedContract(t *testing.T) {
 
 	var (
 		androidSub   *MenuItem
-		macSub       *MenuItem
+		macDirect    *MenuItem
 		longPhoneSub *MenuItem
 		clipSub      *MenuItem
 		totalSub     int
@@ -589,7 +590,13 @@ func TestBuildMenuWithCapabilitiesSubmenuMatchesSharedContract(t *testing.T) {
 		if strings.Contains(it.Label, "731942") {
 			t.Fatalf("room PIN leaked into label %q", it.Label)
 		}
+		if it.Type == "item" && it.ID == PeerOpenActionID("dev_mac") {
+			macDirect = it
+		}
 		if it.Type == "submenu" {
+			if len(it.Items) < 2 {
+				t.Fatalf("single-item submenu forbidden for %q: %+v", it.ID, it.Items)
+			}
 			if len(it.Items) > c.Limits.MaxSubmenuItems {
 				t.Fatalf("submenu %q child count %d exceeds max %d", it.ID, len(it.Items), c.Limits.MaxSubmenuItems)
 			}
@@ -609,7 +616,7 @@ func TestBuildMenuWithCapabilitiesSubmenuMatchesSharedContract(t *testing.T) {
 			case PeerMenuActionID("dev_android"):
 				androidSub = it
 			case PeerMenuActionID("dev_mac"):
-				macSub = it
+				t.Fatalf("desktop peer dev_mac must not render as a submenu: %+v", it)
 			case PeerMenuActionID(longID):
 				longPhoneSub = it
 			case c.ActionIDs["clipboardSettingsSubmenu"]:
@@ -630,15 +637,17 @@ func TestBuildMenuWithCapabilitiesSubmenuMatchesSharedContract(t *testing.T) {
 	if len(androidSub.Items) != 2 ||
 		androidSub.Items[0].ID != PeerRingActionID("dev_android") ||
 		androidSub.Items[0].Label != c.SubmenuLabels["ringDevice"] ||
-		androidSub.Items[1].ID != c.ActionIDs["openDashboard"] ||
+		androidSub.Items[1].ID != PeerOpenActionID("dev_android") ||
 		androidSub.Items[1].Label != c.SubmenuLabels["openInAirBridge"] {
 		t.Fatalf("unexpected Android submenu children: %+v", androidSub.Items)
 	}
 
-	if macSub == nil || len(macSub.Items) != 1 || macSub.Items[0].ID != c.ActionIDs["openDashboard"] {
-		t.Fatalf("unexpected macOS submenu: %+v", macSub)
+	if macDirect == nil || macDirect.Type != "item" || macDirect.Label != "Studio Mac" || !macDirect.Enabled {
+		t.Fatalf("expected direct top-level desktop peer item for dev_mac, got: %+v", macDirect)
 	}
-	if longPhoneSub == nil || len(longPhoneSub.Items) != 2 || longPhoneSub.Items[0].ID != PeerRingActionID(longID) {
+	if longPhoneSub == nil || len(longPhoneSub.Items) != 2 ||
+		longPhoneSub.Items[0].ID != PeerRingActionID(longID) ||
+		longPhoneSub.Items[1].ID != PeerOpenActionID(longID) {
 		t.Fatalf("unexpected long-ID iOS submenu: %+v", longPhoneSub)
 	}
 
@@ -818,5 +827,117 @@ func TestManagerRefreshDoesNotEscapeHTMLCharacters(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for tray JSON payload")
+	}
+}
+
+func TestPeerOpenActionIDBoundsAndDeterminism(t *testing.T) {
+	shortID := "dev_mac_01"
+	gotShort := PeerOpenActionID(shortID)
+	if gotShort != "peer:open:dev_mac_01" {
+		t.Fatalf("unexpected short open action ID: %q", gotShort)
+	}
+	if !IsPeerOpenAction(gotShort) {
+		t.Fatalf("expected IsPeerOpenAction(%q) == true", gotShort)
+	}
+
+	prefix := strings.Repeat("b", 60)
+	longA := prefix + "_alpha"
+	longB := prefix + "_beta"
+	idA := PeerOpenActionID(longA)
+	idB := PeerOpenActionID(longB)
+	if len(idA) > MaxActionIDBytes || len(idB) > MaxActionIDBytes {
+		t.Fatalf("expected hashed open action IDs <= %d bytes, got len(A)=%d len(B)=%d", MaxActionIDBytes, len(idA), len(idB))
+	}
+	if idA == idB {
+		t.Fatalf("expected distinct open action IDs for distinct long IDs, got %q", idA)
+	}
+	if idA != PeerOpenActionID(longA) {
+		t.Fatal("expected deterministic PeerOpenActionID")
+	}
+	if !IsPeerOpenAction(idA) || !IsPeerOpenAction(idB) {
+		t.Fatal("expected hashed IDs to satisfy IsPeerOpenAction")
+	}
+	if PeerOpenActionID("   ") != "" {
+		t.Fatal("expected empty action ID for blank device ID")
+	}
+	if IsPeerOpenAction(PeerOpenActionPrefix) {
+		t.Fatal("expected bare prefix without target not to match IsPeerOpenAction")
+	}
+}
+
+func TestBuildNotifyCommandAcrossPlatforms(t *testing.T) {
+	emptyEnv := func(string) string { return "" }
+	x11Env := func(k string) string {
+		if k == "DISPLAY" {
+			return ":0"
+		}
+		return ""
+	}
+
+	macSpec, ok := buildNotifyCommand("darwin", "AirBridge", "Copied LAN URL", emptyEnv)
+	if !ok || macSpec.name != "osascript" || len(macSpec.args) != 4 || macSpec.args[2] != "AirBridge" || macSpec.args[3] != "Copied LAN URL" {
+		t.Fatalf("unexpected darwin notify command: ok=%v spec=%+v", ok, macSpec)
+	}
+
+	if _, headlessOK := buildNotifyCommand("linux", "AirBridge", "Copied LAN URL", emptyEnv); headlessOK {
+		t.Fatal("expected headless linux to skip notify-send")
+	}
+	linuxSpec, ok := buildNotifyCommand("linux", "AirBridge", "Copied LAN URL", x11Env)
+	if !ok || linuxSpec.name != "notify-send" || linuxSpec.args[len(linuxSpec.args)-1] != "Copied LAN URL" {
+		t.Fatalf("unexpected linux notify command: ok=%v spec=%+v", ok, linuxSpec)
+	}
+
+	winSpec, ok := buildNotifyCommand("windows", "AirBridge", "Copied Room PIN", emptyEnv)
+	if !ok || winSpec.name != "powershell.exe" || len(winSpec.env) != 2 {
+		t.Fatalf("unexpected windows notify command: ok=%v spec=%+v", ok, winSpec)
+	}
+
+	if _, blankOK := buildNotifyCommand("darwin", "AirBridge", "   ", emptyEnv); blankOK {
+		t.Fatal("expected blank notification body to be skipped")
+	}
+}
+
+func TestManagerSetFeedbackDispatchesRedactedOSNotificationAndSurvivesPanic(t *testing.T) {
+	type note struct {
+		title string
+		body  string
+	}
+	notes := make(chan note, 4)
+
+	m := New(Config{
+		FeedbackDuration: 500 * time.Millisecond,
+		Snapshot: func() Snapshot {
+			return Snapshot{
+				LANURL:           "http://192.168.1.10:5050",
+				OfficePINEnabled: true,
+				OfficePIN:        "482910",
+			}
+		},
+		Notify: func(title, body string) {
+			notes <- note{title: title, body: body}
+			panic("simulated notifier failure")
+		},
+	})
+	defer m.Stop()
+
+	m.SetFeedback("Copied Room PIN 482910")
+
+	select {
+	case got := <-notes:
+		if got.title != "AirBridge" {
+			t.Fatalf("expected title AirBridge, got %q", got.title)
+		}
+		if strings.Contains(got.body, "482910") {
+			t.Fatalf("expected room PIN redacted from OS notification body, got %q", got.body)
+		}
+		if got.body != "Copied Room PIN [redacted]" {
+			t.Fatalf("unexpected notification body: %q", got.body)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for OS notification dispatch")
+	}
+
+	if fb := m.Feedback(); fb != "Copied Room PIN [redacted]" {
+		t.Fatalf("expected in-menu fallback feedback retained after notifier panic, got %q", fb)
 	}
 }

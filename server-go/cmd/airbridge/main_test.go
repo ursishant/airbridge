@@ -334,8 +334,17 @@ func TestHandleTrayActionFeedbackAndRestartGuard(t *testing.T) {
 	if copiedText != "http://10.0.0.88:5090" {
 		t.Fatalf("expected dynamic LAN URL copied, got %q", copiedText)
 	}
-	if got := getFeedback(); got != "" {
-		t.Fatalf("expected feedback cleared on copy_lan_url success, got %q", got)
+	if got := getFeedback(); got != "Copied LAN URL" {
+		t.Fatalf("expected Copied LAN URL feedback on copy_lan_url success, got %q", got)
+	}
+
+	// copy_room_pin success emits feedback without leaking the PIN
+	handleTrayAction("copy_room_pin", baseDeps())
+	if copiedText != "4821" {
+		t.Fatalf("expected Room PIN copied, got %q", copiedText)
+	}
+	if got := getFeedback(); got != "Copied Room PIN" || strings.Contains(got, "4821") {
+		t.Fatalf("expected Copied Room PIN feedback without PIN value, got %q", got)
 	}
 
 	// copy_room_pin unavailable and clipboard failure
@@ -761,6 +770,35 @@ func TestHandleTrayActionRingPeerAndSendClipboard(t *testing.T) {
 	handleTrayAction(tray.ActionSendClipboardToPeers, makeDeps())
 	if sharedClip != "" || feedback != "No connected peers" {
 		t.Fatalf("expected no connected peers feedback, got shared=%q feedback=%q", sharedClip, feedback)
+	}
+
+	// 10. Open peer action opens peer-targeted chat URL for both short and >63-byte IDs.
+	var openedURL string
+	openDeps := makeDeps()
+	openDeps.openBrowser = func(u string) error {
+		openedURL = u
+		return nil
+	}
+	handleTrayAction(tray.PeerOpenActionID("phone_1"), openDeps)
+	if openedURL != "http://localhost:5050/?peer=phone_1#chat" {
+		t.Fatalf("expected peer deep link URL, got %q", openedURL)
+	}
+	if feedback != "" {
+		t.Fatalf("expected feedback cleared on peer:open success, got %q", feedback)
+	}
+
+	openedURL = ""
+	handleTrayAction(tray.PeerOpenActionID(longDeviceID), openDeps)
+	if openedURL != "http://localhost:5050/?peer="+longDeviceID+"#chat" {
+		t.Fatalf("expected hashed peer:open to resolve long device ID, got %q", openedURL)
+	}
+
+	// 11. Open offline peer shows offline feedback and triggers refresh.
+	prevRefresh = refreshCount
+	openedURL = ""
+	handleTrayAction(tray.PeerOpenActionID("missing_peer"), openDeps)
+	if openedURL != "" || feedback != "Peer is offline" || refreshCount <= prevRefresh {
+		t.Fatalf("expected offline feedback + refresh for missing peer, got url=%q feedback=%q refreshDelta=%d", openedURL, feedback, refreshCount-prevRefresh)
 	}
 }
 

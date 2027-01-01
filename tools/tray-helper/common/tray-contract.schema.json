@@ -37,6 +37,7 @@
     },
     "actionPrefixes": {
       "peerRing": "peer:ring:",
+      "peerOpen": "peer:open:",
       "peerMenu": "peer:menu:"
     },
     "infoIds": {

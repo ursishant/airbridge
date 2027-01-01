@@ -95,7 +95,12 @@ import { serverUrl } from './utils/serverUrl';
 import { getAuthHeaders } from './utils/device';
 import { usePeerPreferences } from './hooks/usePeerPreferences';
 import { getOfflineFavorites, resolvePeerLabel } from './utils/peerPreferences';
-import { ROOM_BROADCAST_CHANNEL, getMessageChannelId, getOfflineDmActivityIds } from './utils/chatChannels';
+import {
+  ROOM_BROADCAST_CHANNEL,
+  getMessageChannelId,
+  getOfflineDmActivityIds,
+  parsePeerQueryParam,
+} from './utils/chatChannels';
 import { useVaultFiles, type VaultFileItem } from './hooks/useVaultFiles';
 import { getConnectedMobilePeers } from './utils/ringDevice';
 import { getVaultDownloadFilename } from './utils/commandPalette';
@@ -348,6 +353,9 @@ const RoomDashboardContent: React.FC = () => {
 
   const getInitialTab = (): TabType => {
     try {
+      if (parsePeerQueryParam(window.location.search)) {
+        return 'chat';
+      }
       const hash = window.location.hash.replace('#', '').toLowerCase();
       if (hash === 'tools' || hash === 'clipboard' || hash === 'chat' || hash === 'files') {
         return hash as TabType;
@@ -362,12 +370,20 @@ const RoomDashboardContent: React.FC = () => {
     return 'files';
   };
 
+  const getInitialChatChannelId = (): string => {
+    try {
+      return parsePeerQueryParam(window.location.search) || ROOM_BROADCAST_CHANNEL;
+    } catch {
+      return ROOM_BROADCAST_CHANNEL;
+    }
+  };
+
   const [activeTab, setActiveTab] = useState<TabType>(getInitialTab);
   const isChatActive = activeTab === 'chat';
   const [hasVisitedChat, setHasVisitedChat] = useState(isChatActive);
   const activeTabRef = useRef<TabType>(activeTab);
-  const [activeChatChannelId, setActiveChatChannelId] = useState<string>(ROOM_BROADCAST_CHANNEL);
-  const activeChatChannelIdRef = useRef<string>(ROOM_BROADCAST_CHANNEL);
+  const [activeChatChannelId, setActiveChatChannelId] = useState<string>(getInitialChatChannelId);
+  const activeChatChannelIdRef = useRef<string>(activeChatChannelId);
   const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
   const myDeviceIdRef = useRef<string>('');
   const clearFavoritePeerRef = useRef<((deviceId: string) => Promise<void>) | null>(null);
@@ -1686,8 +1702,13 @@ const RoomDashboardContent: React.FC = () => {
   } = useVaultFiles(recentUploadedFiles, isConnected);
 
   useEffect(() => {
-    const handleHashChange = () => {
+    const handleLocationChange = () => {
       try {
+        const peerId = parsePeerQueryParam(window.location.search);
+        if (peerId) {
+          handleMessagePeer(peerId);
+          return;
+        }
         const hash = window.location.hash.replace('#', '').toLowerCase();
         if (hash === 'tools' || hash === 'clipboard' || hash === 'chat' || hash === 'files') {
           setActiveTab(hash as TabType);
@@ -1697,14 +1718,27 @@ const RoomDashboardContent: React.FC = () => {
       } catch { }
     };
 
-    window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
-  }, []);
+    window.addEventListener('hashchange', handleLocationChange);
+    window.addEventListener('popstate', handleLocationChange);
+    return () => {
+      window.removeEventListener('hashchange', handleLocationChange);
+      window.removeEventListener('popstate', handleLocationChange);
+    };
+  }, [handleMessagePeer]);
 
   useEffect(() => {
     try {
       localStorage.setItem('airbridge_active_tab', activeTab);
-      if (!window.location.hash) {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('peer')) {
+        url.searchParams.delete('peer');
+        const nextSearch = url.searchParams.toString();
+        window.history.replaceState(
+          null,
+          '',
+          `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}#${activeTab}`
+        );
+      } else if (!window.location.hash) {
         window.history.replaceState(null, '', `#${activeTab}`);
       }
     } catch { }

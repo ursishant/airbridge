@@ -17,12 +17,15 @@ const {
   MAX_VISIBLE_PEERS_SUBMENU,
   MAX_ACTION_ID_BYTES,
   PEER_RING_ACTION_PREFIX,
+  PEER_OPEN_ACTION_PREFIX,
   ACTION_SEND_CLIPBOARD_TO_PEERS,
   ACTION_CLIPBOARD_SETTINGS_SUBMENU,
   isMobileOs,
   peerRingActionId,
+  peerOpenActionId,
   peerMenuActionId,
   isPeerRingAction,
+  isPeerOpenAction,
   sanitizeMenuLabel,
   parseHelperCapabilities,
   parseServerCliFlags,
@@ -31,6 +34,10 @@ const {
   defaultWriteClipboard,
   createTrayController,
 } = require('../lib/trayController');
+const {
+  buildNotificationCommand,
+  sendOsNotification,
+} = require('../lib/osNotify');
 const {
   MAX_CLIPBOARD_TEXT_BYTES,
   readOsClipboardWithStatus,
@@ -298,6 +305,7 @@ describe('buildTrayMenuModel', () => {
       }
       if (item.type === 'submenu') {
         assert.ok(Array.isArray(item.items));
+        assert.ok(item.items.length >= 2);
         assert.ok(item.items.length <= contract.limits.maxSubmenuItems);
         totalSubmenuChildren += item.items.length;
         for (const child of item.items) {
@@ -330,25 +338,28 @@ describe('buildTrayMenuModel', () => {
           label: contract.submenuLabels.ringDevice,
         },
         {
-          id: contract.actionIds.openDashboard,
+          id: peerOpenActionId('dev_android'),
           label: contract.submenuLabels.openInAirBridge,
         },
       ],
     );
 
-    const macSub = submenuModel.items.find(
-      (i) => i.type === 'submenu' && i.id === peerMenuActionId('dev_mac'),
+    // Desktop peer renders as a direct top-level clickable item, never a 1-item submenu.
+    assert.equal(
+      submenuModel.items.some(
+        (i) => i.type === 'submenu' && i.id === peerMenuActionId('dev_mac'),
+      ),
+      false,
     );
-    assert.ok(macSub);
-    assert.deepEqual(
-      macSub.items.map((c) => ({ id: c.id, label: c.label })),
-      [
-        {
-          id: contract.actionIds.openDashboard,
-          label: contract.submenuLabels.openInAirBridge,
-        },
-      ],
+    const macDirect = submenuModel.items.find(
+      (i) => i.type === 'item' && i.id === peerOpenActionId('dev_mac'),
     );
+    assert.deepEqual(macDirect, {
+      type: 'item',
+      id: 'peer:open:dev_mac',
+      label: 'Studio Mac',
+      enabled: true,
+    });
 
     const longPhoneSub = submenuModel.items.find(
       (i) => i.type === 'submenu' && i.id === peerMenuActionId(longId),
@@ -359,6 +370,12 @@ describe('buildTrayMenuModel', () => {
     );
     assert.equal(longPhoneSub.items[0].id, peerRingActionId(longId));
     assert.equal(isPeerRingAction(longPhoneSub.items[0].id), true);
+    assert.equal(longPhoneSub.items[1].id, peerOpenActionId(longId));
+    assert.equal(isPeerOpenAction(longPhoneSub.items[1].id), true);
+    assert.ok(
+      Buffer.byteLength(longPhoneSub.items[1].id, 'utf8') <=
+        MAX_ACTION_ID_BYTES,
+    );
 
     const clipSub = submenuModel.items.find(
       (i) =>
@@ -1502,8 +1519,11 @@ describe('createTrayController event-driven in-process updates and coalescing', 
       currentIp = '172.16.4.20';
       await controller.handleAction('copy_lan_url');
       assert.equal(copiedTexts[0], 'http://172.16.4.20:5050');
+      const latestAfterCopy =
+        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1];
+      assert.match(latestAfterCopy.tooltip, /Copied LAN URL/);
       assert.match(
-        fakeProc.receivedCommands[fakeProc.receivedCommands.length - 1].tooltip,
+        latestAfterCopy.items.find((item) => item.id === 'lan_url_info').label,
         /172\.16\.4\.20:5050/,
       );
     } finally {
@@ -1850,7 +1870,7 @@ describe('flat peer controls, 63-byte action IDs, PIN redaction, and clipboard s
     });
     assert.deepEqual(threeModel.items[peersIdx + 2], {
       type: 'item',
-      id: 'open_dashboard',
+      id: 'peer:open:dev_mac',
       label: 'Studio Mac (Open Dashboard)',
       enabled: true,
     });
@@ -2298,5 +2318,170 @@ describe('flat peer controls, 63-byte action IDs, PIN redaction, and clipboard s
       },
     });
     assert.deepEqual(linuxOk, { status: 'ok', text: 'copied snippet' });
+  });
+});
+
+describe('peer:open actions, copy feedback, and OS notifications', () => {
+  it('bounds peerOpenActionId to 63 UTF-8 bytes deterministically and validates prefix', () => {
+    assert.equal(peerOpenActionId('dev_mac'), 'peer:open:dev_mac');
+    assert.equal(isPeerOpenAction('peer:open:dev_mac'), true);
+    assert.equal(isPeerOpenAction(PEER_OPEN_ACTION_PREFIX), false);
+    assert.equal(peerOpenActionId('   '), '');
+
+    const longA = `${'a'.repeat(60)}_alpha`;
+    const longB = `${'a'.repeat(60)}_beta`;
+    const idA = peerOpenActionId(longA);
+    const idB = peerOpenActionId(longB);
+    assert.ok(Buffer.byteLength(idA, 'utf8') <= MAX_ACTION_ID_BYTES);
+    assert.ok(Buffer.byteLength(idB, 'utf8') <= MAX_ACTION_ID_BYTES);
+    assert.notEqual(idA, idB);
+    assert.equal(idA, peerOpenActionId(longA));
+    assert.match(idA, /^peer:open:sha:[a-f0-9]{16}$/);
+  });
+
+  it('builds cross-platform OS notification commands and handles missing/failing tools gracefully', () => {
+    const macSpec = buildNotificationCommand({
+      platform: 'darwin',
+      title: 'AirBridge',
+      body: 'Copied LAN URL',
+    });
+    assert.equal(macSpec.command, 'osascript');
+    assert.equal(macSpec.args[2], 'AirBridge');
+    assert.equal(macSpec.args[3], 'Copied LAN URL');
+
+    assert.equal(
+      buildNotificationCommand({
+        platform: 'linux',
+        title: 'AirBridge',
+        body: 'Copied LAN URL',
+        env: {},
+      }),
+      null,
+    );
+    const linuxSpec = buildNotificationCommand({
+      platform: 'linux',
+      title: 'AirBridge',
+      body: 'Copied LAN URL',
+      env: { DISPLAY: ':0' },
+    });
+    assert.equal(linuxSpec.command, 'notify-send');
+    assert.equal(linuxSpec.args[linuxSpec.args.length - 1], 'Copied LAN URL');
+
+    const winSpec = buildNotificationCommand({
+      platform: 'win32',
+      title: 'AirBridge',
+      body: 'Copied Room PIN',
+    });
+    assert.equal(winSpec.command, 'powershell.exe');
+    assert.equal(winSpec.envOverrides.AIRBRIDGE_NOTIFY_BODY, 'Copied Room PIN');
+
+    // Throwing execFile returns false without crashing.
+    const threwOk = sendOsNotification({
+      platform: 'darwin',
+      title: 'AirBridge',
+      body: 'Copied LAN URL',
+      execFile: () => {
+        throw new Error('ENOENT');
+      },
+    });
+    assert.equal(threwOk, false);
+  });
+
+  it('opens peer deep links, emits copy success notifications with PIN redaction, and retains menu fallback on notifier error', async () => {
+    const fakeProc = createFakeTrayProcess();
+    const openedUrls = [];
+    const notifications = [];
+    const longPeerId = `${'desktop_'.repeat(9)}end`;
+    const secretPin = '839204';
+    let shouldThrowNotify = false;
+
+    const controller = createTrayController({
+      getPort: () => 5050,
+      platform: 'darwin',
+      env: {},
+      argv: [],
+      pollIntervalMs: 0,
+      fallbackPollIntervalMs: 0,
+      feedbackDurationMs: 5000,
+      helperPath: '/fake/airbridge-tray',
+      spawnImpl: () => fakeProc,
+      getStateSnapshot: () => ({
+        port: 5050,
+        url: 'http://192.168.1.25:5050',
+        connectedCount: 2,
+        peers: [
+          { id: 'mac_studio', name: 'Mac Studio', os: 'macOS' },
+          { id: longPeerId, name: 'Linux Workstation', os: 'Linux' },
+        ],
+        officeSecurity: { enabled: true, pin: secretPin },
+        hostClipboardSync: { paused: false, excludePasswords: true },
+        roomSettings: { allowClipboard: true },
+      }),
+      openUrlImpl: (url) => openedUrls.push(url),
+      writeClipboardImpl: async () => true,
+      notifyImpl: (payload) => {
+        notifications.push(payload);
+        if (shouldThrowNotify) {
+          throw new Error('notification daemon unavailable');
+        }
+      },
+      logger: { warn: () => {} },
+    });
+
+    const getLastUpdate = () => {
+      const updates = fakeProc.receivedCommands.filter(
+        (cmd) => cmd.type === 'update',
+      );
+      return updates[updates.length - 1];
+    };
+
+    try {
+      assert.equal(controller.start().started, true);
+      await controller.refresh();
+
+      // 1. Opening a connected desktop peer targets /?peer=<id>#chat.
+      await controller.handleAction(peerOpenActionId('mac_studio'));
+      assert.equal(
+        openedUrls[0],
+        'http://localhost:5050/?peer=mac_studio#chat',
+      );
+
+      // 2. Opening a >63-byte peer ID resolves via hashed peer:open:sha:<16hex>.
+      await controller.handleAction(peerOpenActionId(longPeerId));
+      assert.equal(
+        openedUrls[1],
+        `http://localhost:5050/?peer=${encodeURIComponent(longPeerId)}#chat`,
+      );
+
+      // 3. Opening a missing/offline peer notifies 'Peer is offline'.
+      await controller.handleAction(peerOpenActionId('missing_peer'));
+      assert.equal(
+        notifications[notifications.length - 1].body,
+        'Peer is offline',
+      );
+      assert.match(getLastUpdate().tooltip, /Peer is offline/);
+
+      // 4. copy_lan_url and copy_room_pin dispatch success notifications without leaking PIN.
+      await controller.handleAction('copy_lan_url');
+      assert.equal(
+        notifications[notifications.length - 1].body,
+        'Copied LAN URL',
+      );
+      assert.match(getLastUpdate().tooltip, /Copied LAN URL/);
+
+      await controller.handleAction('copy_room_pin');
+      const pinNote = notifications[notifications.length - 1];
+      assert.equal(pinNote.body, 'Copied Room PIN');
+      assert.equal(pinNote.body.includes(secretPin), false);
+      assert.equal(pinNote.title.includes(secretPin), false);
+      assert.match(getLastUpdate().tooltip, /Copied Room PIN/);
+
+      // 5. Notifier failure does not crash and retains in-menu feedback fallback.
+      shouldThrowNotify = true;
+      await controller.handleAction('copy_lan_url');
+      assert.match(getLastUpdate().tooltip, /Copied LAN URL/);
+    } finally {
+      controller.stop();
+    }
   });
 });

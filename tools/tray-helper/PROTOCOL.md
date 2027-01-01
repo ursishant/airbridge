@@ -65,6 +65,7 @@ Supported menu item `type` values:
 | `copy_lan_url`               | Copy the host LAN URL to the OS clipboard                        |
 | `copy_room_pin`              | Copy the Office Mode Room PIN to the OS clipboard                |
 | `peer:ring:<id-or-sha>`      | Ring a specific connected mobile peer (`Android`/`iOS`)          |
+| `peer:open:<id-or-sha>`      | Open AirBridge focused on a specific connected peer              |
 | `send_clipboard_to_peers`    | Push current host OS clipboard text to connected peers           |
 | `toggle_host_clipboard_sync` | Toggle host OS clipboard auto-sync (`checked = !paused`)         |
 | `toggle_exclude_passwords`   | Toggle password manager exclusion (`checked = excludePasswords`) |
@@ -75,16 +76,16 @@ Supported menu item `type` values:
 
 Container IDs:
 
-- `peer:menu:<id-or-sha>`: per-peer submenu container.
+- `peer:menu:<id-or-sha>`: per-peer submenu container (only emitted when a peer has 2+ distinct actions).
 - `clipboard_settings_submenu`: `Clipboard Settings` submenu container.
 
-For peer IDs where `peer:ring:<id>` or `peer:menu:<id>` exceeds 63 UTF-8 bytes, both engines deterministically hash the trimmed device ID using the first 8 bytes (16 lowercase hex chars) of SHA-256: `peer:ring:sha:<16hex>` / `peer:menu:sha:<16hex>`.
+For peer IDs where `peer:ring:<id>`, `peer:open:<id>`, or `peer:menu:<id>` exceeds 63 UTF-8 bytes, both engines deterministically hash the trimmed device ID using the first 8 bytes (16 lowercase hex chars) of SHA-256: `peer:ring:sha:<16hex>` / `peer:open:sha:<16hex>` / `peer:menu:sha:<16hex>`.
 
 ## 5. Submenu Layout (v2)
 
-- **Per-Peer Submenus**: Each visible connected peer appears as a `submenu` titled with its sanitized display name:
-  - Mobile peers (`Android`, `iOS`) with a non-empty ID include `Ring Device` (`peer:ring:<id-or-sha>`) and `Open in AirBridge` (`open_dashboard`).
-  - Non-mobile peers include `Open in AirBridge` (`open_dashboard`).
+- **Connected Peers**:
+  - Mobile peers (`Android`, `iOS`) with a non-empty ID appear as a `submenu` titled with their sanitized display name, containing `Ring Device` (`peer:ring:<id-or-sha>`) and `Open in AirBridge` (`peer:open:<id-or-sha>`).
+  - Non-mobile desktop peers (single action) appear as a direct clickable top-level `item` titled with their sanitized display name (`peer:open:<id-or-sha>`), never wrapped in a single-item `submenu`.
   - When more than 12 peers are connected, an overflow item (`+<N> more in AirBridge...`) opens the dashboard.
 - **Clipboard Settings Submenu**: A `submenu` titled `Clipboard Settings` (`clipboard_settings_submenu`) containing:
   1. `Send Clipboard to Peers` (`send_clipboard_to_peers`, enabled iff `connectedPeers > 0 && allowClipboard`)

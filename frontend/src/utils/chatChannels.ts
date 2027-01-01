@@ -9,6 +9,19 @@ import {
 
 export const ROOM_BROADCAST_CHANNEL = 'broadcast';
 
+export function parsePeerQueryParam(search: string): string | null {
+  if (typeof search !== 'string' || !search) return null;
+  try {
+    const peer = new URLSearchParams(search).get('peer')?.trim() || '';
+    if (!peer || peer === ROOM_BROADCAST_CHANNEL) {
+      return null;
+    }
+    return peer;
+  } catch {
+    return null;
+  }
+}
+
 export type OutboxMessageStatus = 'queued' | 'sending' | 'rejected';
 
 export interface PendingOutboxMessage {

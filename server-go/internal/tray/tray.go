@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ const (
 	MaxActionIDBytes = 63
 
 	PeerRingActionPrefix       = "peer:ring:"
+	PeerOpenActionPrefix       = "peer:open:"
 	PeerMenuActionPrefix       = "peer:menu:"
 	ActionSendClipboardToPeers = "send_clipboard_to_peers"
 	ActionClipboardSubmenu     = "clipboard_settings_submenu"
@@ -107,6 +109,7 @@ type Config struct {
 	FeedbackDuration time.Duration
 	Snapshot         func() Snapshot
 	OnAction         func(actionID string)
+	Notify           func(title, body string)
 }
 
 // Manager supervises the native airbridge-tray helper over NDJSON stdio.
@@ -238,6 +241,12 @@ func PeerRingActionID(deviceID string) string {
 	return buildBoundedPeerActionID(PeerRingActionPrefix, deviceID)
 }
 
+// PeerOpenActionID returns a deterministic action ID for opening deviceID in AirBridge
+// that always fits within MaxActionIDBytes (63 bytes).
+func PeerOpenActionID(deviceID string) string {
+	return buildBoundedPeerActionID(PeerOpenActionPrefix, deviceID)
+}
+
 // PeerMenuActionID returns a deterministic container ID for a per-peer submenu
 // that always fits within MaxActionIDBytes (63 bytes).
 func PeerMenuActionID(deviceID string) string {
@@ -258,6 +267,11 @@ func ParseHelperCapabilities(protocolVersion int, caps *Capabilities) Capabiliti
 // IsPeerRingAction reports whether actionID is a targeted peer ring action.
 func IsPeerRingAction(actionID string) bool {
 	return strings.HasPrefix(actionID, PeerRingActionPrefix) && len(actionID) > len(PeerRingActionPrefix)
+}
+
+// IsPeerOpenAction reports whether actionID is a targeted peer open action.
+func IsPeerOpenAction(actionID string) bool {
+	return strings.HasPrefix(actionID, PeerOpenActionPrefix) && len(actionID) > len(PeerOpenActionPrefix)
 }
 
 func sanitizeMenuLabel(raw string, maxRunes int) string {
@@ -373,6 +387,10 @@ func BuildMenuWithCapabilities(s Snapshot, caps Capabilities) UpdateCommand {
 		if IsMobileOS(p.OS) {
 			ringActionID = PeerRingActionID(p.ID)
 		}
+		openActionID := PeerOpenActionID(p.ID)
+		if openActionID == "" {
+			openActionID = "open_dashboard"
+		}
 
 		if caps.Submenu {
 			children := make([]MenuItem, 0, 2)
@@ -386,17 +404,26 @@ func BuildMenuWithCapabilities(s Snapshot, caps Capabilities) UpdateCommand {
 			}
 			children = append(children, MenuItem{
 				Type:    "item",
-				ID:      "open_dashboard",
+				ID:      openActionID,
 				Label:   "Open in AirBridge",
 				Enabled: true,
 			})
-			items = append(items, MenuItem{
-				Type:    "submenu",
-				ID:      PeerMenuActionID(p.ID),
-				Label:   displayName,
-				Enabled: true,
-				Items:   children,
-			})
+			if len(children) >= 2 {
+				items = append(items, MenuItem{
+					Type:    "submenu",
+					ID:      PeerMenuActionID(p.ID),
+					Label:   displayName,
+					Enabled: true,
+					Items:   children,
+				})
+			} else {
+				items = append(items, MenuItem{
+					Type:    "item",
+					ID:      openActionID,
+					Label:   displayName,
+					Enabled: true,
+				})
+			}
 			continue
 		}
 
@@ -411,7 +438,7 @@ func BuildMenuWithCapabilities(s Snapshot, caps Capabilities) UpdateCommand {
 		}
 		items = append(items, MenuItem{
 			Type:    "item",
-			ID:      "open_dashboard",
+			ID:      openActionID,
 			Label:   displayName + " (Open Dashboard)",
 			Enabled: true,
 		})
@@ -614,8 +641,8 @@ func (m *Manager) readLoop(stdout io.ReadCloser) {
 	}
 }
 
-// SetFeedback sets a transient feedback message that auto-clears after FeedbackDuration
-// and immediately refreshes the tray menu.
+// SetFeedback sets a transient feedback message that auto-clears after FeedbackDuration,
+// refreshes the tray menu fallback row, and dispatches a redacted native OS notification.
 func (m *Manager) SetFeedback(msg string) {
 	if m == nil {
 		return
@@ -626,6 +653,13 @@ func (m *Manager) SetFeedback(msg string) {
 		return
 	}
 
+	officePIN := ""
+	if m.cfg.Snapshot != nil {
+		officePIN = m.cfg.Snapshot().OfficePIN
+	}
+	redactedTitle := redactPIN(defaultNotifyTitle, officePIN)
+	redactedBody := redactPIN(trimmed, officePIN)
+
 	m.mu.Lock()
 	if m.feedbackTimer != nil {
 		m.feedbackTimer.Stop()
@@ -633,8 +667,9 @@ func (m *Manager) SetFeedback(msg string) {
 	}
 	m.feedbackGen++
 	gen := m.feedbackGen
-	m.feedback = trimmed
-	if !m.stopped && m.cfg.FeedbackDuration > 0 {
+	m.feedback = redactedBody
+	stopped := m.stopped
+	if !stopped && m.cfg.FeedbackDuration > 0 {
 		m.feedbackTimer = time.AfterFunc(m.cfg.FeedbackDuration, func() {
 			m.mu.Lock()
 			if m.stopped || m.feedbackGen != gen {
@@ -650,6 +685,16 @@ func (m *Manager) SetFeedback(msg string) {
 	m.mu.Unlock()
 
 	m.Refresh()
+	if !stopped {
+		if m.cfg.Notify != nil {
+			go func(fn func(string, string), title, body string) {
+				defer func() { _ = recover() }()
+				fn(title, body)
+			}(m.cfg.Notify, redactedTitle, redactedBody)
+		} else {
+			DispatchOSNotification(runtime.GOOS, redactedTitle, redactedBody)
+		}
+	}
 }
 
 // ClearFeedback removes any active transient feedback message and refreshes the tray menu if it changed.

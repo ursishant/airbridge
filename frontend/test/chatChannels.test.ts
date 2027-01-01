@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   ROOM_BROADCAST_CHANNEL,
+  parsePeerQueryParam,
   isPrivateChatMessage,
   isOwnChatMessage,
   getMessageChannelId,
@@ -519,5 +520,14 @@ describe('chatChannels & historyStore target metadata', () => {
     assert.equal(sanitized[1].status, 'queued');
     assert.equal(sanitized[1].attachments?.length, 1);
     assert.equal(sanitized[1].attachments?.[0].name, 'photo.jpg');
+  });
+
+  it('parses ?peer= query parameters safely for tray peer deep links', () => {
+    assert.equal(parsePeerQueryParam('?peer=dev_mac'), 'dev_mac');
+    assert.equal(parsePeerQueryParam('?foo=1&peer=dev%2Fstudio%20mac'), 'dev/studio mac');
+    assert.equal(parsePeerQueryParam('?peer=   '), null);
+    assert.equal(parsePeerQueryParam(`?peer=${ROOM_BROADCAST_CHANNEL}`), null);
+    assert.equal(parsePeerQueryParam(''), null);
+    assert.equal(parsePeerQueryParam('?other=123'), null);
   });
 });
