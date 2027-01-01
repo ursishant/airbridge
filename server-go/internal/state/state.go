@@ -106,6 +106,7 @@ type RoomSettings struct {
 	AllowRemoteHostCommands  bool                     `json:"allowRemoteHostCommands"`
 	RemoteHostCommandPresets RemoteHostCommandPresets `json:"remoteHostCommandPresets"`
 	AllowRemoteInput         bool                     `json:"allowRemoteInput"`
+	AllowRemoteOpenURL       bool                     `json:"allowRemoteOpenUrl"`
 }
 
 type HostClipboardSyncPolicy struct {
@@ -126,6 +127,7 @@ func DefaultRoomSettings() RoomSettings {
 		AllowRemoteHostCommands:  false,
 		RemoteHostCommandPresets: RemoteHostCommandPresets{},
 		AllowRemoteInput:         false,
+		AllowRemoteOpenURL:       false,
 	}
 }
 

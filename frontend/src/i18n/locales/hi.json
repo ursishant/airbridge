@@ -1853,5 +1853,12 @@
   "app.iosShortcutUrlCopied": "अपलोड URL क्लिपबोर्ड पर कॉपी हो गया",
   "app.iosShortcutCopyToken": "टोकन कॉपी करें",
   "app.iosShortcutTokenCopied": "शॉर्टकट टोकन क्लिपबोर्ड पर कॉपी हो गया",
-  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है"
+  "app.iosShortcutTokenReady": "शॉर्टकट टोकन तैयार है",
+  "tools.openUrlRateLimited": "बहुत अधिक रिमोट URL अनुरोध। कृपया कुछ क्षण प्रतीक्षा करें और पुनः प्रयास करें।",
+  "tools.openUrlHostToggleDesc": "युग्मित उपकरणों को सीधे {host} डिफ़ॉल्ट ब्राउज़र में वेब लिंक खोलने की अनुमति दें।",
+  "tools.sendUrlHostBrowser": "{host} ब्राउज़र (सीधे)",
+  "officeSecurity.auditEvent.remote_open_url_executed": "होस्ट पर रिमोट URL खोला गया",
+  "officeSecurity.auditEvent.remote_open_url_rejected": "रिमोट URL खोलना अवरुद्ध",
+  "officeSecurity.auditEvent.remote_open_url_rate_limited": "रिमोट URL खोलना दर-सीमित",
+  "officeSecurity.auditEvent.remote_open_url_failed": "रिमोट URL खोलने में विफल"
 }

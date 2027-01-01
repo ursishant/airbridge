@@ -215,6 +215,7 @@ const DEFAULT_ROOM_SETTINGS = {
   allowRemoteHostCommands: false,
   remoteHostCommandPresets: { ...DEFAULT_REMOTE_HOST_COMMAND_PRESETS },
   allowRemoteInput: false,
+  allowRemoteOpenUrl: false,
 };
 
 function getOsDisplayForPlatform({ isWindows, isLinux }) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -193,6 +194,12 @@ func (s *Server) handleOfficeRoomSettings(w http.ResponseWriter, r *http.Request
 		var b bool
 		if err := json.Unmarshal(v, &b); err == nil {
 			cur.AllowRemoteInput = b
+		}
+	}
+	if v, ok := raw["allowRemoteOpenUrl"]; ok {
+		var b bool
+		if err := json.Unmarshal(v, &b); err == nil {
+			cur.AllowRemoteOpenURL = b
 		}
 	}
 
@@ -576,9 +583,80 @@ func defaultOpenInFileManager(targetPath string, isDir bool) (string, error) {
 	}
 }
 
+const (
+	maxOpenURLLength               = 2048
+	defaultRemoteOpenURLRateWindow = 30 * time.Second
+	defaultRemoteOpenURLRateMax    = 5
+)
+
+func (s *Server) checkRemoteOpenURLRateLimit(clientKey string, now time.Time) (bool, time.Duration) {
+	win := s.openURLRateWin
+	if win <= 0 {
+		win = defaultRemoteOpenURLRateWindow
+	}
+	maxReq := s.openURLRateMax
+	if maxReq <= 0 {
+		maxReq = defaultRemoteOpenURLRateMax
+	}
+	cutoff := now.Add(-win)
+
+	s.openURLMu.Lock()
+	defer s.openURLMu.Unlock()
+
+	if s.openURLRateHits == nil {
+		s.openURLRateHits = make(map[string][]time.Time)
+	}
+	prev := s.openURLRateHits[clientKey]
+	recent := prev[:0]
+	for _, ts := range prev {
+		if ts.After(cutoff) {
+			recent = append(recent, ts)
+		}
+	}
+	if len(recent) >= maxReq {
+		s.openURLRateHits[clientKey] = recent
+		retryAfter := recent[0].Add(win).Sub(now)
+		if retryAfter < time.Second {
+			retryAfter = time.Second
+		}
+		return false, retryAfter
+	}
+	recent = append(recent, now)
+	s.openURLRateHits[clientKey] = recent
+
+	if len(s.openURLRateHits) > 512 {
+		for key, list := range s.openURLRateHits {
+			if len(list) == 0 || !list[len(list)-1].After(cutoff) {
+				delete(s.openURLRateHits, key)
+			}
+		}
+	}
+	return true, 0
+}
+
+func hasURLControlChars(raw string) bool {
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c < 0x20 || c == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleOpenURL(w http.ResponseWriter, r *http.Request) {
-	if !s.isVerifiedHostRequest(r) {
+	isHost := s.isVerifiedHostRequest(r)
+	ip := clientIP(r)
+	deviceID := s.resolveClientDeviceID(r)
+	if deviceID == "" {
+		deviceID = "unknown"
+	}
+	shortDev := truncateDetail(deviceID, 24)
+
+	if !isHost && !s.state.RoomSettings().AllowRemoteOpenURL {
+		s.sec.LogAudit("remote_open_url_rejected", ip, fmt.Sprintf("Remote URL open blocked (disabled by host) for %s", shortDev))
 		writeJSON(w, http.StatusForbidden, map[string]string{
+			"code":  "REMOTE_OPEN_URL_DISABLED",
 			"error": "Only the host machine can open URLs in the host browser",
 		})
 		return
@@ -588,43 +666,112 @@ func (s *Server) handleOpenURL(w http.ResponseWriter, r *http.Request) {
 		URL string `json:"url"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		if !isHost {
+			s.sec.LogAudit("remote_open_url_rejected", ip, fmt.Sprintf("Invalid JSON body from %s", shortDev))
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
 		return
 	}
 
 	rawURL := strings.TrimSpace(body.URL)
 	if rawURL == "" {
+		if !isHost {
+			s.sec.LogAudit("remote_open_url_rejected", ip, fmt.Sprintf("Empty URL rejected from %s", shortDev))
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No URL provided"})
+		return
+	}
+	if len(rawURL) > maxOpenURLLength {
+		if !isHost {
+			s.sec.LogAudit("remote_open_url_rejected", ip, fmt.Sprintf("Oversized URL (%d chars) rejected from %s", len(rawURL), shortDev))
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("URL exceeds maximum length of %d characters", maxOpenURLLength),
+		})
+		return
+	}
+	if hasURLControlChars(rawURL) {
+		if !isHost {
+			s.sec.LogAudit("remote_open_url_rejected", ip, fmt.Sprintf("URL with control characters rejected from %s", shortDev))
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid URL format"})
 		return
 	}
 
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Scheme == "" {
+		if !isHost {
+			s.sec.LogAudit("remote_open_url_rejected", ip, fmt.Sprintf("Invalid URL format rejected from %s", shortDev))
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid URL format"})
 		return
 	}
 
 	scheme := strings.ToLower(parsed.Scheme)
 	if scheme != "http" && scheme != "https" {
+		if !isHost {
+			s.sec.LogAudit("remote_open_url_rejected", ip, fmt.Sprintf("Disallowed URL scheme %q rejected from %s", scheme, shortDev))
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Only HTTP and HTTPS URLs are permitted"})
 		return
 	}
-	if strings.TrimSpace(parsed.Host) == "" {
+	if strings.TrimSpace(parsed.Hostname()) == "" {
+		if !isHost {
+			s.sec.LogAudit("remote_open_url_rejected", ip, fmt.Sprintf("URL with empty hostname rejected from %s", shortDev))
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid URL format"})
 		return
 	}
 
 	targetURL := parsed.String()
+	if len(targetURL) > maxOpenURLLength {
+		if !isHost {
+			s.sec.LogAudit("remote_open_url_rejected", ip, fmt.Sprintf("Normalized URL exceeds max length from %s", shortDev))
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("URL exceeds maximum length of %d characters", maxOpenURLLength),
+		})
+		return
+	}
+
+	if !isHost {
+		nowFn := s.openURLNow
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		clientKey := ip + "|" + deviceID
+		if allowed, retryAfter := s.checkRemoteOpenURLRateLimit(clientKey, nowFn()); !allowed {
+			retrySec := int(math.Ceil(retryAfter.Seconds()))
+			if retrySec < 1 {
+				retrySec = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+			s.sec.LogAudit("remote_open_url_rate_limited", ip, fmt.Sprintf("Remote URL open rate limit exceeded by %s", shortDev))
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"code":         "RATE_LIMITED",
+				"error":        "Too many remote URL requests. Please wait and try again.",
+				"retryAfterMs": retryAfter.Milliseconds(),
+			})
+			return
+		}
+	}
+
 	runner := s.openBrowserURL
 	if runner == nil {
 		runner = defaultOpenBrowserURL
 	}
 	platform, err := runner(targetURL)
 	if err != nil {
+		if !isHost {
+			s.sec.LogAudit("remote_open_url_failed", ip, fmt.Sprintf("Failed to open remote URL for %s", shortDev))
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to open URL"})
 		return
 	}
 
+	if !isHost {
+		s.sec.LogAudit("remote_open_url_executed", ip, fmt.Sprintf("Opened remote URL %q requested by %s", truncateDetail(targetURL, 120), shortDev))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":  true,
 		"opened":   targetURL,

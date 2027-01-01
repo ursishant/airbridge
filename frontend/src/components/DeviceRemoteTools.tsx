@@ -16,6 +16,7 @@ import { isCapabilitySupported } from '../utils/serverCapabilities';
 import { getRemoteInputCapabilities } from '../utils/remoteInput';
 import { normalizeHandoffUrl } from '../utils/urlLinks';
 import { M3VolumeIcon, M3VibrateIcon } from './M3Icons';
+import { SwitchTrack } from './InteractiveSurface';
 import { IosShortcutToolsCard } from './IosShortcutGuide';
 import { RemoteHostCommandsCard } from './RemoteHostCommandsCard';
 import { RemoteInputCard } from './RemoteInputCard';
@@ -109,10 +110,15 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
 }) => {
   const { t, locale } = useTranslation();
   const ringTargetSelectId = useId();
+  const openUrlBaseId = useId();
+  const openUrlTitleId = `${openUrlBaseId}-title`;
+  const openUrlDescId = `${openUrlBaseId}-desc`;
+  const openUrlToggleStateId = `${openUrlBaseId}-state`;
   const [remoteUrl, setRemoteUrl] = useState('');
   const [selectedUrlTargetId, setSelectedUrlTargetId] = useState<string>('');
   const [selectedRingTargetId, setSelectedRingTargetId] = useState<string>('');
   const [isRingingLocal, setIsRingingLocal] = useState(false);
+  const [togglingRemoteOpenUrl, setTogglingRemoteOpenUrl] = useState(false);
   const ringCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [fallbackConnectedAt] = useState(() => Date.now());
 
@@ -128,8 +134,12 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
   const LOCAL_HOST_TARGET = '__local_host__';
   const hostLabel = getHostLabel(serverInfo);
   const isHost = Boolean(serverInfo?.isHost);
-  const canOpenUrlOnHost =
-    isHost && isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
+  const supportsOpenUrl = isCapabilitySupported(serverInfo?.capabilities, 'openUrl');
+  const allowRemoteOpenUrl = Boolean(
+    roomSettings?.allowRemoteOpenUrl ??
+      serverInfo?.roomSettings?.allowRemoteOpenUrl
+  );
+  const canOpenUrlOnHost = supportsOpenUrl && (isHost || allowRemoteOpenUrl);
   const supportsRemoteMedia = isCapabilitySupported(
     serverInfo?.capabilities,
     'remoteMediaControl'
@@ -218,6 +228,23 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     Boolean(effectiveUrlTargetId) &&
     (isLocalHostTarget ? canOpenUrlOnHost : Boolean(onSendUrlToDevice));
 
+  const openUrlHostToggleState = getAsyncActionControlState(
+    !isHost || !canUpdateRoomSettings || !onUpdateRoomSettings,
+    togglingRemoteOpenUrl
+  );
+
+  const handleToggleRemoteOpenUrl = async () => {
+    if (!openUrlHostToggleState.isInteractive || !onUpdateRoomSettings) return;
+    setTogglingRemoteOpenUrl(true);
+    try {
+      await onUpdateRoomSettings({
+        allowRemoteOpenUrl: !allowRemoteOpenUrl,
+      });
+    } finally {
+      setTogglingRemoteOpenUrl(false);
+    }
+  };
+
   const handleOpenRemoteUrl = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!isConnected || !remoteUrl.trim()) return;
@@ -249,6 +276,7 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     const forbiddenError = t('tools.openUrlHostOnly', { host: hostLabel });
     const fallbackError = t('tools.openUrlFailed');
     const networkError = t('tools.openUrlError');
+    const rateLimitedError = t('tools.openUrlRateLimited');
     const result = await requestHostAction(
       '/api/open-url',
       { url: formattedUrl },
@@ -263,6 +291,8 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
     if (result.ok) {
       showToast(t('tools.openedOnHost', { host: hostLabel }), 'success');
       setRemoteUrl('');
+    } else if (result.status === 429) {
+      showToast(rateLimitedError, 'error');
     } else {
       const errMsg = result.error || fallbackError;
       const isLocalized =
@@ -541,19 +571,63 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
             style={{ borderColor: 'var(--border)' }}
             data-testid="remote-send-url-card"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <Globe
-                className="w-5 h-5 shrink-0"
-                style={{ color: isConnected ? 'var(--accent)' : 'var(--text-tertiary)' }}
-              />
-              <div className="min-w-0">
-                <p className="font-display text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {t('tools.sendUrlTitle')}
-                </p>
-                <p className="text-xs truncate" style={{ color: 'var(--text-tertiary)' }}>
-                  {t('tools.sendUrlDesc')}
-                </p>
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <Globe
+                  className="w-5 h-5 shrink-0"
+                  style={{ color: isConnected ? 'var(--accent)' : 'var(--text-tertiary)' }}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <p
+                    id={openUrlTitleId}
+                    className="font-display text-sm font-semibold"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {t('tools.sendUrlTitle')}
+                  </p>
+                  <p
+                    id={openUrlDescId}
+                    className="text-xs truncate"
+                    style={{ color: 'var(--text-tertiary)' }}
+                  >
+                    {isHost && supportsOpenUrl
+                      ? t('tools.openUrlHostToggleDesc', { host: hostLabel })
+                      : t('tools.sendUrlDesc')}
+                  </p>
+                </div>
               </div>
+
+              {isHost && supportsOpenUrl && canUpdateRoomSettings && onUpdateRoomSettings && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={allowRemoteOpenUrl}
+                  aria-labelledby={`${openUrlToggleStateId} ${openUrlTitleId}`}
+                  aria-describedby={openUrlDescId}
+                  data-testid="remote-open-url-host-toggle"
+                  disabled={openUrlHostToggleState.disabled}
+                  aria-disabled={openUrlHostToggleState['aria-disabled']}
+                  aria-busy={openUrlHostToggleState['aria-busy']}
+                  onClick={() => {
+                    if (openUrlHostToggleState.isInteractive) {
+                      void handleToggleRemoteOpenUrl();
+                    }
+                  }}
+                  className={`ab-btn ab-btn-ghost h-9 px-3 text-xs shrink-0 gap-2 ${
+                    openUrlHostToggleState.isInteractive
+                      ? 'cursor-pointer'
+                      : 'opacity-50 cursor-not-allowed'
+                  }`}
+                >
+                  <span id={openUrlToggleStateId}>
+                    {allowRemoteOpenUrl
+                      ? t('common.enabled')
+                      : t('common.disabled')}
+                  </span>
+                  <SwitchTrack checked={allowRemoteOpenUrl} />
+                </button>
+              )}
             </div>
 
             {otherDevices.length > 0 || canOpenUrlOnHost ? (
@@ -580,7 +654,9 @@ export const DeviceRemoteTools: React.FC<DeviceRemoteToolsProps> = ({
                     })}
                     {canOpenUrlOnHost && (
                       <option value={LOCAL_HOST_TARGET}>
-                        {t('tools.sendUrlThisHost', { host: hostLabel })}
+                        {isHost
+                          ? t('tools.sendUrlThisHost', { host: hostLabel })
+                          : t('tools.sendUrlHostBrowser', { host: hostLabel })}
                       </option>
                     )}
                   </select>

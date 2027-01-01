@@ -108,6 +108,11 @@ type Server struct {
 	hostCmdCoolDur  time.Duration
 	hostCmdRateWin  time.Duration
 	hostCmdRateMax  int
+	openURLMu       sync.Mutex
+	openURLRateHits map[string][]time.Time
+	openURLNow      func() time.Time
+	openURLRateWin  time.Duration
+	openURLRateMax  int
 	mux             *http.ServeMux
 	pubAbs          string
 }
@@ -304,6 +309,10 @@ func New(cfg config.Config, store *vault.Store, info netinfo.Info, opts ...Optio
 		hostCmdCoolDur:         defaultRemoteHostCommandCooldown,
 		hostCmdRateWin:         defaultRemoteHostCommandRateWindow,
 		hostCmdRateMax:         defaultRemoteHostCommandRateMax,
+		openURLRateHits:        make(map[string][]time.Time),
+		openURLNow:             time.Now,
+		openURLRateWin:         defaultRemoteOpenURLRateWindow,
+		openURLRateMax:         defaultRemoteOpenURLRateMax,
 		mux:                    http.NewServeMux(),
 		pubAbs:                 pubAbs,
 	}

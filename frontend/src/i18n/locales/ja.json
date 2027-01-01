@@ -1853,5 +1853,12 @@
   "app.iosShortcutUrlCopied": "アップロードURLをクリップボードにコピーしました",
   "app.iosShortcutCopyToken": "トークンをコピー",
   "app.iosShortcutTokenCopied": "ショートカットトークンをクリップボードにコピーしました",
-  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました"
+  "app.iosShortcutTokenReady": "ショートカットトークンの準備ができました",
+  "tools.openUrlRateLimited": "リモートURLの送信回数が上限に達しました。しばらくしてから再試行してください。",
+  "tools.openUrlHostToggleDesc": "ペアリング済みデバイスから {host} のデフォルトブラウザで直接Webリンクを開くことを許可します。",
+  "tools.sendUrlHostBrowser": "{host} ブラウザ（直接開く）",
+  "officeSecurity.auditEvent.remote_open_url_executed": "ホストでリモートURLを開きました",
+  "officeSecurity.auditEvent.remote_open_url_rejected": "リモートURLの起動を拒否",
+  "officeSecurity.auditEvent.remote_open_url_rate_limited": "リモートURLの起動をレート制限",
+  "officeSecurity.auditEvent.remote_open_url_failed": "リモートURLの起動に失敗"
 }

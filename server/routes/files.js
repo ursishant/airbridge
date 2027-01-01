@@ -118,6 +118,19 @@ const DEFAULT_MAX_BATCH_ZIP_PATHS = 500;
 const DEFAULT_MAX_STAT_PATHS = 500;
 const BATCH_FS_CONCURRENCY = 16;
 const CATALOG_SCAN_CONCURRENCY = 8;
+const MAX_OPEN_URL_LENGTH = 2048;
+const DEFAULT_REMOTE_OPEN_URL_RATE_WINDOW_MS = 30 * 1000;
+const DEFAULT_REMOTE_OPEN_URL_RATE_MAX_REQUESTS = 5;
+
+function hasOpenUrlControlChars(raw) {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
 const FOLDER_PICKER_TIMEOUT_MS = 120 * 1000;
 
 function resolvePositiveInt(value, envVar, fallback) {
@@ -167,6 +180,11 @@ function createFilesRouter(options) {
     downloadResumeLeaseTtlMs,
     bandwidthLimiter = null,
     pickFolder: injectedPickFolder = null,
+    openBrowserUrl: openBrowserUrlImpl = openBrowserUrl,
+    recordSecurityEvent: recordEvent = recordSecurityEvent,
+    openUrlRateLimitWindowMs = DEFAULT_REMOTE_OPEN_URL_RATE_WINDOW_MS,
+    openUrlRateLimitMaxRequests = DEFAULT_REMOTE_OPEN_URL_RATE_MAX_REQUESTS,
+    openUrlNow = () => Date.now(),
   } = options;
 
   const grantTtlMs = resolvePositiveInt(
@@ -199,7 +217,39 @@ function createFilesRouter(options) {
   const activeDownloadGrants = new Map();
   const storedZipPlanCache = new Map();
   const inflightStoredZipPlans = new Map();
+  const remoteOpenUrlRequestTimestamps = new Map();
   const thumbnailService = createThumbnailService({ isMac, isWindows });
+
+  function checkAndRecordRemoteOpenUrlRateLimit(clientKey, timestamp) {
+    const windowMs =
+      Number.isFinite(openUrlRateLimitWindowMs) && openUrlRateLimitWindowMs > 0
+        ? openUrlRateLimitWindowMs
+        : DEFAULT_REMOTE_OPEN_URL_RATE_WINDOW_MS;
+    const maxRequests =
+      Number.isFinite(openUrlRateLimitMaxRequests) &&
+      openUrlRateLimitMaxRequests > 0
+        ? openUrlRateLimitMaxRequests
+        : DEFAULT_REMOTE_OPEN_URL_RATE_MAX_REQUESTS;
+    const windowStart = timestamp - windowMs;
+    const prev = remoteOpenUrlRequestTimestamps.get(clientKey) || [];
+    const recent = prev.filter((ts) => ts > windowStart);
+    if (recent.length >= maxRequests) {
+      remoteOpenUrlRequestTimestamps.set(clientKey, recent);
+      const oldest = recent[0];
+      const retryAfterMs = Math.max(1000, oldest + windowMs - timestamp);
+      return { allowed: false, retryAfterMs };
+    }
+    recent.push(timestamp);
+    remoteOpenUrlRequestTimestamps.set(clientKey, recent);
+    if (remoteOpenUrlRequestTimestamps.size > 512) {
+      for (const [key, list] of remoteOpenUrlRequestTimestamps.entries()) {
+        if (!list.length || list[list.length - 1] <= windowStart) {
+          remoteOpenUrlRequestTimestamps.delete(key);
+        }
+      }
+    }
+    return { allowed: true, retryAfterMs: 0 };
+  }
 
   function pruneExpiredStoredZipPlans(now = Date.now()) {
     for (const [k, entry] of storedZipPlanCache.entries()) {
@@ -7445,38 +7495,148 @@ function createFilesRouter(options) {
     }
   });
 
-  // Open URL on host browser (host-only)
+  // Open URL on host browser (host always allowed; authenticated paired peers allowed when allowRemoteOpenUrl is enabled)
   router.post('/open-url', (req, res) => {
-    if (!isHostRequest(req, true)) {
+    const isHost = isHostRequest(req, true);
+    const ip = getNormalizedRemoteAddress(req);
+    const deviceId = getClientDeviceId(req) || 'unknown';
+    const shortDev = deviceId.slice(0, 24);
+    const allowRemoteOpenUrl = Boolean(
+      stateStore?.getState?.()?.roomSettings?.allowRemoteOpenUrl === true,
+    );
+
+    if (!isHost && !allowRemoteOpenUrl) {
+      recordEvent('remote_open_url_rejected', {
+        ip,
+        detail: `Remote URL open blocked (disabled by host) for ${shortDev}`,
+      });
       return res.status(403).json({
+        code: 'REMOTE_OPEN_URL_DISABLED',
         error: 'Only the host machine can open URLs in the host browser',
       });
     }
 
     const { url } = req.body || {};
-    if (!url || typeof url !== 'string')
+    const rawUrl = typeof url === 'string' ? url.trim() : '';
+    if (!rawUrl) {
+      if (!isHost) {
+        recordEvent('remote_open_url_rejected', {
+          ip,
+          detail: `Empty URL rejected from ${shortDev}`,
+        });
+      }
       return res.status(400).json({ error: 'No URL provided' });
+    }
+
+    if (rawUrl.length > MAX_OPEN_URL_LENGTH) {
+      if (!isHost) {
+        recordEvent('remote_open_url_rejected', {
+          ip,
+          detail: `Oversized URL (${rawUrl.length} chars) rejected from ${shortDev}`,
+        });
+      }
+      return res.status(400).json({
+        error: `URL exceeds maximum length of ${MAX_OPEN_URL_LENGTH} characters`,
+      });
+    }
+
+    if (hasOpenUrlControlChars(rawUrl)) {
+      if (!isHost) {
+        recordEvent('remote_open_url_rejected', {
+          ip,
+          detail: `URL with control characters rejected from ${shortDev}`,
+        });
+      }
+      return res.status(400).json({ error: 'Invalid URL format' });
+    }
 
     let parsedUrl;
     try {
-      parsedUrl = new URL(url);
+      parsedUrl = new URL(rawUrl);
     } catch {
+      if (!isHost) {
+        recordEvent('remote_open_url_rejected', {
+          ip,
+          detail: `Invalid URL format rejected from ${shortDev}`,
+        });
+      }
       return res.status(400).json({ error: 'Invalid URL format' });
     }
 
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      if (!isHost) {
+        recordEvent('remote_open_url_rejected', {
+          ip,
+          detail: `Disallowed URL scheme "${parsedUrl.protocol}" rejected from ${shortDev}`,
+        });
+      }
       return res
         .status(400)
         .json({ error: 'Only HTTP and HTTPS URLs are permitted' });
     }
 
+    if (!parsedUrl.hostname || !parsedUrl.hostname.trim()) {
+      if (!isHost) {
+        recordEvent('remote_open_url_rejected', {
+          ip,
+          detail: `URL with empty hostname rejected from ${shortDev}`,
+        });
+      }
+      return res.status(400).json({ error: 'Invalid URL format' });
+    }
+
+    if (parsedUrl.href.length > MAX_OPEN_URL_LENGTH) {
+      if (!isHost) {
+        recordEvent('remote_open_url_rejected', {
+          ip,
+          detail: `Normalized URL exceeds max length from ${shortDev}`,
+        });
+      }
+      return res.status(400).json({
+        error: `URL exceeds maximum length of ${MAX_OPEN_URL_LENGTH} characters`,
+      });
+    }
+
+    if (!isHost) {
+      const clientKey = `${ip}|${deviceId}`;
+      const rateCheck = checkAndRecordRemoteOpenUrlRateLimit(
+        clientKey,
+        openUrlNow(),
+      );
+      if (!rateCheck.allowed) {
+        const retrySec = Math.max(1, Math.ceil(rateCheck.retryAfterMs / 1000));
+        res.set('Retry-After', String(retrySec));
+        recordEvent('remote_open_url_rate_limited', {
+          ip,
+          detail: `Remote URL open rate limit exceeded by ${shortDev}`,
+        });
+        return res.status(429).json({
+          code: 'RATE_LIMITED',
+          error: 'Too many remote URL requests. Please wait and try again.',
+          retryAfterMs: rateCheck.retryAfterMs,
+        });
+      }
+    }
+
     const targetPlatform = isWindows ? 'win32' : isMac ? 'darwin' : 'linux';
     const responsePlatform = isWindows ? 'windows' : isMac ? 'macos' : 'linux';
-    openBrowserUrl(parsedUrl.href, {
+    openBrowserUrlImpl(parsedUrl.href, {
       platform: targetPlatform,
       onComplete: (err) => {
         if (err) {
+          if (!isHost) {
+            recordEvent('remote_open_url_failed', {
+              ip,
+              detail: `Failed to open remote URL for ${shortDev}`,
+            });
+          }
           return res.status(500).json({ error: 'Failed to open URL' });
+        }
+        if (!isHost) {
+          recordEvent('remote_open_url_executed', {
+            ip,
+            detail: `Opened remote URL "${parsedUrl.href.slice(0, 120)}" requested by ${shortDev}`,
+          });
         }
         res.json({
           success: true,

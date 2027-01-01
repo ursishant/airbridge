@@ -280,6 +280,7 @@ export interface RoomSettings {
   allowRemoteHostCommands?: boolean;
   remoteHostCommandPresets?: RemoteHostCommandPresetFlags;
   allowRemoteInput?: boolean;
+  allowRemoteOpenUrl?: boolean;
 }
 
 export interface HostClipboardSyncPolicy {

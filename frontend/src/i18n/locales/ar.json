@@ -1853,5 +1853,12 @@
   "app.iosShortcutUrlCopied": "تم نسخ رابط الرفع إلى الحافظة",
   "app.iosShortcutCopyToken": "نسخ الرمز",
   "app.iosShortcutTokenCopied": "تم نسخ رمز الاختصار إلى الحافظة",
-  "app.iosShortcutTokenReady": "رمز الاختصار جاهز"
+  "app.iosShortcutTokenReady": "رمز الاختصار جاهز",
+  "tools.openUrlRateLimited": "طلبات فتح الروابط عن بُعد كثيرة جدًا. يرجى الانتظار قليلًا ثم المحاولة مرة أخرى.",
+  "tools.openUrlHostToggleDesc": "السماح للأجهزة المقترنة بفتح روابط الويب مباشرة في المتصفح الافتراضي على {host}.",
+  "tools.sendUrlHostBrowser": "متصفح {host} (مباشر)",
+  "officeSecurity.auditEvent.remote_open_url_executed": "تم فتح رابط عن بُعد على المضيف",
+  "officeSecurity.auditEvent.remote_open_url_rejected": "تم حظر فتح رابط عن بُعد",
+  "officeSecurity.auditEvent.remote_open_url_rate_limited": "تم تقييد معدل فتح الروابط عن بُعد",
+  "officeSecurity.auditEvent.remote_open_url_failed": "فشل فتح رابط عن بُعد"
 }

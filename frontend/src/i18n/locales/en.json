@@ -1853,5 +1853,12 @@
   "app.iosShortcutUrlCopied": "Upload URL copied to clipboard",
   "app.iosShortcutCopyToken": "Copy Token",
   "app.iosShortcutTokenCopied": "Shortcut token copied to clipboard",
-  "app.iosShortcutTokenReady": "Shortcut token ready"
+  "app.iosShortcutTokenReady": "Shortcut token ready",
+  "tools.openUrlRateLimited": "Too many remote URL requests. Please wait a moment and try again.",
+  "tools.openUrlHostToggleDesc": "Allow paired devices to open web links directly in the {host} default browser.",
+  "tools.sendUrlHostBrowser": "{host} browser (direct)",
+  "officeSecurity.auditEvent.remote_open_url_executed": "Remote URL Opened on Host",
+  "officeSecurity.auditEvent.remote_open_url_rejected": "Remote URL Open Blocked",
+  "officeSecurity.auditEvent.remote_open_url_rate_limited": "Remote URL Open Rate Limited",
+  "officeSecurity.auditEvent.remote_open_url_failed": "Remote URL Open Failed"
 }

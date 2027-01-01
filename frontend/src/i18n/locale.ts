@@ -337,6 +337,10 @@ export const SECURITY_AUDIT_EVENT_KEY_MAP: Readonly<Record<string, TranslationKe
   remote_host_command_rejected: 'officeSecurity.auditEvent.remote_host_command_rejected',
   remote_host_command_rate_limited: 'officeSecurity.auditEvent.remote_host_command_rate_limited',
   remote_host_command_failed: 'officeSecurity.auditEvent.remote_host_command_failed',
+  remote_open_url_executed: 'officeSecurity.auditEvent.remote_open_url_executed',
+  remote_open_url_rejected: 'officeSecurity.auditEvent.remote_open_url_rejected',
+  remote_open_url_rate_limited: 'officeSecurity.auditEvent.remote_open_url_rate_limited',
+  remote_open_url_failed: 'officeSecurity.auditEvent.remote_open_url_failed',
 };
 
 function formatUnknownAuditEventType(rawType: string): string {

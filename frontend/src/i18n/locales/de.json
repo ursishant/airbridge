@@ -1853,5 +1853,12 @@
   "app.iosShortcutUrlCopied": "Upload-URL in die Zwischenablage kopiert",
   "app.iosShortcutCopyToken": "Token kopieren",
   "app.iosShortcutTokenCopied": "Shortcut-Token in die Zwischenablage kopiert",
-  "app.iosShortcutTokenReady": "Shortcut-Token bereit"
+  "app.iosShortcutTokenReady": "Shortcut-Token bereit",
+  "tools.openUrlRateLimited": "Zu viele Remote-URL-Anfragen. Bitte warte einen Moment und versuche es erneut.",
+  "tools.openUrlHostToggleDesc": "Gekoppelten Geräten erlauben, Weblinks direkt im Standardbrowser von {host} zu öffnen.",
+  "tools.sendUrlHostBrowser": "{host}-Browser (direkt)",
+  "officeSecurity.auditEvent.remote_open_url_executed": "Remote-URL auf Host geöffnet",
+  "officeSecurity.auditEvent.remote_open_url_rejected": "Remote-URL-Öffnung blockiert",
+  "officeSecurity.auditEvent.remote_open_url_rate_limited": "Remote-URL-Öffnung gedrosselt",
+  "officeSecurity.auditEvent.remote_open_url_failed": "Remote-URL-Öffnung fehlgeschlagen"
 }

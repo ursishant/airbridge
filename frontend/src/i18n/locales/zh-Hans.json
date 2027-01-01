@@ -1853,5 +1853,12 @@
   "app.iosShortcutUrlCopied": "已复制上传地址到剪贴板",
   "app.iosShortcutCopyToken": "复制令牌",
   "app.iosShortcutTokenCopied": "已复制快捷指令令牌到剪贴板",
-  "app.iosShortcutTokenReady": "快捷指令令牌已就绪"
+  "app.iosShortcutTokenReady": "快捷指令令牌已就绪",
+  "tools.openUrlRateLimited": "远程打开链接请求过于频繁，请稍后再试。",
+  "tools.openUrlHostToggleDesc": "允许已配对设备直接在 {host} 默认浏览器中打开网页链接。",
+  "tools.sendUrlHostBrowser": "{host} 浏览器（直接打开）",
+  "officeSecurity.auditEvent.remote_open_url_executed": "已在主机打开远程链接",
+  "officeSecurity.auditEvent.remote_open_url_rejected": "已拦截远程打开链接",
+  "officeSecurity.auditEvent.remote_open_url_rate_limited": "远程打开链接已限流",
+  "officeSecurity.auditEvent.remote_open_url_failed": "远程打开链接失败"
 }

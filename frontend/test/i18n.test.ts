@@ -163,7 +163,7 @@ describe('i18n core locale resolution & typed catalogs', () => {
     );
   });
 
-  it('maps all 26 server security audit event codes across all 8 locales and formats unknown codes cleanly', async () => {
+  it('maps all 30 server security audit event codes across all 8 locales and formats unknown codes cleanly', async () => {
     const expectedCodes = [
       'origin_rejected',
       'sec_fetch_blocked',
@@ -191,6 +191,10 @@ describe('i18n core locale resolution & typed catalogs', () => {
       'remote_host_command_rejected',
       'remote_host_command_rate_limited',
       'remote_host_command_failed',
+      'remote_open_url_executed',
+      'remote_open_url_rejected',
+      'remote_open_url_rate_limited',
+      'remote_open_url_failed',
     ] as const;
 
     assert.equal(Object.keys(SECURITY_AUDIT_EVENT_KEY_MAP).length, expectedCodes.length);

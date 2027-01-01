@@ -1853,5 +1853,12 @@
   "app.iosShortcutUrlCopied": "URL de subida copiada al portapapeles",
   "app.iosShortcutCopyToken": "Copiar token",
   "app.iosShortcutTokenCopied": "Token del atajo copiado al portapapeles",
-  "app.iosShortcutTokenReady": "Token del atajo listo"
+  "app.iosShortcutTokenReady": "Token del atajo listo",
+  "tools.openUrlRateLimited": "Demasiadas solicitudes de URL remotas. Espera un momento e inténtalo de nuevo.",
+  "tools.openUrlHostToggleDesc": "Permite que los dispositivos vinculados abran enlaces web directamente en el navegador predeterminado de {host}.",
+  "tools.sendUrlHostBrowser": "Navegador de {host} (directo)",
+  "officeSecurity.auditEvent.remote_open_url_executed": "URL remota abierta en el host",
+  "officeSecurity.auditEvent.remote_open_url_rejected": "Apertura de URL remota bloqueada",
+  "officeSecurity.auditEvent.remote_open_url_rate_limited": "Apertura de URL remota limitada",
+  "officeSecurity.auditEvent.remote_open_url_failed": "Error al abrir URL remota"
 }
