@@ -48,7 +48,7 @@ export const VaultBulkActionBar: React.FC<VaultBulkActionBarProps> = ({
           className="flex items-center gap-2 text-xs font-medium"
           style={{ color: 'var(--text-primary)' }}
         >
-          <CheckSquare className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+          <CheckSquare className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden="true" />
           <span>{t('fileTransfer.selectedCount', { count: selectedCount })}</span>
         </button>
         <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
@@ -78,9 +78,9 @@ export const VaultBulkActionBar: React.FC<VaultBulkActionBarProps> = ({
           }}
         >
           {isBulkDownloading ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
           )}
           <span>
             {t('fileTransfer.bulkDownloadZip')} ({selectedCount})
@@ -99,7 +99,7 @@ export const VaultBulkActionBar: React.FC<VaultBulkActionBarProps> = ({
               border: '1px solid var(--border)',
             }}
           >
-            <FolderInput className="w-3.5 h-3.5" />
+            <FolderInput className="w-3.5 h-3.5" aria-hidden="true" />
             <span>
               {t('fileTransfer.moveItem')} ({selectedCount})
             </span>
@@ -111,7 +111,7 @@ export const VaultBulkActionBar: React.FC<VaultBulkActionBarProps> = ({
           {...createPrefetchHandlers(LazyShareLinkModal.preload)}
           className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-on)] shadow-sm transition-colors"
         >
-          <Link2 className="w-3.5 h-3.5" />
+          <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
           <span>
             {t('common.share')} ({selectedCount})
           </span>
@@ -123,9 +123,9 @@ export const VaultBulkActionBar: React.FC<VaultBulkActionBarProps> = ({
           className="apple-press flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50"
         >
           {isBulkDeleting ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <Trash2 className="w-3.5 h-3.5" />
+            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
           )}
           <span>
             {t('common.delete')} ({selectedCount})

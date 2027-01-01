@@ -1,9 +1,12 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { ArrowLeft, ChevronRight, Folder, FolderInput, Loader2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { ChevronRight, Folder, FolderInput, Loader2, X } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
+import { DirectoryBreadcrumbNav } from './DirectoryBreadcrumbNav';
 import { LiveStatusRegion } from './LiveStatusRegion';
+import { useDirectoryFocusManager } from '../hooks/useDirectoryFocusManager';
 import { useTranslation, getFallbackLang } from '../i18n';
 import { getAuthHeaders } from '../utils/device';
+import { getFocusableElements } from '../utils/focusManagement';
 import { serverUrl } from '../utils/serverUrl';
 import {
   getParentVaultDir,
@@ -41,7 +44,37 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
   const [isMoving, setIsMoving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [errorIsServer, setErrorIsServer] = useState(false);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const upButtonRef = useRef<HTMLButtonElement | null>(null);
+  const folderListRef = useRef<HTMLDivElement | null>(null);
   const isLoading = loadedDir !== browseDir;
+
+  const breadcrumbs = getVaultBreadcrumbs(browseDir, t('fileTransfer.sharedVault'));
+  const activeFolderLabel =
+    breadcrumbs[breadcrumbs.length - 1]?.label || t('fileTransfer.sharedVault');
+
+  const { markPendingNavigation, statusAnnouncement } = useDirectoryFocusManager({
+    currentPath: browseDir,
+    isLoading,
+    itemCount: folders.length,
+    errorMessage: null,
+    loadingMessage: t('fileTransfer.vaultLoading'),
+    emptyMessage: t('fileTransfer.noSubfoldersHere'),
+    loadedMessage: `${activeFolderLabel}: ${t('fileTransfer.itemsCount', { count: folders.length })}`,
+    resolveFirstItem: () =>
+      folderListRef.current ? getFocusableElements(folderListRef.current)[0] ?? null : null,
+    resolveUpButton: () => upButtonRef.current,
+    resolveHeadingFallback: () => headingRef.current,
+    announceInitialLoad: true,
+  });
+
+  const navigateToDir = useCallback(
+    (nextDir: string) => {
+      markPendingNavigation();
+      setBrowseDir(nextDir);
+    },
+    [markPendingNavigation]
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -57,7 +90,12 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
         });
         if (controller.signal.aborted) return;
         if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as { error?: string };
+          if (controller.signal.aborted) return;
+          const serverError = typeof errData.error === 'string' && errData.error.trim() ? errData.error : '';
           setFolders([]);
+          setErrorMsg(serverError || t('fileTransfer.loadFolderFailed'));
+          setErrorIsServer(Boolean(serverError));
           setLoadedDir(targetDir);
           return;
         }
@@ -71,13 +109,15 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
       } catch {
         if (!controller.signal.aborted) {
           setFolders([]);
+          setErrorMsg(t('fileTransfer.loadFolderFailed'));
+          setErrorIsServer(false);
           setLoadedDir(targetDir);
         }
       }
     };
     void run();
     return () => controller.abort();
-  }, [browseDir]);
+  }, [browseDir, t]);
 
   const isTargetForbidden = useCallback(
     (candidateDir: string): boolean => {
@@ -118,7 +158,6 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
     }
   };
 
-  const breadcrumbs = getVaultBreadcrumbs(browseDir, t('fileTransfer.sharedVault'));
   const titleText =
     items.length === 1
       ? t('fileTransfer.moveModalTitleSingle', { name: items[0].name })
@@ -143,8 +182,10 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
           </div>
           <div className="min-w-0">
             <h3
+              ref={headingRef}
               id="vault-move-modal-title"
-              className="font-display text-sm font-bold truncate"
+              tabIndex={-1}
+              className="font-display text-sm font-bold truncate focus:outline-none"
               style={{ color: 'var(--text-primary)' }}
             >
               {titleText}
@@ -164,64 +205,42 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
           style={{ color: 'var(--text-tertiary)' }}
           aria-label={t('common.close')}
         >
-          <X className="w-4 h-4" />
+          <X className="w-4 h-4" aria-hidden="true" />
         </button>
       </div>
 
       {/* Breadcrumb bar inside Move picker */}
-      <nav
-        aria-label={t('fileTransfer.breadcrumbsAria')}
-        className="flex items-center gap-1 flex-wrap px-2.5 py-2 rounded-xl text-xs"
-        style={{ background: 'var(--surface-alt)', border: '1px solid var(--border)' }}
+      <DirectoryBreadcrumbNav
+        items={breadcrumbs}
+        ariaLabel={t('fileTransfer.breadcrumbsAria')}
+        onNavigate={navigateToDir}
+        currentAria="page"
+        onNavigateUp={browseDir ? () => navigateToDir(getParentVaultDir(browseDir)) : undefined}
+        upButtonLabel={t('fileTransfer.parentFolder')}
+        upButtonRef={upButtonRef}
+        navTestId="vault-move-breadcrumbs"
+        upButtonTestId="vault-move-breadcrumb-up"
+        compact
+      />
+
+      <LiveStatusRegion
+        politeness="polite"
+        visuallyHidden
+        data-testid="vault-move-status"
       >
-        {browseDir && (
-          <button
-            type="button"
-            onClick={() => setBrowseDir(getParentVaultDir(browseDir))}
-            className="inline-flex items-center justify-center w-6 h-6 rounded-md hover:bg-black/[0.06] dark:hover:bg-white/[0.08] me-1"
-            style={{ color: 'var(--text-secondary)' }}
-            aria-label={t('fileTransfer.parentFolder')}
-          >
-            <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
-          </button>
-        )}
-        {breadcrumbs.map((crumb, idx) => {
-          const isLast = idx === breadcrumbs.length - 1;
-          return (
-            <React.Fragment key={crumb.path || 'root'}>
-              {idx > 0 && (
-                <ChevronRight
-                  className="w-3 h-3 shrink-0 rtl:rotate-180"
-                  style={{ color: 'var(--text-tertiary)' }}
-                  aria-hidden="true"
-                />
-              )}
-              <button
-                type="button"
-                disabled={isLast}
-                onClick={() => setBrowseDir(crumb.path)}
-                className="px-1.5 py-0.5 rounded-md truncate max-w-[140px] transition-colors disabled:cursor-default"
-                style={{
-                  color: isLast ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  fontWeight: isLast ? 600 : 500,
-                }}
-              >
-                {crumb.label}
-              </button>
-            </React.Fragment>
-          );
-        })}
-      </nav>
+        {statusAnnouncement}
+      </LiveStatusRegion>
 
       {/* Folder list */}
       <div
+        ref={folderListRef}
         className="rounded-xl divide-y max-h-56 overflow-y-auto"
         style={{ border: '1px solid var(--border)', borderColor: 'var(--border)' }}
         data-testid="vault-move-folder-list"
       >
         {isLoading ? (
           <div className="py-8 flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--text-tertiary)' }}>
-            <Loader2 className="w-4 h-4 animate-spin" />
+            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
             <span>{t('fileTransfer.vaultLoading')}</span>
           </div>
         ) : folders.length === 0 ? (
@@ -237,7 +256,7 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
                 key={relPath}
                 type="button"
                 disabled={disabled}
-                onClick={() => setBrowseDir(relPath)}
+                onClick={() => navigateToDir(relPath)}
                 className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-start text-xs transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.04] disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <span className="flex items-center gap-2 min-w-0">
@@ -261,7 +280,9 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
         politeness="assertive"
         active={Boolean(errorMsg)}
         lang={errorIsServer ? getFallbackLang(locale, true) : undefined}
-        className="text-xs px-3 py-2 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400"
+        data-testid="vault-move-error"
+        className="text-xs px-3 py-2 rounded-lg bg-rose-500/10"
+        style={{ color: 'var(--status-danger-text)' }}
       >
         {errorMsg}
       </LiveStatusRegion>
@@ -283,9 +304,9 @@ export const VaultMoveModal: React.FC<VaultMoveModalProps> = ({
           className="ab-btn ab-btn-primary h-9 px-4 text-xs disabled:opacity-50"
         >
           {isMoving ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <FolderInput className="w-3.5 h-3.5" />
+            <FolderInput className="w-3.5 h-3.5" aria-hidden="true" />
           )}
           <span>{t('fileTransfer.moveHere')}</span>
         </button>

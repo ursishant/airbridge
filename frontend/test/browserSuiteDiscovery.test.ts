@@ -27,6 +27,7 @@ test('discoverUnregisteredBrowserSuites selects the unwired suites and excludes 
     'test/cameraRapidSnap.test.mjs',
     'test/directDropBatchSession.test.mjs',
     'test/directDropRelayRace.test.mjs',
+    'test/directoryBreadcrumbFocus.test.mjs',
     'test/docs-downloads-os-scoping.test.mjs',
     'test/docs-landing-demo.test.mjs',
     'test/hostClipboardPrivacyPill.test.mjs',

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronRight,
@@ -17,13 +17,17 @@ import {
 import type { TranslationKey, TranslationParams } from '../i18n';
 import { isAbortError } from '../utils/abortError';
 import { classifyVaultFile } from '../utils/fileClassification';
+import { getFocusableElements } from '../utils/focusManagement';
 import { formatByteCount } from '../utils/formatDuration';
 import { buildShareEndpointUrl } from '../utils/shareUrlHelpers';
 import { canPreviewSharedItem, type ShareLinkMode } from '../utils/shareLinkSync';
 import { isEncryptedPayloadFilename, stripEncryptedExtension } from '../utils/e2ee';
 import type { DownloadProgress } from '../utils/e2ee';
 import type { DecryptStage } from '../hooks/useEncryptedFileDecrypt';
+import { useDirectoryFocusManager } from '../hooks/useDirectoryFocusManager';
+import { DirectoryBreadcrumbNav, type DirectoryBreadcrumbItem } from './DirectoryBreadcrumbNav';
 import { EncryptedDecryptPanel } from './EncryptedDecryptPanel';
+import { LiveStatusRegion } from './LiveStatusRegion';
 
 export interface ShareFolderEntry {
   name: string;
@@ -131,6 +135,9 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
     entries: ShareFolderEntry[];
     error: string | null;
   } | null>(null);
+  const browserContainerRef = useRef<HTMLDivElement | null>(null);
+  const breadcrumbNavRef = useRef<HTMLElement | null>(null);
+  const contentContainerRef = useRef<HTMLDivElement | null>(null);
 
   const scopeKey = `${token}:${itemIndex ?? 'root'}`;
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
@@ -209,11 +216,37 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
   }, [accessToken, currentPath, itemIndex, onLinkInactive, onUnauthorized, requestKey, t, token, verified]);
 
   const segments = currentPath ? currentPath.split('/').filter(Boolean) : [];
+  const breadcrumbItems: DirectoryBreadcrumbItem[] = [
+    { label: rootName, path: '' },
+    ...segments.map((seg, idx) => ({
+      label: seg,
+      path: segments.slice(0, idx + 1).join('/'),
+    })),
+  ];
+  const activeFolderLabel = segments.length > 0 ? segments[segments.length - 1] : rootName;
   const hasEncryptedChild = entries.some(
     (entry) => !entry.isDirectory && isEncryptedPayloadFilename(entry.name)
   );
 
+  const { markPendingNavigation, statusAnnouncement } = useDirectoryFocusManager({
+    currentPath,
+    isLoading: loading,
+    itemCount: entries.length,
+    errorMessage: loadError,
+    loadingMessage: t('common.loading'),
+    emptyMessage: t('shareDownload.emptyFolder'),
+    loadedMessage: `${activeFolderLabel}: ${t('shareDownload.folderItemCount', { count: entries.length })}`,
+    resolveFirstItem: () =>
+      contentContainerRef.current ? getFocusableElements(contentContainerRef.current)[0] ?? null : null,
+    resolveUpButton: () =>
+      breadcrumbNavRef.current?.querySelector<HTMLElement>('[aria-current="location"]') ?? null,
+    resolveHeadingFallback: () => browserContainerRef.current,
+    enabled: verified,
+    announceInitialLoad: true,
+  });
+
   const navigateToPath = (nextPath: string) => {
+    markPendingNavigation();
     setCurrentPath(nextPath);
     setExpandedEncryptPath(null);
     onClearDecryptError();
@@ -223,69 +256,42 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
 
   return (
     <div
-      className={`rounded-xl overflow-hidden ${compact ? 'mt-2.5' : ''}`}
+      ref={browserContainerRef}
+      tabIndex={-1}
+      className={`rounded-xl overflow-hidden focus:outline-none ${compact ? 'mt-2.5' : ''}`}
       style={{
         background: compact ? 'var(--surface-alt)' : 'var(--surface)',
         border: '1px solid var(--border)',
       }}
       data-testid={`share-folder-browser-${testIdSuffix}`}
     >
-      <nav
-        aria-label={t('shareDownload.folderBreadcrumbAria')}
+      <DirectoryBreadcrumbNav
+        items={breadcrumbItems}
+        ariaLabel={t('shareDownload.folderBreadcrumbAria')}
+        onNavigate={navigateToPath}
+        currentAria="location"
+        interactiveCurrent
+        navRef={breadcrumbNavRef}
+        navTestId={`share-folder-breadcrumbs-${testIdSuffix}`}
+        rootIcon={<Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />}
+        getSegmentTestId={(_item, idx) =>
+          idx === 0 ? `share-folder-crumb-root-${testIdSuffix}` : `share-folder-crumb-${idx - 1}`
+        }
         className="px-3 py-2 flex items-center gap-1 overflow-x-auto text-xs"
         style={{
           background: compact ? 'var(--surface)' : 'var(--surface-alt)',
           borderBottom: '1px solid var(--border)',
         }}
-        data-testid={`share-folder-breadcrumbs-${testIdSuffix}`}
+        listClassName="flex items-center gap-1 min-w-0"
+      />
+
+      <LiveStatusRegion
+        politeness="polite"
+        visuallyHidden
+        data-testid={`share-folder-status-${testIdSuffix}`}
       >
-        <ol className="flex items-center gap-1 min-w-0">
-          <li className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => navigateToPath('')}
-              aria-current={segments.length === 0 ? 'location' : undefined}
-              className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                segments.length === 0 ? 'font-semibold' : 'hover:underline'
-              }`}
-              style={{
-                color: segments.length === 0 ? 'var(--text-primary)' : 'var(--text-secondary)',
-              }}
-              data-testid={`share-folder-crumb-root-${testIdSuffix}`}
-            >
-              <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-[160px]">{rootName}</span>
-            </button>
-          </li>
-          {segments.map((seg, idx) => {
-            const targetPath = segments.slice(0, idx + 1).join('/');
-            const isLast = idx === segments.length - 1;
-            return (
-              <li key={targetPath} className="flex items-center gap-1 shrink-0">
-                <ChevronRight
-                  className="w-3.5 h-3.5 rtl:rotate-180 shrink-0"
-                  style={{ color: 'var(--text-tertiary)' }}
-                  aria-hidden="true"
-                />
-                <button
-                  type="button"
-                  onClick={() => navigateToPath(targetPath)}
-                  aria-current={isLast ? 'location' : undefined}
-                  className={`px-1.5 py-0.5 rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                    isLast ? 'font-semibold' : 'hover:underline'
-                  }`}
-                  style={{
-                    color: isLast ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  }}
-                  data-testid={`share-folder-crumb-${idx}`}
-                >
-                  <span className="truncate max-w-[140px] block">{seg}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
-      </nav>
+        {statusAnnouncement}
+      </LiveStatusRegion>
 
       {hasEncryptedChild && !webCryptoReady && (
         <div
@@ -321,6 +327,7 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
         </div>
       ) : loadError ? (
         <div
+          ref={contentContainerRef}
           className="px-3 py-4 flex items-center justify-between gap-2 text-xs"
           data-testid={`share-folder-error-${testIdSuffix}`}
         >
@@ -343,7 +350,11 @@ export const ShareFolderBrowser: React.FC<ShareFolderBrowserProps> = ({
           {t('shareDownload.emptyFolder')}
         </div>
       ) : (
-        <div className="divide-y max-h-72 overflow-y-auto" style={{ borderColor: 'var(--border)' }}>
+        <div
+          ref={contentContainerRef}
+          className="divide-y max-h-72 overflow-y-auto"
+          style={{ borderColor: 'var(--border)' }}
+        >
           {entries.map((entry) => {
             if (entry.isDirectory) {
               return (
