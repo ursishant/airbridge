@@ -17,6 +17,8 @@ import {
   toggleKeyboardModifier,
   buildKeyboardTextPayloads,
   buildSpecialKeyPayload,
+  getRemoteInputRevokeShortcutLabel,
+  isRemoteInputRevokeShortcut,
 } from '../src/utils/remoteInput.ts';
 import { isCapabilitySupported } from '../src/utils/serverCapabilities.ts';
 
@@ -146,7 +148,7 @@ describe('remoteInput utilities and 16ms gesture coalescing', () => {
     });
   });
 
-  it('builds platform-aware keyboard shortcut presets for macOS vs Windows/Linux', () => {
+  it('builds keyboard shortcut presets for macOS vs Windows/Linux', () => {
     const macPresets = getKeyboardShortcutPresets('darwin');
     const byIdMac = Object.fromEntries(macPresets.map((p) => [p.id, p]));
     assert.deepEqual(byIdMac.copy.modifiers, ['meta']);
@@ -212,5 +214,74 @@ describe('remoteInput utilities and 16ms gesture coalescing', () => {
       type: 'input_keyboard',
       key: 'escape',
     });
+  });
+
+  it('matches conflict-free revoke shortcuts and rejects Ctrl+Shift+Escape', () => {
+    assert.equal(getRemoteInputRevokeShortcutLabel(false), 'Ctrl+Alt+Shift+R');
+    assert.equal(getRemoteInputRevokeShortcutLabel(true), 'Cmd+Option+Shift+R');
+
+    // Windows / Linux: Ctrl+Alt+Shift+R matches
+    assert.equal(
+      isRemoteInputRevokeShortcut(
+        {
+          key: 'R',
+          code: 'KeyR',
+          ctrlKey: true,
+          metaKey: false,
+          altKey: true,
+          shiftKey: true,
+        },
+        false
+      ),
+      true
+    );
+
+    // macOS: Cmd+Option+Shift+R matches even when Option remaps e.key to '‰'
+    assert.equal(
+      isRemoteInputRevokeShortcut(
+        {
+          key: '‰',
+          code: 'KeyR',
+          ctrlKey: false,
+          metaKey: true,
+          altKey: true,
+          shiftKey: true,
+        },
+        true
+      ),
+      true
+    );
+
+    // Old Ctrl+Shift+Escape must never match
+    assert.equal(
+      isRemoteInputRevokeShortcut(
+        {
+          key: 'Escape',
+          code: 'Escape',
+          ctrlKey: true,
+          metaKey: false,
+          altKey: false,
+          shiftKey: true,
+        },
+        false
+      ),
+      false
+    );
+
+    // Missing Alt/Option modifier must not match
+    assert.equal(
+      isRemoteInputRevokeShortcut(
+        {
+          key: 'R',
+          code: 'KeyR',
+          ctrlKey: true,
+          metaKey: false,
+          altKey: false,
+          shiftKey: true,
+        },
+        false
+      ),
+      false
+    );
   });
 });
