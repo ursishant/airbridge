@@ -1126,7 +1126,7 @@ export const RoomDirectoryCard: React.FC<RoomDirectoryCardProps> = ({
                     className={`px-2 py-1 min-h-[26px] rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${INTERACTIVE_FOCUS_RING_CLASS}`}
                     style={
                       active
-                        ? { background: 'var(--accent)', color: '#FFFFFF' }
+                        ? { background: 'var(--accent)', color: 'var(--accent-on)' }
                         : { color: 'var(--text-secondary)' }
                     }
                   >

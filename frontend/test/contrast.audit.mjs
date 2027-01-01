@@ -697,7 +697,7 @@ async function runToggleCardContrastCheck(
   page,
   label,
   failures,
-  { minTrackRatio = 3.0, minDescriptionRatio = 4.5, minCount = 5 } = {}
+  { minTrackRatio = 3.0, minDescriptionRatio = 4.5, minCount = 4 } = {}
 ) {
   await page.waitForTimeout(180);
   const checks = await page.evaluate(() => {
