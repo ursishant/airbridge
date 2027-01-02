@@ -1,4 +1,5 @@
 const express = require('express');
+const { rateLimit } = require('express-rate-limit');
 const os = require('os');
 const { execFile, spawn } = require('child_process');
 const {
@@ -9,6 +10,7 @@ const {
   isAllowedBrowserOrigin,
   isAuthorizedRequest,
   createRequireOfficeAuth,
+  getNormalizedRemoteAddress,
   getClientDeviceId,
   extractVerifiedSession,
   extractVerifiedDeviceToken,
@@ -19,6 +21,8 @@ const {
   BOOT_HOST_SECRET,
   getHostAddresses,
   getPublicUrlInfo,
+  recordSecurityEvent,
+  verifyAndConsumeHostBootstrapToken,
 } = require('../middleware/auth');
 const { getLocalCertInfo, getTlsStatus } = require('../security');
 const { getLocalHostname } = require('../lib/mdnsResponder');
@@ -489,11 +493,30 @@ function createInfoRouter(options) {
     spawnImpl = spawn,
     execPath = process.execPath,
     relaunchArgs = process.argv.slice(2),
+    hostClaimRateLimitWindowMs = 15 * 60 * 1000,
+    hostClaimRateLimitMax = 5,
   } = options;
 
   let updateCheckInFlight = null;
   let lastUpdateCheckAt = 0;
   let updateRestartScheduled = false;
+
+  const hostClaimLimiter = rateLimit({
+    windowMs: hostClaimRateLimitWindowMs,
+    limit: hostClaimRateLimitMax,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { trustProxy: false },
+    handler: (req, res, _next, limiterOptions) => {
+      recordSecurityEvent('host_claim_rate_limited', {
+        ip: getNormalizedRemoteAddress(req),
+        detail: 'Host bootstrap claim rate limit exceeded',
+      });
+      res.status(limiterOptions.statusCode || 429).json({
+        error: 'Too many host claim attempts. Please try again later.',
+      });
+    },
+  });
 
   const requireOfficeAuth = createRequireOfficeAuth(() =>
     stateStore.getState(),
@@ -561,6 +584,43 @@ function createInfoRouter(options) {
         diskSpace,
       }),
     );
+  });
+
+  router.post('/host/claim', hostClaimLimiter, (req, res) => {
+    const ip = getNormalizedRemoteAddress(req);
+    const bodyToken =
+      req.body && typeof req.body.token === 'string' ? req.body.token : '';
+    const headerToken =
+      req.headers &&
+      typeof req.headers['x-airbridge-bootstrap-token'] === 'string'
+        ? req.headers['x-airbridge-bootstrap-token']
+        : '';
+    const candidate = bodyToken || headerToken;
+
+    const result = verifyAndConsumeHostBootstrapToken(candidate);
+    if (!result.ok) {
+      recordSecurityEvent('host_claim_failed', {
+        ip,
+        detail: `Rejected host claim (${result.reason})`,
+      });
+      return res.status(403).json({
+        error: 'Invalid or expired host bootstrap token',
+      });
+    }
+
+    setHostTokenCookie(res, BOOT_HOST_SECRET);
+    recordSecurityEvent('host_claim_succeeded', {
+      ip,
+      detail:
+        result.mode === 'configured'
+          ? 'Claimed host session via AIRBRIDGE_HOST_TOKEN'
+          : 'Claimed host session via single-use startup bootstrap token',
+    });
+
+    return res.status(200).json({
+      success: true,
+      isHost: true,
+    });
   });
 
   router.get('/diagnostics', requireOfficeAuth, (req, res) => {

@@ -7,6 +7,7 @@ const tlsCert = require('./tlsCert');
 const httpHardening = require('./httpHardening');
 const auditLog = require('./auditLog');
 const shareLinks = require('./shareLinks');
+const hostBootstrap = require('./hostBootstrap');
 
 module.exports = {
   ...session,
@@ -18,4 +19,5 @@ module.exports = {
   ...httpHardening,
   ...auditLog,
   ...shareLinks,
+  ...hostBootstrap,
 };

@@ -1,5 +1,4 @@
 const crypto = require('crypto');
-const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const { BOOT_HOST_SECRET, getCookie } = require('./session');
@@ -71,47 +70,7 @@ function isHostAddress(ip) {
   if (isLoopbackAddress(ip)) return true;
   const clean = ip.toLowerCase().replace(/^::ffff:/, '');
   const hostIps = getHostAddresses();
-  if (hostIps.has(clean)) return true;
-  return isDockerGatewayAddress(clean);
-}
-
-function isRunningInDocker() {
-  try {
-    fs.accessSync('/.dockerenv');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isDockerGatewayAddress(ip) {
-  if (!isRunningInDocker() || !ip) return false;
-  try {
-    const interfaces = os.networkInterfaces();
-    for (const name of Object.keys(interfaces)) {
-      for (const iface of interfaces[name] || []) {
-        if (!iface || iface.internal || !iface.address || !iface.netmask) {
-          continue;
-        }
-        if (iface.family !== 'IPv4' && iface.family !== 4) continue;
-        const addr = iface.address.split('.').map(Number);
-        const mask = iface.netmask.split('.').map(Number);
-        const peer = ip.split('.').map(Number);
-        if (addr.length !== 4 || mask.length !== 4 || peer.length !== 4) {
-          continue;
-        }
-        const sameSubnet = addr.every(
-          (octet, idx) => (octet & mask[idx]) === (peer[idx] & mask[idx]),
-        );
-        if (!sameSubnet) continue;
-        const gateway = addr.map((octet, idx) =>
-          idx === 3 ? (octet & mask[idx]) + 1 : octet & mask[idx],
-        );
-        if (gateway.join('.') === ip) return true;
-      }
-    }
-  } catch {}
-  return false;
+  return hostIps.has(clean);
 }
 
 function tokensMatch(candidate, expected) {
