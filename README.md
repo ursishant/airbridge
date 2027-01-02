@@ -269,6 +269,8 @@ environment:
   - AIRBRIDGE_ALLOWED_ORIGINS=https://192.168.1.50:5443
 ```
 
+> **Host admin access in Docker bridge mode:** Docker bridge port publishing does not grant implicit host status by source IP (Docker NAT rewrites remote LAN peer IPs to the bridge gateway IP). To perform host-only admin actions or CLI commands against a bridge-mode container, send the `X-AirBridge-Host-Token` header using the per-boot token stored in `host-token-<port>.json` inside the mounted `/data/config` volume—or enable `network_mode: host` on Linux so loopback requests remain genuinely local.
+
 #### Persistent Volumes
 
 `docker-compose.yml` mounts three persistent volumes so uploads, room configuration, and self-signed TLS certificates survive container restarts and upgrades:
