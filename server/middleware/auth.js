@@ -69,6 +69,12 @@ const {
   recordSecurityEvent,
   getSecurityEvents,
   clearSecurityEvents,
+  isRunningInDocker,
+  validateHostBootstrapTokenFormat,
+  configureHostBootstrap,
+  getHostBootstrapStatus,
+  getStartupBootstrapTokenForLogs,
+  verifyAndConsumeHostBootstrapToken,
 } = require('../security');
 
 module.exports = {
@@ -142,4 +148,10 @@ module.exports = {
   recordSecurityEvent,
   getSecurityEvents,
   clearSecurityEvents,
+  isRunningInDocker,
+  validateHostBootstrapTokenFormat,
+  configureHostBootstrap,
+  getHostBootstrapStatus,
+  getStartupBootstrapTokenForLogs,
+  verifyAndConsumeHostBootstrapToken,
 };

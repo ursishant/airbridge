@@ -26,6 +26,10 @@ services:
       # - AIRBRIDGE_PUBLIC_URL=https://airbridge.example.com
       # Optional comma-separated list of additional allowed browser origins (no wildcards):
       # - AIRBRIDGE_ALLOWED_ORIGINS=https://192.168.1.50:5443
+      # Host browser bootstrap secret for Docker bridge mode (at least 32 bytes hex or base64url,
+      # e.g. `openssl rand -hex 32`). Claim host access via POST /api/host/claim.
+      # If unset, a single-use startup bootstrap token is printed in `docker compose logs airbridge`.
+      # - AIRBRIDGE_HOST_TOKEN=replace_with_64_hex_chars_from_openssl_rand_hex_32
       # Uncomment when running behind a reverse proxy (e.g., Nginx, Caddy, Traefik):
       # - AIRBRIDGE_TRUST_PROXY=1
       # Uncomment to disable built-in self-signed HTTPS (e.g., when TLS terminates at a proxy):

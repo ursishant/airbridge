@@ -20,6 +20,7 @@ const DEFAULT_CORS_ALLOWED_HEADERS = [
   'Content-Type',
   'Range',
   'X-Request-Content-SHA256',
+  'X-AirBridge-Bootstrap-Token',
   'X-AirBridge-Compress',
   'X-AirBridge-Device-Id',
   'X-AirBridge-Device-Token',

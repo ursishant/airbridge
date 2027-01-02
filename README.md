@@ -269,6 +269,28 @@ environment:
   - AIRBRIDGE_ALLOWED_ORIGINS=https://192.168.1.50:5443
 ```
 
+#### Claiming Host Access in Docker Bridge Mode
+
+In Docker bridge mode, AirBridge does not trust the container's bridge gateway IP as a local host address because Docker port forwarding maps remote LAN peers through that same gateway. To manage room settings, approve devices, or view the Room PIN from an operator browser without switching to `network_mode: host`, claim the `HttpOnly` `airbridge_host` cookie using `POST /api/host/claim`:
+
+1. **Single-use startup bootstrap token (default):** Inspect `docker compose logs airbridge` for the one-time `Host Bootstrap Token` printed at container startup. It is invalidated immediately after its first successful claim.
+2. **Static operator token (recommended for repeatable setup):** Generate a high-entropy secret (at least 32 bytes hex or base64url, e.g., `openssl rand -hex 32`) and set `AIRBRIDGE_HOST_TOKEN` in `docker-compose.yml`:
+
+```yaml
+environment:
+  - AIRBRIDGE_HOST_TOKEN=<64-hex-or-43+-base64url-token>
+```
+
+Submit the token to `POST /api/host/claim` from your operator browser (for example via the browser console on `http://localhost:5050`) or `curl`:
+
+```bash
+curl -i -c cookies.txt -X POST http://localhost:5050/api/host/claim \
+  -H 'Content-Type: application/json' \
+  -d '{"token":"<YOUR_HOST_BOOTSTRAP_TOKEN>"}'
+```
+
+Once claimed, the browser receives the `HttpOnly`, `SameSite=Strict` `airbridge_host` cookie and gains host privileges on `GET /api/info`, `GET /api/network-settings`, and other host-only endpoints.
+
 #### Persistent Volumes
 
 `docker-compose.yml` mounts three persistent volumes so uploads, room configuration, and self-signed TLS certificates survive container restarts and upgrades:

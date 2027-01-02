@@ -113,6 +113,8 @@ const {
   isSessionApproved,
   isClientPermittedForFile,
   recordSecurityEvent,
+  isRunningInDocker,
+  getStartupBootstrapTokenForLogs,
 } = require('./middleware/auth');
 const {
   ensureSelfSignedCert,
@@ -5016,6 +5018,14 @@ if (require.main === module || process.env.AIRBRIDGE_STANDALONE === '1') {
         console.log(`  Stable .local URL:       ${mdnsUrl}`);
       }
       console.log(`  Save Directory:          ${getUploadsDir()}\n`);
+      const startupBootstrapToken = isRunningInDocker()
+        ? getStartupBootstrapTokenForLogs()
+        : null;
+      if (startupBootstrapToken) {
+        console.log(
+          `  Host Bootstrap Token:    ${startupBootstrapToken} (single-use; POST /api/host/claim)\n`,
+        );
+      }
       console.log('  Scan this QR Code with your phone camera to connect:\n');
 
       qrcodeTerminal.generate(defaultUrl, { small: true });
