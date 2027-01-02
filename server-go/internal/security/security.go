@@ -78,14 +78,16 @@ type TargetedMeta struct {
 }
 
 type pairingCode struct {
-	code      string
-	expiresAt time.Time
-	used      bool
+	code           string
+	expiresAt      time.Time
+	used           bool
+	sessionVersion int
 }
 
 type joinTicket struct {
-	expiresAt time.Time
-	used      bool
+	expiresAt      time.Time
+	used           bool
+	sessionVersion int
 }
 
 type rateWindow struct {
@@ -326,10 +328,12 @@ func (m *Manager) ConfigureOffice(enabled, requireApproval bool, pin string) Off
 		m.office.PIN = GeneratePIN()
 	}
 
-	// Rotating security settings or the PIN invalidates older sessions cleanly.
+	// Rotating security settings or the PIN invalidates older sessions and pairing credentials cleanly.
 	if prevEnabled != enabled || prevApproval != requireApproval || m.office.PIN != prevPIN {
 		m.office.SessionVersion++
 		m.approvedSessions = make(map[string]struct{})
+		m.codes = make(map[string]pairingCode)
+		m.tickets = make(map[string]joinTicket)
 	}
 	m.office.Enabled = enabled
 	m.office.RequireApproval = requireApproval
@@ -343,6 +347,7 @@ func (m *Manager) ConfigureOffice(enabled, requireApproval bool, pin string) Off
 func (m *Manager) RestoreOffice(cfg OfficeConfig, approved []string, targeted map[string]TargetedMeta) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	prevVersion := m.office.SessionVersion
 	if cfg.SessionVersion < 1 {
 		cfg.SessionVersion = 1
 	}
@@ -363,6 +368,10 @@ func (m *Manager) RestoreOffice(cfg OfficeConfig, approved []string, targeted ma
 		cfg.SchemaVersion = 2
 	}
 	m.office = cfg
+	if m.office.SessionVersion != prevVersion {
+		m.codes = make(map[string]pairingCode)
+		m.tickets = make(map[string]joinTicket)
+	}
 	m.approved = make(map[string]struct{}, len(approved))
 	for _, id := range approved {
 		if id != "" {
@@ -702,14 +711,18 @@ func (m *Manager) IssuePairingCode() (string, time.Time) {
 	defer m.mu.Unlock()
 	now := time.Now()
 	for k, v := range m.codes {
-		if v.used || now.After(v.expiresAt) {
+		if v.used || v.sessionVersion != m.office.SessionVersion || now.After(v.expiresAt) {
 			delete(m.codes, k)
 		}
 	}
 	n, _ := rand.Int(rand.Reader, big.NewInt(900000))
 	code := fmt.Sprintf("%06d", 100000+n.Int64())
 	exp := now.Add(5 * time.Minute)
-	m.codes[code] = pairingCode{code: code, expiresAt: exp}
+	m.codes[code] = pairingCode{
+		code:           code,
+		expiresAt:      exp,
+		sessionVersion: m.office.SessionVersion,
+	}
 	return code, exp
 }
 
@@ -718,7 +731,7 @@ func (m *Manager) RedeemPairingCode(code string) bool {
 	defer m.mu.Unlock()
 	code = strings.TrimSpace(code)
 	entry, ok := m.codes[code]
-	if !ok || entry.used || time.Now().After(entry.expiresAt) {
+	if !ok || entry.used || entry.sessionVersion != m.office.SessionVersion || time.Now().After(entry.expiresAt) {
 		return false
 	}
 	entry.used = true
@@ -736,7 +749,7 @@ func (m *Manager) IssueJoinTicket(ttl time.Duration) (string, time.Time) {
 	defer m.mu.Unlock()
 	now := time.Now()
 	for k, v := range m.tickets {
-		if v.used || now.After(v.expiresAt) {
+		if v.used || v.sessionVersion != m.office.SessionVersion || now.After(v.expiresAt) {
 			delete(m.tickets, k)
 		}
 	}
@@ -744,7 +757,10 @@ func (m *Manager) IssueJoinTicket(ttl time.Duration) (string, time.Time) {
 	_, _ = rand.Read(raw)
 	ticket := base64.RawURLEncoding.EncodeToString(raw)
 	exp := now.Add(ttl)
-	m.tickets[ticket] = joinTicket{expiresAt: exp}
+	m.tickets[ticket] = joinTicket{
+		expiresAt:      exp,
+		sessionVersion: m.office.SessionVersion,
+	}
 	return ticket, exp
 }
 
@@ -756,7 +772,7 @@ func (m *Manager) RedeemJoinTicket(ticket string) bool {
 		return false
 	}
 	entry, ok := m.tickets[ticket]
-	if !ok || entry.used || time.Now().After(entry.expiresAt) {
+	if !ok || entry.used || entry.sessionVersion != m.office.SessionVersion || time.Now().After(entry.expiresAt) {
 		return false
 	}
 	entry.used = true
@@ -802,12 +818,12 @@ func (m *Manager) PruneExpired() {
 		}
 	}
 	for k, c := range m.codes {
-		if c.used || now.After(c.expiresAt) {
+		if c.used || c.sessionVersion != m.office.SessionVersion || now.After(c.expiresAt) {
 			delete(m.codes, k)
 		}
 	}
 	for k, t := range m.tickets {
-		if t.used || now.After(t.expiresAt) {
+		if t.used || t.sessionVersion != m.office.SessionVersion || now.After(t.expiresAt) {
 			delete(m.tickets, k)
 		}
 	}

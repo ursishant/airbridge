@@ -460,3 +460,133 @@ func TestParallelUploadRejectsImpersonationAndUnverifiedPeers(t *testing.T) {
 		t.Fatalf("expected 200 for owner abort, got %d", abRes.StatusCode)
 	}
 }
+
+func TestOfficeRotationInvalidatesPairingCodesAndJoinTickets(t *testing.T) {
+	srv, _, _, sec := newPhase4TestServer(t)
+	sec.ConfigureOffice(true, false, "123456")
+
+	issueCode := func() string {
+		t.Helper()
+		res := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/pairing-code", sec.HostSecret(), "")
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/office/pairing-code expected 200, got %d", res.StatusCode)
+		}
+		var out struct {
+			Code string `json:"code"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&out); err != nil || out.Code == "" {
+			t.Fatalf("expected non-empty pairing code, err=%v out=%+v", err, out)
+		}
+		return out.Code
+	}
+
+	issueTicket := func() string {
+		t.Helper()
+		res := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/join-ticket", sec.HostSecret(), "")
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/office/join-ticket expected 200, got %d", res.StatusCode)
+		}
+		var out struct {
+			Ticket string `json:"ticket"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&out); err != nil || out.Ticket == "" {
+			t.Fatalf("expected non-empty join ticket, err=%v out=%+v", err, out)
+		}
+		return out.Ticket
+	}
+
+	redeemPeer := func(path, payload string) (*http.Response, []*http.Cookie) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookies := res.Cookies()
+		_, _ = io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		return res, cookies
+	}
+
+	checkFilesUnauthorized := func(cookies []*http.Cookie) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/files", nil)
+		req.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("GET /api/files expected 401, got %d", res.StatusCode)
+		}
+	}
+
+	// 1. Issue pre-rotation pairing code and QR join ticket.
+	preCode := issueCode()
+	preTicket := issueTicket()
+
+	// 2. Host rotates Room PIN and enables requireApproval via POST /api/office/configure.
+	cfgRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/configure", sec.HostSecret(),
+		`{"enabled":true,"requireApproval":true,"pin":"654321"}`)
+	cfgRes.Body.Close()
+	if cfgRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/office/configure expected 200, got %d", cfgRes.StatusCode)
+	}
+
+	// 3. Remote peer attempting to redeem pre-rotation credentials must receive 401, and /api/files must remain 401.
+	codeRes, codeCookies := redeemPeer("/api/office/redeem-code", `{"code":"`+preCode+`"}`)
+	if codeRes.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("post-rotation /api/office/redeem-code expected 401, got %d", codeRes.StatusCode)
+	}
+	checkFilesUnauthorized(codeCookies)
+
+	ticketRes, ticketCookies := redeemPeer("/api/office/redeem-ticket", `{"ticket":"`+preTicket+`"}`)
+	if ticketRes.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("post-rotation /api/office/redeem-ticket expected 401, got %d", ticketRes.StatusCode)
+	}
+	checkFilesUnauthorized(ticketCookies)
+
+	// 4. Toggling requireApproval alone must also invalidate previously issued pairing code and QR join ticket.
+	codeBeforeToggle := issueCode()
+	ticketBeforeToggle := issueTicket()
+	toggleRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/configure", sec.HostSecret(),
+		`{"enabled":true,"requireApproval":false,"pin":"654321"}`)
+	toggleRes.Body.Close()
+	if toggleRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/office/configure toggle expected 200, got %d", toggleRes.StatusCode)
+	}
+	if res, cookies := redeemPeer("/api/office/redeem-code", `{"code":"`+codeBeforeToggle+`"}`); res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("post-toggle /api/office/redeem-code expected 401, got %d", res.StatusCode)
+	} else {
+		checkFilesUnauthorized(cookies)
+	}
+	if res, cookies := redeemPeer("/api/office/redeem-ticket", `{"ticket":"`+ticketBeforeToggle+`"}`); res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("post-toggle /api/office/redeem-ticket expected 401, got %d", res.StatusCode)
+	} else {
+		checkFilesUnauthorized(cookies)
+	}
+
+	// 5. Calling /api/office/configure with unchanged settings must NOT invalidate active credentials.
+	validCode := issueCode()
+	validTicket := issueTicket()
+	noopRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/office/configure", sec.HostSecret(),
+		`{"enabled":true,"requireApproval":false,"pin":"654321"}`)
+	noopRes.Body.Close()
+	if noopRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/office/configure no-op expected 200, got %d", noopRes.StatusCode)
+	}
+	if res, _ := redeemPeer("/api/office/redeem-code", `{"code":"`+validCode+`"}`); res.StatusCode != http.StatusOK {
+		t.Fatalf("unrotated /api/office/redeem-code expected 200, got %d", res.StatusCode)
+	}
+	if res, _ := redeemPeer("/api/office/redeem-ticket", `{"ticket":"`+validTicket+`"}`); res.StatusCode != http.StatusOK {
+		t.Fatalf("unrotated /api/office/redeem-ticket expected 200, got %d", res.StatusCode)
+	}
+}
