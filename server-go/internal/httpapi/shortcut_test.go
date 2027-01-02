@@ -333,3 +333,192 @@ func TestShortcutEndpointsAuthUploadsAndScoping(t *testing.T) {
 		t.Fatalf("expected 401 after device revocation, got %d", revRes.StatusCode)
 	}
 }
+
+func TestShortcutShareRequireReceiveReview(t *testing.T) {
+	srv, upDir, st, sec := newShortcutTestServer(t)
+	hostTok := sec.HostSecret()
+	peerTok := sec.SignDeviceToken("peer-shortcut-review")
+	altDir := t.TempDir()
+
+	cur := st.RoomSettings()
+	cur.AllowUploads = true
+	cur.RequireReceiveReview = true
+	st.SetRoomSettings(cur)
+
+	// 1. Non-host peer uploading a multipart file without X-AirBridge-Preflight-Token is rejected with 403 and writes no file.
+	{
+		var mpBuf bytes.Buffer
+		mw := multipart.NewWriter(&mpBuf)
+		_ = mw.WriteField("text", "with file attached")
+		fw, _ := mw.CreateFormFile("file", "unreviewed.txt")
+		_, _ = io.WriteString(fw, "should not be written")
+		_ = mw.Close()
+
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/shortcut-share", &mpBuf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("X-Airbridge-Device-Token", peerTok)
+		req.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var errBody struct {
+			Error     string `json:"error"`
+			ErrorCode string `json:"errorCode"`
+		}
+		_ = json.NewDecoder(res.Body).Decode(&errBody)
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden || errBody.ErrorCode != "PREFLIGHT_APPROVAL_REQUIRED" {
+			t.Fatalf("expected 403 PREFLIGHT_APPROVAL_REQUIRED, got status=%d body=%+v", res.StatusCode, errBody)
+		}
+		if _, err := os.Stat(filepath.Join(upDir, "unreviewed.txt")); !os.IsNotExist(err) {
+			t.Fatalf("expected unreviewed.txt not to be written, stat err=%v", err)
+		}
+	}
+
+	// 2. Text-only JSON, form-urlencoded, and text-only multipart shortcut shares still succeed with 200 without preflight.
+	{
+		jsonReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/shortcut-share", strings.NewReader(`{"title":"Note","text":"hello","url":"https://example.com"}`))
+		jsonReq.Header.Set("Content-Type", "application/json")
+		jsonReq.Header.Set("X-Airbridge-Device-Token", peerTok)
+		jsonReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		jsonRes, err := http.DefaultClient.Do(jsonReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jsonRes.Body.Close()
+		if jsonRes.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for JSON text-only shortcut share, got %d", jsonRes.StatusCode)
+		}
+
+		formReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/shortcut-share", strings.NewReader("text=hello+form&url=https%3A%2F%2Fexample.com"))
+		formReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		formReq.Header.Set("X-Airbridge-Device-Token", peerTok)
+		formReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		formRes, err := http.DefaultClient.Do(formReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		formRes.Body.Close()
+		if formRes.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for form-urlencoded text-only shortcut share, got %d", formRes.StatusCode)
+		}
+
+		var mpBuf bytes.Buffer
+		mw := multipart.NewWriter(&mpBuf)
+		_ = mw.WriteField("text", "multipart text only")
+		_ = mw.Close()
+		mpReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/shortcut-share", &mpBuf)
+		mpReq.Header.Set("Content-Type", mw.FormDataContentType())
+		mpReq.Header.Set("X-Airbridge-Device-Token", peerTok)
+		mpReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		mpRes, err := http.DefaultClient.Do(mpReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mpRes.Body.Close()
+		if mpRes.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for text-only multipart shortcut share, got %d", mpRes.StatusCode)
+		}
+	}
+
+	// 3. Host loopback multipart file upload still succeeds without a preflight token.
+	{
+		var mpBuf bytes.Buffer
+		mw := multipart.NewWriter(&mpBuf)
+		fw, _ := mw.CreateFormFile("file", "host-ok.txt")
+		_, _ = io.WriteString(fw, "host content")
+		_ = mw.Close()
+
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/shortcut-share", &mpBuf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for host loopback shortcut file upload, got %d", res.StatusCode)
+		}
+		if data, err := os.ReadFile(filepath.Join(upDir, "host-ok.txt")); err != nil || string(data) != "host content" {
+			t.Fatalf("expected host-ok.txt in vault, err=%v data=%q", err, string(data))
+		}
+	}
+
+	// 4. Non-host peer multipart file upload with an approved preflight token succeeds and writes to the approved destination.
+	{
+		pfReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/upload-preflight", strings.NewReader(`{"sender":"iPhone","files":[{"relativePath":"approved.txt","name":"approved.txt","size":16}]}`))
+		pfReq.Header.Set("Content-Type", "application/json")
+		pfReq.Header.Set("X-Airbridge-Device-Token", peerTok)
+		pfReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		pfRes, err := http.DefaultClient.Do(pfReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pfBody struct {
+			Status    string `json:"status"`
+			SessionID string `json:"sessionId"`
+		}
+		_ = json.NewDecoder(pfRes.Body).Decode(&pfBody)
+		pfRes.Body.Close()
+		if pfRes.StatusCode != http.StatusOK || pfBody.Status != "pending" || pfBody.SessionID == "" {
+			t.Fatalf("expected pending preflight session, got status=%d body=%+v", pfRes.StatusCode, pfBody)
+		}
+
+		decPayload, _ := json.Marshal(map[string]any{
+			"approved":            true,
+			"destinationOverride": altDir,
+			"renames":             map[string]string{"approved.txt": "approved-renamed.txt"},
+		})
+		decRes := doHostJSON(t, http.MethodPost, srv.URL+"/api/upload-preflight/"+pfBody.SessionID+"/decision", hostTok, string(decPayload))
+		var decOut struct {
+			Success       bool   `json:"success"`
+			Status        string `json:"status"`
+			TransferToken string `json:"transferToken"`
+		}
+		_ = json.NewDecoder(decRes.Body).Decode(&decOut)
+		decRes.Body.Close()
+		if decRes.StatusCode != http.StatusOK || !decOut.Success || decOut.Status != "approved" || decOut.TransferToken == "" {
+			t.Fatalf("expected approved preflight decision, got status=%d body=%+v", decRes.StatusCode, decOut)
+		}
+
+		var mpBuf bytes.Buffer
+		mw := multipart.NewWriter(&mpBuf)
+		fw, _ := mw.CreateFormFile("files", "approved.txt")
+		_, _ = io.WriteString(fw, "approved payload")
+		_ = mw.Close()
+
+		upReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/shortcut-share", &mpBuf)
+		upReq.Header.Set("Content-Type", mw.FormDataContentType())
+		upReq.Header.Set("X-Airbridge-Device-Token", peerTok)
+		upReq.Header.Set("X-Airbridge-Simulated-Peer", "1")
+		upReq.Header.Set("X-AirBridge-Preflight-Token", decOut.TransferToken)
+		upRes, err := http.DefaultClient.Do(upReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var upBody struct {
+			Success       bool                   `json:"success"`
+			Kind          string                 `json:"kind"`
+			UploadedCount int                    `json:"uploadedCount"`
+			Files         []shortcutUploadedFile `json:"files"`
+		}
+		_ = json.NewDecoder(upRes.Body).Decode(&upBody)
+		upRes.Body.Close()
+		if upRes.StatusCode != http.StatusOK || !upBody.Success || upBody.Kind != "files" || upBody.UploadedCount != 1 || len(upBody.Files) != 1 {
+			t.Fatalf("expected 200 approved shortcut upload, got status=%d body=%+v", upRes.StatusCode, upBody)
+		}
+		if upBody.Files[0].RelativePath != "approved-renamed.txt" {
+			t.Fatalf("expected approved renamed path, got %+v", upBody.Files[0])
+		}
+		if data, err := os.ReadFile(filepath.Join(altDir, "approved-renamed.txt")); err != nil || string(data) != "approved payload" {
+			t.Fatalf("expected file written to approved override dir, err=%v data=%q", err, string(data))
+		}
+		if _, err := os.Stat(filepath.Join(upDir, "approved.txt")); !os.IsNotExist(err) {
+			t.Fatalf("expected default vault not to receive approved.txt, stat err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(upDir, "approved-renamed.txt")); !os.IsNotExist(err) {
+			t.Fatalf("expected default vault not to receive approved-renamed.txt, stat err=%v", err)
+		}
+	}
+}
