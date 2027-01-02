@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/ursishant/airbridge/server-go/internal/diskinfo"
+	"github.com/ursishant/airbridge/server-go/internal/preflight"
 	"github.com/ursishant/airbridge/server-go/internal/security"
+	"github.com/ursishant/airbridge/server-go/internal/vault"
 )
 
 const (
@@ -112,23 +114,23 @@ func (s *Server) handleShortcutShare(w http.ResponseWriter, r *http.Request) {
 	)
 
 	if mediaType == "multipart/form-data" {
-		store, release := s.acquireStore()
-		defer release()
-
-		if sp, hasDisk := diskinfo.Stat(store.Dir()); hasDisk {
-			if sp.AvailableBytes == 0 || (r.ContentLength > 0 && uint64(r.ContentLength) > sp.AvailableBytes) {
-				writeJSON(w, http.StatusInsufficientStorage, map[string]string{
-					"error": "Insufficient disk space on host storage",
-				})
-				return
-			}
-		}
-
 		mr, err := r.MultipartReader()
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid multipart upload stream"})
 			return
 		}
+
+		var (
+			approved          *preflight.ApprovedSession
+			preflightVerified bool
+			store             *vault.Store
+			releaseStore      func()
+		)
+		defer func() {
+			if releaseStore != nil {
+				releaseStore()
+			}
+		}()
 
 		requestedPolicy = strings.TrimSpace(r.URL.Query().Get("collisionPolicy"))
 		fileCount := 0
@@ -173,6 +175,39 @@ func (s *Server) handleShortcutShare(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
+			if !preflightVerified {
+				var ok bool
+				approved, ok = s.verifyUploadPreflight(w, r)
+				if !ok {
+					_ = part.Close()
+					return
+				}
+				if approved != nil {
+					if pfErr := s.preflight.CheckRequestContentLength(approved.SessionID, r.ContentLength); pfErr != nil {
+						_ = part.Close()
+						writePreflightErr(w, pfErr)
+						return
+					}
+				}
+				var storeErr error
+				store, releaseStore, storeErr = s.acquireUploadStore(approved)
+				if storeErr != nil {
+					_ = part.Close()
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Approved save folder is unavailable"})
+					return
+				}
+				if sp, hasDisk := diskinfo.Stat(store.Dir()); hasDisk {
+					if sp.AvailableBytes == 0 || (r.ContentLength > 0 && uint64(r.ContentLength) > sp.AvailableBytes) {
+						_ = part.Close()
+						writeJSON(w, http.StatusInsufficientStorage, map[string]string{
+							"error": "Insufficient disk space on host storage",
+						})
+						return
+					}
+				}
+				preflightVerified = true
+			}
+
 			if fileCount >= maxShortcutShareFiles {
 				_ = part.Close()
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Too many files in shortcut upload"})
@@ -188,10 +223,26 @@ func (s *Server) handleShortcutShare(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
+			relCandidate := fileName
 			effectivePolicy := s.resolveUploadCollisionPolicy(r, requestedPolicy)
 			requestedOverwrite := strings.EqualFold(strings.TrimSpace(requestedPolicy), "overwrite")
+			var reservation *preflight.UploadReservation
+			if approved != nil {
+				var pfErr *preflight.Error
+				reservation, pfErr = s.preflight.ReserveUploadSlot(approved.SessionID, relCandidate, effectivePolicy, parsePartContentLength(part))
+				if pfErr != nil {
+					_ = part.Close()
+					writePreflightErr(w, pfErr)
+					return
+				}
+				relCandidate = reservation.Target.RelativePath
+				effectivePolicy = reservation.Target.Policy
+			}
 			if effectivePolicy == "overwrite" || requestedOverwrite {
-				if status, msg := s.checkUploadOverwriteAllowed(r, store, fileName); status != 0 {
+				if status, msg := s.checkUploadOverwriteAllowed(r, store, relCandidate); status != 0 {
+					if reservation != nil {
+						s.preflight.ReleaseUploadSlot(reservation)
+					}
 					_ = part.Close()
 					writeJSON(w, status, map[string]string{"error": msg})
 					return
@@ -199,12 +250,33 @@ func (s *Server) handleShortcutShare(w http.ResponseWriter, r *http.Request) {
 			}
 
 			partMime := strings.TrimSpace(part.Header.Get("Content-Type"))
-			reader := s.rateLimiter.WrapReader(r.Context(), part)
-			savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(fileName, effectivePolicy, reader)
+			var reader io.Reader = s.rateLimiter.WrapReader(r.Context(), part)
+			if reservation != nil {
+				reader = s.preflight.WrapBudgetReader(reservation, reader)
+			}
+			savedRel, written, wasSkipped, saveErr := store.SaveStreamRel(relCandidate, effectivePolicy, reader)
 			_ = part.Close()
 			if saveErr != nil {
+				if reservation != nil {
+					s.preflight.ReleaseUploadSlot(reservation)
+				}
+				var pfErr *preflight.Error
+				if errors.As(saveErr, &pfErr) {
+					writePreflightErr(w, pfErr)
+					return
+				}
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save uploaded file"})
 				return
+			}
+			if reservation != nil {
+				if pfErr := s.preflight.CompleteUploadSlot(reservation, written); pfErr != nil {
+					if !wasSkipped {
+						_ = store.Delete(savedRel)
+					}
+					s.preflight.ReleaseUploadSlot(reservation)
+					writePreflightErr(w, pfErr)
+					return
+				}
 			}
 
 			if wasSkipped {
