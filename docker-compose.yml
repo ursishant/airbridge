@@ -8,8 +8,12 @@ services:
     # Comment out hostname: and ports: if you enable network_mode: host below.
     hostname: airbridge
     restart: unless-stopped
-    # For Linux LAN auto-discovery (mDNS .local URLs & host LAN IP detection),
+    # For Linux LAN auto-discovery (mDNS .local URLs & host LAN IP detection) and local host access,
     # uncomment network_mode: host below and comment out hostname: and ports:.
+    # Note: Default Docker bridge mode does not grant implicit host status by source IP (port forwarding
+    # rewrites remote LAN peer IPs to the bridge gateway). For host admin actions in bridge mode,
+    # authenticate with X-AirBridge-Host-Token from /data/config/host-token-<port>.json (in the
+    # airbridge_config volume) or use network_mode: host on Linux.
     # network_mode: host
     ports:
       - "5050:5050"

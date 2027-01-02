@@ -7,6 +7,8 @@ const path = require('path');
 const express = require('express');
 const {
   getNormalizedRemoteAddress,
+  getHostAddresses,
+  isHostAddress,
   isHostRequest,
   isAllowedBrowserOrigin,
   recordFailedPinAttempt,
@@ -130,6 +132,299 @@ describe('Security & Auth Unit Tests', () => {
         headers: { 'x-airbridge-host-token': multiByteToken },
       };
       assert.equal(isHostRequest(reqWithMultiByteToken, true), false);
+    });
+
+    it('does not treat a Docker bridge gateway IP as a host address even when /.dockerenv exists and Host is localhost', () => {
+      const origNetworkInterfaces = os.networkInterfaces;
+      const origAccessSync = fs.accessSync;
+      const origNow = Date.now;
+      const baseNow = origNow();
+
+      try {
+        os.networkInterfaces = () => ({
+          lo: [
+            {
+              address: '127.0.0.1',
+              netmask: '255.0.0.0',
+              family: 'IPv4',
+              internal: true,
+            },
+          ],
+          eth0: [
+            {
+              address: '172.17.0.2',
+              netmask: '255.255.0.0',
+              family: 'IPv4',
+              internal: false,
+            },
+          ],
+        });
+        fs.accessSync = (targetPath, ...rest) => {
+          if (targetPath === '/.dockerenv') return undefined;
+          return origAccessSync.call(fs, targetPath, ...rest);
+        };
+        // Advance past HOST_IPS_CACHE_TTL_MS so getHostAddresses picks up eth0
+        Date.now = () => baseNow + 10_000;
+
+        assert.equal(isHostAddress('172.17.0.1'), false);
+        assert.equal(isHostAddress('::ffff:172.17.0.1'), false);
+        assert.equal(isHostAddress('172.17.0.2'), true);
+        assert.equal(isHostAddress('127.0.0.1'), true);
+
+        const unauthGatewayReq = {
+          socket: { remoteAddress: '::ffff:172.17.0.1' },
+          headers: { host: 'localhost:5050' },
+        };
+        assert.equal(isHostRequest(unauthGatewayReq, false), false);
+        assert.equal(isHostRequest(unauthGatewayReq, true), false);
+
+        const headerAuthedGatewayReq = {
+          socket: { remoteAddress: '::ffff:172.17.0.1' },
+          headers: {
+            host: 'localhost:5050',
+            'x-airbridge-host-token': BOOT_HOST_SECRET,
+          },
+        };
+        assert.equal(isHostRequest(headerAuthedGatewayReq, false), true);
+        assert.equal(isHostRequest(headerAuthedGatewayReq, true), true);
+
+        const cookieAuthedGatewayReq = {
+          socket: { remoteAddress: '::ffff:172.17.0.1' },
+          headers: {
+            host: 'localhost:5050',
+            cookie: `airbridge_host=${BOOT_HOST_SECRET}`,
+          },
+        };
+        assert.equal(isHostRequest(cookieAuthedGatewayReq, false), true);
+        assert.equal(isHostRequest(cookieAuthedGatewayReq, true), true);
+      } finally {
+        os.networkInterfaces = origNetworkInterfaces;
+        fs.accessSync = origAccessSync;
+        Date.now = () => baseNow + 20_000;
+        getHostAddresses();
+        Date.now = origNow;
+      }
+    });
+
+    it('denies host credentials, Office PIN, /api/files, and /api/network-settings to an unauthenticated Docker bridge gateway peer', async () => {
+      const { createInfoRouter } = require('../routes/info');
+      const {
+        createNetworkSettingsRouter,
+      } = require('../routes/networkSettings');
+      const {
+        createApiRateLimiter,
+        createRequireOfficeAuth,
+      } = require('../security');
+
+      const origNetworkInterfaces = os.networkInterfaces;
+      const origAccessSync = fs.accessSync;
+      const origNow = Date.now;
+      const baseNow = origNow();
+
+      const state = {
+        officeSecurity: {
+          enabled: true,
+          pin: '654321',
+          requireApproval: false,
+        },
+        roomSettings: { allowUploads: true, allowClipboard: true },
+        approvedDevices: ['dev-approved'],
+        pendingApprovalRequests: [],
+        networkSettings: {},
+      };
+      const mockStateStore = {
+        getState: () => state,
+        save: async () => {},
+      };
+
+      const app = express();
+      app.use((req, _res, next) => {
+        Object.defineProperty(req.socket, 'remoteAddress', {
+          value: '::ffff:172.17.0.1',
+          configurable: true,
+        });
+        next();
+      });
+      app.use(express.json());
+      app.use('/api', createApiRateLimiter());
+
+      let boundPort = 0;
+      app.use(
+        '/api',
+        createInfoRouter({
+          getNetworkIps: () => ({
+            primaryIp: '172.17.0.2',
+            allIps: ['172.17.0.2'],
+            allIgnored: false,
+          }),
+          PORT: 5050,
+          getHttpPort: () => boundPort,
+          getHttpsPort: () => null,
+          getSanitizedHostname: () => 'airbridge-docker',
+          getSanitizedDownloadsDir: () => '~/Downloads/AirBridge',
+          isWindows: false,
+          isMac: false,
+          isLinux: true,
+          getUniqueDevices: () => [],
+          getWsClientCount: () => 0,
+          maxWsClients: 100,
+          stateStore: mockStateStore,
+        }),
+      );
+      app.use(
+        '/api',
+        createNetworkSettingsRouter({
+          stateStore: mockStateStore,
+          getNetworkIps: () => ({
+            primaryIp: '172.17.0.2',
+            allIps: ['172.17.0.2'],
+            allIgnored: false,
+          }),
+          getHttpPort: () => boundPort,
+          getHttpsPort: () => null,
+          broadcast: () => {},
+        }),
+      );
+      app.get(
+        '/api/files',
+        createRequireOfficeAuth(() => state),
+        (_req, res) => {
+          res.json({ files: [] });
+        },
+      );
+
+      const server = http.createServer(app);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      boundPort = server.address().port;
+
+      const sendRequest = (reqPath, extraHeaders = {}) =>
+        new Promise((resolve, reject) => {
+          const req = http.request(
+            {
+              host: '127.0.0.1',
+              port: boundPort,
+              path: reqPath,
+              method: 'GET',
+              headers: {
+                Host: `localhost:${boundPort}`,
+                ...extraHeaders,
+              },
+            },
+            (res) => {
+              let body = '';
+              res.on('data', (chunk) => {
+                body += chunk;
+              });
+              res.on('end', () => {
+                resolve({
+                  status: res.statusCode,
+                  headers: res.headers,
+                  body,
+                });
+              });
+            },
+          );
+          req.on('error', reject);
+          req.end();
+        });
+
+      try {
+        os.networkInterfaces = () => ({
+          lo: [
+            {
+              address: '127.0.0.1',
+              netmask: '255.0.0.0',
+              family: 'IPv4',
+              internal: true,
+            },
+          ],
+          eth0: [
+            {
+              address: '172.17.0.2',
+              netmask: '255.255.0.0',
+              family: 'IPv4',
+              internal: false,
+            },
+          ],
+        });
+        fs.accessSync = (targetPath, ...rest) => {
+          if (targetPath === '/.dockerenv') return undefined;
+          return origAccessSync.call(fs, targetPath, ...rest);
+        };
+        Date.now = () => baseNow + 10_000;
+
+        // 1. Unauthenticated bridge gateway peer must not receive host privileges or Room PIN
+        const infoRes = await sendRequest('/api/info');
+        assert.equal(infoRes.status, 200);
+        const info = JSON.parse(infoRes.body);
+        assert.equal(info.isHost, false);
+        assert.equal(info.hostToken, undefined);
+        assert.equal(info.officeSecurity.enabled, true);
+        assert.equal(info.officeSecurity.requiresAuth, true);
+        assert.equal(info.officeSecurity.pin, undefined);
+        assert.equal(info.approvedDevices, undefined);
+        assert.equal(info.pendingApprovalRequests, undefined);
+        const setCookies = Array.isArray(infoRes.headers['set-cookie'])
+          ? infoRes.headers['set-cookie']
+          : [];
+        assert.equal(
+          setCookies.some((c) => c.startsWith('airbridge_host=')),
+          false,
+        );
+
+        // 2. Protected room route returns 401 and host-only route returns 403
+        const filesRes = await sendRequest('/api/files');
+        assert.equal(filesRes.status, 401);
+
+        const netSettingsRes = await sendRequest('/api/network-settings');
+        assert.equal(netSettingsRes.status, 403);
+
+        // 3. Explicit host token header still grants host access in bridge mode
+        const authedInfoRes = await sendRequest('/api/info', {
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        });
+        assert.equal(authedInfoRes.status, 200);
+        const authedInfo = JSON.parse(authedInfoRes.body);
+        assert.equal(authedInfo.isHost, true);
+        assert.equal(authedInfo.hostToken, BOOT_HOST_SECRET);
+        assert.equal(authedInfo.officeSecurity.pin, '654321');
+
+        const authedFilesRes = await sendRequest('/api/files', {
+          'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+        });
+        assert.equal(authedFilesRes.status, 200);
+
+        const authedNetSettingsRes = await sendRequest(
+          '/api/network-settings',
+          {
+            'X-AirBridge-Host-Token': BOOT_HOST_SECRET,
+          },
+        );
+        assert.equal(authedNetSettingsRes.status, 200);
+
+        // 4. Explicit airbridge_host cookie also grants host access in bridge mode
+        const cookieInfoRes = await sendRequest('/api/info', {
+          Cookie: `airbridge_host=${BOOT_HOST_SECRET}`,
+        });
+        assert.equal(cookieInfoRes.status, 200);
+        assert.equal(JSON.parse(cookieInfoRes.body).isHost, true);
+
+        const cookieNetSettingsRes = await sendRequest(
+          '/api/network-settings',
+          {
+            Cookie: `airbridge_host=${BOOT_HOST_SECRET}`,
+          },
+        );
+        assert.equal(cookieNetSettingsRes.status, 200);
+      } finally {
+        os.networkInterfaces = origNetworkInterfaces;
+        fs.accessSync = origAccessSync;
+        Date.now = () => baseNow + 20_000;
+        getHostAddresses();
+        Date.now = origNow;
+        server.closeAllConnections?.();
+        await new Promise((resolve) => server.close(resolve));
+      }
     });
   });
 
